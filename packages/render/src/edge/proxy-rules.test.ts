@@ -64,4 +64,51 @@ describe('reverse proxy rules at the nginx edge', () => {
     const suspended = renderNginxSite(account({ status: 'suspended' }), [domain()], settings(), null, { proxyRules: { [name]: [{ path: '/app', target: 'http://203.0.113.7:9080', options }] } })
     expect(suspended).not.toContain('203.0.113.7')
   })
+
+  it('admits owned runtime loopback ports only via front Unix sockets and pins hostname targets cleanly', () => {
+    const name = domain().name
+    const server = settings()
+    const sockets = { 4100: '/run/xpanel-app-proxy/alice-api.sock' }
+    expect(proxyRuleRefusal('http://127.0.0.1:4100', server, { loopbackPortSockets: sockets })).toBeNull()
+    expect(proxyRuleRefusal('https://127.0.0.1:4100', server, { loopbackPortSockets: sockets })).toBe('loopback')
+    expect(proxyRuleRefusal('http://127.0.0.1:4101', server, { loopbackPortSockets: sockets })).toBe('loopback')
+    expect(proxyRuleRefusal(`http://127.0.0.1:${server.panelPort}`, server, { loopbackPortSockets: { [server.panelPort]: '/run/xpanel-app-proxy/alice-api.sock' } })).toBe('panel_port')
+
+    const rendered = site({ [name]: [{ path: '/api', target: 'http://127.0.0.1:4100', options }] }, { loopbackPortSockets: sockets })
+    expect(rendered).toContain('proxy_pass http://unix:/run/xpanel-app-proxy/alice-api.sock:;')
+    expect(rendered).not.toContain('proxy_pass http://127.0.0.1:4100;')
+    expect(rendered).not.toContain('# proxy rule skipped: /api')
+
+    const pinnedRendered = site({
+      [name]: [{ path: '/ext', target: 'https://public.example.net:9443', pinnedAddress: '203.0.113.42', options: { ...options, hostHeader: 'upstream' } }],
+    })
+    expect(pinnedRendered).toContain('proxy_pass https://203.0.113.42:9443;')
+    expect(pinnedRendered).toContain('proxy_ssl_server_name on;')
+    expect(pinnedRendered).toContain('proxy_ssl_name public.example.net;')
+    expect(pinnedRendered).toContain('proxy_set_header Host public.example.net:9443;')
+    expect(pinnedRendered).not.toContain('resolver ')
+  })
+
+  it('renders standalone proxy project sites using front Unix sockets and rejects unpinned hostname targets', () => {
+    const rendered = renderNginxSite(account(), [domain()], settings(), null, {
+      loopbackPortSockets: { 4200: '/run/xpanel-app-proxy/alice-gw.sock' },
+      proxyProjects: [{
+        id: '55555555-5555-4555-8555-555555555555',
+        name: 'App Gateway',
+        domains: ['gateway.example.test', 'example.com'],
+        rules: [
+          { path: '/app', target: 'http://127.0.0.1:4200', options: { websocket: true, hostHeader: 'upstream', headers: [] } },
+          { path: '/ext', target: 'https://rebind.example.net', options: { websocket: true, hostHeader: 'client', headers: [] } },
+        ],
+        cache: false,
+        gzip: true,
+        ssl: { enabled: false, certificateId: null },
+      }],
+    })
+    expect(rendered).toContain('server_name gateway.example.test;')
+    expect(rendered).toContain('proxy_pass http://unix:/run/xpanel-app-proxy/alice-gw.sock:;')
+    expect(rendered).not.toContain('proxy_pass http://127.0.0.1:4200;')
+    expect(rendered).toContain('# proxy rule skipped: /ext (unpinned_hostname)')
+    expect(rendered).toContain('gzip on;')
+  })
 })
