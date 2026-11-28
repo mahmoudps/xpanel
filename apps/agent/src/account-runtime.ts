@@ -145,6 +145,8 @@ export interface CompiledAccountRuntime {
   /** every unit this account's runtime renders, for termination */
   units: string[]
   routes: Record<string, edge.AppRoute[]>
+  /** front Unix sockets keyed by owned project port for account loopback proxy rules */
+  portSockets: Record<number, string>
   python: boolean
   compression?: { mode: SiteCompressionMode; types: string[] }
 }
@@ -170,7 +172,7 @@ const webAppUnitSpec = (account: Pick<Account, 'home'>, app: RuntimeAppRecord): 
  * nothing, so the generation diff stops, disables and removes its units.
  */
 export function compileAccountRuntime(account: Account, plan: Plan, domains: readonly Domain[], registry: RuntimeRegistry, os: OsProfile, features: readonly string[] = []): CompiledAccountRuntime {
-  const out: CompiledAccountRuntime = { files: [], preActions: [], postActions: [], units: [], routes: {}, python: false }
+  const out: CompiledAccountRuntime = { files: [], preActions: [], postActions: [], units: [], routes: {}, portSockets: {}, python: false }
   const allowed = (key: keyof typeof RUNTIME_FEATURES): boolean => account.status === 'active' && !features.includes(RUNTIME_FEATURES[key])
   const apps = allowed('apps') ? registry.apps.filter(a => a.enabled) : []
   const caches = allowed('cache') ? system.CACHE_SERVICES.flatMap(service => { const c = registry.cache[service]; return c?.enabled ? [{ service, ...c }] : [] }) : []
@@ -188,6 +190,7 @@ export function compileAccountRuntime(account: Account, plan: Plan, domains: rea
     out.files.push(r.envFile, r.service, r.proxySocket, r.proxyService)
     out.units.push(r.paths.service, r.paths.proxySocketUnit, r.paths.proxyService)
     run(r.paths.service, r.paths.proxySocketUnit)
+    if (app.project?.port) out.portSockets[app.project.port] = r.paths.proxySocket
     out.python ||= app.runtime === 'python' || app.webapp?.category === 'static'
     const domain = domains.find(d => d.id === app.domainId)
     if (domain && servesApps(account, domain)) (out.routes[domain.name] ??= []).push({ path: app.path, socket: r.paths.proxySocket })
