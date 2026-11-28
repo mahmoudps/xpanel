@@ -64,6 +64,12 @@ describe('compileAccountRuntime', () => {
     expect(r.postActions).toContainEqual({ kind: 'systemd', verb: 'start', unit: 'xpanel-appproxy-alice-shop.socket' })
     expect(r.files.find(f => f.path.endsWith('xpanel-redis-alice.service'))!.content).toContain('--maxmemory 64mb')
     expect(r.files.find(f => f.path.endsWith('xpanel-ctr-alice-kuma.service'))!.content).toContain('--memory=1024m --cpus=1.00 --pids-limit=128')
+
+    const withProject = compileAccountRuntime(account, plan, [domain], {
+      ...registry,
+      apps: [{ ...app, name: 'goapi', runtime: 'go', project: { port: 21200, openPort: false, jdk: null, javaBinary: null, command: './server' } }],
+    }, os)
+    expect(withProject.portSockets).toEqual({ 21200: '/run/xpanel-app-proxy/alice-goapi.sock' })
   })
 
   it('renders nothing for a suspended account, a disabled entry or a plan without the feature', () => {
