@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isSwAddonServiceCommand, readSwAddonServicesView, SW_ADDON_SERVICES, swAddonActionArgv } from '../../../packages/os/src/sw-addon-command.ts'
+import {
+  isSwAddonServiceCommand,
+  readSwAddonServicesView,
+  renderAddonDropIn,
+  SW_ADDON_SERVICES,
+  swAddonActionArgv,
+  swAddonVerifyShowArgv,
+  validateAddonDropInConfig,
+  verifyAddonDropInShow,
+} from '../../../packages/os/src/sw-addon-command.ts'
 import { isServiceManagerCommand } from '../../../packages/os/src/service-manager-command.ts'
 import { buildSwAddonJobPlan, handleSwAddonServicesRoute, parseSwAddonUnit } from './sw-addon-services.ts'
 import type { SwAddonRouteContext } from './sw-addon-services.ts'
@@ -19,9 +28,27 @@ const call = (ctx: SwAddonRouteContext, path: string, body?: unknown) => {
 
 describe('add-on service grammar and observation', () => {
   it('admits only fixed units for start/stop/restart and reuses the reviewed show command', () => {
-    for (const service of SW_ADDON_SERVICES) for (const action of ['start', 'stop', 'restart'] as const) expect(isSwAddonServiceCommand(swAddonActionArgv(action, service))).toBe(true)
+    for (const service of SW_ADDON_SERVICES) {
+      for (const action of ['start', 'stop', 'restart'] as const) expect(isSwAddonServiceCommand(swAddonActionArgv(action, service))).toBe(true)
+      expect(isSwAddonServiceCommand(swAddonVerifyShowArgv(service))).toBe(true)
+    }
     for (const argv of [['/usr/bin/systemctl', 'start', '--', 'nginx.service'], ['/usr/bin/systemctl', 'enable', '--', 'memcached.service'], ['/usr/bin/systemctl', 'start', 'memcached.service'], ['/bin/systemctl', 'start', '--', 'memcached.service']]) expect(isSwAddonServiceCommand(argv)).toBe(false)
     expect(isServiceManagerCommand(['/usr/bin/systemctl', 'show', '--no-pager', '--property=Id,Names,LoadState,ActiveState,SubState,UnitFileState', '--', 'rabbitmq-server.service'])).toBe(true)
+  })
+  it('renders and verifies real systemd drop-in properties without no-op env vars', () => {
+    const rendered = renderAddonDropIn('memcached.service', { serviceId: 'memcached', memoryLimitMb: 512, bindAddress: '127.0.0.1', maxConnections: 2048 }, 'rhel')
+    expect(rendered.previewText).toContain('-u memcached -m 512 -l 127.0.0.1 -c 2048')
+    expect(rendered.previewText).not.toContain('XPANEL_BIND')
+    expect(validateAddonDropInConfig({ serviceId: 'rabbitmq', memoryLimitMb: 512, bindAddress: '127.0.0.1', maxConnections: 200 })).toBeTruthy()
+    expect(validateAddonDropInConfig({ serviceId: 'opensearch', memoryLimitMb: 1024, bindAddress: '0.0.0.0', maxConnections: null })).toBeTruthy()
+    expect(verifyAddonDropInShow(
+      'MemoryMax=536870912\nIPAddressDeny=0.0.0.0/0 ::/0\nIPAddressAllow=127.0.0.1/32\nExecStart={ path=/usr/bin/memcached ; argv[]=/usr/bin/memcached -p 11211 -u memcached -m 512 -l 127.0.0.1 -c 2048 ; }\n',
+      { serviceId: 'memcached', memoryLimitMb: 512, bindAddress: '127.0.0.1', maxConnections: 2048 },
+    )).toEqual({ ok: true })
+    expect(verifyAddonDropInShow(
+      'MemoryMax=268435456\nIPAddressDeny=\nIPAddressAllow=\nExecStart=\n',
+      { serviceId: 'memcached', memoryLimitMb: 512, bindAddress: '127.0.0.1', maxConnections: 2048 },
+    ).ok).toBe(false)
   })
   it('parses loaded and not-found units and refuses ambiguous properties', () => {
     expect(parseSwAddonUnit(show('memcached.service'), 'memcached.service')).toEqual({ load: 'loaded', active: 'active', sub: 'running', boot: 'enabled' })

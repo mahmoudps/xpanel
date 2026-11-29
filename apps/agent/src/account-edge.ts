@@ -7,7 +7,7 @@ import type { Account } from '@xpanel/core'
 import { edge } from '@xpanel/render'
 import { atomicWriteJson } from '@xpanel/state'
 import { leechStatePath, readLeechRecord, type LeechRecord } from './leech-protection.ts'
-import { proxyRulesByDomain, proxyRulesPath, readProxyRulesRecord, type ProxyRulesRecord } from './proxy-rules.ts'
+import { proxyProjectsPath, proxyRulesByDomain, proxyRulesPath, readProxyProjectsRecord, readProxyRulesRecord, type ProxyProjectRecord, type ProxyProjectsFileRecord, type ProxyRulesRecord } from './proxy-rules.ts'
 
 /**
  * Per-account edge desired state: cPanel IP Blocker (addresses refused by every site of the account at the nginx
@@ -142,7 +142,26 @@ export const nextCacheEpoch = (now: Date, previous: string | null): string => {
   return epoch === previous ? (now.getTime() + 1).toString(36) : epoch
 }
 
-export interface AccountEdgeInput { policy: edge.AccountEdgePolicy; cache: boolean; proxyRules?: Record<string, edge.ProxyRule[]> }
+export interface AccountEdgeInput {
+  policy: edge.AccountEdgePolicy
+  cache: boolean
+  proxyRules?: Record<string, edge.ProxyRule[]>
+  proxyProjects?: edge.ProxyProjectSite[]
+}
+const mapProxyProjects = (projects: readonly ProxyProjectRecord[]): edge.ProxyProjectSite[] => projects.map(project => ({
+  id: project.id,
+  name: project.name,
+  domains: [...project.domains],
+  rules: project.rules.map(rule => ({
+    path: rule.path,
+    target: rule.target,
+    ...(rule.pinnedAddress ? { pinnedAddress: rule.pinnedAddress } : {}),
+    options: { hostHeader: rule.hostHeader, websocket: rule.websocket, headers: [...rule.headers] },
+  })),
+  cache: project.cache,
+  gzip: project.gzip,
+  ssl: { enabled: project.ssl.enabled, certificateId: project.ssl.certificateId },
+}))
 const readState = async (root: string, path: string): Promise<unknown> => {
   let text: string
   try { text = await readFile(join(root, path), 'utf8') } catch (error) {
@@ -157,39 +176,73 @@ export async function readAccountEdge(root: string, accounts: readonly Pick<Acco
   const out = new Map<string, AccountEdgeInput>()
   for (const account of accounts) {
     const blockedRaw = await readState(root, edgeStatePath('ip-blocker', account.id)), cacheRaw = await readState(root, edgeStatePath('cache', account.id)), rulesRaw = await readState(root, proxyRulesPath(account.id))
+    const projectsRaw = await readState(root, proxyProjectsPath(account.id))
     const movedRaw = await readState(root, movedStatePath(account.id))
-    const blocked = blockedRaw === null ? null : readIpBlockerRecord(blockedRaw), cache = cacheRaw === null ? null : readEdgeCacheRecord(cacheRaw), rules = rulesRaw === null ? null : readProxyRulesRecord(rulesRaw), moved = movedRaw === null ? null : readMovedRecord(movedRaw)
-    if (blockedRaw !== null && !blocked || cacheRaw !== null && !cache || rulesRaw !== null && !rules || movedRaw !== null && !moved) return fail('PRECONDITION_FAILED', 'saved edge configuration is invalid; review it before reconciliation')
-    if (blocked || cache || rules || moved) out.set(account.id, { policy: { deny: blocked?.entries ?? [], cacheEpoch: cache?.epoch ?? null, ...(moved ? { movedTo: moved.ipv4 } : {}) }, cache: cache?.enabled ?? true, ...(rules && { proxyRules: proxyRulesByDomain(rules) }) })
+    const blocked = blockedRaw === null ? null : readIpBlockerRecord(blockedRaw), cache = cacheRaw === null ? null : readEdgeCacheRecord(cacheRaw), rules = rulesRaw === null ? null : readProxyRulesRecord(rulesRaw), projects = projectsRaw === null ? null : readProxyProjectsRecord(projectsRaw), moved = movedRaw === null ? null : readMovedRecord(movedRaw)
+    if (blockedRaw !== null && !blocked || cacheRaw !== null && !cache || rulesRaw !== null && !rules || projectsRaw !== null && !projects || movedRaw !== null && !moved) return fail('PRECONDITION_FAILED', 'saved edge configuration is invalid; review it before reconciliation')
+    if (blocked || cache || rules || projects || moved) out.set(account.id, { policy: { deny: blocked?.entries ?? [], cacheEpoch: cache?.epoch ?? null, ...(moved ? { movedTo: moved.ipv4 } : {}) }, cache: cache?.enabled ?? true, ...(rules && { proxyRules: proxyRulesByDomain(rules) }), ...(projects?.projects.length ? { proxyProjects: mapProxyProjects(projects.projects) } : {}) })
   }
   return out
 }
 /** Everything an account saved at the edge, Leech Protection included; it moves with the account on a server transfer. */
-export interface AccountEdgeState { ipBlocker?: IpBlockerRecord; cache?: EdgeCacheRecord; leech?: LeechRecord; proxyRules?: ProxyRulesRecord }
+export interface AccountEdgeState {
+  ipBlocker?: IpBlockerRecord
+  cache?: EdgeCacheRecord
+  leech?: LeechRecord
+  proxyRules?: ProxyRulesRecord
+  proxyProjects?: ProxyProjectsFileRecord
+}
 /** Null for anything but canonical records, which is all a transfer source may send. */
 export function parseAccountEdgeState(raw: unknown): AccountEdgeState | null {
-  if (!object(raw) || Object.keys(raw).some(key => !['ipBlocker', 'cache', 'leech', 'proxyRules'].includes(key))) return null
+  if (!object(raw) || Object.keys(raw).some(key => !['ipBlocker', 'cache', 'leech', 'proxyRules', 'proxyProjects'].includes(key))) return null
   const ipBlocker = raw.ipBlocker === undefined ? undefined : readIpBlockerRecord(raw.ipBlocker), cache = raw.cache === undefined ? undefined : readEdgeCacheRecord(raw.cache)
   const leech = raw.leech === undefined ? undefined : readLeechRecord(raw.leech), proxyRules = raw.proxyRules === undefined ? undefined : readProxyRulesRecord(raw.proxyRules)
-  if (ipBlocker === null || cache === null || leech === null || proxyRules === null) return null
-  return { ...(ipBlocker && { ipBlocker }), ...(cache && { cache }), ...(leech && { leech }), ...(proxyRules && { proxyRules }) }
+  const proxyProjects = raw.proxyProjects === undefined ? undefined : readProxyProjectsRecord(raw.proxyProjects)
+  if (ipBlocker === null || cache === null || leech === null || proxyRules === null || proxyProjects === null) return null
+  return { ...(ipBlocker && { ipBlocker }), ...(cache && { cache }), ...(leech && { leech }), ...(proxyRules && { proxyRules }), ...(proxyProjects && { proxyProjects }) }
 }
 export async function readAccountEdgeState(root: string, accountId: string): Promise<AccountEdgeState> {
-  const saved = { ipBlocker: await readState(root, edgeStatePath('ip-blocker', accountId)), cache: await readState(root, edgeStatePath('cache', accountId)), leech: await readState(root, leechStatePath(accountId)), proxyRules: await readState(root, proxyRulesPath(accountId)) }
+  const saved = {
+    ipBlocker: await readState(root, edgeStatePath('ip-blocker', accountId)),
+    cache: await readState(root, edgeStatePath('cache', accountId)),
+    leech: await readState(root, leechStatePath(accountId)),
+    proxyRules: await readState(root, proxyRulesPath(accountId)),
+    proxyProjects: await readState(root, proxyProjectsPath(accountId)),
+  }
   return parseAccountEdgeState(Object.fromEntries(Object.entries(saved).filter(([, record]) => record !== null))) ?? fail('PRECONDITION_FAILED', 'saved edge configuration is invalid; review it before the transfer')
 }
 export async function writeAccountEdgeState(root: string, accountId: string, state: AccountEdgeState, confirm: () => Promise<void>): Promise<void> {
-  for (const [path, record] of [[edgeStatePath('ip-blocker', accountId), state.ipBlocker], [edgeStatePath('cache', accountId), state.cache], [leechStatePath(accountId), state.leech], [proxyRulesPath(accountId), state.proxyRules]] as const)
+  const proxyProjects: ProxyProjectsFileRecord | undefined = state.proxyProjects
+    ? {
+        ...state.proxyProjects,
+        projects: state.proxyProjects.projects.map(project => ({
+          ...project,
+          accountId,
+          ssl: {
+            enabled: project.ssl.enabled,
+            certificateId: project.accountId === accountId ? project.ssl.certificateId : null,
+          },
+        })),
+      }
+    : undefined
+  for (const [path, record] of [
+    [edgeStatePath('ip-blocker', accountId), state.ipBlocker],
+    [edgeStatePath('cache', accountId), state.cache],
+    [leechStatePath(accountId), state.leech],
+    [proxyRulesPath(accountId), state.proxyRules],
+    [proxyProjectsPath(accountId), proxyProjects],
+  ] as const) {
     if (record) await atomicWriteJson(join(root, path), record, 0o640, confirm)
+  }
 }
 /** Called once a purged account has left the desired state. */
 export async function removeAccountEdgeState(root: string, accountId: string): Promise<void> {
-  for (const path of [edgeStatePath('ip-blocker', accountId), edgeStatePath('cache', accountId), leechStatePath(accountId), proxyRulesPath(accountId), movedStatePath(accountId), LIVE_TRANSFER_STATE_DIR + '/' + accountId + '.json']) await rm(join(root, path), { force: true })
+  for (const path of [edgeStatePath('ip-blocker', accountId), edgeStatePath('cache', accountId), leechStatePath(accountId), proxyRulesPath(accountId), proxyProjectsPath(accountId), movedStatePath(accountId), LIVE_TRANSFER_STATE_DIR + '/' + accountId + '.json']) await rm(join(root, path), { force: true })
 }
 /** Unsuspending a moved account ends its proxying. */
 export const clearAccountMoved = (root: string, accountId: string): Promise<void> => rm(join(root, movedStatePath(accountId)), { force: true })
 /** nginxSiteFile options for one account: its edge policy, and the cache switched off when the account turned it off. */
-export const accountEdgeSiteOptions = (edgeByAccount: ReadonlyMap<string, AccountEdgeInput> | undefined, accountId: string): { accountEdge?: edge.AccountEdgePolicy; cache?: false; proxyRules?: Record<string, edge.ProxyRule[]> } => {
+export const accountEdgeSiteOptions = (edgeByAccount: ReadonlyMap<string, AccountEdgeInput> | undefined, accountId: string): { accountEdge?: edge.AccountEdgePolicy; cache?: false; proxyRules?: Record<string, edge.ProxyRule[]>; proxyProjects?: edge.ProxyProjectSite[] } => {
   const saved = edgeByAccount?.get(accountId)
-  return saved ? { accountEdge: saved.policy, ...(saved.cache ? {} : { cache: false as const }), ...(saved.proxyRules && { proxyRules: saved.proxyRules }) } : {}
+  return saved ? { accountEdge: saved.policy, ...(saved.cache ? {} : { cache: false as const }), ...(saved.proxyRules && { proxyRules: saved.proxyRules }), ...(saved.proxyProjects?.length && { proxyProjects: saved.proxyProjects }) } : {}
 }
