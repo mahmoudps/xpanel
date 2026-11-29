@@ -722,4 +722,59 @@ describe('HTTP authorization security regressions', () => {
     expect(failClosed.status).toBe(403)
     expect(await state.store.listDatabases(alice.id)).toEqual([])
   })
+
+  it('registers explicit authorization policies for all activated account and server preview routes through createApiApp()', async () => {
+    await state.store.saveServerSettings({
+      hostname: 'panel.example.test',
+      nameservers: ['ns1.example.test', 'ns2.example.test'],
+      adminEmail: 'ops@example.test',
+      engine: 'apache',
+      apacheMpm: 'itk',
+      panelPort: 2087,
+      sshPort: 22,
+      backendPort: 8080,
+      backendTlsPort: 8443,
+      nginx: { workerProcesses: 'auto', workerConnections: 1024, workerRlimitNofile: 8192, multiAccept: false, keepaliveTimeoutSec: 65 },
+      apache: { startServers: 2, minSpareServers: 2, maxSpareServers: 4, maxRequestWorkers: 64, serverLimit: 64, maxConnectionsPerChild: 1000 },
+    })
+    const aliceToken = await tokenFor(aliceId, ['*'])
+    const rootToken = await tokenFor(rootId, ['*'])
+    const aliceDomain = (await state.store.listDomains({ accountId: alice.id }))[0]!
+    const inboxUser = (await state.store.listServiceUsers(alice.id)).find(u => u.login === `inbox@${alice.primaryDomain}`)!
+    const mailboxToken = await tokenFor(aliceId, [`mailbox:${inboxUser.id}`, 'webmail:*'])
+
+    const ownerRoutes: Array<{ path: string; method?: string; body?: unknown; allowedStatuses?: number[] }> = [
+      { path: '/api/account/proxy-projects' },
+      { path: '/api/account/domains/proxy-rules' },
+      { path: '/api/account/php/ini' },
+      { path: '/api/account/php/ini/preview', method: 'POST', body: { domainId: aliceDomain.id, ini: { memory_limit: '128M' } } },
+      { path: '/api/account/resources/folders' },
+      { path: '/api/account/cron/preview', method: 'POST', body: { schedule: '*/5 * * * *', count: 3 } },
+      { path: '/api/account/cron/mailto' },
+      { path: `/api/account/domains/${aliceDomain.id}/certificate` },
+      { path: '/api/account/databases/inspect' },
+      { path: '/api/account/databases/sql-preview', method: 'POST', body: { kind: 'create-database', databaseName: 'alice_appdb' } },
+      { path: '/api/account/traffic-monitor', allowedStatuses: [200, 503] },
+      { path: '/api/account/email/connect-devices', allowedStatuses: [200, 503] },
+    ]
+    for (const check of ownerRoutes) {
+      const res = await request(aliceToken, check.path, check.method ?? 'GET', check.body)
+      expect(check.allowedStatuses ?? [200], `${check.method ?? 'GET'} ${check.path}`).toContain(res.status)
+    }
+
+    for (const rootPreview of [
+      { path: '/api/server/php/ini/preview', body: { version: '8.3', ini: { memory_limit: '256M' } } },
+      { path: '/api/server/databases/tuning/preview', body: { settings: { max_connections: 200 } } },
+      { path: '/api/server/web-stack/preview', body: { profileId: 'apache-itk-fpm' } },
+      { path: '/api/server/services/openlitespeed/config/preview', body: { workerProcesses: 2 } },
+      { path: '/api/server/software/distro-packages/preview', body: { mode: 'install', packageId: 'memcached' } },
+    ]) {
+      const res = await request(rootToken, rootPreview.path, 'POST', rootPreview.body)
+      expect(res.status, `POST ${rootPreview.path}`).not.toBe(403)
+    }
+
+    for (const blockedPath of ['/api/account/proxy-projects', '/api/account/php/ini', '/api/account/resources/folders']) {
+      expect((await request(mailboxToken, blockedPath)).status).toBe(403)
+    }
+  })
 })
