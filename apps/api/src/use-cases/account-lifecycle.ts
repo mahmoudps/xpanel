@@ -19,6 +19,7 @@ import {
   type ResellerAcl,
   type SuspensionEffect,
 } from '@xpanel/core'
+import { collectAllProxyProjectDomains, findConflictingProxyProjectClaim } from '../../../agent/src/proxy-rules.ts'
 import { createProvisioningCheckpointObservation, parseProvisioningCheckpointObservation, type ProvisioningCheckpointObservation } from '../../../../packages/core/src/account-provisioning-contract.ts'
 import {
   acquireJobLease,
@@ -571,6 +572,15 @@ export class AccountLifecycleCoordinator {
           }
           try {
             await assertAuthority()
+            if (this.store.rootDir && typeof this.store.listAccounts === 'function') {
+              const claimedPrimary = findConflictingProxyProjectClaim(
+                await collectAllProxyProjectDomains(this.store.rootDir, await this.store.listAccounts()),
+                input.primaryDomain,
+              )
+              if (claimedPrimary) {
+                fail('CONFLICT', `hostname "${claimedPrimary.host}" is already claimed by an existing proxy project`, { stateChanged: false })
+              }
+            }
             uncheckpointedCreation = true
             created = await this.store.createAccount({
               username: input.username,

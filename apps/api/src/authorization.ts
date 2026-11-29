@@ -140,7 +140,7 @@ export const policyForRequest = (pathname: string, method: string): RoutePolicy 
   if (pathname === '/api/admin/favorites') return { resource: 'admin-preferences', toolIds: ['whm-home-favorites'] }
   if (pathname === '/api/admin/notifications' || pathname === '/api/admin/notifications/read') return { resource: 'admin-preferences', toolIds: ['whm-notifications'] }
   if (/^\/api\/account\/backups(?:\/|$)/.test(pathname)) return { resource: 'backups', acl: 'edit-account', toolIds: [/(?:preview|preview\.csv|restore)$/.test(pathname) ? 'backup-restoration' : 'backup'], ...(method === 'POST' && /\/preview$/.test(pathname) ? { scopeAccess: 'read' as const } : {}) }
-  if (/^\/api\/account\/cron(?:\/|$)/.test(pathname)) return { resource: 'cron', acl: 'edit-account', toolIds: ['cron-jobs'] }
+  if (/^\/api\/account\/cron(?:\/|$)/.test(pathname)) return { resource: 'cron', acl: pathname === '/api/account/cron/preview' ? 'list-accounts' : 'edit-account', toolIds: ['cron-jobs'], ...(method === 'POST' && pathname === '/api/account/cron/preview' ? { scopeAccess: 'read' as const } : {}) }
   if (pathname === '/api/account/ssh/keys') return { resource: 'ssh', acl: 'edit-account', toolIds: ['ssh-access'] }
   if (pathname === '/api/account/terminal') return { resource: 'shell', acl: 'edit-account', toolIds: ['terminal'] }
   if (/^\/api\/account\/dynamic-dns(?:\/|$)/.test(pathname)) return { resource: 'dynamic-dns', acl: 'edit-account', toolIds: ['dynamic-dns'] }
@@ -174,6 +174,25 @@ export const policyForRequest = (pathname: string, method: string): RoutePolicy 
   if (pathname === '/api/server/web-stats' || pathname === '/api/server/web-stats/process') return { resource: 'server', rootOnly: true }
   if (pathname === '/api/account/site-health') return { resource: 'health', acl: 'list-accounts', toolIds: ['account-health-overview'] }
   if (pathname === '/api/account/resources/live') return { resource: 'accounts', acl: 'list-accounts', toolIds: ['resource-usage'], scopeAccess: 'read' }
+  if (pathname === '/api/account/resources/folders') return { resource: 'accounts', acl: 'list-accounts', toolIds: ['resource-usage'], scopeAccess: 'read' }
+  if (pathname === '/api/account/php/ini' || pathname === '/api/account/php/ini/preview' || pathname === '/api/account/php/ini/apply') {
+    const previewOrRead = read || pathname === '/api/account/php/ini/preview'
+    return { resource: 'php', acl: previewOrRead ? 'list-accounts' : 'edit-account', toolIds: ['multiphp-ini-editor'], ...(method === 'POST' && pathname === '/api/account/php/ini/preview' ? { scopeAccess: 'read' as const } : {}) }
+  }
+  if (pathname === '/api/account/domains/proxy-rules' || /^\/api\/account\/domains\/proxy-rules\/(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9.-]{1,253})$/.test(pathname)) {
+    return { resource: 'domains', acl: read ? 'list-accounts' : 'edit-account', toolIds: ['domains'] }
+  }
+  if (pathname === '/api/account/proxy-projects' || /^\/api\/account\/proxy-projects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/rules)?$/.test(pathname)) {
+    return { resource: 'domains', acl: read ? 'list-accounts' : 'edit-account', toolIds: ['domains'] }
+  }
+  if (/^\/api\/account\/domains\/[0-9a-f-]{36}\/certificate$/.test(pathname)) return { resource: 'domains', acl: 'list-accounts', toolIds: ['domains'], scopeAccess: 'read' }
+  if (/^\/api\/account\/domains\/[0-9a-f-]{36}\/force-https$/.test(pathname)) return { resource: 'domains', acl: 'edit-account', toolIds: ['domains', 'force-https-redirect'] }
+  if (/^\/api\/account\/domains\/[0-9a-f-]{36}\/redirect$/.test(pathname) || pathname === '/api/account/domains/rename-primary') return { resource: 'domains', acl: 'edit-account', toolIds: ['domains'] }
+  if (pathname === '/api/account/databases/inspect' || pathname === '/api/account/databases/sql-preview') return { resource: 'databases', acl: 'list-accounts', toolIds: ['mysql-databases'], scopeAccess: 'read' }
+  if (/^\/api\/account\/databases\/[0-9a-f-]{36}\/charset$/.test(pathname)) return { resource: 'databases', acl: 'edit-account', toolIds: ['mysql-databases'] }
+  if (pathname === '/api/account/traffic-monitor') return { resource: 'analytics', acl: 'list-accounts', toolIds: ['traffic-monitor'], scopeAccess: 'read' }
+  if (pathname === '/api/account/traffic-monitor/block-ip') return { resource: 'edge', acl: 'edit-account', toolIds: ['traffic-monitor', 'ip-blocker'] }
+  if (/^\/api\/account\/email\/connect-devices(?:\/(?:autoconfig\.xml|apple\.mobileconfig|send-instructions))?$/.test(pathname)) return { resource: 'mail', acl: read ? 'list-accounts' : 'edit-account', toolIds: ['email-accounts', 'connect-devices'], ...(read ? { scopeAccess: 'read' as const } : {}) }
   if (pathname === '/api/account/web-disk') return { resource: 'files', acl: 'list-accounts', toolIds: ['web-disk'] }
   if (pathname === '/api/account/calendars-contacts/connection' || pathname === '/api/account/calendars-contacts/connection/apple.mobileconfig') return { resource: 'webmail', acl: 'list-accounts', toolIds: ['email-accounts', 'calendars-contacts-config'] }
   if (pathname === '/api/account/sec/waf') return { resource: 'waf', acl: read ? 'list-accounts' : 'edit-account', toolIds: ['modsecurity'] }
@@ -198,6 +217,14 @@ export const policyForRequest = (pathname: string, method: string): RoutePolicy 
   if (/^\/api\/server\/default-index\/[^/]+\/preview$/.test(pathname)) return { resource: 'server', rootOnly: true, scopeAccess: 'read' }
   if (pathname === '/api/server/upgrade/preflight') return { resource: 'server', rootOnly: true, scopeAccess: 'read' }
   if (pathname === '/api/server/software-center/preview' || pathname === '/api/server/php/manage/preview') return { resource: 'server', rootOnly: true, scopeAccess: 'read' }
+  if ([
+    '/api/server/php/ini/preview',
+    '/api/server/databases/tuning/preview',
+    '/api/server/web-stack/preview',
+    '/api/server/services/openlitespeed/config/preview',
+    '/api/server/software/distro-packages/preview',
+    '/api/server/software/app-installer/preview',
+  ].includes(pathname)) return { resource: 'server', rootOnly: true, scopeAccess: 'read' }
   if (pathname === '/api/server/repair/preview') return { resource: 'server', rootOnly: true, scopeAccess: 'read' }
   if (pathname === '/api/server/services/pear/search' || pathname === '/api/server/sec/waf-vendors/preview') return { resource: 'server', rootOnly: true, scopeAccess: 'read' }
   if (/^\/api\/server\/panel\/languages(?:\/[A-Za-z0-9-]{1,35}\/catalog|\/copies(?:\/[A-Za-z0-9-]{1,35})?)?$/.test(pathname)) return { resource: 'languages', rootOnly: true }

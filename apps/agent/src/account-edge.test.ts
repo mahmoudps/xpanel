@@ -69,7 +69,35 @@ describe('account edge desired state', () => {
       expect(await readAccountEdgeState(root, ACCOUNT)).toEqual({})
       await writeAccountEdgeState(root, ACCOUNT, state, async () => undefined)
       expect(await readAccountEdgeState(root, ACCOUNT)).toEqual(state)
-      expect(parseAccountEdgeState({ ...state, extra: true })).toBeNull()
+      const certId = '88888888-8888-4888-8888-888888888888'
+      const withProjects = {
+        ...state,
+        proxyProjects: {
+          rulesVersion: 1 as const,
+          updatedAt: at,
+          projects: [{
+            id: '66666666-6666-4666-8666-666666666666',
+            accountId: ACCOUNT,
+            name: 'Transfer Proxy',
+            domains: ['transfer-proxy.example.test'],
+            note: 'carried',
+            ssl: { enabled: true, certificateId: certId },
+            cache: true,
+            gzip: false,
+            rules: [{ id: '77777777-7777-4777-8777-777777777777', path: '/', target: 'http://127.0.0.1:4300', websocket: true, hostHeader: 'client' as const, headers: [] }],
+            createdAt: at,
+            updatedAt: at,
+          }],
+        },
+      }
+      await writeAccountEdgeState(root, ACCOUNT, withProjects, async () => undefined)
+      expect(await readAccountEdgeState(root, ACCOUNT)).toEqual(withProjects)
+      await writeAccountEdgeState(root, OTHER, withProjects, async () => undefined)
+      const rebound = await readAccountEdgeState(root, OTHER)
+      expect(rebound.proxyProjects?.projects[0]?.accountId).toBe(OTHER)
+      expect(rebound.proxyProjects?.projects[0]?.ssl).toEqual({ enabled: true, certificateId: null })
+      expect(parseAccountEdgeState({ ...withProjects, extra: true })).toBeNull()
+      expect(parseAccountEdgeState({ proxyProjects: { rulesVersion: 2 } })).toBeNull()
       expect(parseAccountEdgeState({ cache: { version: 2 } })).toBeNull()
       expect(parseAccountEdgeState({ leech: { version: 1, folders: [{ path: '../up' }], updatedAt: '2026-10-29T00:00:00.000Z' } })).toBeNull()
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -83,6 +111,35 @@ describe('account edge desired state', () => {
       await removeAccountEdgeState(root, ACCOUNT)
       for (const path of paths(ACCOUNT)) await expect(access(join(root, path))).rejects.toMatchObject({ code: 'ENOENT' })
       for (const path of paths(OTHER)) await expect(access(join(root, path))).resolves.toBeUndefined()
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  it('loads valid proxy project files for reconciliation and rejects malformed files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'xpanel-account-edge-'))
+    try {
+      await mkdir(join(root, 'extended/edge/proxy-projects'), { recursive: true })
+      const projectFile = join(root, `extended/edge/proxy-projects/${ACCOUNT}.json`)
+      await writeFile(projectFile, JSON.stringify({
+        rulesVersion: 1,
+        updatedAt: at,
+        projects: [{
+          id: '66666666-6666-4666-8666-666666666666',
+          accountId: ACCOUNT,
+          name: 'Proxy Site',
+          domains: ['proxy.example.test'],
+          note: '',
+          ssl: { enabled: false, certificateId: null },
+          cache: true,
+          gzip: false,
+          rules: [{ id: '77777777-7777-4777-8777-777777777777', path: '/', target: 'http://127.0.0.1:4300', websocket: true, hostHeader: 'client', headers: [] }],
+          createdAt: at,
+          updatedAt: at,
+        }],
+      }))
+      const edgeMap = await readAccountEdge(root, [{ id: ACCOUNT }])
+      expect(accountEdgeSiteOptions(edgeMap, ACCOUNT).proxyProjects).toHaveLength(1)
+      expect(accountEdgeSiteOptions(edgeMap, ACCOUNT).proxyProjects![0]!.domains).toEqual(['proxy.example.test'])
+      await removeAccountEdgeState(root, ACCOUNT)
+      await expect(access(projectFile)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally { await rm(root, { recursive: true, force: true }) }
   })
 })

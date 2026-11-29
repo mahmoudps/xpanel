@@ -130,8 +130,20 @@ const formatDow = (values: number[]): string => {
 const expression = (dow: string, month: string, dom: string, hour: string, minute: string): string =>
   `${dow ? `${dow} ` : ''}*-${month}-${dom} ${hour}:${minute}:00`
 
-/** Converts a crontab schedule into one or two OnCalendar= values. Throws VALIDATION on anything else. */
-export const cronToOnCalendar = (schedule: unknown): string[] => {
+export interface ParsedCronSchedule {
+  expandedSchedule: string
+  minutes: ReadonlySet<number>
+  hours: ReadonlySet<number>
+  days: ReadonlySet<number>
+  months: ReadonlySet<number>
+  weekdays: ReadonlySet<number>
+  domStar: boolean
+  dowStar: boolean
+  onCalendar: string[]
+}
+
+/** Parses and validates a 5-field crontab schedule into expanded sets, star flags, and systemd OnCalendar expressions. */
+export const parseCronSchedule = (schedule: unknown): ParsedCronSchedule => {
   if (typeof schedule !== 'string' || schedule.length > 128) return invalid('cron schedule must be a string of at most 128 chars')
   const trimmed = schedule.trim()
   if (/[\u0000-\u001f\u007f]/.test(trimmed.replace(/[ \t]/g, ''))) return invalid('cron schedule contains control characters')
@@ -144,15 +156,31 @@ export const cronToOnCalendar = (schedule: unknown): string[] => {
   const fields = text.split(/[ \t]+/)
   if (fields.length !== 5) return invalid('cron schedule needs exactly 5 fields', { schedule: text, fields: fields.length })
   const [mi, ho, dm, mo, dw] = fields as [string, string, string, string, string]
-  const minute = formatNumeric(MINUTE, parseField(MINUTE, mi).values)
-  const hour = formatNumeric(HOUR, parseField(HOUR, ho).values)
+  const minuteField = parseField(MINUTE, mi)
+  const hourField = parseField(HOUR, ho)
   const domField = parseField(DOM, dm)
-  const month = formatNumeric(MONTH, parseField(MONTH, mo).values)
+  const monthField = parseField(MONTH, mo)
   const dowField = parseField(DOW, dw)
+  const minute = formatNumeric(MINUTE, minuteField.values)
+  const hour = formatNumeric(HOUR, hourField.values)
+  const month = formatNumeric(MONTH, monthField.values)
   const dom = formatNumeric(DOM, domField.values)
   const dow = formatDow(dowField.values)
-  if (!domField.star && !dowField.star) {
-    return [expression(dow, month, '*', hour, minute), expression('', month, dom, hour, minute)]
+  const onCalendar = !domField.star && !dowField.star
+    ? [expression(dow, month, '*', hour, minute), expression('', month, dom, hour, minute)]
+    : [expression(dow, month, dom, hour, minute)]
+  return {
+    expandedSchedule: fields.join(' '),
+    minutes: new Set(minuteField.values),
+    hours: new Set(hourField.values),
+    days: new Set(domField.values),
+    months: new Set(monthField.values),
+    weekdays: new Set(dowField.values),
+    domStar: domField.star,
+    dowStar: dowField.star,
+    onCalendar,
   }
-  return [expression(dow, month, dom, hour, minute)]
 }
+
+/** Converts a crontab schedule into one or two OnCalendar= values. Throws VALIDATION on anything else. */
+export const cronToOnCalendar = (schedule: unknown): string[] => parseCronSchedule(schedule).onCalendar
