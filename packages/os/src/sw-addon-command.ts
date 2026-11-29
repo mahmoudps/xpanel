@@ -23,8 +23,100 @@ export function swAddonActionArgv(action: SwAddonAction, service: SwAddonService
   return [SERVICE_MANAGER_SYSTEMCTL, action, '--', service.unit]
 }
 export function isSwAddonServiceCommand(argv: readonly unknown[]): boolean {
-  if (!Array.isArray(argv) || argv.length !== 4 || argv.some(value => typeof value !== 'string')) return false
-  return SW_ADDON_SERVICES.some(service => (['start', 'stop', 'restart'] as const).some(action => swAddonActionArgv(action, service).every((value, index) => value === argv[index])))
+  if (!Array.isArray(argv) || argv.some(value => typeof value !== 'string')) return false
+  return SW_ADDON_SERVICES.some(service =>
+    (['start', 'stop', 'restart'] as const).some(action => {
+      const expected = swAddonActionArgv(action, service)
+      return expected.length === argv.length && expected.every((value, index) => value === argv[index])
+    }) || (() => {
+      const verify = swAddonVerifyShowArgv(service)
+      return verify.length === argv.length && verify.every((value, index) => value === argv[index])
+    })(),
+  )
+}
+
+export type AddonBindAddress = '127.0.0.1' | '::1' | '0.0.0.0'
+export type AddonOsFamily = 'debian' | 'rhel'
+export interface AddonDropInConfig {
+  serviceId: SwAddonServiceId
+  memoryLimitMb: number
+  bindAddress: AddonBindAddress
+  maxConnections: number | null
+}
+export function validateAddonDropInConfig(cfg: AddonDropInConfig): string | null {
+  if (cfg.maxConnections !== null && cfg.serviceId !== 'memcached') {
+    return 'maxConnections is only supported for memcached'
+  }
+  if ((cfg.serviceId === 'elasticsearch' || cfg.serviceId === 'opensearch') && cfg.bindAddress === '0.0.0.0') {
+    return '0.0.0.0 bind address is not managed via systemd drop-in for search services; choose a loopback bind address'
+  }
+  return null
+}
+export function renderAddonDropIn(unit: string, cfg: AddonDropInConfig, osFamily: AddonOsFamily = 'debian'): { dropInPath: string; previewText: string } {
+  const dropInPath = `/etc/systemd/system/${unit}.d/xpanel-limits.conf`
+  const lines = [
+    `# Managed drop-in for ${unit}`,
+    '[Service]',
+    `MemoryMax=${cfg.memoryLimitMb}M`,
+  ]
+  if (cfg.bindAddress === '127.0.0.1' || cfg.bindAddress === '::1') {
+    lines.push('IPAddressDeny=any')
+    lines.push(`IPAddressAllow=${cfg.bindAddress === '127.0.0.1' ? '127.0.0.1/32' : '::1/128'}`)
+  }
+  if (cfg.serviceId === 'memcached') {
+    const user = osFamily === 'rhel' ? 'memcached' : 'memcache'
+    const maxConn = cfg.maxConnections ?? 1024
+    lines.push('ExecStart=')
+    lines.push(`ExecStart=/usr/bin/memcached -p 11211 -u ${user} -m ${cfg.memoryLimitMb} -l ${cfg.bindAddress} -c ${maxConn}`)
+  } else if (cfg.serviceId === 'rabbitmq') {
+    lines.push(`Environment="RABBITMQ_NODE_IP_ADDRESS=${cfg.bindAddress}"`)
+  }
+  return { dropInPath, previewText: lines.join('\n') }
+}
+export const swAddonVerifyShowArgv = (service: SwAddonService): string[] => [
+  SERVICE_MANAGER_SYSTEMCTL,
+  'show',
+  '--no-pager',
+  '--property=LoadState,ActiveState,MemoryMax,IPAddressDeny,IPAddressAllow,ExecStart,Environment',
+  '--',
+  service.unit,
+]
+export function verifyAddonDropInShow(stdout: string, cfg: AddonDropInConfig): { ok: true } | { ok: false; reason: string } {
+  const props = new Map<string, string>()
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const idx = rawLine.indexOf('=')
+    if (idx <= 0) continue
+    const key = rawLine.slice(0, idx)
+    const val = rawLine.slice(idx + 1)
+    props.set(key, props.has(key) ? `${props.get(key)}\n${val}` : val)
+  }
+  const expectedMemoryBytes = String(cfg.memoryLimitMb * 1024 * 1024)
+  if ((props.get('MemoryMax') ?? '').trim() !== expectedMemoryBytes) {
+    return { ok: false, reason: 'addon_verify_memory_max_mismatch' }
+  }
+  if (cfg.bindAddress === '127.0.0.1' || cfg.bindAddress === '::1') {
+    const deny = (props.get('IPAddressDeny') ?? '').trim()
+    if (deny !== 'any' && !(deny.includes('0.0.0.0/0') && deny.includes('::/0'))) {
+      return { ok: false, reason: 'addon_verify_ip_deny_mismatch' }
+    }
+    const allow = (props.get('IPAddressAllow') ?? '').trim()
+    if (!allow.includes(cfg.bindAddress) && !allow.includes('localhost')) {
+      return { ok: false, reason: 'addon_verify_ip_allow_mismatch' }
+    }
+  }
+  if (cfg.serviceId === 'memcached') {
+    const execStart = props.get('ExecStart') ?? ''
+    const maxConn = cfg.maxConnections ?? 1024
+    if (!execStart.includes(`-m ${cfg.memoryLimitMb}`) || !execStart.includes(`-l ${cfg.bindAddress}`) || !execStart.includes(`-c ${maxConn}`)) {
+      return { ok: false, reason: 'addon_verify_exec_start_mismatch' }
+    }
+  } else if (cfg.serviceId === 'rabbitmq') {
+    const env = props.get('Environment') ?? ''
+    if (!env.includes(`RABBITMQ_NODE_IP_ADDRESS=${cfg.bindAddress}`)) {
+      return { ok: false, reason: 'addon_verify_env_mismatch' }
+    }
+  }
+  return { ok: true }
 }
 
 export interface SwAddonServiceRow { id: SwAddonServiceId; unit: string; componentId: string | null; state: 'read' | 'unavailable'; load: string | null; active: string | null; sub: string | null; boot: string | null; revision: string | null }

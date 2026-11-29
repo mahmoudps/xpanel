@@ -120,9 +120,10 @@ export function createCronWorkspaceRoutes(ports: CronWorkspacePorts) {
   })
   return async (req: Request, url: URL, method: string): Promise<Response | null> => {
     if (url.pathname !== CRON_WORKSPACE_PATH && !url.pathname.startsWith(CRON_WORKSPACE_PATH + '/')) return null
+    const suffix = url.pathname.slice(CRON_WORKSPACE_PATH.length)
+    if (suffix === '/preview' || suffix === '/mailto') return null
     const { caller, account } = await authorize(req)
     if (url.search) return fail('VALIDATION', 'cron workspace does not accept account or mailbox selectors', { stateChanged: false })
-    const suffix = url.pathname.slice(CRON_WORKSPACE_PATH.length)
     const match = /^\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(status|run))?$/i.exec(suffix)
     const id = match?.[1]?.toLowerCase(), operation = match?.[2]
     if (suffix && !id) return fail('NOT_FOUND', 'cron job not found', { stateChanged: false })
