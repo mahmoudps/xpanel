@@ -2,10 +2,11 @@ import { withLifecycleWriterAdmission } from '../../../scripts/lifecycle-admissi
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { canonicalIp, servedDocRoot, cronJobUnitId, effectivePlan, effectiveServerFtpSettings, effectiveServerRoles, effectiveServerSshSettings, fail, isXpanelError, MANAGEMENT_PUBLIC_PORTS, managementPortRules, natPublicAddresses, redirectionValues, refusePrefork, suspensionEffects, unitFamily } from '@xpanel/core'
+import { canonicalIp, servedDocRoot, cronJobUnitId, effectivePlan, effectiveServerFtpSettings, effectiveServerRoles, effectiveServerSshSettings, fail, isXpanelError, MANAGEMENT_PUBLIC_PORTS, managementPortRules, natPublicAddresses, phpIniScope, redirectionValues, refusePrefork, sanitizePhpIni, suspensionEffects, unitFamily } from '@xpanel/core'
 import type {
   Account,
   ConfigTest,
+  Domain,
   HostAction,
   Id,
   LiveEvent,
@@ -95,6 +96,7 @@ import { readRemoteServiceIps } from './remote-service-ips.ts'
 import { applyServerOperations, readServerOperations, renderZoneCatalog, type ServerOperationsInput } from './server-operations.ts'
 import { applyHostTools, readHostTools } from './host-tools.ts'
 import { readAppliedNfsClients } from './ops-file-sharing-native.ts'
+import { readJsonIfExists } from '@xpanel/state'
 import { readMailxSaved } from './mailx-routes.ts'
 import { renderMailxRspamdHeaders, renderMailxRspamdLogging } from './mailx-policy.ts'
 import { MAILX_RSPAMD_MILTER } from '../../../packages/os/src/mailx-command.ts'
@@ -304,6 +306,44 @@ export interface CompileOptions {
   phpMyAdminAccess?: PhpMyAdminHostObservation
   /** Databases over their size limit; their grants keep only what db-quota.ts allows. */
   dbQuotaLocks?: ReadonlySet<string>
+  /** Global PHP INI overrides (`extended/server/php-ini-overrides.json`). */
+  serverPhpIni?: { version: string | null; ini: Record<string, string> } | null
+  /** Per-account cron output MAILTO policy (`extended/account/<id>/cron-mailto.json`). */
+  cronMailto?: ReadonlyMap<string, { mailto: string | null; mode: 'failures' | 'always' | 'never' }>
+}
+
+const VALID_CRON_MODES = new Set(['failures', 'always', 'never'])
+const CRON_MAILTO_SAFE_RE = /^[^\s@<>;"'\\]+@[^\s@<>;"'\\]+\.[^\s@<>;"'\\]+$/
+
+async function readServerPhpIniOverrides(rootDir: string): Promise<{ version: string | null; ini: Record<string, string> } | null> {
+  const raw = await readJsonIfExists<unknown>(join(rootDir, 'extended/server/php-ini-overrides.json')).catch(() => null)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (rec.schemaVersion !== 1 || !rec.ini || typeof rec.ini !== 'object' || Array.isArray(rec.ini)) return null
+  const version = rec.version === null ? null : typeof rec.version === 'string' && /^(?:7\.4|8\.[0-4])$/.test(rec.version) ? rec.version : undefined
+  if (version === undefined) return null
+  const ini: Record<string, string> = {}
+  for (const [k, v] of Object.entries(rec.ini as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.length > 0 && v.length <= 128 && !/[\r\n\0]/.test(v)) ini[k] = v
+  }
+  return { version, ini }
+}
+
+async function readAccountCronMailtoMap(
+  rootDir: string,
+  accounts: readonly Pick<Account, 'id'>[],
+): Promise<ReadonlyMap<string, { mailto: string | null; mode: 'failures' | 'always' | 'never' }>> {
+  const map = new Map<string, { mailto: string | null; mode: 'failures' | 'always' | 'never' }>()
+  for (const acc of accounts) {
+    if (!/^[0-9a-f-]{36}$/.test(acc.id)) continue
+    const raw = await readJsonIfExists<unknown>(join(rootDir, `extended/account/${acc.id}/cron-mailto.json`)).catch(() => null)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rec = raw as Record<string, unknown>
+    if (rec.schemaVersion !== 1 || !VALID_CRON_MODES.has(String(rec.mode))) continue
+    const mailto = typeof rec.mailto === 'string' && rec.mailto.length <= 254 && CRON_MAILTO_SAFE_RE.test(rec.mailto) ? rec.mailto : null
+    map.set(acc.id, { mailto, mode: mailto ? (rec.mode as 'failures' | 'always' | 'never') : 'never' })
+  }
+  return map
 }
 
 const DEFAULT_ZONE_DIR = '/var/lib/powerdns/zones'
@@ -490,6 +530,13 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
   const sqlStatements: string[] = []
   let needsDaemonReload = false
   const calDavNames: string[] = []
+  const claimedNginxNames = new Set<string>()
+  for (const d of snapshot.domains) {
+    const lower = d.name.toLowerCase()
+    claimedNginxNames.add(lower)
+    if (!lower.startsWith('www.')) claimedNginxNames.add(`www.${lower}`)
+  }
+  let hasCronNotify = false
 
   for (const account of snapshot.accounts) {
     const accountDomains = snapshot.domains.filter((d) => d.accountId === account.id)
@@ -608,29 +655,72 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
     postActions.push(...dav.postActions)
 
     // Edge & backend vhosts + PHP-FPM pools
-    if (snapshot.server && accountDomains.length > 0) {
+    const loopbackPortSockets = runtimeRender && Object.keys(runtimeRender.portSockets).length ? runtimeRender.portSockets : undefined
+    const edgeSiteOpts = accountEdgeSiteOptions(opts.accountEdge, account.id)
+    if (snapshot.server && (accountDomains.length > 0 || (edgeSiteOpts.proxyProjects?.length ?? 0) > 0)) {
       const settings = snapshot.server.settings
       // sec: per-site WAF limits and ModSecurity switches
-      files.push(edge.nginxSiteFile(account, accountDomains, edgeSettings(settings), os, certs, { now, dedicatedAddresses, ...(opts.secEdge ? { waf: opts.secEdge.sites } : {}), ...(runtimeRender ? { appRoutes: runtimeRender.routes, ...(runtimeRender.compression ? { compression: runtimeRender.compression } : {}) } : {}), ...accountEdgeSiteOptions(opts.accountEdge, account.id), mailAutoconfig: mailAutoconfigOption(snapshot, account.id), calDavNames: dav.calDavNames, ...(opts.panelRedirects ? { panelRedirects: opts.panelRedirects } : {}), ...(opts.accountPages ? { pageScope: opts.accountPages.scopeOf.get(account.id) ?? '' } : {}) }))
+      files.push(edge.nginxSiteFile(account, accountDomains, edgeSettings(settings), os, certs, { now, dedicatedAddresses, claimedNames: claimedNginxNames, ...(opts.secEdge ? { waf: opts.secEdge.sites } : {}), ...(runtimeRender ? { appRoutes: runtimeRender.routes, ...(runtimeRender.compression ? { compression: runtimeRender.compression } : {}) } : {}), ...(loopbackPortSockets ? { loopbackPortSockets } : {}), ...edgeSiteOpts, mailAutoconfig: mailAutoconfigOption(snapshot, account.id), calDavNames: dav.calDavNames, ...(opts.panelRedirects ? { panelRedirects: opts.panelRedirects } : {}), ...(opts.accountPages ? { pageScope: opts.accountPages.scopeOf.get(account.id) ?? '' } : {}) }))
+    }
+    if (snapshot.server && accountDomains.length > 0) {
+      const settings = snapshot.server.settings
 
       // Per-domain custom configuration drop-in files (cPanel userdata style) + .user.ini
+      const svcIniDefaults = fpmIniDefaults(opts.svcHost?.phpFpm ?? null)
+      const lockedFpmIniKeys = new Set(svcIniDefaults.filter(item => item.locked).map(item => item.key))
       const customByDomain = new Map(
         (snapshot.domainCustomConfigs ?? [])
           .filter((c) => c.accountId === account.id)
           .map((c) => [c.domainId, c]),
       )
+      const seenUserIniDocRoots = new Set<string>()
       for (const dom of accountDomains) {
-        const customCfg = customByDomain.get(dom.id), basedir = dom.site?.isolated ? edge.siteOpenBasedir(account, dom) : undefined
+        const docRoot = servedDocRoot(dom)
+        const customCfg = customByDomain.get(dom.id)
+        const basedir = dom.site?.isolated ? edge.siteOpenBasedir(account, dom) : undefined
+        let domainFpmUserIni: Record<string, string> = {}
+        if (settings.engine === 'apache' && dom.siteType === 'php' && dom.php.handler === 'fpm' && dom.kind !== 'alias') {
+          const userScopedRaw = Object.fromEntries(
+            Object.entries(dom.php.ini).filter(([k]) => !lockedFpmIniKeys.has(k) && phpIniScope(k) === 'user'),
+          )
+          if (Object.keys(userScopedRaw).length > 0) {
+            domainFpmUserIni = sanitizePhpIni(userScopedRaw, { maxMemoryMb: plan.resources.memoryMb })
+          }
+        }
+        const alreadyEmittedUserIni = seenUserIniDocRoots.has(docRoot)
+        const mergedUserIni = alreadyEmittedUserIni ? {} : { ...domainFpmUserIni, ...(customCfg?.userIni ?? {}) }
+        const effectiveBasedir = alreadyEmittedUserIni ? undefined : basedir
         if (customCfg) {
-          files.push(...system.renderDomainCustomIncludes(account, servedDocRoot(dom), customCfg, os, basedir))
-        } else if (basedir) {
-          files.push(system.renderSiteIsolationIni(account, servedDocRoot(dom), dom.name, basedir))
+          files.push(...system.renderDomainCustomIncludes(account, docRoot, { ...customCfg, userIni: mergedUserIni }, os, effectiveBasedir))
+          if (Object.keys(mergedUserIni).length > 0 || effectiveBasedir) {
+            seenUserIniDocRoots.add(docRoot)
+          }
+        } else if (!alreadyEmittedUserIni && (Object.keys(mergedUserIni).length > 0 || effectiveBasedir)) {
+          seenUserIniDocRoots.add(docRoot)
+          if (Object.keys(mergedUserIni).length === 0 && effectiveBasedir) {
+            files.push(system.renderSiteIsolationIni(account, docRoot, dom.name, effectiveBasedir))
+          } else {
+            const baseUserIni = edge.renderUserIni(mergedUserIni, { maxMemoryMb: plan.resources.memoryMb })
+            const content = effectiveBasedir ? `${baseUserIni}open_basedir = ${effectiveBasedir}\n` : baseUserIni
+            files.push({
+              path: `${docRoot}/.user.ini`,
+              content,
+              mode: 0o640,
+              owner: account.username,
+              group: account.username,
+            })
+          }
         }
       }
 
       // root-granted disable_functions exceptions follow the account on every handler and version
       const allowedFunctions = settings.phpFunctionExceptions?.find(item => item.account === account.username)?.functions ?? []
       const phpDisableOpts = opts.globalPhpDisabled !== undefined ? { globalDisabledFunctions: opts.globalPhpDisabled, allowedFunctions } : { allowedFunctions }
+      const withServerPhpIni = (dom: Domain): Domain => {
+        if (dom.siteType !== 'php' || !opts.serverPhpIni) return dom
+        if (opts.serverPhpIni.version !== null && opts.serverPhpIni.version !== dom.php.version) return dom
+        return { ...dom, php: { ...dom.php, ini: { ...opts.serverPhpIni.ini, ...dom.php.ini } } }
+      }
       if (settings.engine === 'apache') {
         files.push(...edge.renderApacheVhosts(account, edge.servedDomains(accountDomains), settings, os, {
           now,
@@ -640,11 +730,11 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
         for (const dom of accountDomains) {
           if (dom.siteType === 'php' && dom.php.handler !== 'fpm') {
             preActions.push(...edge.cgiWrapperDirs(account, settings, os))
-            files.push(edge.renderPhpCgiWrapper(account, dom, settings, os, phpDisableOpts))
+            files.push(edge.renderPhpCgiWrapper(account, withServerPhpIni(dom), settings, os, phpDisableOpts))
           }
         }
       } else {
-        const olsAcc = edge.renderOlsAccount(account, edge.servedDomains(accountDomains), settings, os, {
+        const olsAcc = edge.renderOlsAccount(account, edge.servedDomains(accountDomains).map(withServerPhpIni), settings, os, {
           workerCap: plan.caps.phpWorkers,
           ...phpDisableOpts,
           now,
@@ -662,15 +752,24 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
         }
       }
       for (const [version, phpSettings] of fpmByVersion) {
+        const svcKeys = new Set(svcIniDefaults.map(item => item.key))
+        const serverIniOverrides = opts.serverPhpIni && (opts.serverPhpIni.version === null || opts.serverPhpIni.version === version)
+          ? Object.entries(opts.serverPhpIni.ini).filter(([k]) => !svcKeys.has(k)).map(([key, value]) => ({ key, value, locked: false }))
+          : []
+        // User-scoped INI directives for FPM domains are written per domain in `<docRoot>/.user.ini`
+        // so editing one domain does not alter other domains sharing the versioned account pool.
+        const poolScopedIni = Object.fromEntries(
+          Object.entries(phpSettings.ini).filter(([k]) => phpIniScope(k) === 'pool'),
+        )
         preActions.push(...edge.fpmInstanceDirs(account, version))
         files.push(
-          edge.renderFpmPool(account, { ...phpSettings, fpm: effectiveFpm(phpSettings.fpm, opts.svcHost?.phpFpm ?? null, plan.caps.phpWorkers) }, os, {
+          edge.renderFpmPool(account, { ...phpSettings, ini: poolScopedIni, fpm: effectiveFpm(phpSettings.fpm, opts.svcHost?.phpFpm ?? null, plan.caps.phpWorkers) }, os, {
             workerCap: plan.caps.phpWorkers,
             maxMemoryMb: plan.resources.memoryMb,
             apacheMpm: settings.apacheMpm,
             ...phpDisableOpts,
             narrowableBasedir: accountDomains.some(dom => dom.site?.isolated && dom.php.version === version),
-            iniDefaults: fpmIniDefaults(opts.svcHost?.phpFpm ?? null),
+            iniDefaults: [...svcIniDefaults, ...serverIniOverrides],
             pearLibrary: opts.svcHost?.pearLibraries[version] ?? null,
           }),
         )
@@ -692,14 +791,25 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
       { kind: 'ensure-dir', path: system.CRON_COMMAND_ROOT, mode: 0o755, owner: 'root', group: 'root' },
       { kind: 'ensure-dir', path: system.cronCommandDir(account.username), mode: 0o750, owner: 'root', group: account.username },
     )
+    const cronMail = opts.cronMailto?.get(account.id)
     for (const cron of accountCrons) {
       const shortId = cronJobUnitId(cron.id)
       const rendered = system.renderCronUnits(
         account,
-        { id: shortId, schedule: cron.schedule, command: cron.command, ...(cron.maxRuntimeSec !== undefined ? { maxRuntimeSec: cron.maxRuntimeSec } : {}) },
+        {
+          id: shortId,
+          schedule: cron.schedule,
+          command: cron.command,
+          ...(cron.maxRuntimeSec !== undefined ? { maxRuntimeSec: cron.maxRuntimeSec } : {}),
+          ...(cronMail?.mailto ? { mailto: cronMail.mailto, mailMode: cronMail.mode } : {}),
+        },
         os,
       )
       files.push(rendered.commandFile, rendered.service, rendered.timer)
+      if (rendered.mailConfigFile) {
+        files.push(rendered.mailConfigFile)
+        hasCronNotify = true
+      }
       if (cron.enabled && cronEnabled) {
         postActions.push(
           { kind: 'systemd', verb: 'enable', unit: rendered.timerName },
@@ -830,6 +940,10 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
   }
 
   // OpenLiteSpeed server-level httpd_config.conf when OLS is the engine
+  if (hasCronNotify) {
+    files.push(system.renderCronNotifyTemplate(os, { systemdDir: os.paths.systemdDir }))
+  }
+
   if (snapshot.server && snapshot.server.settings.engine === 'openlitespeed') {
     const settings = snapshot.server.settings
     const maps = olsAccountRenders.flatMap((r) => r.maps)
@@ -1008,7 +1122,14 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
   if (snapshot.server) {
     const settings = snapshot.server.settings
     const backendUnit = settings.engine === 'apache' ? os.services.apache : os.services.openlitespeed
-    postActions.push(...startAndReload(backendUnit), ...startAndReload(os.services.nginx))
+    const inactiveBackendUnit = settings.engine === 'apache' ? os.services.openlitespeed : os.services.apache
+    postActions.push(
+      { kind: 'systemd', verb: 'stop', unit: inactiveBackendUnit },
+      { kind: 'systemd', verb: 'disable', unit: inactiveBackendUnit },
+      { kind: 'systemd', verb: 'enable', unit: backendUnit },
+      ...startAndReload(backendUnit),
+      ...startAndReload(os.services.nginx),
+    )
   }
 
   if (sqlStatements.length > 0) {
@@ -1457,6 +1578,18 @@ export class HostReconciler {
       const relabel = HOSTNAME_FILES.filter(path => journalRecord.previousFilesBackup.some(backup => backup.existed && backup.path === path))
       if (this.deps.os.family === 'rhel' && relabel.length && await this.deps.executor.readFile(SELINUX_ENFORCE_PATH) !== null) {
         await this.deps.executor.runAction(hostnameContextAction(relabel))
+      }
+
+      // Before restarting any stopped backend unit on rollback, stop a newly introduced web engine
+      // so the previous backend can reclaim the shared loopback listener port without conflict.
+      const prevManagedUnits = new Set(journalRecord.previousManifest?.managedUnits ?? [])
+      const webBackends = new Set([this.deps.os.services.apache, this.deps.os.services.openlitespeed])
+      for (const unit of journalRecord.reloadedUnits) {
+        if (webBackends.has(unit) && !prevManagedUnits.has(unit) && !stoppedNewUnits.includes(unit)) {
+          await this.deps.executor.runAction({ kind: 'systemd', verb: 'stop', unit })
+          await this.deps.executor.runAction({ kind: 'systemd', verb: 'disable', unit })
+          stoppedNewUnits.push(unit)
+        }
       }
 
       for (const unit of [...journalRecord.stoppedObsoleteUnits].reverse()) {
@@ -1989,6 +2122,8 @@ export class HostReconciler {
     const runtime = await readRuntimeRegistries(this.deps.store.rootDir, snapshot.accounts)
     const containerRegistries = renderRegistriesConf(await readCtrPolicy(this.deps.store.rootDir))
     const accountEdge = await readAccountEdge(this.deps.store.rootDir, snapshot.accounts)
+    const serverPhpIni = await readServerPhpIniOverrides(this.deps.store.rootDir)
+    const cronMailto = await readAccountCronMailtoMap(this.deps.store.rootDir, snapshot.accounts)
     const retirements = await this.journal.readRetirements(snapshot.accounts.filter(account => account.status === 'terminating'))
     const runtimeText = JSON.stringify(savedRuntimes(runtime))
     if (opts.expectedRestoredRuntime && runtimeText !== JSON.stringify(savedRuntimes(opts.expectedRestoredRuntime))) {
@@ -2038,6 +2173,8 @@ export class HostReconciler {
       const next = compileDesiredGeneration(snapshot, {
         os: this.deps.os,
         ...(this.deps.managementHosts ? { managementHosts: this.deps.managementHosts } : {}),
+        serverPhpIni,
+        cronMailto,
         ...(managementPorts ? { managementPorts } : {}),
         ...(this.deps.davIngress ? { davIngress: this.deps.davIngress } : {}),
         ...(this.deps.panelRedirects && redirection.panelPaths ? { panelRedirects: this.deps.panelRedirects } : {}),
@@ -2235,6 +2372,8 @@ export class HostReconciler {
         ? new Set(compileDesiredGeneration(appliedSnapshot, {
           os: this.deps.os,
           ...(this.deps.managementHosts ? { managementHosts: this.deps.managementHosts } : {}),
+        serverPhpIni,
+        cronMailto,
           ...(managementPorts ? { managementPorts } : {}),
           ...(this.deps.davIngress ? { davIngress: this.deps.davIngress } : {}),
           ...(this.deps.panelRedirects && redirection.panelPaths ? { panelRedirects: this.deps.panelRedirects } : {}),
