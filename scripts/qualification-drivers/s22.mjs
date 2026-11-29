@@ -31,9 +31,9 @@ export default [
     checks: ['STACK-PROFILE-READ', 'MULTI-MPM-CONFLICT-REFUSED', 'NON-ITK-MPM-REFUSED'],
     async run({ root, check, refused }) {
       const read = await root.get('/api/server/web-stack')
-      check('STACK-PROFILE-READ', read.status === 200 && typeof read.data?.activeEngine === 'string' && Array.isArray(read.data?.profiles), {
+      check('STACK-PROFILE-READ', read.status === 200 && typeof read.data?.engine === 'string' && Array.isArray(read.data?.profiles), {
         status: read.status,
-        activeEngine: read.data?.activeEngine ?? null,
+        engine: read.data?.engine ?? null,
       })
       refused('MULTI-MPM-CONFLICT-REFUSED', await root.post('/api/server/web-stack/preview', { engine: 'apache', mpms: ['mpm_itk', 'prefork'] }), 'CONFLICT')
       refused('NON-ITK-MPM-REFUSED', await root.post('/api/server/web-stack/preview', { engine: 'apache', mpms: ['prefork'] }), 'VALIDATION')
@@ -105,9 +105,9 @@ export default [
     checks: ['DISTRO-CATALOG-READ', 'UNKNOWN-COMPONENT-REFUSED'],
     async run({ root, check, refused }) {
       const read = await root.get('/api/server/software/distro-packages')
-      check('DISTRO-CATALOG-READ', read.status === 200 && Array.isArray(read.data?.items), {
+      check('DISTRO-CATALOG-READ', read.status === 200 && Array.isArray(read.data?.components), {
         status: read.status,
-        items: read.data?.items?.length ?? null,
+        components: read.data?.components?.length ?? null,
       })
       refused('UNKNOWN-COMPONENT-REFUSED', await root.post('/api/server/software/distro-packages/preview', { action: 'install', componentIds: ['unreviewed-arbitrary-pkg'] }), ['VALIDATION', 'PRECONDITION_FAILED'])
     },
@@ -123,7 +123,7 @@ export default [
     checks: ['ONE-CLICK-CATALOG-READ', 'INVALID-DEPLOY-REFUSED'],
     async run({ root, check, refused }) {
       const read = await root.get('/api/server/software/one-click')
-      check('ONE-CLICK-CATALOG-READ', read.status === 200 && Array.isArray(read.data?.apps) && Array.isArray(read.data?.targets), {
+      check('ONE-CLICK-CATALOG-READ', read.status === 200 && Array.isArray(read.data?.offered) && Array.isArray(read.data?.targets), {
         status: read.status,
         targets: read.data?.targets?.length ?? null,
       })
@@ -141,7 +141,7 @@ export default [
     checks: ['APP-INSTALLER-READ', 'INVALID-INSTALL-REFUSED'],
     async run({ root, check, refused }) {
       const read = await root.get('/api/server/software/app-installer')
-      check('APP-INSTALLER-READ', read.status === 200 && Array.isArray(read.data?.apps) && Array.isArray(read.data?.instances), {
+      check('APP-INSTALLER-READ', read.status === 200 && Array.isArray(read.data?.offered) && Array.isArray(read.data?.instances), {
         status: read.status,
         instances: read.data?.instances?.length ?? null,
       })

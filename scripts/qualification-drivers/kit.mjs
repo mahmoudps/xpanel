@@ -53,6 +53,7 @@ const FOLDED_SUBTAB_ROUTES = Object.freeze({
   'service-watchdog': '/whm/services/more',
   'transfer-or-restore-account': '/whm/backups/restore-more',
   'account-restore-progress': '/whm/backups/restore-more',
+  'distro-packages': '/whm/software/store/extensions',
 })
 /** Every tool's page and the actor who opens it, read from the catalog so a moved route cannot leave a stale declaration. */
 const PAGES = new Map(navigation.flatMap(({ surface, sections }) => sections.flatMap(section => section.pages.flatMap(page => page.tools.map(id => [id, { route: FOLDED_SUBTAB_ROUTES[id] ?? page.route, actor: surface === 'xpanel' ? 'owner' : surface === 'xmail' ? 'mailbox' : 'root' }])))))

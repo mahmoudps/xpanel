@@ -107,7 +107,7 @@ export default [
           && Array.isArray(read.data?.outgoing),
         { status: read.status, mailbox: read.data?.mailbox ?? null },
       )
-      refused('FOREIGN-MAILBOX-NOT-FOUND', await owner.get('/api/account/email/connect-devices?mailbox=missing@foreign.invalid'), 'NOT_FOUND')
+      refused('FOREIGN-MAILBOX-NOT-FOUND', await owner.get('/api/account/email/connect-devices?mailbox=missing@foreign.example.test'), 'NOT_FOUND')
       refused('INVALID-SEND-EMAIL-REFUSED', await owner.post('/api/account/email/connect-devices/send-instructions', {
         mailbox,
         email: 'not-an-address',
