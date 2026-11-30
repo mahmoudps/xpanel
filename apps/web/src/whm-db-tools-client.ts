@@ -141,9 +141,16 @@ function bindDbTools(askDialog: ((options: Record<string, unknown>) => Promise<u
     const all = root.querySelector<HTMLInputElement>('[data-db-wizard-all]'), rights = [...root.querySelectorAll<HTMLInputElement>('[data-db-wizard-privilege]')], next = root.querySelector<HTMLButtonElement>('[data-db-wizard-next]'), back = root.querySelector<HTMLButtonElement>('[data-db-wizard-back]'), generate = root.querySelector<HTMLButtonElement>('[data-db-wizard-generate]')
     const status = root.querySelector<HTMLElement>('[data-db-wizard-status]'), again = root.querySelector<HTMLButtonElement>('[data-db-wizard-again]'), anotherUser = root.querySelector<HTMLButtonElement>('[data-db-wizard-another-user]'), summary = root.querySelector<HTMLElement>('[data-db-wizard-summary]')
     if (!name || !user || !password || !next || !back || !generate || !status || !again || !anotherUser || !summary) return
+    const stepperItems = [...root.querySelectorAll<HTMLElement>('[data-db-wizard-stepper] [data-step-state]')]
     let step = 1, databaseId: string | null = null, databaseName = '', busy = false
     const show = (): void => {
       for (const pane of steps) pane.hidden = pane.dataset.dbWizardStep !== String(step)
+      stepperItems.forEach((item, index) => {
+        const current = index + 1 === step
+        item.dataset.stepState = index + 1 < step ? 'done' : current ? 'current' : 'upcoming'
+        if (current) item.setAttribute('aria-current', 'step')
+        else item.removeAttribute('aria-current')
+      })
       next.hidden = back.hidden = step === 4; back.disabled = step === 1 || busy; next.disabled = !manage || busy
       next.textContent = step === 3 ? t('Finish') : t('Next'); name.disabled = user.disabled = password.disabled = generate.disabled = !manage || busy || databaseId !== null && step === 1
       if (all) all.disabled = !manage || busy

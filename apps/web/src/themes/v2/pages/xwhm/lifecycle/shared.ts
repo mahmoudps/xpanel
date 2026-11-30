@@ -153,7 +153,6 @@ export const LIFECYCLE_PAGES_CSS = `.v2-lifecycle{display:flex;flex-direction:co
 .v2-lifecycle details>summary{cursor:pointer;min-block-size:44px;align-content:center;font-weight:600}
 .v2-lifecycle fieldset{border:0;padding:0;margin:0;min-inline-size:0}
 .v2-lifecycle fieldset>legend{margin-block-end:16px;font-weight:600}
-.v2-lifecycle [hidden]{display:none!important}
 ${whmPolish('.v2-lifecycle')}.v2-lifecycle__tabs{display:flex;flex-wrap:wrap;gap:16px;border-block-end:1px solid var(--line)}
 .v2-lifecycle__tabs>a{display:inline-flex;align-items:center;min-inline-size:44px;min-block-size:44px;padding-inline:8px;color:var(--muted);text-decoration:none;border-block-end:2px solid transparent;transition:color 140ms ease-out,border-color 140ms ease-out}
 .v2-lifecycle__tabs>a[aria-current=page]{color:var(--text);border-color:var(--accent-fill);font-weight:600}

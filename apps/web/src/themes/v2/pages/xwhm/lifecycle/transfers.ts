@@ -109,8 +109,13 @@ ${actions(button('import-discard', msgid('Discard archive')) + button('import-ru
     msgctxt('theme:v2', 'No destination account is created until the current review is confirmed. Source identity, resource limits and proposed changes must be checked before running.'),
   ]))
   const summary = `<dl class="v2-lifecycle__summary">${([['source', msgid('Source server'), 'server'], ['accounts', msgid('Selected accounts'), 'users'], ['conflicts', msgid('Conflicts'), 'shield'], ['ready', msgid('Ready to build'), 'check']] as const).map(([key, label, glyph]) => `<div class="v2-lifecycle__field"><dt><span>${text(t, label)}</span><span class="v2-tile v2-tile--neutral" aria-hidden="true">${icon(glyph)}</span></dt><dd data-transfer-kpi="${key}">${text(t, msgid('Loading...'))}</dd></div>`).join('')}</dl>`
-  const steps = `<ol class="v2-lifecycle__steps" aria-label="${text(t, msgid('Steps'))}">${([['transfer-source', msgctxt('theme:v2', 'Connect source')], ['transfer-selection', msgctxt('theme:v2', 'Select accounts')], ['transfer-plans', msgctxt('theme:v2', 'Plans and conflicts')], ['transfer-run', msgctxt('theme:v2', 'Run transfer')]] as const).map(([key, label], index) => `<li><span aria-hidden="true">${index + 1}</span><a href="#v2-lifecycle-${key}">${text(t, label)}</a></li>`).join('')}</ol>`
-  const wizard = renderGuidedWizard({
+  const stepAnchors = [
+    ['source', text(t, msgctxt('theme:v2', 'Connect source')), 'transfer-source'],
+    ['selection', text(t, msgctxt('theme:v2', 'Select accounts')), 'transfer-selection'],
+    ['plans', text(t, msgctxt('theme:v2', 'Plans and conflicts')), 'transfer-plans'],
+    ['run', text(t, msgctxt('theme:v2', 'Run transfer')), 'transfer-run'],
+  ] as const
+  let wizard = renderGuidedWizard({
     id: 'whm-transfers-wizard',
     activeStepIndex: 0,
     disabled: !(props.canRead && props.canManage),
@@ -122,18 +127,24 @@ ${actions(button('import-discard', msgid('Discard archive')) + button('import-ru
       { label: text(t, msgid('Source accounts')), before: text(t, msgid('Source server')), after: text(t, msgid('New local UID, slice, vhost, zones, mail')) },
     ],
     steps: [
-      { id: 'source', label: text(t, msgctxt('theme:v2', 'Connect source')), bodyHtml: note + source },
-      { id: 'selection', label: text(t, msgctxt('theme:v2', 'Select accounts')), bodyHtml: selection },
-      { id: 'plans', label: text(t, msgctxt('theme:v2', 'Plans and conflicts')), bodyHtml: mapping },
-      { id: 'run', label: text(t, msgctxt('theme:v2', 'Run transfer')), bodyHtml: execution },
+      { id: 'source', label: stepAnchors[0][1], bodyHtml: note + source },
+      { id: 'selection', label: stepAnchors[1][1], bodyHtml: selection },
+      { id: 'plans', label: stepAnchors[2][1], bodyHtml: mapping },
+      { id: 'run', label: stepAnchors[3][1], bodyHtml: execution },
     ],
+  })
+  stepAnchors.forEach(([, label, anchor], index) => {
+    wizard = wizard.replace(
+      `data-ds-wizard-goto="${index}"${index === 0 ? ' aria-current="step"' : ''}><span class="ds-num">${index + 1}</span><span>${label}</span>`,
+      `data-ds-wizard-goto="${index}"${index === 0 ? ' aria-current="step"' : ''}><span class="ds-num">${index + 1}</span><a href="#v2-lifecycle-${anchor}">${label}</a>`,
+    )
   })
   const headerActions = lifecycleLink(t, msgid('Audit log'), `/whm/audit?lang=${props.locale}`) + (scope === 'server' ? '' : lifecycleLink(t, msgid('Import a cPanel backup'), '#v2-lifecycle-transfer-import'))
   return `<div class="v2-lifecycle" data-whm-detail-route="${route}" data-capability-state="${props.canRead ? 'authorized' : 'unavailable'}" lang="${props.locale}" dir="${localeDirection(props.locale)}">
 ${lifecycleHeader(t, scope === 'server' ? msgid('Server migration') : msgid('Transfer tool'), route, msgctxt('theme:v2', 'Move accounts from a verified source or inspect a cPanel archive before importing.'), headerActions)}
 ${scope === 'server' ? renderV2TransferCredentials(t, props.canRead && props.canManage) : ''}
 <section class="v2-lifecycle__column" data-transfer-workspace data-transfer-inventory-layout="comparison" data-transfer-can-read="${props.canRead && props.canManage}" data-transfer-manage="${props.canRead && props.canManage}" data-transfer-scope="${scope}"${props.canRead ? ' data-transfer-credentials="read"' : ''} aria-label="${text(t, msgid('Saved transfer sessions and archive review'))}">
-${summary}${steps}
+${summary}
 ${wizard}
 ${scope === 'server' ? `<div hidden>${archive}</div>` : archive}
 <p class="v2-lifecycle__status" role="status" data-transfer-status data-state="unread">${text(t, props.canRead ? msgid('Saved transfer state has not been read.') : msgid('Transfer review is unavailable here. Nothing was read or changed.'))}</p>

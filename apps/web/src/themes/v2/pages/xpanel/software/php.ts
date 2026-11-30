@@ -1,4 +1,5 @@
 import type { PanelSurfaceProps } from '../../../../contract.ts'
+import { renderStepLinkList } from '../../../../../features/wizards/flow.ts'
 import { card, statusPill, tabPanel, tabs } from '../../../components/index.ts'
 import { icon } from '../../../icons.ts'
 import { esc, facts, field, fields, input, note, page, phoneLabels, select, settingsContext, split, technical, unreadRow, NO_SETTINGS_AUTHORITY, type PanelSettingsAuthority } from '../settings/common.ts'
@@ -49,6 +50,7 @@ export function renderV2PanelPhpPage(props: PanelSurfaceProps, authority: PanelS
     + `<div class="v2-panel-settings__actions"><button type="button" class="v2-btn" data-wc-panel-php-preview-btn${!editable ? ' disabled' : ''}>${esc(t(msgid('Preview INI')))}</button><button type="button" class="v2-btn v2-btn--primary" data-wc-panel-php-apply-btn${!editable ? ' disabled' : ''}>${esc(t(msgid('Apply INI overrides')))}</button></div>`
     + note(t(msgctxt('theme:v2', 'Standard runtime fields save via the form bar; Preview INI and Apply INI overrides validate and persist the full extended INI allowlist.')))
   const tabItems = [['runtime', t(msgid('Runtime')), runtime], ['pool', t(msgid('PHP-FPM pool')), pool], ['ini', t(msgid('INI values')), ini]] as const
+  const phpFlow = renderStepLinkList(tabItems.map(([id, label]) => ({ id, label })), 1)
   const settings = `<section class="v2-card v2-card--flush v2-panel-php-tabs" aria-label="${esc(t(msgid('Save PHP settings')))}" data-presentation-tabs="panels">${tabs({ label: t(msgid('Save PHP settings')), tabs: tabItems.map(([key, label]) => ({ id: `v2-php-tab-${key}`, label, panelId: `v2-php-${key}`, selected: key === 'pool', hooks: { 'data-presentation-tab': key } })) })}${tabItems.map(([key, , body]) => tabPanel({ id: `v2-php-${key}`, tabId: `v2-php-tab-${key}`, bodyHtml: body, hidden: key !== 'pool' })).join('')}</section>`
   const save = `<div class="v2-card v2-panel-php-save"><div><strong>${c.selected ? technical(c.selected.name) : title}</strong><p>${esc(t(msgid('Saved')))}: ${technical(stored)}</p><p role="status" data-domain-php-status hidden></p></div><div class="v2-panel-settings__actions"><button type="reset" class="v2-btn"${!editable ? ' disabled' : ''}>${esc(t(msgid('Reset')))}</button><button type="submit" class="v2-btn v2-btn--primary"${!editable ? ' disabled' : ''}>${esc(t(msgid('Save PHP settings')))}</button></div></div>`
 
@@ -58,6 +60,6 @@ export function renderV2PanelPhpPage(props: PanelSurfaceProps, authority: PanelS
   const blank = (text: string) => `<p class="v2-panel-php-blank" role="status">${esc(text)}</p>`
   const preview = card({ id: 'v2-php-config', title: t(msgctxt('theme:v2', 'Configuration preview')), titleId: 'v2-php-config-heading', bodyHtml: `<pre class="v2-php-ini-preview" role="region" tabindex="0" aria-label="${esc(t(msgctxt('theme:v2', 'Configuration preview')))}" data-wc-panel-php-preview-region>${notRead}</pre><p role="status" data-wc-panel-php-status>${esc(t(msgctxt('theme:v2', 'Select Preview INI to render the validated directives.'))) }</p><div class="v2-panel-settings__actions"><button type="button" class="v2-btn" data-wc-panel-php-copy disabled>${esc(t(msgid('Copy INI')))}</button></div>` })
   const disabled = card({ id: 'v2-php-disabled-functions', title: t(msgctxt('theme:v2', 'Disabled functions')), titleId: 'v2-php-disabled-functions-heading', actionsHtml: unreadPill, bodyHtml: blank(t(msgctxt('theme:v2', 'The active disabled-function list has not been read.'))) })
-  const form = `<form class="v2-panel-php" data-domain-php-form${c.selected ? ` data-domain-id="${esc(c.selected.id)}"` : ''}${!editable ? ' data-readonly="true"' : ''}>${status}${split(settings + save, compare + preview + disabled)}</form>`
+  const form = `<form class="v2-panel-php" data-domain-php-form${c.selected ? ` data-domain-id="${esc(c.selected.id)}"` : ''}${!editable ? ' data-readonly="true"' : ''}>${status}${split(phpFlow + settings + save, compare + preview + disabled)}</form>`
   return page(props, authority, '/software/php', title, description, form)
 }

@@ -11,8 +11,8 @@ const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
 const RATCHET_LIMITS = {
   notReadMax: 560,
   notObservedMax: 25,
-  importantMax: 456,
-  inlineStyleMax: 825,
+  importantMax: 349,
+  inlineStyleMax: 820,
 }
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i

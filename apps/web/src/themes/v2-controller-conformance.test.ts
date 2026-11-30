@@ -275,7 +275,7 @@ describe('candidate V2 full-document controller conformance', () => {
   const contractsByRoute = new Map(v2RouteContracts().map(item => [item.route, item]))
 
   beforeAll(() => {
-    const warmRoutes = ['/whm/ssl/install', '/whm/backups/restore-more', '/email/forwarders', '/mail/inbox'] as const
+    const warmRoutes = ['/whm/ssl/install', '/whm/backups/restore-more', '/email/forwarders', '/mail/inbox', '/whm/monitoring/health', '/software/store', '/whm/plans'] as const
     for (const locale of locales) {
       for (const route of warmRoutes) {
         const doc = documents.find(item => item.route === route)!

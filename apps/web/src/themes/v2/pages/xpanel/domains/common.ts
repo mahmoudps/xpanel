@@ -124,7 +124,6 @@ export const DOMAIN_PAGES_CSS = `.v2-domain-page{display:flex;flex-direction:col
 .v2-domain-review{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2);border:1px solid var(--line);border-radius:12px;background:var(--subtle)}
 .v2-domain-page .v2-domain-field textarea{min-block-size:120px;resize:vertical}
 .v2-domain-page .v2-domain-wide{grid-column:1/-1}
-.v2-domain-page [hidden]{display:none!important}
 .v2-domain-preview{inline-size:100%;block-size:420px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .v2-domain-secret{overflow-wrap:anywhere;user-select:all}
 .v2-domain-page:dir(rtl) *,[data-ui-theme="v2"] [dir=rtl] .v2-domain-page *{letter-spacing:0}

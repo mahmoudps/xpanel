@@ -38,6 +38,21 @@ const PORT_CSS = `.xp-board-port{line-height:normal;font-size:16px;font-kerning:
 html[dir="rtl"] .xp-board-port[data-board-port="xmail-compose"] #compose-from{padding-left:28px!important;padding-right:12px!important;background-position:left 12px center,left 16px center}
 @media(forced-colors:active){.xp-board-port[data-board-port="xmail-compose"] #compose-from{appearance:auto;background-image:none;padding-inline:12px!important}}
 @media(max-width:959px){.xp-board-port[data-board-port="xmail-compose"] :is(input:not([type="hidden"]),select,[contenteditable="true"]){font-size:16px!important}}
+.xp-board-port[data-board-port="xmail-compose"] [data-mail-format][aria-pressed="true"]{border-color:light-dark(#C7D7F8,var(--xp-accent-border));background:light-dark(#E8EFFD,var(--xp-accent-soft));color:light-dark(#1D5BD6,var(--xp-accent))}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 2px 0 10px;border-radius:999px;background:light-dark(#EEF0F3,var(--xp-bg-elevated));border:1px solid light-dark(#EEF0F3,var(--xp-border));font-size:13px;color:light-dark(#101828,var(--xp-text-primary));max-width:100%}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip[data-invalid="true"]{background:light-dark(#FEF3F2,var(--xp-status-critical-bg));border-color:light-dark(#F4B8B2,var(--xp-status-critical-border))}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__name{font-weight:500;white-space:nowrap}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__addr{font-family:'IBM Plex Mono',monospace;font-size:12px;color:light-dark(#101828,var(--xp-text-primary));overflow-wrap:anywhere}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip[data-invalid="true"] .xp-mail-chip__addr,.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__warn{color:light-dark(#B42318,var(--xp-status-critical-fg))}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__warn{font-size:12px;font-weight:600;white-space:nowrap}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__remove{flex:none;width:44px;height:44px;border-radius:50%;border:none;background:transparent;color:light-dark(#475467,var(--xp-text-secondary))}
+.xp-board-port[data-board-port="xmail-compose"] [data-mail-feedback]:not([hidden]){margin:16px 24px 0;display:flex;gap:10px;padding:12px 14px;border-radius:10px;border:1px solid light-dark(#F4B8B2,var(--xp-status-critical-border));background:light-dark(#FEF3F2,var(--xp-status-critical-bg));font-size:13px;line-height:1.6}
+.xp-board-port[data-board-port="xmail-compose"] [data-mail-feedback][data-tone="ok"]{border-color:light-dark(#A6DCC3,var(--xp-status-ok-border));background:light-dark(#F1FAF5,var(--xp-status-ok-bg))}
+.xp-board-port[data-board-port="xmail-compose"] [data-mail-feedback][data-tone="warn"]{border-color:light-dark(#F9C9A0,var(--xp-status-warn-border));background:light-dark(#FFF6EE,var(--xp-status-warn-bg))}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-discard__label{font-size:13px;font-weight:600;color:light-dark(#B42318,var(--xp-status-critical-fg))}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-discard__keep{min-height:44px;padding:0 12px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-text-muted));background:light-dark(#FFFFFF,var(--xp-bg-surface));color:light-dark(#101828,var(--xp-text-primary));font-family:inherit;font-size:13px;font-weight:600}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-discard__go{min-height:44px;display:inline-flex;align-items:center;padding:0 12px;border-radius:8px;border:1px solid light-dark(#B42318,var(--xp-status-critical-fg));background:light-dark(#B42318,var(--xp-status-critical-fg));color:light-dark(#FFFFFF,var(--xp-text-on-accent));font-size:13px;font-weight:600;text-decoration:none}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-discard__ask{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid transparent;background:transparent;color:light-dark(#B42318,var(--xp-status-critical-fg));font-family:inherit;font-size:14px;font-weight:600}
 `
 
 const glyph = (inner: string, size = 18): string =>

@@ -16,9 +16,6 @@ const COMPOSE_SOURCE = `
   var validAddr = function (value) { return /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value) }
   var paintToggle = function (button, on) {
     button.setAttribute('aria-pressed', on ? 'true' : 'false')
-    button.style.borderColor = on ? 'light-dark(#C7D7F8,var(--xp-accent-border))' : 'transparent'
-    button.style.background = on ? 'light-dark(#E8EFFD,var(--xp-accent-soft))' : 'transparent'
-    button.style.color = on ? 'light-dark(#1D5BD6,var(--xp-accent))' : 'light-dark(#344054,var(--xp-text-secondary))'
   }
   var placeholder = function (field) {
     var box = root.querySelector('[data-mail-recip="' + field + '"]')
@@ -40,18 +37,18 @@ const COMPOSE_SOURCE = `
       li.setAttribute('data-mail-chip', field)
       li.setAttribute('data-addr', addr)
       li.setAttribute('data-invalid', invalid ? 'true' : 'false')
-      li.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 2px 0 10px;border-radius:999px;background:' + (invalid ? 'light-dark(#FEF3F2,var(--xp-status-critical-bg))' : 'light-dark(#EEF0F3,var(--xp-bg-elevated))') + ';border:1px solid ' + (invalid ? 'light-dark(#F4B8B2,var(--xp-status-critical-border))' : 'light-dark(#EEF0F3,var(--xp-border))') + ';font-size:13px;color:light-dark(#101828,var(--xp-text-primary));max-width:100%'
+      li.className = 'xp-mail-chip'
       var nameEl = document.createElement('span')
-      nameEl.style.cssText = 'font-weight:500;white-space:nowrap'
+      nameEl.className = 'xp-mail-chip__name'
       nameEl.textContent = name
       var addrEl = document.createElement('span')
-      addrEl.style.cssText = "font-family:'IBM Plex Mono',monospace;font-size:12px;color:" + (invalid ? 'light-dark(#B42318,var(--xp-status-critical-fg))' : name ? 'light-dark(#475467,var(--xp-text-secondary))' : 'light-dark(#101828,var(--xp-text-primary))') + ';overflow-wrap:anywhere'
+      addrEl.className = 'xp-mail-chip__addr'
       addrEl.textContent = name ? '<' + addr + '>' : addr
       li.appendChild(nameEl)
       li.appendChild(addrEl)
       if (invalid) {
         var mark = document.createElement('span')
-        mark.style.cssText = 'font-size:12px;font-weight:600;color:light-dark(#B42318,var(--xp-status-critical-fg));white-space:nowrap'
+        mark.className = 'xp-mail-chip__warn'
         mark.textContent = text('data-check-address')
         li.appendChild(mark)
       }
@@ -59,7 +56,7 @@ const COMPOSE_SOURCE = `
       remove.type = 'button'
       remove.setAttribute('data-mail-action', 'remove-chip')
       remove.setAttribute('aria-label', text('data-remove').replace('{name}', function () { return addr }))
-      remove.style.cssText = 'flex:none;width:44px;height:44px;border-radius:50%;border:none;background:transparent;color:light-dark(#475467,var(--xp-text-secondary))'
+      remove.className = 'xp-mail-chip__remove'
       remove.textContent = '\\u00d7'
       li.appendChild(remove)
       if (list) list.appendChild(li)
@@ -71,10 +68,9 @@ const COMPOSE_SOURCE = `
   var showFeedback = function (kind, message) {
     var host = root.querySelector('[data-mail-feedback]')
     if (!host) return
-    var colors = { ok: ['light-dark(#A6DCC3,var(--xp-status-ok-border))', 'light-dark(#F1FAF5,var(--xp-status-ok-bg))', 'status'], warn: ['light-dark(#F9C9A0,var(--xp-status-warn-border))', 'light-dark(#FFF6EE,var(--xp-status-warn-bg))', 'status'], error: ['light-dark(#F4B8B2,var(--xp-status-critical-border))', 'light-dark(#FEF3F2,var(--xp-status-critical-bg))', 'alert'] }
-    var tone = colors[kind] || colors.error
-    host.setAttribute('role', tone[2])
-    host.style.cssText = 'margin:16px 24px 0;display:flex;gap:10px;padding:12px 14px;border-radius:10px;border:1px solid ' + tone[0] + ';background:' + tone[1] + ';font-size:13px;line-height:1.6'
+    var tone = kind === 'ok' ? ['ok', 'status'] : kind === 'warn' ? ['warn', 'status'] : ['error', 'alert']
+    host.setAttribute('data-tone', tone[0])
+    host.setAttribute('role', tone[1])
     host.hidden = false
     host.textContent = message
   }
@@ -208,17 +204,17 @@ const COMPOSE_SOURCE = `
       idleDiscard = Array.prototype.slice.call(group.childNodes)
       group.textContent = ''
       var label = document.createElement('span')
-      label.style.cssText = 'font-size:13px;font-weight:600;color:light-dark(#B42318,var(--xp-status-critical-fg))'
+      label.className = 'xp-mail-discard__label'
       label.textContent = text('data-discard-ask')
       var keep = document.createElement('button')
       keep.type = 'button'
       keep.setAttribute('data-mail-action', 'discard-cancel')
       keep.textContent = text('data-keep')
-      keep.style.cssText = 'min-height:44px;padding:0 12px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-text-muted));background:light-dark(#FFFFFF,var(--xp-bg-surface));color:light-dark(#101828,var(--xp-text-primary));font-family:inherit;font-size:13px;font-weight:600'
+      keep.className = 'xp-mail-discard__keep'
       var go = document.createElement('a')
       go.href = text('data-inbox-href')
       go.textContent = text('data-discard-go')
-      go.style.cssText = 'min-height:44px;display:inline-flex;align-items:center;padding:0 12px;border-radius:8px;border:1px solid light-dark(#B42318,var(--xp-status-critical-fg));background:light-dark(#B42318,var(--xp-status-critical-fg));color:light-dark(#FFFFFF,var(--xp-text-on-accent));font-size:13px;font-weight:600;text-decoration:none'
+      go.className = 'xp-mail-discard__go'
       group.appendChild(label)
       group.appendChild(keep)
       group.appendChild(go)
@@ -232,7 +228,7 @@ const COMPOSE_SOURCE = `
       button.type = 'button'
       button.setAttribute('data-mail-action', 'discard-ask')
       button.textContent = text('data-discard')
-      button.style.cssText = 'min-height:44px;padding:0 14px;border-radius:8px;border:1px solid transparent;background:transparent;color:light-dark(#B42318,var(--xp-status-critical-fg));font-family:inherit;font-size:14px;font-weight:600'
+      button.className = 'xp-mail-discard__ask'
       idle.appendChild(button)
     }
   })

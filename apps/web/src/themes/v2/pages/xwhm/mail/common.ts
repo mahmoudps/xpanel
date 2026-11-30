@@ -87,7 +87,6 @@ export const WHM_MAIL_CSS = `.v2-whm-mail,.v2-whm-mail__stack{display:flex;flex-
 .v2-whm-mail__status{overflow-wrap:anywhere}
 .v2-whm-mail pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .v2-whm-mail__field>pre{padding:12px;border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle);font-size:13px;line-height:1.6;font-variant-numeric:tabular-nums}
-.v2-whm-mail [hidden]{display:none!important}
 .v2-whm-mail form>.v2-btn{align-self:flex-start}
 .v2-whm-mail__split .v2-whm-mail__table{min-inline-size:0}
 .v2-whm-mail__split .v2-whm-mail__table :is(th,td){white-space:normal;padding-inline:12px}

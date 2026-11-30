@@ -2,7 +2,7 @@ import { v2WhmBackupClientTemplates } from './backup-client-templates.ts'
 import { renderV2BackupDestinationManager } from './destination-manager.ts'
 import { localeDirection } from '../../../../../i18n.ts'
 import { renderCronBuilder } from '../../../../../design-system/components/cron-builder.ts'
-import { renderGuidedWizard } from '../../../../../features/wizards/flow.ts'
+import { renderGuidedWizard, renderStepLinkList } from '../../../../../features/wizards/flow.ts'
 import { v2Messages } from '../../../messages.ts'
 import { escapeHtml } from '../../../html.ts'
 import { subtabs } from '../../../components/page-header.ts'
@@ -42,8 +42,16 @@ export function renderV2BackupsPage(props: V2BackupsPageProps): string {
 
   const pendingBar = `<div class="v2-backup-pending" data-backup-pending-bar data-dirty="false"><div class="v2-backup-pending__meta"><p class="v2-backup-pending__summary" role="status" data-backup-pending-summary>${text(t, msgid('Saved policy state has not been read.'))}</p><ul class="v2-backup-pending__diff" data-backup-pending-diff hidden></ul></div>${actions(button('refresh', msgid('Read saved configuration')) + button('discard-schedule', msgid('Discard changes')) + button('save-schedule', msgid('Save configuration'), true))}</div>`
 
+  const scheduleSteps = renderStepLinkList([
+    { id: 'schedule', label: text(t, msgid('Schedule')) },
+    { id: 'retention', label: text(t, msgid('Retention')) },
+    { id: 'scope', label: text(t, msgid('What to include')) },
+    { id: 'destinations', label: text(t, msgid('Destinations')) },
+  ], 0)
+
   const schedule = lifecycleCard(t, 'backup-schedule', msgctxt('theme:v2', 'Schedule and retention'), `
 <p data-backup-unread-note>${text(t, msgctxt('theme:v2', 'Saved schedule and retention have not been read. No scheduling or native archive verification is assumed.'))}</p>
+${scheduleSteps}
 ${group(msgid('Schedule'), fields(choice('policy-enabled', msgid('Request scheduled backups'))
     + select('frequency', msgid('Frequency'), [msgid('Daily'), msgid('Every 12 hours'), msgid('Weekly only'), msgid('Monthly')])
     + input('start-time', msgid('Start time (UTC)'), 'time')
@@ -102,11 +110,10 @@ ${actions(button('restore-back', msgid('Back')) + button('restore-continue', msg
       { id: 'account', label: text(t, msgid('Account')), bodyHtml: restoreAccountStep },
       { id: 'parts', label: text(t, msgid('Parts and difference')), bodyHtml: restoreDiffStep },
     ],
-  })
+  }).replace(/data-ds-wizard-goto="(\d+)"/g, (_, idx) => `data-backup-restore-step="${Number(idx) + 1}" data-ds-wizard-goto="${idx}"`)
   const restore = lifecycleCard(t, 'backup-restore', msgid('Restore accounts'), `
 <p>${text(t, msgid('Pick a run, an account, then the parts to bring back.'))}</p>
 ${table(msgid('Discovered restore points'), [msgid('Created'), msgid('Type'), msgid('Contents'), msgid('Size'), msgid('Stored on'), msgid('Status'), msgid('Actions')], 'restore-tab-points-rows', msgid('No archive restore points have been discovered yet.'), 6)}
-<ol class="v2-lifecycle__steps" aria-label="${text(t, msgid('Restore steps'))}">${[msgid('Run'), msgid('Account'), msgid('Parts and difference')].map((label, index) => `<li data-backup-restore-step="${index + 1}"${index === 0 ? ' aria-current="step"' : ''}><span aria-hidden="true">${index + 1}</span><span>${text(t, label)}</span></li>`).join('')}</ol>
 ${restoreWizard}
 `, { 'data-backup-section': 'restore' })
 

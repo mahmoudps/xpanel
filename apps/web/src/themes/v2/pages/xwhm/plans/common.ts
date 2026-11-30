@@ -90,7 +90,6 @@ export const WHM_PLANS_CSS = `.v2-plan-filter{display:flex;flex-direction:column
 .v2-plan-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}
 .v2-plan-editor,.v2-plan-section{display:flex;flex-direction:column;gap:var(--space-3);min-inline-size:0}
 .v2-plan-editor{flex:1 1 auto}
-.v2-plan-editor [hidden]{display:none!important}
 .v2-plan-editor>h2{display:none}
 .v2-plan-editor>p[role=status]{font-size:13px;color:var(--muted)}
 .v2-plan-editor>.v2-plan-actions{margin-block-start:auto;padding-block-start:var(--space-2);border-block-start:1px solid var(--line)}
