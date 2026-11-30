@@ -1,5 +1,6 @@
 import type { PanelSurfaceProps } from '../../../../contract.ts'
 import { card, filterBar, kpiCard, statusPill } from '../../../components/index.ts'
+import { renderStepLinkList } from '../../../../../features/wizards/flow.ts'
 import { escapeHtml } from '../../../html.ts'
 import { icon } from '../../../icons.ts'
 import { domainClientTemplates } from './client-templates.ts'
@@ -55,7 +56,12 @@ export function renderV2DomainsPage(props: PanelSurfaceProps, authority: DomainP
   const input = (id: string, name: string, max: number, required = false): string => `<input id="${id}" name="${name}" type="text" dir="ltr" class="v2-mono" maxlength="${max}" autocomplete="off" spellcheck="false"${required ? ' required' : ''} disabled>`
   const createOpen = canManage ? '<form data-domain-create class="v2-domain-stack v2-domain-create">' : '<div class="v2-domain-stack v2-domain-create">'
   const createClose = canManage ? '</form>' : '</div>'
-  const create = card({ title: t(msgid('Create a domain')), titleId: 'v2-domain-create-heading', bodyHtml: `${createOpen}<div class="v2-domain-stack">
+  const createSteps = renderStepLinkList([
+    { id: 'identity', label: t(msgid('Kind')) },
+    { id: 'runtime', label: t(msgid('Document root')) },
+    { id: 'review', label: t(msgid('This will create')) },
+  ], 0)
+  const create = card({ title: t(msgid('Create a domain')), titleId: 'v2-domain-create-heading', bodyHtml: `${createOpen}${createSteps}<div class="v2-domain-stack">
 <div class="v2-domain-fields" data-domain-field-group>${domainField('v2-domain-create-kind', t(msgid('Kind')), domainSelect(`<select id="v2-domain-create-kind" name="kind" disabled><option value="primary" disabled>${escapeHtml(t(msgid('Primary — account lifecycle only')))}</option><option value="addon">${escapeHtml(t(msgid('Addon domain')))}</option><option value="subdomain">${escapeHtml(t(msgid('Subdomain')))}</option><option value="alias">${escapeHtml(t(msgid('Alias')))}</option></select>`))}${domainField('v2-domain-create-name', t(msgid('Domain name')), input('v2-domain-create-name', 'name', 1024, true))}</div>
 <p>${escapeHtml(t(msgid('Enter the full name, without www. Subdomains also use their full name; choose their parent below. Input is sent as typed.')))}</p>
 <div class="v2-domain-field" data-domain-parent-field hidden><label for="v2-domain-create-parent">${escapeHtml(t(msgid('Under / parent domain')))}</label>${domainSelect('<select id="v2-domain-create-parent" name="parentId" dir="ltr" disabled></select>')}</div>

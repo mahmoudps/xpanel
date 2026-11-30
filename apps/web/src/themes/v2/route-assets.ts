@@ -2,6 +2,8 @@ import type { DocumentProps, ThemeSurface } from '../contract.ts'
 import { DESIGN_SYSTEM_INTERACTIVE_CSS, DESIGN_SYSTEM_SCOPED_OVERLAYS_CSS } from '../../design-system/stylesheet.ts'
 import { createV2Stylesheet, type V2Stylesheet } from './stylesheet.ts'
 import { V2_PHONE_TABLE_ROWS_CSS } from './base.ts'
+import { CHANGE_REVIEW_CSS } from './components/change-review.ts'
+import { STEPPER_CSS } from './components/stepper.ts'
 import { WORKSPACE_INTERACTIONS_CSS } from './workspace-interactions.ts'
 import { FILTER_BAR_CSS } from './components/filter-bar.ts'
 import { SUBTABS_CSS } from './components/page-header.ts'
@@ -63,9 +65,9 @@ export interface V2RouteStylesheet {
   readonly dependencies: readonly Readonly<V2Stylesheet>[]
 }
 
-// A page stylesheet also carries the phone table rows, workspace interaction rules, and command/overlay rules, keeping the shared 12 KB foundation lean.
+// A page stylesheet also carries the phone table rows, stepper/change-review styles, workspace interaction rules, and command/overlay rules, keeping the shared 12 KB foundation lean.
 const page = (surface: ThemeSurface, name: string, routes: readonly string[], css: string | readonly string[], dependencies: readonly Readonly<V2Stylesheet>[] = [], phoneRows = true): Readonly<V2RouteStylesheet> =>
-  Object.freeze({ surface, routes: Object.freeze([...routes]), stylesheet: createV2Stylesheet(name, [...(typeof css === 'string' ? [css] : css), ...(phoneRows ? [V2_PHONE_TABLE_ROWS_CSS, WORKSPACE_INTERACTIONS_CSS, DESIGN_SYSTEM_SCOPED_OVERLAYS_CSS, DESIGN_SYSTEM_INTERACTIVE_CSS] : [])]), dependencies: Object.freeze([...dependencies]) })
+  Object.freeze({ surface, routes: Object.freeze([...routes]), stylesheet: createV2Stylesheet(name, [...(phoneRows ? [V2_PHONE_TABLE_ROWS_CSS, CHANGE_REVIEW_CSS, STEPPER_CSS] : []), ...(typeof css === 'string' ? [css] : css), ...(phoneRows ? [WORKSPACE_INTERACTIONS_CSS, DESIGN_SYSTEM_SCOPED_OVERLAYS_CSS, DESIGN_SYSTEM_INTERACTIVE_CSS] : [])]), dependencies: Object.freeze([...dependencies]) })
 /** A supplement loads beside its page stylesheet, which already carries the phone rows. */
 const supplement = (surface: ThemeSurface, name: string, routes: readonly string[], css: string | readonly string[]): Readonly<V2RouteStylesheet> => page(surface, name, routes, css, [], false)
 

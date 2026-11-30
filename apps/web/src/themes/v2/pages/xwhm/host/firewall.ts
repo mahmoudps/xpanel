@@ -1,4 +1,5 @@
 import type { FirewallRule } from '@xpanel/core'
+import { renderStepLinkList } from '../../../../../features/wizards/flow.ts'
 import { escapeHtml } from '../../../html.ts'
 import { formField } from '../../../components/form-field.ts'
 import { statusPill } from '../../../components/status-pill.ts'
@@ -80,7 +81,11 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
   ].join('')}</dl>`, undefined, qualified && props.generationId !== undefined ? statusPill({ label: `${t(msgid('Generation'))} ${props.generationId}`, tone: 'neutral' }) : statusPill({ label: unread, tone: 'neutral', hollow: true }))
   const guard = notice(t, { tone: 'info', text: t(msgctxt('theme:v2', 'The server checks proposed desired-state rules against the trusted session address and management ports. Stored rules do not establish live enforcement.')) })
   const categoryCard = hostCard('firewall-categories', t(msgid('Rules')), `<p data-firewall-manage-status role="status"></p><p>${escapeHtml(t(msgctxt('theme:v2', 'Rules are evaluated in stored order; the first match wins.')))}</p><div class="v2-host__groups" data-whm-firewall-tabs>${tabs}${categories}</div>${renderV2WhmFirewallClientTemplates({ port: headers.port, ip: headers.ip, forward: headers.forward, prefix: headers['prefix-list'], ban: headers.banned }, t)}`, { 'data-whm-ops-section': 'firewall-rule-categories' })
-  const formBody = `<fieldset><legend>${escapeHtml(t(msgid('Action')))}</legend><div class="v2-host__choices">${[['accept', msgid('Allow')], ['drop', msgid('Drop')], ['reject', msgid('Reject')]].map(([value, label]) => `<label class="v2-host__choice"><input type="radio" name="action" value="${value}"${qualified ? ' required' : ' disabled'}><span>${escapeHtml(t(label!))}</span></label>`).join('')}</div></fieldset>
+  const firewallSteps = renderStepLinkList([
+    { id: 'rule', label: t(msgid('Action')) },
+    { id: 'target', label: t(msgid('Port or range')) },
+  ], 0)
+  const formBody = `${firewallSteps}<fieldset><legend>${escapeHtml(t(msgid('Action')))}</legend><div class="v2-host__choices">${[['accept', msgid('Allow')], ['drop', msgid('Drop')], ['reject', msgid('Reject')]].map(([value, label]) => `<label class="v2-host__choice"><input type="radio" name="action" value="${value}"${qualified ? ' required' : ' disabled'}><span>${escapeHtml(t(label!))}</span></label>`).join('')}</div></fieldset>
 <div class="v2-host__fields">${select('protocol', msgid('Protocol'), [['tcp', msgctxt('theme:v2', 'TCP')], ['udp', msgctxt('theme:v2', 'UDP')], ['both', msgid('TCP and UDP')]], !qualified)}${field('port', msgid('Port or range'), 'text', !qualified)}${field('source', msgid('Source'), 'text', !qualified)}${select('position', msgid('Position'), [['end', msgid('At the end')], ['top', msgid('At the top')]], !qualified)}${field('comment', msgid('Note'), 'text', !qualified)}</div>
 <p>${escapeHtml(t(msgid('One port or a range such as 8000-8100. Leave source empty for any source.')))}</p><div class="v2-host__actions">${hostButton(t(msgid('Cancel')), undefined, { type: 'reset', disabled: !qualified })}${hostButton(t(msgid('Stage for review')), { 'data-firewall-action': 'stage-port' }, { disabled: !qualified })}${hostButton(t(msgid('Check and save')), undefined, { type: 'submit', disabled: !qualified, primary: true })}</div><p data-firewall-port-rule-status role="status"></p>`
   const create = hostCard('firewall-create', t(msgid('Add a port rule')), qualified

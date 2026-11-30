@@ -121,9 +121,9 @@ export const WHM_ACCOUNT_CREATE_CSS = `@media(max-width:600px){.v2-whm-create .v
 .v2-whm-create__password>input{flex:1 1 200px;min-inline-size:0}
 .v2-whm-create__steps{padding:var(--space-2) var(--space-3);border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow)}
 .v2-whm-create__steps>ol{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));list-style:none;padding:0;margin:0;gap:var(--space-1) var(--space-2)}
-.v2-whm-create__steps a{display:flex;align-items:center;gap:12px;padding-inline:var(--space-1);border-radius:var(--radius-control);color:var(--text);font-size:14px;font-weight:600;text-decoration:none}
-.v2-whm-create__steps a:hover{background:var(--subtle);color:var(--accent)}
-.v2-whm-create__steps a>span{flex:none;display:grid;place-items:center;inline-size:28px;block-size:28px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:13px}
+.v2-whm-create__steps a{display:flex;align-items:center;gap:12px;padding:6px 10px;border:1px solid transparent;border-radius:var(--radius-control);color:var(--text-2);font-size:13px;font-weight:600;text-decoration:none}
+.v2-whm-create__steps a:hover{background:var(--subtle);border-color:var(--line);color:var(--accent)}
+.v2-whm-create__steps a>span{flex:none;display:grid;place-items:center;inline-size:26px;block-size:26px;border-radius:var(--radius-pill);background:var(--sunken);color:var(--text-2);font-size:12px;font-weight:700}
 .v2-whm-create__choices,.v2-whm-create__preview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2)}
 .v2-whm-create__choices--fit{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
 .v2-whm-create__ip{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
@@ -147,8 +147,10 @@ export const WHM_ACCOUNT_CREATE_CSS = `@media(max-width:600px){.v2-whm-create .v
 .v2-whm-create .v2-field>label,.v2-whm-create__preview dt,.v2-whm-create__aside .v2-facts dt{text-box-trim:trim-end;text-box-edge:text}
 .v2-whm-create__preview dd,.v2-whm-create__aside .v2-facts dd{text-box-trim:trim-start;text-box-edge:text}
 .v2-whm-create .v2-table-scroll{border:1px solid var(--line);border-radius:var(--radius-notice)}
-.v2-whm-create__steps a[aria-current=step]{background:var(--accent-soft);color:var(--accent)}
+.v2-whm-create__steps a[aria-current=step]{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent)}
 .v2-whm-create__steps a[aria-current=step]>span{background:var(--accent-fill);color:var(--on-accent)}
+.v2-whm-create__steps a[data-step-state=done]{border-color:var(--ok-line);background:var(--ok-soft);color:var(--ok)}
+.v2-whm-create__steps a[data-step-state=done]>span{background:var(--ok);color:var(--on-accent)}
 .v2-whm-create :is(td,th){text-align:start}
 .v2-whm-create__form :is([data-create-owner-capacity],[data-create-plan-preview]){display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
 .v2-whm-create__form [data-create-plan-preview]>.v2-whm-create__preview{grid-template-columns:repeat(auto-fit,minmax(min(100px,100%),1fr))}

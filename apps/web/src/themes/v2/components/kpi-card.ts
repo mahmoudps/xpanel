@@ -47,8 +47,8 @@ ${meter}${spark}${props.note ? `<p class="v2-kpi__note v2-num${props.noteTone ? 
 }
 
 export const KPI_CARD_CSS = `.v2-kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));align-items:stretch;gap:14px}
-.v2-kpi{height:100%;display:flex;flex-direction:column;gap:8px;padding:14px 16px;border-radius:var(--radius-card);background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);min-width:0;transition:border-color .15s}
-.v2-kpi:hover{border-color:var(--accent-line)}
+.v2-kpi{height:100%;display:flex;flex-direction:column;gap:8px;padding:16px 18px;border-radius:var(--radius-card);background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);min-width:0;transition:border-color var(--dur-press) var(--ease-out),box-shadow var(--dur-press) var(--ease-out)}
+.v2-kpi:hover{border-color:var(--accent-line);box-shadow:var(--v2-elev)}
 .v2-kpi__head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-1)}
 .v2-kpi__head>:is(h2,h3){font-size:12px;font-weight:600;color:var(--muted)}
 .v2-kpi__value{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;margin-block-end:auto}

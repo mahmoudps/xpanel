@@ -303,7 +303,7 @@ export const WHM_OVERVIEW_CSS = `.v2-whm-overview{gap:var(--space-3)}
 .v2-whm-attention-strip{display:flex;flex-wrap:wrap;gap:var(--space-1)}
 .v2-whm-attention-strip__item{display:inline-flex;align-items:center;gap:6px;min-block-size:36px;padding:4px 12px;border:1px solid var(--warn-line);border-radius:var(--radius-pill);background:var(--warn-soft);color:var(--warn);font-size:13px;font-weight:600;text-decoration:none}
 .v2-whm-attention-strip__item:is(a):hover{border-color:var(--warn);background:var(--surface)}
-.v2-whm-inbox__row{padding-inline:0!important}
+.v2-whm-overview .v2-whm-inbox__row{padding-inline:0}
 .v2-whm-inbox__row[data-read=false]{background:var(--accent-soft)}
 .v2-whm-inbox__row[data-read=true]{color:var(--muted)}
 .v2-whm-inbox__row[hidden]{display:none}
@@ -313,7 +313,7 @@ export const WHM_OVERVIEW_CSS = `.v2-whm-overview{gap:var(--space-3)}
 .v2-whm-inbox__meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
 .v2-whm-inbox__meta bdi{white-space:nowrap}
 .v2-whm-inbox__filter{display:inline-flex;align-items:center;gap:6px;min-block-size:var(--target);font-size:13px;font-weight:500;color:var(--text-2);cursor:pointer}
-.v2-whm-favorites__row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-inline:0!important}
+.v2-whm-overview .v2-whm-favorites__row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-inline:0}
 .v2-whm-favorites__link{display:flex;flex-direction:column;gap:2px;flex:1 1 180px;min-inline-size:0}
 .v2-whm-favorites__link>a{font-weight:600;color:var(--text);text-decoration:none}
 .v2-whm-favorites__link>a:hover{color:var(--accent)}

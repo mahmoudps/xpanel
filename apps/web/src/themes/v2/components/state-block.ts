@@ -26,7 +26,7 @@ export interface LoadingStateProps {
 
 /** Skeleton rows in the final layout so nothing jumps; one visually hidden label announces the wait. */
 export const loadingState = (t: Translate, props: LoadingStateProps): string =>
-  `<div class="v2-state v2-state--loading" aria-busy="true"${hookAttrs(props.hooks)}><span class="v2-sr" role="status">${escapeHtml(props.label ?? t('Loading'))}</span>${Array.from({ length: props.rows ?? 3 }, (_, i) => `<div class="v2-skeleton-row" aria-hidden="true"><span class="v2-skeleton v2-skeleton--tile"></span><span class="v2-skeleton-lines"><span class="v2-skeleton" style="inline-size:${[56, 44, 64][i % 3]}%"></span><span class="v2-skeleton v2-skeleton--thin" style="inline-size:${[32, 24, 40][i % 3]}%"></span></span></div>`).join('')}</div>`
+  `<div class="v2-state v2-state--loading" aria-busy="true"${hookAttrs(props.hooks)}><span class="v2-sr" role="status">${escapeHtml(props.label ?? t('Loading'))}</span>${Array.from({ length: props.rows ?? 3 }, () => `<div class="v2-skeleton-row" aria-hidden="true"><span class="v2-skeleton v2-skeleton--tile"></span><span class="v2-skeleton-lines"><span class="v2-skeleton v2-skeleton--primary"></span><span class="v2-skeleton v2-skeleton--thin v2-skeleton--sub"></span></span></div>`).join('')}</div>`
 
 export interface ErrorStateProps {
   /** Cause and consequence, such as "Databases could not be read." */
@@ -54,6 +54,9 @@ export const STATE_BLOCK_CSS = `.v2-state--empty{display:flex;flex-direction:col
 .v2-skeleton-lines{flex:1 1 auto;display:flex;flex-direction:column;gap:6px}
 .v2-skeleton{display:block;height:10px;border-radius:5px;background:var(--sunken)}
 .v2-skeleton--thin{height:8px}
+.v2-skeleton--w40{inline-size:40%}.v2-skeleton--w24{inline-size:24%}
+.v2-skeleton--primary{inline-size:56%}.v2-skeleton-row:nth-child(3n+2) .v2-skeleton--primary{inline-size:44%}.v2-skeleton-row:nth-child(3n) .v2-skeleton--primary{inline-size:64%}
+.v2-skeleton--sub{inline-size:32%}.v2-skeleton-row:nth-child(3n+2) .v2-skeleton--sub{inline-size:24%}.v2-skeleton-row:nth-child(3n) .v2-skeleton--sub{inline-size:40%}
 .v2-skeleton--tile{flex:none;width:34px;height:34px;border-radius:9px}
 .v2-skeleton--pill{flex:none;width:72px;height:22px;border-radius:var(--radius-pill)}
 `

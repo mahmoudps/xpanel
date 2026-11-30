@@ -32,6 +32,16 @@ describe('compose behaviour shared by the themes', () => {
     expect(pageScriptBodies(THEMES.v2!())).toEqual(pageScriptBodies(THEMES.classic!()))
   })
 
+  it('controls classic formatting toggle visuals via CSS rather than inline button styles', () => {
+    const html = THEMES.classic!()
+    document.body.innerHTML = html
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-mail-format]')]
+    expect(buttons.length).toBeGreaterThan(0)
+    for (const button of buttons) expect(button.hasAttribute('style')).toBe(false)
+    expect(html).toContain('.xp-board-port[data-board-port="xmail-compose"] [data-mail-format]{')
+    expect(html).toContain('.xp-board-port[data-board-port="xmail-compose"] [data-mail-format][aria-pressed="true"]{')
+  })
+
   describe.each(Object.keys(THEMES))('%s', theme => {
     it('applies a formatting button to the selection in the body and marks it pressed', () => {
       boot(theme)

@@ -5,7 +5,6 @@ import { actions, area, button, check, deniedPage, esc, facts, field, fields, in
 
 export function renderV2CertificateIssuePage(props: PanelSurfaceProps, authority: PanelSettingsAuthority = NO_SETTINGS_AUTHORITY): string {
   const c = settingsContext(props, authority), { t } = c, title = t(msgctxt('theme:v2', 'Certificate wizard')), description = t(msgid('Choose the certificate, names and validation, then review installation.'))
-  const steps = `<ol class="v2-panel-settings__steps">${[msgid('Certificate source'), msgid('Names'), msgid('Validation'), msgid('Install'), msgid('Result')].map((copy, i) => `<li${i === 0 ? ' aria-current="step"' : ''}><b class="v2-num">${i + 1}</b><span>${esc(t(copy))}</span></li>`).join('')}</ol>`
   const sources = section('v2-issue-source', t(msgctxt('theme:v2', 'Where does the certificate come from?')), `<fieldset class="v2-panel-settings__plain"><legend>${esc(t(msgid('Certificate source')))}</legend><div class="v2-panel-settings__choices"><label class="v2-panel-settings__choice"><input type="radio" name="v2-certificate-source" value="acme" checked disabled><span><strong>${esc(t(msgid('ACME (Let’s Encrypt)')))}</strong></span></label><label class="v2-panel-settings__choice"><input type="radio" name="v2-certificate-source" value="upload" disabled><span><strong>${esc(t(msgid('Uploaded')))}</strong></span></label><label class="v2-panel-settings__choice"><input type="radio" name="v2-certificate-source" value="self-signed" disabled><span><strong>${esc(t(msgid('Self-signed')))}</strong></span></label></div></fieldset>`
     + note(t(msgctxt('theme:v2', 'This operation issues or renews the selected domain through ACME. Other certificate sources remain visible and are managed in the certificate workspace.'))))
   const domain = section('v2-issue-names', t(msgid('Domain')), fields(field('v2-issue-domain', t(msgid('Domain')), select('v2-issue-domain', 'domain', (c.domains ?? []).map(item => [item.name, item.name]), ' required', !c.editable || !c.domains?.length, c.selected?.name)))
@@ -35,7 +34,7 @@ export function renderV2CertificateIssuePage(props: PanelSurfaceProps, authority
     ],
   })
   const form = `<form class="v2-panel-settings__groups" data-certificate-form data-form-review data-account-username="${esc((c.account?.username ?? ''))}">${wizard}</form>`
-  return page(props, authority, '/security/ssl/issue', title, description, steps + form)
+  return page(props, authority, '/security/ssl/issue', title, description, form)
 }
 
 export function renderV2CertificateFilesPage(props: PanelSurfaceProps, authority: PanelSettingsAuthority = NO_SETTINGS_AUTHORITY): string {

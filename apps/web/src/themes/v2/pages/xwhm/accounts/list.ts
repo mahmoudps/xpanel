@@ -241,7 +241,7 @@ export const WHM_ACCOUNTS_CSS = `${stateTones('.v2-whm-accounts [data-account-st
 .v2-whm-accounts .v2-card--flush>.v2-card__head h2{font-size:15px}
 .v2-whm-accounts .v2-card--flush>.v2-card__head p{font-size:12px}
 .v2-whm-accounts .v2-segmented{padding:2px}
-.v2-whm-accounts__toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:4px 16px!important;border-block-end:1px solid var(--line);background:var(--subtle)}
+.v2-whm-accounts .v2-inset.v2-whm-accounts__toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:4px 16px;border-block-end:1px solid var(--line);background:var(--subtle)}
 .v2-whm-accounts .v2-btn,.v2-whm-accounts .v2-segmented>button,.v2-whm-accounts__opener{min-inline-size:var(--target);min-block-size:var(--target)}
 .v2-whm-accounts :is(.v2-btn,.v2-segmented>button,.v2-whm-accounts__opener,.v2-whm-accounts__fold>summary){transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out,box-shadow 140ms ease-out,opacity 140ms ease-out,transform 140ms ease-out}
 .v2-whm-accounts__table tbody tr{transition:background-color 140ms ease-out}
@@ -346,8 +346,8 @@ export const WHM_ACCOUNTS_CSS = `${stateTones('.v2-whm-accounts [data-account-st
 .v2-whm-accounts__detail-body .v2-facts dt{font-size:12px}
 .v2-whm-accounts__detail-body .v2-facts>div:only-child{grid-column:1/-1}
 .v2-whm-accounts__detail-body .v2-facts dd{margin:0;font-size:13px;overflow-wrap:anywhere;unicode-bidi:plaintext}
-.v2-whm-accounts [data-account-detail-panel][hidden],.v2-whm-accounts [data-account-detail-for][hidden]{display:none!important}
-.v2-whm-accounts__dialog{inline-size:min(560px,calc(100% - 32px));padding:var(--space-3);border:1px solid var(--line-strong);border-radius:var(--radius-card);background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.v2-whm-accounts__dialog{inline-size:min(560px,calc(100% - 32px));padding:var(--space-3);border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);color:var(--text);box-shadow:var(--v2-elev)}
+.v2-whm-accounts__dialog[open]{display:flex;flex-direction:column;gap:var(--space-2)}
 .v2-whm-accounts__dialog::backdrop{background:var(--scrim)}
 .v2-whm-accounts__identity{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2);margin:0;padding:var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
 .v2-whm-accounts__identity>div{display:flex;flex-direction:column;gap:var(--space-1);text-align:start}

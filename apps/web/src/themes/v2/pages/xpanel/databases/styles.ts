@@ -45,7 +45,7 @@ export const PANEL_DATABASES_CSS = `.v2-db-page{display:grid;gap:var(--space-4);
 .v2-db-unread{color:var(--muted)}
 .v2-db-table-region td[data-label]:empty{display:none}
 @media(min-width:601px){.v2-db-table-region th:first-child{min-inline-size:180px}.v2-db-table-region :is(th,td){padding-inline:12px}.v2-db-table-region td[data-label]{white-space:nowrap}.v2-db-table-region td[data-label] bdi{white-space:nowrap}.v2-db-table-region td[data-label]:has(>[data-xp-slot=state]){white-space:normal}.v2-db-table-region .v2-db-actions>.v2-btn{padding-inline:10px;font-size:13px}.v2-db-table-region .v2-db-actions:has(>:nth-child(4)){display:grid;grid-template-columns:repeat(2,max-content);justify-content:start}}
-@media(max-width:600px){.v2-db-table-region tr>td[data-label]{grid-column:1/-1!important;grid-row:auto!important;justify-self:stretch!important;display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);text-align:end!important}
+@media(max-width:600px){.v2-db-table-region tr>td[data-label]{grid-column:1/-1;grid-row:auto;justify-self:stretch;display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);text-align:end}
 .v2-db-table-region td[data-label]::before{content:attr(data-label);max-inline-size:50%;font-size:12px;color:var(--muted);text-align:start}
 .v2-db-table-region td[data-label]:has(.v2-btn){display:block}.v2-db-table-region td[data-label]:has(.v2-btn)::before{content:none}}
 .v2-db-workspace .v2-card__body>.v2-btn,.v2-db-workspace .v2-card__body>div>.v2-btn{justify-self:start;align-self:flex-start}
