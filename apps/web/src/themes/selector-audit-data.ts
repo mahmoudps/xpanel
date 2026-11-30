@@ -2112,10 +2112,10 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/mail-compose-editor-client.ts",
-    "sha256": "cf25fef80af8cfcd1014cb95ea2a246e1021008006b1d3c589602b034405bce9",
+    "sha256": "b1b17c9dcaf0b54998d6f0136946845dde55bd5e76a54d671c9a2617e5604558",
     "sites": [
       {
-        "line": 24,
+        "line": 21,
         "column": 34,
         "method": "querySelector",
         "argument": "'[data-mail-recip=\"' + field + '\"]'",
@@ -2125,7 +2125,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 32,
+        "line": 29,
         "column": 35,
         "method": "querySelector",
         "argument": "'[data-mail-recip=\"' + field + '\"] ul'",
@@ -2135,7 +2135,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 33,
+        "line": 30,
         "column": 36,
         "method": "querySelector",
         "argument": "'[data-mail-recip-input=\"' + field + '\"]'",
@@ -2145,7 +2145,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 249,
+        "line": 245,
         "column": 43,
         "method": "querySelectorAll",
         "argument": "'[data-mail-chip=\"' + field + '\"]'",
@@ -2155,7 +2155,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 272,
+        "line": 268,
         "column": 41,
         "method": "querySelectorAll",
         "argument": "'[data-mail-chip=\"' + field + '\"]'",
@@ -2165,7 +2165,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 273,
+        "line": 269,
         "column": 38,
         "method": "querySelector",
         "argument": "'#compose-' + field",

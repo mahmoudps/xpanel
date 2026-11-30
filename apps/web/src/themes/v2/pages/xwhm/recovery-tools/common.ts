@@ -13,7 +13,7 @@ export const phoneTable = (tableHtml: string, phone: PhoneRow): string => tableH
 export const phoneLabel = (t: Translate | undefined, label: string): string => t ? ` data-phone-label="${escapeHtml(t(label))}"` : ''
 
 export function recoverySteps(t: Translate, marker: 'restore-more' | 'backup-files', steps: readonly (readonly [string, string])[]): string {
-  return `<ol class="v2-recovery__steps" data-${marker}-steps aria-label="${escapeHtml(t(msgid('Restore steps')))}">${steps.map(([key, label], index) => `<li data-step="${key}"${index === 0 ? ' aria-current="step"' : ''}><span class="v2-recovery__step-number" aria-hidden="true">${index + 1}</span><span>${escapeHtml(t(label))}</span></li>`).join('')}</ol>`
+  return `<ol class="v2-recovery__steps" data-${marker}-steps aria-label="${escapeHtml(t(msgid('Restore steps')))}">${steps.map(([key, label], index) => `<li class="ds-stepper__item" data-step="${key}" data-step-state="${index === 0 ? 'current' : 'upcoming'}"${index === 0 ? ' aria-current="step"' : ''}><span class="v2-recovery__step-number" aria-hidden="true">${index + 1}</span><span>${escapeHtml(t(label))}</span></li>`).join('')}</ol>`
 }
 
 /** Standing rules of a recovery workflow: each line carries a check mark, never a state. */

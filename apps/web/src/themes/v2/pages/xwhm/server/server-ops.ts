@@ -21,7 +21,6 @@ export const WHM_SERVER_OPS_CSS = `.v2-server-ops,.v2-server-ops__form{display:f
 .v2-server-ops__scroll :is(th,td){padding:12px 16px;text-align:start;vertical-align:top;overflow-wrap:anywhere;border-block-end:1px solid var(--line)}
 .v2-server-ops__scroll thead th{background:var(--subtle);font-size:12px;font-weight:600;color:var(--muted);white-space:normal;overflow-wrap:normal;word-break:normal}
 .v2-server-ops__scroll td{font-variant-numeric:tabular-nums}
-.v2-server-ops [hidden]{display:none!important}
 ${whmPolish('.v2-server-ops')}@media(max-width:600px){.v2-server-ops__fields{grid-template-columns:minmax(0,1fr)}}
 `
 

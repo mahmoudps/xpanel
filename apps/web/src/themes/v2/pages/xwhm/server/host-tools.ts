@@ -25,7 +25,6 @@ export const WHM_HOST_TOOLS_CSS = `.v2-host-tools,.v2-host-tools__form{display:f
 .v2-host-tools__scroll thead th{background:var(--subtle);font-size:12px;font-weight:600;color:var(--muted);white-space:normal;overflow-wrap:normal;word-break:normal}
 .v2-host-tools pre{max-block-size:320px;overflow:auto;padding:var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--code);color:var(--code-text);font-size:13px;font-variant-numeric:tabular-nums;white-space:pre-wrap;overflow-wrap:anywhere}
 .v2-host-tools code{display:block;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.v2-host-tools [hidden]{display:none!important}
 ${whmPolish('.v2-host-tools')}@media(max-width:600px){.v2-host-tools__fields{grid-template-columns:minmax(0,1fr)}}
 `
 

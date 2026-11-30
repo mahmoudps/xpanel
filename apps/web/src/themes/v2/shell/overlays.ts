@@ -136,7 +136,7 @@ ${steps}${error}
 
 export const OVERLAYS_CSS = `.v2-cmdk,.v2-sheet{position:fixed;inset:0;z-index:90;display:flex;background:var(--scrim);backdrop-filter:blur(2px)}
 .v2-cmdk{justify-content:center;align-items:flex-start;padding:min(12vh,96px) var(--space-2) var(--space-2)}
-.v2-cmdk__panel{inline-size:min(720px,100%);max-height:100%;display:flex;flex-direction:column;border-radius:var(--radius-card);background:var(--surface);border:1px solid var(--line-strong);box-shadow:var(--v2-elev);overflow:hidden}
+.v2-cmdk__panel{inline-size:min(720px,100%);max-height:100%;display:flex;flex-direction:column;border-radius:var(--radius-card);background:var(--surface);border:1px solid var(--line);box-shadow:var(--v2-elev);overflow:hidden}
 .v2-cmdk__head{display:flex;align-items:center;gap:12px;padding-block:var(--space-1);padding-inline:var(--space-2) var(--space-1);border-bottom:1px solid var(--line);color:var(--muted)}
 .v2-cmdk__head>input{flex:1 1 auto;min-width:0;min-height:var(--target);padding:0;border:0;background:transparent;font-size:16px;color:var(--text)}
 .v2-cmdk__head>input:focus-visible{outline:none;box-shadow:none}
@@ -167,7 +167,7 @@ export const OVERLAYS_CSS = `.v2-cmdk,.v2-sheet{position:fixed;inset:0;z-index:9
 .v2-cmdk__empty{padding:var(--space-2);color:var(--muted);text-align:center}
 .v2-cmdk__foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--space-1);padding:12px var(--space-2);border-top:1px solid var(--line);background:var(--subtle);font-size:12px;color:var(--text-2)}
 .v2-sheet{z-index:80;justify-content:flex-end}
-.v2-sheet__panel{inline-size:min(440px,100%);height:100%;display:flex;flex-direction:column;background:var(--surface);border-inline-start:1px solid var(--line-strong);box-shadow:var(--v2-elev);overflow-y:auto}
+.v2-sheet__panel{inline-size:min(440px,100%);height:100%;display:flex;flex-direction:column;background:var(--surface);border-inline-start:1px solid var(--line);box-shadow:var(--v2-elev);overflow-y:auto}
 .v2-reconcile{gap:var(--space-3)}
 .v2-reconcile[data-reconcile-status=failed]{border-color:var(--bad-line)}
 .v2-reconcile__error summary{min-height:var(--target);display:flex;align-items:center;font-weight:600;color:var(--bad);cursor:pointer}

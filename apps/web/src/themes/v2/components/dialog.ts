@@ -29,7 +29,7 @@ ${props.footerHtml ? `<footer class="v2-dialog__foot">${props.footerHtml}</foote
 }
 
 export const DIALOG_CSS = `.v2-dialog{position:fixed;inset:0;z-index:90;display:flex;align-items:flex-start;justify-content:center;padding:max(48px,10vh) var(--space-2) var(--space-2);background:var(--scrim);backdrop-filter:blur(2px);overflow-y:auto}
-.v2-dialog__panel{inline-size:min(560px,100%);display:flex;flex-direction:column;gap:var(--space-2);padding:var(--v2-panel-padding);border-radius:var(--radius-card);background:var(--surface);border:1px solid var(--line-strong);box-shadow:var(--v2-elev)}
+.v2-dialog__panel{inline-size:min(560px,100%);display:flex;flex-direction:column;gap:var(--space-2);padding:var(--v2-panel-padding);border-radius:var(--radius-card);background:var(--surface);border:1px solid var(--line);box-shadow:var(--v2-elev)}
 .v2-dialog__head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-1);padding-block-end:12px;border-bottom:1px solid var(--line)}
 .v2-dialog__head>.v2-btn--icon{margin:-10px;margin-inline-start:0}
 .v2-dialog__head h2{font-size:18px}

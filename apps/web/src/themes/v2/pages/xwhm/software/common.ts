@@ -92,7 +92,6 @@ export const WHM_DATA_COMMON_CSS = `.v2-whm-data{display:flex;flex-direction:col
 .v2-whm-data input[type=file]{inline-size:100%;max-inline-size:480px;min-block-size:var(--target);padding:6px;border:1px dashed var(--line-strong);border-radius:var(--radius-control);background:var(--subtle);color:var(--text-2);font-size:13px}
 .v2-whm-data input[type=file]::file-selector-button{min-block-size:var(--target);margin-inline-end:12px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--radius-chip);background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
 .v2-whm-data :is(input,textarea,select)[dir=ltr]{text-align:var(--v2-control-align,start)}
-.v2-whm-data [hidden]{display:none!important}
 .v2-whm-data[data-whm-detail-route="/whm/services/ftp-log-analysis"] .v2-whm-data__scroll :is(th,td){padding-inline:8px}
 .v2-whm-data nav.v2-whm-data__actions a[aria-current=page]{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);font-weight:600}
 .v2-whm-data .v2-tool-card__fields:has(>.v2-field:only-child:not(:has(textarea))){max-inline-size:480px}
