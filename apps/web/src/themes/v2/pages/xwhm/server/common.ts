@@ -121,7 +121,6 @@ ${scope} .v2-admin-list>li>a{display:inline-flex;align-items:center;min-inline-s
 ${scope} .v2-admin-subgroup{display:flex;flex-direction:column;gap:var(--space-3)}
 ${scope} .v2-admin-secret{display:block;min-block-size:var(--target);padding:var(--space-2);border:1px solid var(--line-strong);border-radius:var(--radius-notice);background:var(--sunken);font-family:var(--font-mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;user-select:all}
 ${scope} pre{padding:var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--code);color:var(--code-text);font-size:13px;font-variant-numeric:tabular-nums;white-space:pre-wrap;overflow-wrap:anywhere;max-block-size:360px;overflow:auto}
-${scope} [hidden]{display:none!important}
 ${whmPolish(scope)}@media(max-width:900px){${scope} .v2-admin-columns{grid-template-columns:minmax(0,1fr);align-items:start}}
 @media(max-width:600px){${scope} div.v2-admin-fields{grid-template-columns:minmax(0,1fr)}
 ${scope} .v2-admin-table tr>td:nth-child(2):has(form,input,select,textarea){grid-column:1/-1;grid-row:auto;justify-self:stretch;text-align:start}

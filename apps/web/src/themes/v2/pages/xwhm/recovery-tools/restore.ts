@@ -38,7 +38,8 @@ export function renderV2WhmRestoreComponentsPage(props: WhmSurfaceProps, authori
     { label: t(msgid('Restore accounts')), href: '/whm/backups/restore' },
     { label: t(msgid('Mail & partial restore')), href: '/whm/backups/restore-more', active: true },
   ])
-  const rmWizard = renderGuidedWizard({
+  const stripStepper = (wizardHtml: string): string => wizardHtml.replace(/<ol class="ds-stepper" data-ds-wizard-stepper[\s\S]*?<\/ol>/, '')
+  const rmWizard = stripStepper(renderGuidedWizard({
     id: 'whm-restore-more-wizard',
     activeStepIndex: 0,
     disabled: !readable,
@@ -54,7 +55,7 @@ export function renderV2WhmRestoreComponentsPage(props: WhmSurfaceProps, authori
       { id: 'review', label: t(msgid('Review')), bodyHtml: review },
       { id: 'result', label: t(msgid('Result')), bodyHtml: result },
     ],
-  })
+  }))
   return page(props, '/whm/backups/restore-more', title, t(msgid('Restore mail from an account server backup into mailboxes that exist now, and see what each backup can and cannot restore.')),
     `${restoreTabs}<div class="v2-recovery-tools v2-recovery__column" data-whm-restore-more-workspace data-restore-more-can-read="${readable}" data-restore-more-can-restore="${editable}">${restoreMoreTemplates(t)}${steps}${status(t(initial), { 'data-restore-more-status': true }, readable ? 'unread' : 'unavailable')}${rmWizard}</div>`, { 'data-capability-state': readable ? 'authorized' : 'unavailable' })
 }
@@ -101,7 +102,7 @@ export function renderV2WhmRestoreFilesPage(props: WhmSurfaceProps, authority: W
       { id: 'review', label: t(msgid('Review')), bodyHtml: review },
       { id: 'result', label: t(msgid('Result')), bodyHtml: result },
     ],
-  })
+  }).replace(/<ol class="ds-stepper" data-ds-wizard-stepper[\s\S]*?<\/ol>/, '')
   return page(props, '/whm/backups/files', title, t(msgctxt('theme:v2', 'Inspect an account archive, select files, and review the exact destination before restoring anything.')),
     `<div class="v2-recovery-tools v2-recovery__column" data-whm-backup-files-workspace data-backup-files-can-read="${readable}" data-backup-files-can-restore="${editable}">${steps}${status(t(initial), { 'data-backup-files-status': true }, readable ? 'unread' : 'unavailable')}${rfWizard}${backupFilesClientTemplates(t)}</div>`, { 'data-capability-state': readable ? 'authorized' : 'unavailable' })
 }

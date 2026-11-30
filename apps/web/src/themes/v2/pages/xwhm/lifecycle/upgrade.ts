@@ -1,5 +1,6 @@
 import { renderV2ServerOps } from '../server/server-ops.ts'
 import { localeDirection } from '../../../../../i18n.ts'
+import { renderStepLinkList } from '../../../../../features/wizards/flow.ts'
 import { v2Messages } from '../../../messages.ts'
 import { escapeHtml } from '../../../html.ts'
 import { lifecycleButton, lifecycleCard, lifecycleFacts, lifecycleField, lifecycleHeader, lifecycleLink, lifecycleRules, lifecycleStatus, lifecycleTable, phoneColumns, text, type LifecycleAccess } from './shared.ts'
@@ -78,10 +79,16 @@ ${actions(button('cancel-pending', msgid('Cancel pending upgrade')))}
     msgid('The control plane services and private IPC are ready'),
   ])}`)
   const process = lifecycleCard(t, 'upgrade-process', msgid('How the upgrade runs'), `<p>${text(t, msgid('Only xPanel’s own services restart. Nginx, Apache, PHP-FPM, MariaDB and mail are reloaded at most.'))}</p><ol class="v2-lifecycle__steps" aria-label="${text(t, msgid('Steps'))}">${PHASES.filter(([key]) => key !== 'rollback').map(([, label], index) => `<li><span aria-hidden="true">${index + 1}</span><span>${text(t, label)}</span></li>`).join('')}</ol><p>${text(t, msgid('A healthy host flow stays recorded as retirement pending until the native coordinator settles it. A failed health check switches back to the previous release.'))}</p>`)
+  const upgradeSteps = renderStepLinkList([
+    { id: 'release', label: text(t, msgid('Release')) },
+    { id: 'preflight', label: text(t, msgid('Preflight')) },
+    { id: 'history', label: text(t, msgid('Upgrade history')) },
+  ], 0)
   return `<div class="v2-lifecycle" data-whm-detail-route="/whm/server/upgrade" data-capability-state="${props.canRead === true ? 'authorized' : 'unavailable'}" lang="${props.locale}" dir="${localeDirection(props.locale)}">
 ${lifecycleHeader(t, msgid('Upgrade'), '/whm/server/upgrade', msgctxt('theme:v2', 'Review a verified release, run host preflight and confirm before changing the control plane.'), lifecycleLink(t, msgid('Upgrade history'), '#v2-lifecycle-upgrade-history'))}
 <div class="v2-lifecycle__column" data-whm-upgrade-workspace data-upgrade-can-manage="${props.canRead && props.canManage}">
 ${status('banner', props.canRead ? msgid('Release state has not been read. Nothing has changed.') : msgctxt('theme:v2', 'Upgrade state is unavailable to this account. Nothing has changed.'))}
+${upgradeSteps}
 ${release}
 <div class="v2-lifecycle__grid"><div class="v2-lifecycle__column">${preflight}${progress}</div><aside class="v2-lifecycle__column" aria-label="${text(t, msgctxt('theme:v2', 'Upgrade behavior and recovery'))}">${process}${health}${rollback}${boundaries}</aside></div>
 ${history}${renderV2ServerOps(t, ['updates'], props.canRead && props.canManage)}

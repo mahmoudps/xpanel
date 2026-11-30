@@ -20,7 +20,6 @@ export const V2_MAIL_CARD_CSS = `.v2-mail-cards{display:flex;flex-direction:colu
 .v2-mail-card input[type=file]{block-size:auto;padding:var(--space-1);font-size:13px;color:var(--text-2)}
 .v2-mail-card input[type=file]::file-selector-button{min-inline-size:44px;min-block-size:var(--target);margin-inline-end:12px;padding:0 14px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text);font:600 13px/1.2 inherit;cursor:pointer;transition:background-color 140ms ease-out,border-color 140ms ease-out}
 .v2-mail-card input[type=file]:not(:disabled)::file-selector-button:hover{background:var(--subtle)}
-.v2-mail-card [hidden]{display:none!important}
 @media(prefers-reduced-motion:reduce){.v2-mail-card input[type=file]::file-selector-button{transition:none}}
 `
 

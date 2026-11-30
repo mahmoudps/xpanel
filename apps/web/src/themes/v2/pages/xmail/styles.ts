@@ -1,8 +1,6 @@
 import { V2_MAIL_DYNAMIC_CSS } from './client-templates.ts'
 const R = '.v2-shell[data-surface="xmail"]'
 
-// The shared compose script paints the chips, toggles, feedback and discard confirmation it creates inline,
-// with another theme's tokens: the rules for those elements repaint them, so they need !important.
 export const V2_MAIL_CSS =`${R} .v2-page{max-inline-size:none}
 ${V2_MAIL_DYNAMIC_CSS}
 ${R} .v2-side{inline-size:264px}
@@ -199,29 +197,31 @@ ${R} .v2-mail-storage__track::-webkit-progress-value,${R} .v2-mail-storage__trac
 .v2-mail-recipient input{flex:1 1 160px;min-inline-size:120px;min-block-size:var(--target);padding:0 12px;border:0;border-radius:8px;background:transparent;font-family:var(--font-mono);font-size:13px;text-align:match-parent;text-align:-webkit-match-parent;outline:0}
 .v2-mail-recipient>ul{order:-1;display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:6px;margin-inline-end:0}
 .v2-mail-recipient>ul:empty{display:none}
-.v2-mail-recipient [data-mail-chip]{min-block-size:32px!important;padding:0!important;padding-inline-start:10px!important;border:1px solid var(--line)!important;border-radius:8px!important;background:var(--sunken)!important;color:var(--text)!important}
-.v2-mail-recipient [data-mail-chip][data-invalid=true]{border-color:var(--bad-line)!important;background:var(--bad-soft)!important}
-.v2-mail-recipient [data-mail-chip]>span{color:var(--text)!important}
+.v2-mail-recipient [data-mail-chip]{display:inline-flex;align-items:center;gap:6px;min-block-size:32px;max-inline-size:100%;padding:0;padding-inline-start:10px;border:1px solid var(--line);border-radius:8px;background:var(--sunken);color:var(--text);font-size:13px}
+.v2-mail-recipient [data-mail-chip][data-invalid=true]{border-color:var(--bad-line);background:var(--bad-soft)}
+.v2-mail-recipient [data-mail-chip]>span{color:var(--text)}
+.v2-mail-recipient [data-mail-chip]>span:first-of-type{font-weight:500;white-space:nowrap}
 .v2-mail-recipient [data-mail-chip]>span:empty{display:none}
-.v2-mail-recipient [data-mail-chip]>span:nth-of-type(2){direction:ltr;unicode-bidi:isolate;font-family:var(--font-mono)!important}
-.v2-mail-recipient [data-mail-chip]>span:not(:empty)+span:nth-of-type(2){color:var(--muted)!important}
-.v2-mail-recipient [data-mail-chip][data-invalid=true]>span{color:var(--bad)!important}
-.v2-mail-recipient [data-mail-chip]>button{inline-size:var(--target)!important;block-size:var(--target)!important;padding:0;color:var(--muted)!important;font-size:18px;line-height:1;cursor:pointer}
-.v2-mail-recipient [data-mail-chip]>button:hover{background:var(--line)!important;color:var(--text)!important}
-.v2-mail-compose-editor>[data-mail-feedback]:not([hidden]){margin:0!important;padding:12px 16px!important;border:1px solid var(--warn-line)!important;border-radius:12px!important;background:var(--warn-soft)!important;font-size:14px!important;overflow-wrap:anywhere}
-.v2-mail-compose-editor>[data-mail-feedback][role=alert]{border-color:var(--bad-line)!important;background:var(--bad-soft)!important}
+.v2-mail-recipient [data-mail-chip]>span:nth-of-type(2){direction:ltr;unicode-bidi:isolate;font-family:var(--font-mono);font-size:12px;overflow-wrap:anywhere}
+.v2-mail-recipient [data-mail-chip]>span:not(:empty)+span:nth-of-type(2){color:var(--muted)}
+.v2-mail-recipient [data-mail-chip][data-invalid=true]>span{color:var(--bad)}
+.v2-mail-recipient [data-mail-chip]>button{flex:none;inline-size:var(--target);block-size:var(--target);padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:18px;line-height:1;cursor:pointer}
+.v2-mail-recipient [data-mail-chip]>button:hover{background:var(--line);color:var(--text)}
+.v2-mail-compose-editor>[data-mail-feedback]:not([hidden]){display:flex;gap:10px;margin:0;padding:12px 16px;border:1px solid var(--warn-line);border-radius:12px;background:var(--warn-soft);font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.v2-mail-compose-editor>[data-mail-feedback][data-tone=ok]{border-color:var(--ok-line);background:var(--ok-soft)}
+.v2-mail-compose-editor>[data-mail-feedback][role=alert]{border-color:var(--bad-line);background:var(--bad-soft)}
 .v2-mail-compose-footer>[data-mail-discard]:has(>span){padding:4px;padding-inline-start:12px;border:1px solid var(--bad-line);border-radius:12px;background:var(--bad-soft)}
-.v2-mail-compose-footer>[data-mail-discard]>span{color:var(--bad)!important}
-.v2-mail-compose-footer>[data-mail-discard]>:is(button,a):not(.v2-btn){border-radius:var(--radius-control)!important;cursor:pointer}
-.v2-mail-compose-footer>[data-mail-discard]>[data-mail-action=discard-cancel]{border:1px solid var(--line-strong)!important;background:var(--surface)!important;color:var(--text)!important}
-.v2-mail-compose-footer>[data-mail-discard]>a{border:1px solid var(--bad)!important;background:var(--surface)!important;color:var(--bad)!important}
-.v2-mail-compose-footer>[data-mail-discard]>a:hover{background:var(--bad)!important;color:var(--surface)!important}
+.v2-mail-compose-footer>[data-mail-discard]>span{font-size:13px;font-weight:600;color:var(--bad)}
+.v2-mail-compose-footer>[data-mail-discard]>:is(button,a):not(.v2-btn){display:inline-flex;align-items:center;min-block-size:var(--target);padding:0 12px;border-radius:var(--radius-control);font-size:13px;font-weight:600;text-decoration:none;cursor:pointer}
+.v2-mail-compose-footer>[data-mail-discard]>[data-mail-action=discard-cancel]{border:1px solid var(--line-strong);background:var(--surface);color:var(--text)}
+.v2-mail-compose-footer>[data-mail-discard]>a{border:1px solid var(--bad);background:var(--surface);color:var(--bad)}
+.v2-mail-compose-footer>[data-mail-discard]>a:hover{background:var(--bad);color:var(--surface)}
 .v2-mail-editor{display:flex;flex-direction:column;flex:1 1 auto;min-inline-size:0;border:1px solid var(--line-strong);border-radius:12px;overflow:hidden}
 .v2-mail-editor:has(>.v2-mail-editor-body:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
 .v2-mail-format{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px;border-block-end:1px solid var(--line);background:var(--subtle)}
-.v2-mail-format .v2-btn{min-inline-size:var(--target);min-block-size:var(--target);border-color:transparent!important;border-radius:8px;background:transparent!important;color:var(--text-2)!important;transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out}
-.v2-mail-format .v2-btn:hover:not(:disabled){background:var(--sunken)!important;color:var(--text)!important}
-.v2-mail-format .v2-btn[aria-pressed=true]{border-color:var(--accent-line)!important;background:var(--accent-soft)!important;color:var(--accent)!important}
+.v2-mail-format .v2-btn{min-inline-size:var(--target);min-block-size:var(--target);border-color:transparent;border-radius:8px;background:transparent;color:var(--text-2);transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out}
+.v2-mail-format .v2-btn:hover:not(:disabled){background:var(--sunken);color:var(--text)}
+.v2-mail-format .v2-btn[aria-pressed=true]{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent)}
 @media(max-width:767px){.v2-mail-compose-aside>#filters>.v2-card__foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.v2-mail-compose-aside>#filters>.v2-card__foot>.v2-btn{min-inline-size:0;padding-inline:8px}}
 .v2-mail-editor-body{flex:1 1 auto;min-block-size:300px;padding:var(--space-3);background:var(--surface);font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;text-align:match-parent;text-align:-webkit-match-parent;outline:0}
 .v2-mail-compose-attachments{display:flex;flex-direction:column;gap:12px}
@@ -246,8 +246,8 @@ ${R} .v2-mail-storage__track::-webkit-progress-value,${R} .v2-mail-storage__trac
 .v2-mail-compose-attachments>ul:empty{display:none}
 .v2-mail-compose-footer{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-block-start:var(--space-2);border-block-start:1px solid var(--line)}
 .v2-mail-compose-footer>[data-mail-discard]{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);margin-inline-end:auto}
-.v2-mail-compose-footer [data-mail-action=discard-ask]:not(:disabled){color:var(--bad)!important}
-.v2-mail-compose-footer [data-mail-action=discard-ask]:not(:disabled):hover{background:var(--bad-soft)!important}
+.v2-mail-compose-footer [data-mail-action=discard-ask]:not(:disabled){color:var(--bad)}
+.v2-mail-compose-footer [data-mail-action=discard-ask]:not(:disabled):hover{background:var(--bad-soft)}
 .v2-mail-compose-footer>[data-mail-send]{padding-inline:22px}
 .v2-mail-compose-footer>.v2-mail-actions{flex:1 1 200px;flex-direction:row-reverse;flex-wrap:nowrap;min-inline-size:0}
 .v2-mail-compose-footer>.v2-mail-actions>[role=status]{flex:0 1 auto;min-inline-size:0;text-align:end}

@@ -44,7 +44,7 @@ export function rowMenu(props: RowMenuProps): string {
 // Without CSS anchor positioning the popover keeps the browser's centered placement.
 export const ROW_MENU_CSS = `.v2-menu{display:inline-flex}
 .v2-menu>.v2-btn:has(+:popover-open){border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
-.v2-menu__list{min-inline-size:220px;max-block-size:calc(100dvh - 16px);overflow-y:auto;list-style:none;padding:4px;border-radius:var(--radius-notice);background:var(--surface);color:var(--text);border:1px solid var(--line-strong);box-shadow:var(--v2-elev);text-align:start}
+.v2-menu__list{min-inline-size:220px;max-block-size:calc(100dvh - 16px);overflow-y:auto;list-style:none;padding:4px;border-radius:var(--radius-notice);background:var(--surface);color:var(--text);border:1px solid var(--line);box-shadow:var(--v2-elev);text-align:start}
 .v2-menu__list:popover-open{display:flex;flex-direction:column;gap:2px}
 @supports (position-area:block-end){.v2-menu__list{inset:auto;margin:4px 0 0;position-area:block-end span-inline-start;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}}
 .v2-menu__list [role=separator]{height:1px;margin:4px;background:var(--line)}

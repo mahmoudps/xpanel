@@ -9,7 +9,7 @@ const CONTROL = 'input:not([type=checkbox],[type=radio],[type=range],[type=file]
 
 // A matrix, or a table whose later columns hold checkboxes, only makes sense under its headers.
 // A table keeps its columns when a later cell holds a checkbox (a matrix) or when it lays out its own phone rows.
-const PT = `${W} :where(table:not(.v2-matrix,.v2-whm-quotas__table,:has(*+td [type=checkbox]),:is(.v2-identity-rows,.v2-boxtrapper,[data-leech-protection]) *))`
+const PT = `${W} :where(table:not(.v2-matrix,.v2-whm-quotas__table,.v2-file-view-permissions,:has(*+td [type=checkbox]),:is(.v2-identity-rows,.v2-boxtrapper,[data-leech-protection]) *))`
 const CB = 'tr:has(>:first-child [type=checkbox])'
 /**
  * Phone rows keep two columns: the item name with its other facts under it, opposite the second cell (value or status).
@@ -20,7 +20,7 @@ export const V2_PHONE_TABLE_ROWS_CSS = `@media(max-width:600px){${PT}{position:r
 ${PT}:not(:has(td)) tr{display:table-row}
 ${PT}:has(td)>thead{position:absolute;top:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 ${PT} tr{display:grid;grid-template-columns:minmax(0,1fr) fit-content(50%);gap:8px 16px;padding:10px 16px}
-${PT} tr>*{grid-column:1;padding:0!important;border:0;min-width:0!important;white-space:normal;overflow-wrap:anywhere}
+${PT} tr>*{grid-column:1;padding:0!important;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere}
 ${PT} tbody tr:not(:last-child){border-block-end:1px solid var(--line)}
 ${PT} tr>:nth-child(2):not([colspan]),${PT} ${CB}>:nth-child(3){grid-column:2;grid-row:1;justify-self:end;text-align:end}
 ${PT} tr>:is([colspan],:nth-child(n+3):has(button,input,select)){grid-column:1/-1}
@@ -28,13 +28,14 @@ ${PT} ${CB}{position:relative;padding-inline-start:48px}
 ${PT} ${CB}>:first-child{grid-column:auto;position:absolute;top:10px;inset-inline-start:16px}
 ${PT} ${CB}>:nth-child(2){grid-column:1;grid-row:1;justify-self:start;text-align:start}}`
 
-export const V2_BASE_CSS = `${R}{--v2-panel-padding:24px;--v2-control-align:-webkit-match-parent;--v2-elev:0 20px 44px rgba(7,14,26,.22),0 2px 6px rgba(7,14,26,.08)}
+export const V2_BASE_CSS = `${R}{--v2-panel-padding:24px;--v2-control-align:-webkit-match-parent;--v2-elev:0 20px 48px -12px rgba(7,14,26,.22),0 2px 6px rgba(7,14,26,.06)}
 ${R} body{margin:0;background:var(--bg);color:var(--text);font:14px/var(--lh-body) var(--font-sans);-webkit-font-smoothing:antialiased;text-size-adjust:100%}
 ${R} *,${R} *::before,${R} *::after{box-sizing:border-box}
 ${R} [hidden]{display:none!important}
 ${W} :is(h1,h2,h3,h4,p,figure,dl,dd,pre){margin:0}
-${W} h1{font-size:23px;line-height:var(--lh-head);font-weight:700;letter-spacing:-.015em}
-${W} h2{font-size:15px;line-height:1.4;font-weight:600}
+${W} h1{font-size:var(--ds-text-26);line-height:var(--lh-head);font-weight:700;letter-spacing:-.02em}
+${W}:dir(rtl) h1{letter-spacing:0}
+${W} h2{font-size:var(--ds-text-16);line-height:1.35;font-weight:600;letter-spacing:-.01em}
 ${W} h3{font-size:14px;line-height:1.4;font-weight:600}
 ${W} a{color:var(--accent);text-underline-offset:2px}
 ${W} a:hover{color:var(--text)}
@@ -51,12 +52,12 @@ ${W} .v2-num{font-variant-numeric:tabular-nums}
 ${W} .v2-muted{color:var(--muted)}
 ${W} .v2-icon{flex:none}
 ${W} .v2-flip:dir(rtl){transform:scaleX(-1)}
-${W} .v2-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);min-height:var(--target);min-inline-size:var(--target);padding:0 15px;border-radius:var(--radius-control);border:1px solid var(--line-strong);background:var(--surface);color:var(--text);font-size:14px;font-weight:600;line-height:1.2;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .14s,border-color .14s,color .14s,transform .08s}
-${W} .v2-btn:hover{background:var(--subtle);border-color:var(--muted);color:var(--text)}
+${W} .v2-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);min-height:var(--target);min-inline-size:var(--target);padding:0 15px;border-radius:var(--radius-control);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:14px;font-weight:600;line-height:1.2;text-decoration:none;white-space:nowrap;box-shadow:0 1px 2px rgba(15,23,42,.04);cursor:pointer;transition:background-color var(--dur-press) var(--ease-out),border-color var(--dur-press) var(--ease-out),color var(--dur-press) var(--ease-out),transform .08s}
+${W} .v2-btn:hover{background:var(--subtle);border-color:var(--line-strong);color:var(--text)}
 ${W} .v2-btn:active:not(:disabled,[aria-disabled="true"]){transform:translateY(1px)}
-${W} .v2-btn--primary{padding:0 18px;border-color:transparent;background:var(--accent-fill);color:var(--on-accent);box-shadow:0 1px 2px rgba(29,91,214,.25)}
+${W} .v2-btn--primary{padding:0 18px;border-color:transparent;background:var(--accent-fill);color:var(--on-accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 1px 2px rgba(29,91,214,.28)}
 ${W} .v2-btn--primary:hover{background:var(--accent-fill-hover);border-color:transparent;color:var(--on-accent)}
-${W} .v2-btn--ghost{border-color:transparent;background:transparent;color:var(--accent)}
+${W} .v2-btn--ghost{border-color:transparent;background:transparent;box-shadow:none;color:var(--accent)}
 ${W} .v2-btn--ghost:hover{border-color:transparent;background:var(--subtle);color:var(--accent)}
 ${W} .v2-btn--danger{border-color:var(--bad);background:var(--bad);color:var(--surface)}
 ${W} .v2-btn--danger:hover{border-color:var(--bad);background:var(--bad);color:var(--surface);filter:brightness(.93)}
@@ -99,6 +100,7 @@ ${W} input[type=file]{max-inline-size:100%;font-size:13px;color:var(--text-2)}
 ${W} ::file-selector-button{min-height:var(--target);margin-inline-end:12px;padding:0 16px;border-radius:var(--radius-control);border:1px solid var(--line-strong);background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
 ${W} ::file-selector-button:hover{background:var(--subtle);border-color:var(--muted)}
 ${W} table{width:100%;border-collapse:collapse;font-size:14px}
+${W} .v2-table{min-inline-size:var(--v2-table-min,0)}
 ${W} caption{padding:0 0 8px;text-align:start;font-weight:600}
 ${W} thead th{padding:10px 14px;background:var(--subtle);color:var(--muted);border-bottom:1px solid var(--line);font-size:12px;font-weight:600;text-align:start;white-space:nowrap}
 ${W} :where(td,tbody th){padding:14px 16px;border-top:1px solid var(--line);vertical-align:middle}
