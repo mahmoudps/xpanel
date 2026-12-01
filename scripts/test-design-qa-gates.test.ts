@@ -28,9 +28,9 @@ describe('design-qa-gates static compliance & scale checks', () => {
     expect(res.gates.G1).toBe(true)
     expect(res.gates.G2).toBe(true)
     expect(res.metrics.notReadCount).toBeLessThanOrEqual(560)
-    expect(res.metrics.notObservedCount).toBeLessThanOrEqual(25)
+    expect(res.metrics.notObservedCount).toBeLessThanOrEqual(23)
     expect(res.metrics.importantCount).toBeLessThanOrEqual(349)
-    expect(res.metrics.inlineStyleCount).toBeLessThanOrEqual(820)
+    expect(res.metrics.inlineStyleCount).toBeLessThanOrEqual(815)
   })
 
   it('enforces zero Not read, Not observed, and inline styles across themes/v2/pages and browser G1-G16 coverage', () => {

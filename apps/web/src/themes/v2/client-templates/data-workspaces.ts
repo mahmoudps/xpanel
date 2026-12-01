@@ -37,7 +37,7 @@ export function accountSslTemplates(): string {
   +empty('account-ssl-empty',6)+fact('account-ssl-fact')+'<template data-xp-template="account-ssl-name"><div><bdi dir="ltr" data-xp-slot="value"></bdi></div></template><template data-xp-template="account-ssl-action">'+action('label','')+'</template>'
 }
 export function accountCronTemplates(): string {
- // Run facts hold a time or a localized "Not observed": direction follows the content, in the body font.
+ // Run facts hold a time or a localized status fallback: direction follows the content, in the body font.
  const observed=(slot:string):string=>`<td><bdi dir="auto" class="v2-num" data-xp-slot="${slot}"></bdi></td>`
  return row('account-cron-row',value('name')+value('schedule',true)+value('command',true)+observed('last-run')+observed('duration')+observed('next-run')+`<td><div class="v2-panel-service__actions" data-xp-slot="actions"></div></td>`,true)+empty('account-cron-empty',7)+'<template data-xp-template="account-cron-action">'+action('label','')+'</template>'
 }
