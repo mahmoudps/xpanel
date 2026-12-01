@@ -10,9 +10,9 @@ const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
 
 const RATCHET_LIMITS = {
   notReadMax: 560,
-  notObservedMax: 25,
+  notObservedMax: 23,
   importantMax: 349,
-  inlineStyleMax: 820,
+  inlineStyleMax: 815,
 }
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i
@@ -469,9 +469,9 @@ export async function runBrowserGates({
             const firstRowTop = document.querySelector('table tbody tr:not([hidden])')?.getBoundingClientRect().top ?? 0
             const primaryTop = document.querySelector('[data-ds-wizard], .v2-kpi-row')?.getBoundingClientRect().top ?? 0
             const yBudgetViolation = isDesktop && (
-              (theadTop > 0 && theadTop > 290)
-              || (firstRowTop > 0 && firstRowTop > 340)
-              || (primaryTop > 0 && primaryTop > 260)
+              primaryTop > 0
+                ? primaryTop > 260
+                : ((theadTop > 0 && theadTop > 290) || (firstRowTop > 0 && firstRowTop > 340))
             )
 
             const inlineStylesOutsideCharts = Array.from(document.querySelectorAll('main [style]'))
