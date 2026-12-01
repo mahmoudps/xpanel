@@ -604,7 +604,7 @@ export const collectProductionSbom = (sourceRoot, version, nodeVersion, packageM
 
   // Verified production external packages from lockfile & runtime policy
   const productionDependencies = [
-    { name: 'ws', version: '8.22.0', license: 'MIT', nativeAddon: false },
+    { name: 'ws', version: '8.23.1', license: 'MIT', nativeAddon: false },
     { name: '@xterm/xterm', version: '5.5.0', license: 'MIT', nativeAddon: false },
     { name: '@xterm/addon-fit', version: '0.10.0', license: 'MIT', nativeAddon: false },
     { name: 'tar-stream', version: '3.2.2', license: 'MIT', nativeAddon: false },
