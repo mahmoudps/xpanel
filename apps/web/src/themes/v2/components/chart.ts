@@ -76,10 +76,11 @@ export function lineChart(props: LineChartProps): string {
     return `${areaPath}<path d="${line}" fill="none" stroke="${color}" stroke-width="2"${series.dashed ? ' stroke-dasharray="5 4"' : ''} vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>`
   }).join('')
   const height = props.height ?? 240
+  const heightCls = props.height !== undefined && height !== 240 && [120, 150, 230].includes(height) ? ` v2-chart--h${height}` : ''
   const legend = props.series.map(series => `<li><svg aria-hidden="true" width="20" height="8" viewBox="0 0 20 8"><path d="M0 4h20" stroke="${series.dashed ? 'var(--chart-2)' : 'var(--accent)'}" stroke-width="2.5"${series.dashed ? ' stroke-dasharray="5 3"' : ''}/></svg>${escapeHtml(series.label)}</li>`).join('')
-  return `<figure class="v2-chart">
-<div class="v2-chart__plot" dir="ltr">${props.yTicks?.length ? `<div class="v2-chart__y v2-num" aria-hidden="true" style="block-size:${height}px">${props.yTicks.map(tick => `<span>${escapeHtml(tick)}</span>`).join('')}</div>` : ''}
-<div class="v2-chart__area"><svg role="img" aria-label="${escapeHtml(props.label)}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="block-size:${height}px">${grid}${layers}</svg>${props.xTicks?.length ? `<div class="v2-chart__x v2-num" aria-hidden="true">${props.xTicks.map(tick => `<span>${escapeHtml(tick)}</span>`).join('')}</div>` : ''}</div></div>
+  return `<figure class="v2-chart${heightCls}">
+<div class="v2-chart__plot" dir="ltr">${props.yTicks?.length ? `<div class="v2-chart__y v2-num" aria-hidden="true">${props.yTicks.map(tick => `<span>${escapeHtml(tick)}</span>`).join('')}</div>` : ''}
+<div class="v2-chart__area"><svg role="img" aria-label="${escapeHtml(props.label)}" height="${height}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${layers}</svg>${props.xTicks?.length ? `<div class="v2-chart__x v2-num" aria-hidden="true">${props.xTicks.map(tick => `<span>${escapeHtml(tick)}</span>`).join('')}</div>` : ''}</div></div>
 <ul class="v2-chart__legend">${legend}</ul>
 </figure>`
 }
@@ -92,19 +93,22 @@ export interface BarChartProps {
 }
 
 export function barChart(props: BarChartProps): string {
-  const n = Math.max(props.bars.length, 1), H = 100, slot = 10
+  const n = Math.max(props.bars.length, 1), H = 100, slot = 10, height = props.height ?? 120
+  const heightCls = props.height !== undefined && height !== 120 && [150, 230, 240].includes(height) ? ` v2-chart--h${height}` : ''
   const rects = props.bars.map((bar, i) => {
     const h = round(ratio(bar.value, props.max) * H)
     return `<rect x="${i * slot + 2}" y="${round(H - h)}" width="${slot - 4}" height="${h}" rx="1.5" fill="var(--accent-fill)"/>`
   }).join('')
-  return `<figure class="v2-chart v2-chart--bars" dir="ltr"><svg role="img" aria-label="${escapeHtml(props.label)}" viewBox="0 0 ${n * slot} ${H}" preserveAspectRatio="none" style="block-size:${props.height ?? 120}px"><path d="M0 ${H}H${n * slot}" stroke="var(--line)" vector-effect="non-scaling-stroke"/>${rects}</svg><div class="v2-chart__x v2-num" aria-hidden="true">${props.bars.map(bar => `<span>${escapeHtml(bar.label)}</span>`).join('')}</div></figure>`
+  return `<figure class="v2-chart v2-chart--bars${heightCls}" dir="ltr"><svg role="img" aria-label="${escapeHtml(props.label)}" height="${height}" viewBox="0 0 ${n * slot} ${H}" preserveAspectRatio="none"><path d="M0 ${H}H${n * slot}" stroke="var(--line)" vector-effect="non-scaling-stroke"/>${rects}</svg><div class="v2-chart__x v2-num" aria-hidden="true">${props.bars.map(bar => `<span>${escapeHtml(bar.label)}</span>`).join('')}</div></figure>`
 }
 
-export const CHART_CSS = `.v2-chart{display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
+export const CHART_CSS = `.v2-chart{--v2-chart-h:240px;display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
+.v2-chart--h120{--v2-chart-h:120px}.v2-chart--h150{--v2-chart-h:150px}.v2-chart--h230{--v2-chart-h:230px}.v2-chart--h240{--v2-chart-h:240px}
 .v2-chart__plot{display:flex;gap:var(--space-1)}
-.v2-chart__y{display:flex;flex-direction:column;justify-content:space-between;font-size:11px;color:var(--muted);text-align:end}
+.v2-chart__y{display:flex;flex-direction:column;justify-content:space-between;block-size:var(--v2-chart-h);font-size:11px;color:var(--muted);text-align:end}
 .v2-chart__area{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:var(--space-1)}
-.v2-chart svg[role=img]{display:block;inline-size:100%}
+.v2-chart svg[role=img]{display:block;inline-size:100%;block-size:var(--v2-chart-h)}
+.v2-chart--bars{--v2-chart-h:120px}
 .v2-chart__x{display:flex;justify-content:space-between;gap:4px;font-size:11px;color:var(--muted)}
 .v2-chart--bars .v2-chart__x>span{flex:1 1 0;text-align:center}
 .v2-chart__legend{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);font-size:13px;color:var(--text-2)}
