@@ -34,7 +34,7 @@ ${R} *,${R} *::before,${R} *::after{box-sizing:border-box}
 ${R} [hidden]{display:none!important}
 ${W} :is(h1,h2,h3,h4,p,figure,dl,dd,pre){margin:0}
 ${W} h1{font-size:var(--ds-text-26);line-height:var(--lh-head);font-weight:700;letter-spacing:-.02em}
-${W}:dir(rtl) h1{letter-spacing:0}
+${W}:dir(rtl) :is(h1,h2){letter-spacing:0}
 ${W} h2{font-size:var(--ds-text-16);line-height:1.35;font-weight:600;letter-spacing:-.01em}
 ${W} h3{font-size:14px;line-height:1.4;font-weight:600}
 ${W} a{color:var(--accent);text-underline-offset:2px}

@@ -150,7 +150,7 @@ function contextCard(context: NavContext): string {
     ? `<span class="v2-ctx__avatar" aria-hidden="true">${escapeHtml(context.initial)}</span>`
     : `<span class="v2-ctx__tile" aria-hidden="true">${icon('server')}</span>`
   const status = context.status ? `<span class="v2-ctx__status v2-ctx__status--${context.status.tone}"><span aria-hidden="true"></span>${escapeHtml(context.status.label)}</span>` : ''
-  const meters = (context.meters ?? []).map(m => `<div class="v2-ctx__meter"><div><span>${escapeHtml(m.label)}</span><span class="v2-num">${escapeHtml(m.valueText)}</span></div><div class="v2-ctx__bar" aria-hidden="true"><span class="v2-ctx__fill v2-ctx__fill--${m.tone ?? 'info'}" style="inline-size:${Math.min(100, Math.max(0, m.percent ?? 0))}%"></span></div></div>`).join('')
+  const meters = (context.meters ?? []).map(m => `<div class="v2-ctx__meter"><div><span>${escapeHtml(m.label)}</span><span class="v2-num">${escapeHtml(m.valueText)}</span></div><progress class="v2-ctx__bar v2-bar--${m.tone ?? 'info'}" max="100" value="${Math.min(100, Math.max(0, m.percent ?? 0))}" aria-hidden="true"></progress></div>`).join('')
   const meta = context.meta?.length ? `<div class="v2-ctx__meta v2-num">${context.meta.map(item => `<bdi dir="ltr">${escapeHtml(item)}</bdi>`).join('')}</div>` : ''
   return `<section class="v2-ctx" aria-label="${escapeHtml(context.label)}"><div class="v2-ctx__id">${mark}<div class="v2-ctx__text"><span class="v2-ctx__title" title="${escapeHtml(context.title)}"><bdi class="v2-mono v2-ctx__name" dir="ltr">${escapeHtml(context.title)}</bdi>${context.badge ? `<span class="v2-ctx__badge">${escapeHtml(context.badge)}</span>` : ''}</span>${context.detail ? `<bdi class="v2-ctx__detail v2-mono" dir="ltr" title="${escapeHtml(context.detail)}">${escapeHtml(context.detail)}</bdi>` : ''}${status}</div></div>${meters}${meta}</section>`
 }
@@ -260,9 +260,13 @@ ${SIDE}__close{display:none;border-color:var(--nav-line);background:transparent;
 .v2-ctx__meter{display:flex;flex-direction:column;gap:6px;font-size:12px}
 .v2-ctx__meter>div:first-child{display:flex;justify-content:space-between;gap:var(--space-1)}
 .v2-ctx__meter .v2-num{color:var(--nav-strong)}
-.v2-ctx__bar{height:5px;border-radius:3px;background:var(--nav-line);overflow:hidden}
-.v2-ctx__fill{display:block;height:100%;border-radius:3px;background:var(--nav-accent)}
-.v2-ctx__fill--warn{background:var(--nav-warn)}.v2-ctx__fill--bad{background:var(--nav-bad)}.v2-ctx__fill--ok{background:var(--nav-ok)}
+.v2-ctx__bar{appearance:none;inline-size:100%;block-size:5px;border:0;border-radius:3px;background:var(--nav-line);overflow:hidden}
+.v2-ctx__bar::-webkit-progress-bar{block-size:5px;border:0;border-radius:3px;background:var(--nav-line)}
+.v2-ctx__bar::-webkit-progress-value{background:var(--nav-accent);border-radius:3px}
+.v2-ctx__bar::-moz-progress-bar{background:var(--nav-accent);border-radius:3px}
+.v2-ctx__bar.v2-bar--warn::-webkit-progress-value,.v2-ctx__bar.v2-bar--warn::-moz-progress-bar{background:var(--nav-warn)}
+.v2-ctx__bar.v2-bar--bad::-webkit-progress-value,.v2-ctx__bar.v2-bar--bad::-moz-progress-bar{background:var(--nav-bad)}
+.v2-ctx__bar.v2-bar--ok::-webkit-progress-value,.v2-ctx__bar.v2-bar--ok::-moz-progress-bar{background:var(--nav-ok)}
 .v2-ctx__meta{display:flex;justify-content:space-between;gap:var(--space-1);font-size:11px;color:var(--nav-muted)}
 .v2-shell summary::-webkit-details-marker{display:none}
 .v2-nav ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
