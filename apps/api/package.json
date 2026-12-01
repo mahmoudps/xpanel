@@ -18,7 +18,7 @@
     "@xpanel/os": "workspace:*",
     "@xpanel/render": "workspace:*",
     "@xpanel/state": "workspace:*",
-    "ws": "8.22.0"
+    "ws": "8.23.1"
   },
   "license": "AGPL-3.0-only"
 }
