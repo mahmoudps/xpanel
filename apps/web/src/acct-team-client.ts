@@ -182,7 +182,7 @@ function bindAccountTeam(askDialog: ((options: Record<string, unknown>) => Promi
       if (!request || !readable()) { note(status, 'unavailable', t('The team cannot be read from this page.')); return }
       loading.hidden = false; lock(true); note(status, 'reading', t('Reading the team...'))
       try { paint(readAccountTeamView(await request('GET', '/api/account/team'))) }
-      catch (error) { view = null; rows.replaceChildren(); empty.hidden = true; signInState.dataset.stateChip = 'unavailable'; signInState.textContent = t('Not read'); note(status, 'failed', failText(error, t('The team could not be read or verified. Nothing was changed.'))); lock(false) }
+      catch (error) { view = null; rows.replaceChildren(); empty.hidden = true; signInState.dataset.stateChip = 'unavailable'; signInState.textContent = t('Unavailable'); note(status, 'failed', failText(error, t('The team could not be read or verified. Nothing was changed.'))); lock(false) }
       finally { loading.hidden = true }
     }
     const submitChange = async (method: string, path: string, body: Record<string, unknown>, target: HTMLElement, progress: string, done: string, fallback: string, expect: (next: AccountTeamView) => boolean): Promise<boolean> => {

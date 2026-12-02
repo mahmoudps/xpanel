@@ -22,7 +22,7 @@ export function svcSet(target: Json, path: string, value: unknown): void {
   for (const part of parts) { if (!current[part] || typeof current[part] !== 'object') current[part] = {}; current = current[part] }
   current[last] = value
 }
-/** Text for one value; a value the server did not send stays "Not read", never zero or empty. */
+/** Text for one value; a value the server did not send stays "Unavailable", never zero or empty. */
 export function svcShow(value: unknown, format: string, labels: Record<string, string> | null, words: { none: string; yes: string; no: string }, when: (value: string) => string): string {
   if (value === null || value === undefined) return words.none
   if (Array.isArray(value)) return value.map(item => labels?.[item] ?? item).join('; ')
@@ -55,7 +55,7 @@ function bindSvcPanels(askDialog: Ask | undefined): void {
     const canManage = (): boolean => canRead() && root.dataset.svcCanManage === 'true' && !root.closest('[data-wiring="unavailable"],[data-wiring="soon"],[data-readonly="true"],[data-read-only="true"],[data-capability-state="unavailable"],[aria-disabled="true"],fieldset:disabled')
     const status = root.querySelector<HTMLElement>('[data-svc-status]')
     const note = (state: string, message: string): void => { if (!status) return; status.dataset.state = state; status.textContent = message; status.setAttribute('role', ['failed', 'unknown'].includes(state) ? 'alert' : 'status') }
-    const words = { none: t('Not read'), yes: t('Yes'), no: t('No') }
+    const words = { none: t('Unavailable'), yes: t('Yes'), no: t('No') }
     const show = (value: unknown, format: string, labels: Record<string, string> | null): string => svcShow(value, format, labels, words, stamp => displayDateTime(stamp))
     const inputs = [...root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[data-svc-input]')]
     const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-svc-op]')]

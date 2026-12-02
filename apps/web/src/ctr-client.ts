@@ -46,7 +46,7 @@ function bindCtr(askDialog: Ask | undefined, parse: typeof readCtrView): void {
       items.forEach((values, position) => { const row = cloneViewRecord(root, 'ctr-' + key + '-row', 'tr', values); bind?.(row, position); body.append(row) })
       if (!items.length) body.append(cloneViewRecord(root, 'ctr-' + key + '-empty', 'tr', { message }))
     }
-    const stateLabel = (state: string): string => ({ running: t('Running'), starting: t('Starting'), stopped: t('Stopped'), failed: t('Failed'), exited: t('Exited'), created: t('Created'), paused: t('Paused'), unknown: t('Not read') } as Record<string, string>)[state] ?? state
+    const stateLabel = (state: string): string => ({ running: t('Running'), starting: t('Starting'), stopped: t('Stopped'), failed: t('Failed'), exited: t('Exited'), created: t('Created'), paused: t('Paused'), unknown: t('Unavailable') } as Record<string, string>)[state] ?? state
     const reasonText = (reason: string | null): string => ({ 'not-installed': t('Podman is not installed. Install it from the software center; the engine stays off until then.'), 'newuidmap-missing': t('Rootless containers need newuidmap, which is not installed.'), 'no-subordinate-ids': t('This account has no subordinate IDs, so rootless containers cannot start.'), 'unsupported-host': t('Container engines cannot be read on this host. Nothing was read or changed.'), 'no-engine': t('No Podman or Docker engine is installed. Install Podman from the software center to run containers.') } as Record<string, string>)[reason ?? ''] ?? t('The container store could not be read or its output could not be verified.')
     const refusal = (error: unknown, change: boolean): void => {
       const raw = (error && typeof error === 'object' ? error : {}) as Record<string, any>, detailed = raw.details ?? raw.detail ?? {}, code = Number(raw.status)
@@ -95,14 +95,14 @@ function bindCtr(askDialog: Ask | undefined, parse: typeof readCtrView): void {
       })
     }
     const paintPolicy = (): void => {
-      if (field['config-path']) field['config-path'].textContent = policy?.configPath ?? t('Not read')
+      if (field['config-path']) field['config-path'].textContent = policy?.configPath ?? t('Unavailable')
       if (field['catalog-source'] && policy) {
         field['catalog-source'].textContent = policy.catalog.source === 'signed' ? t('Signed feed, sequence {sequence}', { sequence: policy.catalog.sequence ?? 0 }) : policy.catalog.reason ? t('Shipped apps: the stored feed is not valid ({reason})', { reason: policy.catalog.reason }) : t('Shipped with the panel')
         field['catalog-expires']!.textContent = policy.catalog.expiresAt ? formatDisplayDateTime(policy.catalog.expiresAt) : t('Does not expire')
         if (!value('feed-url')) input('feed-url').value = policy.feedUrl ?? ''
       }
       if (field['search-registry'] && policy) { const current = input('search-registry').value; input('search-registry').replaceChildren(...policy.registries.map(item => new Option(item.host, item.host))); if (current) input('search-registry').value = current }
-      if (field['stack-path']) field['stack-path'].textContent = policy?.stackPath ?? t('Not read')
+      if (field['stack-path']) field['stack-path'].textContent = policy?.stackPath ?? t('Unavailable')
       const list = policy?.registries ?? []
       fill('registries', list.map(item => ({ host: item.host, namespace: item.namespace ?? t('Any'), mirror: item.mirror ?? t('None') })), t('No registry is trusted, so no image can be pulled.'), (row, position) => {
         const item = list[position]!, edit = viewAction(row, 'edit'); edit.dataset.ctrOpen = 'true'
@@ -120,21 +120,21 @@ function bindCtr(askDialog: Ask | undefined, parse: typeof readCtrView): void {
     }
     const paintScope = (): void => {
       const stats = scope?.stats ?? []
-      fill('stats', stats.map(row => ({ name: row.name, state: stateLabel(row.state), cpu: row.cpu === 'Not read' ? t('Not read') : row.cpu, memory: row.memory === 'Not read' ? t('Not read') : row.memory, network: row.network === 'Not read' ? t('Not read') : row.network })), scope ? t('This scope reports no containers.') : t('No containers have been read.'), (row, position) => {
+      fill('stats', stats.map(row => ({ name: row.name, state: stateLabel(row.state), cpu: row.cpu === 'Not read' ? t('Unavailable') : row.cpu, memory: row.memory === 'Not read' ? t('Unavailable') : row.memory, network: row.network === 'Not read' ? t('Unavailable') : row.network })), scope ? t('This scope reports no containers.') : t('No containers have been read.'), (row, position) => {
         const button = viewAction(row, 'details'); button.dataset.ctrOpen = 'true'; button.setAttribute('aria-label', t('Details of {name}', { name: stats[position]!.name }))
         button.addEventListener('click', () => { void openDetail(stats[position]!.id) })
       })
       paintStacks()
       const images = scope?.images ?? []
       const store = scope?.scope === 'account' ? t('This account store is empty.') : t('Choose an account to manage its store.')
-      fill('images', images.map(image => ({ reference: image.id.slice(0, 12), tags: image.tags.join(', ') || t('Untagged'), size: image.size ?? t('Not read') })), store, (row, position) => {
+      fill('images', images.map(image => ({ reference: image.id.slice(0, 12), tags: image.tags.join(', ') || t('Untagged'), size: image.size ?? t('Unavailable') })), store, (row, position) => {
         const image = images[position]!
         viewAction(row, 'push').addEventListener('click', () => { if (value('push-destination')) void run({ op: 'image.push', id: image.id, destination: value('push-destination') }) })
         viewAction(row, 'export').addEventListener('click', () => { if (value('archive-path')) void run({ op: 'image.export', id: image.id, path: value('archive-path') }) })
         viewAction(row, 'remove').addEventListener('click', () => { void run({ op: 'image.remove', id: image.id }, [t('Remove image {name}?', { name: image.tags[0] ?? image.id.slice(0, 12) }), t('The image leaves this account store. A container that uses it blocks the removal.')]) })
       })
       const networks = scope?.networks ?? []
-      fill('networks', networks.map(item => ({ name: item.name, driver: item.driver ?? t('Not read'), subnets: item.subnets.join(', ') || t('None') })), store, (row, position) => {
+      fill('networks', networks.map(item => ({ name: item.name, driver: item.driver ?? t('Unavailable'), subnets: item.subnets.join(', ') || t('None') })), store, (row, position) => {
         const item = networks[position]!; viewAction(row, 'remove').addEventListener('click', () => { void run({ op: 'network.remove', name: item.name }, [t('Remove network {name}?', { name: item.name }), t('Containers attached to it block the removal.')]) })
       })
       const volumes = scope?.volumes ?? []
@@ -244,8 +244,8 @@ function bindCtr(askDialog: Ask | undefined, parse: typeof readCtrView): void {
         const query = scope?.scope === 'account' ? '?account=' + encodeURIComponent(scope.account!) + '&id=' + id : '?engine=' + encodeURIComponent(row?.engine ?? 'podman') + '&id=' + id
         detail = parse('detail', await transport!('GET', BASE + '/detail' + query))
         const d = detail!, set = (key: string, text: string): void => { field[key]!.textContent = text }
-        set('detail-name', d.name); set('detail-image', d.image); set('detail-state', stateLabel(d.state)); set('detail-started', d.startedAt ?? t('Not read')); set('detail-ips', d.ips.join(', ') || t('None')); set('detail-ports', d.ports.join(', ') || t('None'))
-        set('detail-networks', d.networks.join(', ') || t('None')); set('detail-restart', d.restart ?? t('Not read')); set('detail-mounts', d.mounts.map(m => m.source + ' -> ' + m.target + (m.readOnly ? ' (ro)' : '')).join(', ') || t('None')); set('detail-logs', d.logs.join('\n') || t('No log lines.'))
+        set('detail-name', d.name); set('detail-image', d.image); set('detail-state', stateLabel(d.state)); set('detail-started', d.startedAt ?? t('Unavailable')); set('detail-ips', d.ips.join(', ') || t('None')); set('detail-ports', d.ports.join(', ') || t('None'))
+        set('detail-networks', d.networks.join(', ') || t('None')); set('detail-restart', d.restart ?? t('Unavailable')); set('detail-mounts', d.mounts.map(m => m.source + ' -> ' + m.target + (m.readOnly ? ' (ro)' : '')).join(', ') || t('None')); set('detail-logs', d.logs.join('\n') || t('No log lines.'))
         field.detail.hidden = false; field.managed!.hidden = d.managed === null; field.terminal!.hidden = d.scope !== 'account'
         terminalLink()
         void followLogs(logQuery(), field['detail-logs']!)

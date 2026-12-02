@@ -17,7 +17,7 @@ function archiveTemplates(t: ReturnType<typeof operationContext>['t']): string {
 export function renderV2AccountBackupPage(props: PanelSurfaceProps, authority: PanelOperationAuthority = deniedOperationAuthority): string {
   const { t, canManage, canRead, account } = operationContext(props, authority, '/files/backup')
   props = { ...props, account }
-  const unknown = t(msgid('Loading...'))
+  const unknown = '—'
   const summary = `<div class="v2-kpi-row">${[
     { label: t(msgctxt('theme:v2', 'Archive workflow')), value: t(msgid('Home files')), note: t(msgid('Mailbox data and mail settings — preserved separately')) },
     { label: t(msgctxt('theme:v2', 'Maximum home archive')), value: '2 GiB', note: t(msgctxt('theme:v2', 'The account archive provider enforces this limit.')) },
@@ -26,7 +26,7 @@ export function renderV2AccountBackupPage(props: PanelSurfaceProps, authority: P
   ].map(item => kpiCard(item)).join('')}</div>`
   const archiveList = operationCard('v2-backup-archives', t(msgid('Archives')),
     `${operationField('v2-account-backup-selected', t(msgid('Selected archive')), operationSelect('<select id="v2-account-backup-selected" dir="ltr" data-account-backup-select disabled></select>'))}
-${operationTable('v2-account-backup-table', t(msgid('Account archives')), [t(msgid('Archive')), t(msgid('Contents')), t(msgid('Size')), t(msgid('Location')), t(msgctxt('theme:v2', 'Checksum')), t(msgid('Actions'))], { 'data-account-backup-archives': true, 'data-xp-columns': 6 }, unreadRow(6, t(msgid('Archives have not been read.'))))}
+${operationTable('v2-account-backup-table', t(msgid('Account archives')), [t(msgid('Archive')), t(msgid('Contents')), t(msgid('Size')), t(msgid('Location')), t(msgctxt('theme:v2', 'Checksum')), t(msgid('Actions'))], { 'data-account-backup-archives': true, 'data-xp-columns': 6 }, unreadRow(6, t(msgid('Pending'))))}
 <div class="v2-panel-operation-actions"><a class="v2-btn" data-account-backup-download aria-disabled="true">${escapeHtml(t(msgid('Download selected archive')))}</a>${operationButton(t(msgid('Review restore differences')), { 'data-account-backup-preview': true })}${operationButton(t(msgid('Read archives')), { 'data-account-backup-refresh': true })}</div>${archiveTemplates(t)}`,
     t(msgctxt('theme:v2', 'A host archive is not an off-server disaster recovery copy.')))
   const create = operationCard('v2-backup-create', t(msgid('Back up account files')),
@@ -73,5 +73,5 @@ ${operationTable('v2-account-backup-diff', t(msgid('Restore differences')), [t(m
     + views.map(([key, , html], index) => tabPanel({ id: `v2-backup-panel-${key}`, tabId: `v2-backup-tab-${key}`, bodyHtml: html, hidden: index > 0, sectionSpacing: true })).join('')
     : `<div class="v2-panel-operation-stack">${archives}</div>`
   return operationPage(props, '/files/backup', t(msgid('Backup wizard')), t(msgctxt('theme:v2', 'Create account archives, compare real home-file differences and restore only the reviewed changes.')),
-    `<div data-account-backup data-account-backup-account="${escapeHtml(account?.id ?? '')}" data-account-backup-username="${escapeHtml(account?.username ?? '')}" data-account-backup-manage="${canManage}"${views.length ? ' data-presentation-tabs="panels"' : ''}>${summary}<p role="status" data-account-backup-status data-state="unread">${escapeHtml(t(msgid('Account archives have not been read.')))}</p>${body}</div>`, undefined, authority)
+    `<div data-account-backup data-account-backup-account="${escapeHtml(account?.id ?? '')}" data-account-backup-username="${escapeHtml(account?.username ?? '')}" data-account-backup-manage="${canManage}"${views.length ? ' data-presentation-tabs="panels"' : ''}>${summary}<p role="status" data-account-backup-status data-state="unread">${escapeHtml(t(msgid('Pending')))}</p>${body}</div>`, undefined, authority)
 }

@@ -6,13 +6,13 @@ import { actions, area, button, check, context, esc, frameRead, field, fields, h
 export function renderV2WhmSecurityOverview(input: WhmObservationInput): string {
   const { t, canRead, canManage } = context(input)
   // The advisor client writes a count into each tile, so the tile keeps the numeric value size from the start.
-  const summaries = `<section class="v2-kpi-row" aria-label="${esc(t(msgctxt('theme:v2', 'Security advisor')))}">${([['all', msgid('Checks')], ['observed-ok', msgctxt('whm-security-client', 'Observed')], ['attention', msgid('Warnings')], ['unavailable', msgid('Not verified')]] as const).map(([state, label]) => kpiCard({ label: t(label), value: '—', numeric: true, note: t(msgid('Loading...')), headingLevel: 2, valueHooks: { 'data-whm-security-count': state } })).join('')}</section>`
+  const summaries = `<section class="v2-kpi-row" aria-label="${esc(t(msgctxt('theme:v2', 'Security advisor')))}">${([['all', msgid('Checks')], ['observed-ok', msgctxt('whm-security-client', 'Observed')], ['attention', msgid('Warnings')], ['unavailable', msgid('Not verified')]] as const).map(([state, label]) => kpiCard({ label: t(label), value: '—', numeric: true, note: t(msgid('Pending')), headingLevel: 2, valueHooks: { 'data-whm-security-count': state } })).join('')}</section>`
   // The state filter is a radio group read by page CSS; no controller is involved.
   const filter = `<div class="v2-observation__filter" role="radiogroup" aria-label="${esc(t(msgid('State')))}">${([['all', msgid('All')], ['observed-ok', msgctxt('whm-security-client', 'Observed')], ['attention', msgctxt('whm-security-client', 'Review')], ['unavailable', msgid('Unavailable')]] as const).map(([state, label], index) => `<label><input type="radio" name="v2-security-state" value="${state}"${index === 0 ? ' checked' : ''}${canRead ? '' : ' disabled'}><span>${esc(t(label))}</span></label>`).join('')}</div>`
   const factTemplates = xpTemplate('whm-security-fact-technical', '<div><dt data-xp-slot="label"></dt><dd><bdi class="v2-mono v2-num" dir="ltr" data-xp-slot="value"></bdi></dd></div>') + xpTemplate('whm-security-fact-text', '<div><dt data-xp-slot="label"></dt><dd><span data-xp-slot="value"></span></dd></div>')
-  const evidence = `<div class="v2-observation__groups" data-whm-security-evidence>${help(t, msgid('Checks show individual host observations. No overall security score or capability qualification is inferred. Configuration values are labeled separately.'))}<dl class="v2-observation__facts" data-whm-security-configuration></dl>${filter}${table(t, msgid('Security observations have not been read'), [msgid('Check'), msgid('State'), msgid('Observed value')], { 'data-whm-security-check-rows': true })}<p class="v2-observation__filter-empty">${esc(t(msgid('No loaded rows match these filters.')))}</p>${actions(button(t, msgid('Read security observations'), { 'data-whm-security-refresh': true }))}${status(t, msgid('Security observations have not been read.'), { 'data-whm-security-status': true })}${factTemplates}</div>`
-  const compilerFacts = ([['restriction', msgid('Compilers')], ['host-state', msgid('Host state')], ['commands', msgid('Restricted commands')], ['group', msgid('Compiler group')], ['hook', msgid('Re-apply after package updates')], ['updated', msgid('Last saved (UTC)')], ['reconcile', msgid('Last apply request')], ['observed-at', msgid('Observed at (UTC)')]] as const)
-    .map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd><bdi class="v2-num" data-sec-field="${key}">${esc(t(msgid('Loading...')))}</bdi></dd></div>`).join('')
+  const evidence = `<div class="v2-observation__groups" data-whm-security-evidence>${help(t, msgid('Checks show individual host observations. No overall security score or capability qualification is inferred. Configuration values are labeled separately.'))}<dl class="v2-observation__facts" data-whm-security-configuration></dl>${filter}${table(t, msgid('Security observations'), [msgid('Check'), msgid('State'), msgid('Observed value')], { 'data-whm-security-check-rows': true })}<p class="v2-observation__filter-empty">${esc(t(msgid('No loaded rows match these filters.')))}</p>${actions(button(t, msgid('Read security observations'), { 'data-whm-security-refresh': true }))}${status(t, msgid('Pending'), { 'data-whm-security-status': true })}${factTemplates}</div>`
+  const compilerFacts = ([['restriction', msgid('Compilers')], ['host-state', msgid('Host state')], ['commands', msgid('Restricted commands')], ['group', msgid('Compiler group')], ['hook', msgid('Re-apply after package updates')], ['updated', msgid('Last saved')], ['reconcile', msgid('Last apply request')], ['observed-at', msgid('Observed at')]] as const)
+    .map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd><bdi class="v2-num" data-sec-field="${key}">—</bdi></dd></div>`).join('')
   const policyField = (key: string, label: string, extra = ' min="1" dir="ltr"'): string => {
     const id = `v2-sign-in-${key.replaceAll('.', '-')}`
     return field(t, id, label, inputControl(id, { 'data-sign-in-field': key }, false, extra, 'number'))
@@ -21,14 +21,14 @@ export function renderV2WhmSecurityOverview(input: WhmObservationInput): string 
     .map(([id, label]) => `<a href="#v2-observation-${id}">${esc(t(label))}</a>`).join('')}</nav>`
   const panelAccess = (canRead || frameRead(input)) ? input.panelAccessSummary : undefined
   const entranceValue = !panelAccess
-    ? esc(t(msgid('Loading...')))
+    ? '—'
     : panelAccess.state === 'invalid'
       ? esc(t(msgid('Invalid policy file')))
       : panelAccess.entrancePath
         ? `<bdi class="v2-mono" dir="ltr">${esc(panelAccess.entrancePath)}</bdi>${panelAccess.entranceListeners.length ? ` · <bdi class="v2-mono" dir="ltr">${esc(panelAccess.entranceListeners.join(', '))}</bdi>` : ''}`
         : esc(t(msgid('Off')))
   const allowlistValue = !panelAccess
-    ? esc(t(msgid('Loading...')))
+    ? '—'
     : panelAccess.state === 'invalid'
       ? esc(t(msgid('Invalid policy file')))
       : panelAccess.listeners.xpanel === 0 && panelAccess.listeners.xwhm === 0 && panelAccess.listeners.xmail === 0
@@ -44,7 +44,7 @@ export function renderV2WhmSecurityOverview(input: WhmObservationInput): string 
       + fields(field(t, 'v2-sign-in-ip-allow', msgid('Addresses never locked, one per line'), area('v2-sign-in-ip-allow', { 'data-sign-in-field': 'lockout.ipAllow' }, ' rows="4" dir="ltr"'))
         + field(t, 'v2-sign-in-ip-deny', msgid('Addresses always refused, one per line'), area('v2-sign-in-ip-deny', { 'data-sign-in-field': 'lockout.ipDeny' }, ' rows="4" dir="ltr"')))
       + help(t, msgid('Addresses on the never-locked list are not counted or locked. A locked or refused address is turned away by the panel sign-in; it is not added to the firewall.')))
-  const locked = section(t, 'security-locked', msgctxt('approved-xwhm', 'Locked right now'), table(t, msgctxt('approved-xwhm', 'Locked right now'), [msgid('Username or address'), msgid('Failed attempts'), msgid('Until (UTC)')], { 'data-sign-in-lockouts': true })
+  const locked = section(t, 'security-locked', msgctxt('approved-xwhm', 'Locked right now'), table(t, msgctxt('approved-xwhm', 'Locked right now'), [msgid('Username or address'), msgid('Failed attempts'), msgid('Until')], { 'data-sign-in-lockouts': true })
       + field(t, 'v2-sign-in-unlock-target', msgid('Lock to lift'), select(t, 'v2-sign-in-unlock-target', { 'data-sign-in-unlock-target': true }, []))
       + actions(button(t, msgid('Unlock username'), { 'data-sign-in-unlock': 'username' }) + button(t, msgid('Unblock address'), { 'data-sign-in-unlock': 'ip' }))
       + help(t, msgid('Every lock and unlock is written to the audit log.')))
@@ -55,7 +55,7 @@ export function renderV2WhmSecurityOverview(input: WhmObservationInput): string 
       + `<h3>${esc(t(msgid('Sessions')))}</h3>` + fields(policyField('session.idleMin', msgid('Idle timeout, minutes'), ' min="1" max="30" dir="ltr"') + policyField('session.absoluteHours', msgid('Session lifetime, hours'), ' min="1" max="24" dir="ltr"'))
       + help(t, msgid('Sessions end after at most 30 idle minutes and 24 hours in any case; shorter values apply to every panel sign-in.'))
   )
-  const saveBar = `<div class="v2-observation__savebar">${status(t, canRead ? msgid('Nothing has been read yet.') : msgid('This page requires an authorized administrator. Nothing was read or changed.'), { 'data-sign-in-status': true }, canRead ? 'unread' : 'unavailable')}${actions(button(t, msgid('Refresh'), { 'data-sign-in-refresh': true }, canRead) + button(t, msgid('Save sign-in policy'), { 'data-sign-in-save': true }, false, true))}</div>`
+  const saveBar = `<div class="v2-observation__savebar">${status(t, canRead ? msgid('Pending') : msgid('This page requires an authorized administrator. Nothing was read or changed.'), { 'data-sign-in-status': true }, canRead ? 'unread' : 'unavailable')}${actions(button(t, msgid('Refresh'), { 'data-sign-in-refresh': true }, canRead) + button(t, msgid('Save sign-in policy'), { 'data-sign-in-save': true }, false, true))}</div>`
   // WHM cPHulk, Password Strength Configuration and session lifetimes, painted by the sign-in policy client from GET /api/server/sec/sign-in.
   const columns = `<div class="v2-observation__columns" data-sign-in-policy data-sign-in-can-read="${canRead}" data-sign-in-can-manage="${canManage}"><div class="v2-observation__groups">${access}${mfa}${passwords}</div><div class="v2-observation__groups">${locked}${lockout}</div>${saveBar}</div>`
   const tokensSummary = `<dl class="v2-observation__facts"><div><dt>${esc(t(msgid('Scope model')))}</dt><dd><bdi class="v2-mono" dir="ltr">accounts, plans, dns, backups, transfer, metrics</bdi></dd></div><div><dt>${esc(t(msgid('Workspace')))}</dt><dd>${esc(t(msgctxt('theme:v2', 'Managed on API tokens')))}</dd></div></dl>`
@@ -63,15 +63,15 @@ export function renderV2WhmSecurityOverview(input: WhmObservationInput): string 
   const phpCanRead = canRead || frameRead(input)
   const body = summaries + section(t, 'security-evidence', msgctxt('theme:v2', 'Advisor findings'), evidence) + jump + columns
     + section(t, 'security-tokens', msgctxt('approved-xwhm', 'API tokens'), tokensSummary
-      + table(t, msgid('Current API tokens'), [msgid('Name'), msgid('Scopes'), msgid('Allowed addresses'), msgctxt('approved-xwhm', 'Expires'), msgid('Last used (UTC)'), msgid('Manage')], { 'data-v2-security-tokens': true })
-      + actions(link(t, msgctxt('approved-xwhm', 'API tokens'), '/whm/panel/api-tokens')) + help(t, msgctxt('theme:v2', 'Create and revoke tokens in their dedicated authenticated workspace. Token values are not read here.')))
+      + table(t, msgid('Current API tokens'), [msgid('Name'), msgid('Scopes'), msgid('Allowed addresses'), msgctxt('approved-xwhm', 'Expires'), msgid('Last used'), msgid('Manage')], { 'data-v2-security-tokens': true })
+      + actions(link(t, msgctxt('approved-xwhm', 'API tokens'), '/whm/panel/api-tokens')) + help(t, msgctxt('theme:v2', 'Create and revoke tokens in their dedicated authenticated workspace. Token secrets are never shown here.')))
     + section(t, 'security-waf', msgid('Nginx web application firewall'), wafSummary
       + actions(link(t, msgid('Web application firewall'), '/whm/security/waf')) + help(t, msgctxt('theme:v2', 'Configure edge rate limits, request body limits, deny lists and ModSecurity on the dedicated WAF page.')))
     + '<div class="v2-observation__columns v2-observation__columns--wide-end">' + section(t, 'security-php-functions', msgid('Dangerous PHP functions'), help(t, msgid('Checked functions are disabled globally in PHP pools and wrappers unless an account holds an explicit exception.'))
       + fields(['exec', 'shell_exec', 'system', 'passthru', 'proc_open', 'popen'].map(name => check(t, name, { 'data-sec-php-fn': name })).join(''))
       + table(t, msgid('PHP function exceptions'), [msgid('Account'), msgid('Functions'), msgid('Reason')], { 'data-v2-security-php-exceptions': true })
       + actions(button(t, msgid('Save PHP functions'), { 'data-sec-php-save': true }, false, true) + link(t, msgid('Add exception'), '/whm/software/php'))
-      + status(t, phpCanRead ? msgid('Nothing has been read yet.') : msgid('This page requires an authorized administrator. Nothing was read or changed.'), { 'data-sec-php-status': true }, phpCanRead ? 'unread' : 'unavailable'),
+      + status(t, phpCanRead ? msgid('Pending') : msgid('This page requires an authorized administrator. Nothing was read or changed.'), { 'data-sec-php-status': true }, phpCanRead ? 'unread' : 'unavailable'),
       { 'data-whm-php-functions': true, 'data-can-read': String(phpCanRead), 'data-can-manage': String(canManage) })
     // cPanel WHM Compiler Access, painted by the sec client from GET /api/server/sec/compiler-access.
     + section(t, 'security-compiler', msgctxt('approved-xwhm', 'Compiler lock'), check(t, msgid('Restrict compiler access'), { 'data-sec-input': 'restricted' })
@@ -79,7 +79,7 @@ export function renderV2WhmSecurityOverview(input: WhmObservationInput): string 
       + table(t, msgid('Compiler exceptions'), [msgid('Account'), msgid('Reason')], { 'data-sec-rows': 'exceptions' })
       + field(t, 'v2-security-compiler-account', msgid('Account'), select(t, 'v2-security-compiler-account', { 'data-sec-input': 'account' }, [['', msgid('Select an account')]]), msgid('Accounts on a jailed shell stay restricted and cannot be added. Change the shell of the account or its plan first.'))
       + actions(button(t, msgid('Add account'), { 'data-sec-action': 'grant' }) + button(t, msgid('Remove exception'), { 'data-sec-action': 'revoke' }) + button(t, msgid('Refresh'), { 'data-sec-action': 'refresh' }, canRead))
-      + status(t, canRead ? msgid('Nothing has been read yet.') : msgid('This page requires an authorized administrator. Nothing was read or changed.'), { 'data-sec-status': true }, canRead ? 'unread' : 'unavailable')
+      + status(t, canRead ? msgid('Pending') : msgid('This page requires an authorized administrator. Nothing was read or changed.'), { 'data-sec-status': true }, canRead ? 'unread' : 'unavailable')
       + status(t, '', { 'data-sec-result': true }, 'unread', true),
       { 'data-sec-workspace': true, 'data-sec-page': 'compiler-access', 'data-sec-can-read': String(canRead || frameRead(input)), 'data-sec-can-manage': String(canManage) }) + '</div>'
   return page(input, '/whm/security', msgctxt('theme:v2', 'Security advisor'), msgid('Access policy, optional multi-factor authentication and host protections.'), body)

@@ -58,8 +58,8 @@ function bindSwDeployments(askDialog: Ask | undefined, parse: typeof readSwDeplo
     const empty = (body: HTMLElement, columns: number, message: string): void => { body.replaceChildren(cloneViewRecord(root, columns === 2 ? 'software-deployment-repository-empty' : 'software-deployment-commit-empty', 'tr', { message })) }
     const lock = (): void => { refresh.disabled = busy || !admitted(); account.disabled = busy || !admitted() || !view; pull.disabled = !deployable(); for (const button of repos.querySelectorAll('button')) button.disabled = busy || !admitted() || !view?.nativeAvailable }
     const paint = (): void => {
-      fact('native', view ? (view.nativeAvailable ? t('Available') : t('Unavailable')) : t('Not read'), true)
-      fact('files', view ? (view.filesAvailable ? t('Available') : t('Unavailable')) : t('Not read'), true)
+      fact('native', view ? (view.nativeAvailable ? t('Available') : t('Unavailable')) : t('Unavailable'), true)
+      fact('files', view ? (view.filesAvailable ? t('Available') : t('Unavailable')) : t('Unavailable'), true)
       const chosen = view?.selected?.context.username ?? account.value
       account.textContent = ''
       const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = view?.accounts.length ? t('Choose an account') : t('No active accounts'); account.append(placeholder)
@@ -73,8 +73,8 @@ function bindSwDeployments(askDialog: Ask | undefined, parse: typeof readSwDeplo
       }
       if (!repos.childElementCount) empty(repos, 2, view?.selected ? t('This account has no registered repositories.') : t('No account has been selected.'))
       const r = repository()
-      fact('path', r?.path ?? t('Not read'), !r); fact('branch', r?.branch ?? t('Not read'), !r); fact('head', r?.head ?? (r ? t('No commits') : t('Not read')), !r?.head); fact('remote', r?.remote ?? (r ? t('No HTTPS origin') : t('Not read')), !r?.remote)
-      fact('tree', r ? (r.dirty ? t('{count, plural, one {# uncommitted change} other {# uncommitted changes}}', { count: r.changedFiles }) : t('Clean')) : t('Not read'), true)
+      fact('path', r?.path ?? t('Unavailable'), !r); fact('branch', r?.branch ?? t('Unavailable'), !r); fact('head', r?.head ?? (r ? t('No commits') : t('Unavailable')), !r?.head); fact('remote', r?.remote ?? (r ? t('No HTTPS origin') : t('Unavailable')), !r?.remote)
+      fact('tree', r ? (r.dirty ? t('{count, plural, one {# uncommitted change} other {# uncommitted changes}}', { count: r.changedFiles }) : t('Clean')) : t('Unavailable'), true)
       commits.textContent = ''
       for (const commit of r?.commits ?? []) commits.append(cloneViewRecord(root, 'software-deployment-commit-row', 'tr', { hash: commit.hash.slice(0, 12), date: formatDisplayDateTime(commit.at), subject: commit.subject }))
       if (!commits.childElementCount) empty(commits, 3, r ? t('This repository has no commits.') : t('No repository has been inspected.'))

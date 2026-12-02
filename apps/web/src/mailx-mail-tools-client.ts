@@ -95,8 +95,8 @@ function bindMailxMailTools(askDialog: Ask | undefined): void {
       review: t('Not delivered: the saved list needs review'), conflict: t('Not delivered: the address is already in use or its members forward back to it') }
     const paint = (next: MailxListDeliveryView): void => {
       view = next
-      fact('delivery', next.host !== 'connected' ? t('Not read') : t('{total, plural, one {{delivering} of # list delivers} other {{delivering} of # lists deliver}}', { total: next.lists.length, delivering: next.lists.filter(item => item.state === 'delivering').length }))
-      fact('observed-at', next.observedAt === null ? t('Not read') : formatToolsDateTime(next.observedAt))
+      fact('delivery', next.host !== 'connected' ? t('Unavailable') : t('{total, plural, one {{delivering} of # list delivers} other {{delivering} of # lists deliver}}', { total: next.lists.length, delivering: next.lists.filter(item => item.state === 'delivering').length }))
+      fact('observed-at', next.observedAt === null ? t('Unavailable') : formatToolsDateTime(next.observedAt))
       rows.textContent = ''
       if (!next.lists.length) { const row = mailTemplate(root, 'mail-tools-list-empty', 'tr', ['message']); mailSlot(row, 'message').textContent = next.host === 'connected' ? t('This account has no mailing lists.') : t('Nothing has been read.'); rows.append(row) }
       for (const item of next.lists) {
@@ -151,9 +151,9 @@ function bindMailxMailTools(askDialog: Ask | undefined): void {
     }
     const paint = (next: MailxMailToolsView): void => {
       view = next
-      fact('engine', next.engine === null ? t('Not read') : next.engine.engine === null ? t('No supported filter is running') : next.engine.engine)
+      fact('engine', next.engine === null ? t('Unavailable') : next.engine.engine === null ? t('No supported filter is running') : next.engine.engine)
       fact('wiring', next.engine === null || next.engine.wiring === 'unknown' ? t('Not verified') : next.engine.wiring === 'wired' ? t('Yes') : t('No. Postfix gets the filter after the saved policy is applied with filtering on and a supported filter installed.'))
-      fact('observed-at', next.observedAt === null ? t('Not read') : formatToolsDateTime(next.observedAt))
+      fact('observed-at', next.observedAt === null ? t('Unavailable') : formatToolsDateTime(next.observedAt))
       const preference: Record<string, string> = { none: t('None saved'), saved: t('Saved'), review: t('Needs review') }
       const native: Record<string, string> = { 'not-saved': t('Nothing to apply'), applied: t('Applied'), pending: t('Not applied yet'), unavailable: t('Unavailable with this filter') }
       const labels: Record<string, string> = { allowlist: t('Allowed senders'), filtering: t('Filtering turned off'), score: t('Own spam score'), blocklist: t('Blocked senders to Junk'), spamBox: t('Spam to Junk') }

@@ -70,7 +70,7 @@ describe('V2 read-only mailbox body authority', () => {
     expect(find(html, 'data-compose-attachments')?.attrs.get('data-compose-attachment-enabled')).toBe('false')
     expect(find(html, 'data-mail-vacation')?.attrs.get('data-vacation-manage')).toBe('false')
     expect(parseMarkup(html).find(node => node.attrs.get('id') === 'compose-body')?.attrs.get('contenteditable')).toBe('false')
-    expect(html).toContain('Saved record not read.')
+    expect(html).toContain('No records')
     expect(renderV2MailCompose(t, compose)).not.toContain('data-readonly="true"')
     expect(html).not.toContain('href="/mail/settings/filters')
     expect(renderV2MailCompose(t, compose)).toContain('href="/mail/settings/filters"')

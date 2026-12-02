@@ -75,7 +75,7 @@ describe('v2 account database family', () => {
 
   it('does not infer measured zeroes, a server version or a successful connection from unread props', () => {
     const html = renderV2MariaDbPage({ account }, write)
-    expect(html).toContain('Records have not been read.')
+    expect(html).toContain('class="v2-db-unread">Pending<')
     expect(html).toContain('Database service, grants and connections remain unverified.')
     expect(html).not.toContain('No saved databases.')
     expect(html).not.toContain('MariaDB 10.')
@@ -96,7 +96,7 @@ describe('v2 account database family', () => {
     expect(html).not.toContain('No saved database users.')
     const nodes = parseMarkup(html)
     expect(childrenOf(nodes, by(nodes, 'data-dbu-rows')!).find(node => node.tag === 'td')?.attrs.get('colspan')).toBe('4')
-    expect(html).toContain('Records have not been read.')
+    expect(html).toContain('class="v2-db-unread">Pending<')
   })
 
   it('has one live count container so reads and accepted changes cannot leave duplicate stale KPIs', () => {
@@ -210,7 +210,7 @@ describe('v2 account database family', () => {
     expect(by(nodes, 'data-remote-selected-panel')?.attrs.has('hidden')).toBe(true)
     for (const key of ['save', 'remove']) expect(by(nodes, `data-remote-${key}`)?.attrs.has('disabled')).toBe(true)
     expect(by(nodes, 'data-remote-refresh')?.attrs.has('disabled')).toBe(false)
-    expect(html).toContain('No host policy has been read.')
+    expect(html).toContain('No records')
   })
 
   it('does not turn a remote read permission into a write permission through its combined client flag', () => {
@@ -337,7 +337,7 @@ describe('v2 account database family', () => {
     expect(html).not.toContain('No saved database users.')
     const unread = renderV2MariaDbPage({ account, visibility }, authority)
     const empty = renderV2MariaDbPage({ account, visibility, databases: [] }, authority)
-    expect(unread).toContain('Records have not been read.')
+    expect(unread).toContain('class="v2-db-unread">Pending<')
     expect(unread).not.toContain('No saved databases.')
     expect(empty).toContain('No saved databases.')
   })

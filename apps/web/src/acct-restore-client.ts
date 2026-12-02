@@ -171,7 +171,7 @@ function bindRestoreMore(): void {
       archives.querySelectorAll<HTMLButtonElement>('button[data-file]').forEach(button => { button.disabled = busy || button.dataset.rejected === 'true' })
       selectionNote.textContent = selected.size ? t('Mailboxes selected: {count} of 50.', { count: selected.size }) : t('No mailbox is selected. Up to 50 mailboxes can be selected.')
     }
-    const resetFacts = (names: readonly string[]): void => names.forEach(name => fact(name, t('Not read')))
+    const resetFacts = (names: readonly string[]): void => names.forEach(name => fact(name, t('Pending')))
     const invalidate = (): void => { reviewed = null; ack.checked = false; fill(review, [], t('No restore has been reviewed.')); resetFacts(['count-messages', 'count-present', 'count-batch', 'count-remaining', 'count-refused', 'planned', 'quota', 'writer']) }
     const resetResults = (): void => { again = false; fill(results, [], t('No restore has run.')); resetFacts(['count-restored', 'count-skipped', 'count-failed', 'count-pending']) }
     const run = async (loading: string, operation: () => Promise<void>): Promise<void> => {

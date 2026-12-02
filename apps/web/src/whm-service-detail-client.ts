@@ -113,7 +113,7 @@ function bindWhmServiceDetail(askDialog: Ask | undefined): void {
     const admitted = (): boolean => templateContractIntact && root.isConnected && root.dataset.serviceDetailCanRead === 'true' && !!request
     const manageable = (): boolean => admitted() && root.dataset.serviceDetailCanRestart === 'true' && !!restartButton && !root.closest(denied)
     let view: ServiceDetailView | null = null, busy = false
-    const notRead = t('Not read'), none = t('Not applicable')
+    const notRead = t('Unavailable'), none = t('Not applicable')
     const note = (state: string, message: string): void => { status.dataset.state = state; status.textContent = message; status.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
     const verifyWhmTemplates = (): void => {
       if (kind !== 'dns') return

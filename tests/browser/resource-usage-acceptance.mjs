@@ -148,7 +148,7 @@ try {
           const readV2Meter = group => {
             if (!group) return null
             const parts = [...group.querySelectorAll('.v2-meter__pair bdi')].map(el => el.textContent.trim())
-            return { used: parts[0] ?? null, limit: parts[1] ?? null, unit: group.querySelector('.v2-meter__unit')?.textContent.trim() ?? '', hasRoleMeter: Boolean(group.querySelector('[role="meter"]')), fillStyle: group.querySelector('.v2-bar__fill')?.getAttribute('style') ?? '', text: group.textContent }
+            return { used: parts[0] ?? null, limit: parts[1] ?? null, unit: group.querySelector('.v2-meter__unit')?.textContent.trim() ?? '', hasRoleMeter: Boolean(group.querySelector('[role="meter"]')), fillValue: group.querySelector('progress.v2-bar')?.getAttribute('value') ?? '', text: group.textContent }
           }
           return {
             documentWidth: document.documentElement.scrollWidth, bodyOverflow: getComputedStyle(document.body).overflowX, rootOverflow: getComputedStyle(document.documentElement).overflowX,
@@ -165,8 +165,8 @@ try {
         })
         check('actual-surface-document-contained-without-concealment', outcome.geometry.documentWidth <= width + 1 && !['hidden', 'clip'].includes(outcome.geometry.bodyOverflow) && !['hidden', 'clip'].includes(outcome.geometry.rootOverflow), outcome.geometry)
         if (surface === 'v2-resellers') {
-          const notRead = locale === 'ar' ? 'جاري القراءة...' : 'Loading...', unlimited = locale === 'ar' ? 'غير محدود' : 'Unlimited'
-          const honestV2Unknown = meter => meter && meter.used === notRead && !meter.hasRoleMeter && meter.fillStyle.includes('0%') && !/Healthy|Within limit|ضمن الحد/.test(meter.text)
+          const notRead = '—', unlimited = locale === 'ar' ? 'غير محدود' : 'Unlimited'
+          const honestV2Unknown = meter => meter && meter.used === notRead && !meter.hasRoleMeter && meter.fillValue === '0' && !/Healthy|Within limit|ضمن الحد/.test(meter.text)
           check('unknown-values-have-no-meter-or-healthy-state', outcome.geometry.meters.length === 6 && outcome.geometry.meters.every(honestV2Unknown), outcome.geometry.meters)
           const capacityContracts = [
             { username: 'fixture-one', unlimited: false, values: ['5', '10240', '102400'], display: ['5', '10240', '102400'] },

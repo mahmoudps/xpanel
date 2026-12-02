@@ -113,7 +113,7 @@ export function readServerLimitsReport(value: unknown, requested?: readonly stri
 function bindWhmServerHealth(): void {
   const t = (message: string, values?: MessageValues): string => xpT(message, values)
   const denied = '[data-wiring="unavailable"],[data-wiring="soon"],[data-readonly="true"],[data-read-only="true"],[data-capability-state="unavailable"],[data-capability-unavailable="true"],[aria-disabled="true"],fieldset:disabled'
-  const utc = (value: string | null): string => value ? formatDisplayDateTime(value) : t('Not read')
+  const utc = (value: string | null): string => value ? formatDisplayDateTime(value) : t('Unavailable')
   const fixed = (value: number): string => String(Math.round(value * 10) / 10)
   const bytes = (value: number): string => formatClientBytes(value)
   document.querySelectorAll<HTMLElement>('[data-whm-server-health]').forEach(root => {
@@ -303,7 +303,7 @@ function bindWhmServerHealth(): void {
         tr.dataset.whmServerHealthResource = row.id; tr.dataset.usageState = row.usageState; tr.dataset.enforcement = row.enforcement
         const cells: Record<string, string | Node> = {
           resource: t(name), plan: row.limit === null ? t('Plan missing') : row.limit === 'unlimited' ? t('Unlimited') : technical(amount(row.id, row.limit)),
-          enforced: row.enforced === null ? t('Not read') : row.enforced === '' || row.enforced === 'max' ? t('No cap') : technical(row.enforced), comparison: badge(t(enforcement[0]), enforcement[1]),
+          enforced: row.enforced === null ? t('Unavailable') : row.enforced === '' || row.enforced === 'max' ? t('No cap') : technical(row.enforced), comparison: badge(t(enforcement[0]), enforcement[1]),
           usage: row.usage === null ? t('Not measured') : technical(amount(row.id, row.usage)),
           percent: row.usageState === 'high' ? badge(fixed(row.percent!) + '%', 'warn') : row.percent !== null ? technical(fixed(row.percent) + '%') : row.usageState === 'unlimited' ? t('No limit') : '-',
         }

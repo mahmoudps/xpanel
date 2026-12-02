@@ -54,7 +54,7 @@ describe('v2 account operations', () => {
     const wrongAccount = renderV2AccountFtpPage({ ...input, visibility: { ...visibility, principal: { ...visibility.principal, accountId: 'other-account' } } }, readOnly)
     expect(wrongAccount).not.toContain('OWN_STORED_FTP')
     expect(wrongAccount).not.toContain('data-account="a1"')
-    expect(renderV2AccountFtpPage({ ...input, serviceUsers: undefined }, readOnly)).toContain('FTP service users have not been read.')
+    expect(renderV2AccountFtpPage({ ...input, serviceUsers: undefined }, readOnly)).toContain('Pending')
     expect(renderV2AccountFtpPage({ ...input, serviceUsers: [] }, readOnly)).toContain('No FTP service users were returned.')
   })
 
@@ -64,7 +64,7 @@ describe('v2 account operations', () => {
     const html = renderV2AccountTerminalPage(props({ visibility, catalog: tools, plan: { ...plan, id: 'foreign-plan' } }), readOnly)
     expect(html).toContain('data-terminal-can-use="false"')
     expect(html).not.toContain('Jailed, from your plan')
-    expect(html).toContain('The account plan has not been read.')
+    expect(html).toContain('Unavailable')
     expect(elements(html, '[data-terminal-run]')[0]?.attrs.get('disabled')).toBeDefined()
   })
 
@@ -103,7 +103,7 @@ describe('v2 account operations', () => {
     expect(elements(html, '[data-git-initial-branch]')[0]?.attrs.get('value')).toBe('main')
     expect(elements(html, '[data-git-current]')[0]?.tag).toBe('bdi')
     expect(elements(html, '[data-git-history]')[0]?.tag).toBe('tbody')
-    expect(html).toContain('History has not been read.')
+    expect(html).toContain('>Pending<')
     expect(elements(html, '[data-git-deploy]')[0]?.tag).toBe('button')
     expect(elements(html, '[data-git-deployed]')[0]?.tag).toBe('bdi')
     expect(elements(html, '[data-git-rollback]')[0]?.tag).toBe('button')
@@ -119,7 +119,7 @@ describe('v2 account operations', () => {
     expect(renderV2AccountTerminalPage(props({ account: { ...account, shell: 'none' } }), allowed)).toContain('data-terminal-can-use="false"')
     const foreign = renderV2AccountTerminalPage(props({ plan: { ...plan, id: 'foreign' } }), allowed)
     expect(foreign).toContain('data-terminal-can-use="false"')
-    expect(foreign).toContain('The account plan has not been read.')
+    expect(foreign).toContain('Unavailable')
   })
 
   it('keeps account terminal controls session-gated without root password fields', () => {
@@ -135,7 +135,7 @@ describe('v2 account operations', () => {
   it('filters FTP rows by account and preserves unknown versus measured empty state', () => {
     const unread = renderV2AccountFtpPage(props(), allowed)
     const empty = renderV2AccountFtpPage(props({ serviceUsers: [] }), allowed)
-    expect(unread).toContain('FTP service users have not been read.')
+    expect(unread).toContain('>Pending<')
     expect(empty).toContain('No FTP service users were returned.')
     const users = [{ id: 'u1', accountId: 'a1', login: 'alice_ftp', services: { ftp: true, email: false, webdisk: false }, ftpDir: 'public_html', mailboxQuotaMb: 100, createdAt: '2026-10-29T00:00:00Z' }, { id: 'u2', accountId: 'foreign', login: 'secret_foreign', services: { ftp: true, email: false, webdisk: false }, ftpDir: 'private', mailboxQuotaMb: 100, createdAt: '2026-10-29T00:00:00Z' }]
     const html = renderV2AccountFtpPage(props({ serviceUsers: users }), allowed)
@@ -159,7 +159,7 @@ describe('v2 account operations', () => {
     for (const key of ['domain', 'app', 'version']) expect(elements(html, `[data-sw-apps-${key}-select]`)[0]?.tag).toBe('select')
     for (const key of ['settings', 'variables', 'deploy', 'logs']) expect(html).toContain(`data-runtime-panel="${key}"`)
     for (const key of ['name', 'root', 'startup', 'domain', 'path', 'runtime']) expect(html).toContain(`data-runtime-input="${key}"`)
-    expect(html).toContain('Applications have not been read.')
+    expect(html).toContain('data-sw-apps-status role="status" data-state="unread">Pending<')
     expect(html).not.toContain('Installed ·')
   })
 

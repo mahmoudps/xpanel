@@ -76,8 +76,8 @@ function bindWhmNginxProxy(askDialog: unknown, parse: typeof readNginxProxyView)
         remove.addEventListener('click', () => { void removeRule(rule.path) })
         rows.append(row)
       }
-      if (!rows.childElementCount) rows.append(cloneViewRecord(root, 'nginx-proxy-empty', 'tr', { message: view ? t('This domain has no reverse proxy rules.') : t('Not read.') }))
-      count.textContent = view ? t('{count, plural, one {# rule} other {# rules}} on this domain; {limit} per account', { count: view.rules.length, limit: view.limit }) : t('Not read')
+      if (!rows.childElementCount) rows.append(cloneViewRecord(root, 'nginx-proxy-empty', 'tr', { message: view ? t('This domain has no reverse proxy rules.') : t('Unavailable') }))
+      count.textContent = view ? t('{count, plural, one {# rule} other {# rules}} on this domain; {limit} per account', { count: view.rules.length, limit: view.limit }) : t('Unavailable')
       accounts.textContent = ''
       for (const item of shown()) {
         const cache = item.cache, on = cache.enabled
@@ -88,7 +88,7 @@ function bindWhmNginxProxy(askDialog: unknown, parse: typeof readNginxProxyView)
         purge.addEventListener('click', () => { void cacheChange('purge', [item]) })
         accounts.append(row)
       }
-      if (!accounts.childElementCount) accounts.append(cloneViewRecord(root, 'nginx-proxy-empty', 'tr', { message: overview ? t('No accounts match.') : t('Not read.') }))
+      if (!accounts.childElementCount) accounts.append(cloneViewRecord(root, 'nginx-proxy-empty', 'tr', { message: overview ? t('No accounts match.') : t('Unavailable') }))
     }
     const loadDomain = async (name: string): Promise<void> => {
       view = parse(await transport!('GET', '/api/server/nginx-proxy/domains/' + encodeURIComponent(name)), 'domain', name) as NginxProxyDomainView

@@ -170,7 +170,7 @@ function bindWhmWebServer(askDialog: ((options: Record<string, unknown>) => Prom
     const paintFlow = (): void => {
       const hops = [...page.querySelectorAll<HTMLElement>('[data-whm-web-flow] [data-whm-web-hop]')]
       if (!hops.length) return
-      const names: Record<string, string> = { active: t(msgctxt('whm-web-server-client', 'Active')), inactive: t('Inactive'), failed: t(msgctxt('whm-web-server-client', 'Failed')), 'not-installed': t('Not installed'), unchecked: t('Not read') }
+      const names: Record<string, string> = { active: t(msgctxt('whm-web-server-client', 'Active')), inactive: t('Inactive'), failed: t(msgctxt('whm-web-server-client', 'Failed')), 'not-installed': t('Not installed'), unchecked: t('Unavailable') }
       const paintHop = (hop: HTMLElement | undefined, stateCode: string, label: string, footerText?: string, footerTechnical = false): void => {
         if (!hop) return
         const stateEl = hop.querySelector<HTMLElement>('.v2-whm-web__state')
@@ -227,22 +227,22 @@ function bindWhmWebServer(askDialog: ((options: Record<string, unknown>) => Prom
       const admission = page.querySelector<HTMLElement>('[data-whm-web-rollback-admission]')
       if (admission) admission.textContent = rollbackAdmitted() ? t('Restore requires fresh current/target checks, the current desired-state revision and typing the persisted target generation number. Saved pending changes prevent restoration.') : value.desiredState?.pending ? t('Saved desired changes differ from the active snapshot. Restoration is blocked to preserve them.') : t('Guarded restore admission or authoritative desired-state metadata is unavailable. History remains readable.')
       const current = root.querySelector<HTMLElement>('[data-whm-web-current]')
-      if (current) current.textContent = value.currentGeneration ? String(value.currentGeneration.id) : t('Not read')
+      if (current) current.textContent = value.currentGeneration ? String(value.currentGeneration.id) : t('Unavailable')
       if (targetSelect) {
         const previous = targetSelect.value; targetSelect.textContent = ''
         for (const generation of value.generations.filter(item => item.status === 'superseded' && item.id !== value.currentGeneration?.id)) { const option = document.createElement('option'); option.value = String(generation.id); option.textContent = t('Generation {id}', { id: generation.id }); targetSelect.append(option) }
         if ([...targetSelect.options].some(option => option.value === previous)) targetSelect.value = previous
       }
       const body = page.querySelector<HTMLElement>('[data-whm-detail-section="web-generations"] tbody')
-      if (body) { body.textContent = ''; for (const generation of value.generations) { const row = document.createElement('tr'); cell(row, String(generation.id), true); cell(row, formatDisplayDateTime(generation.createdAt), true); cell(row, ({ pending: t('Pending'), tested: t('Tested'), active: t('Active'), superseded: t('Superseded'), failed: t('Failed'), rolled_back: t('Rolled back') } as Record<string, string>)[generation.status] ?? generation.status); cell(row, generation.filesCount === undefined ? t('Not read') : String(generation.filesCount), true); body.append(row) }; if (!value.generations.length) empty(body, 4, t('The generation read returned no records.')) }
+      if (body) { body.textContent = ''; for (const generation of value.generations) { const row = document.createElement('tr'); cell(row, String(generation.id), true); cell(row, formatDisplayDateTime(generation.createdAt), true); cell(row, ({ pending: t('Pending'), tested: t('Tested'), active: t('Active'), superseded: t('Superseded'), failed: t('Failed'), rolled_back: t('Rolled back') } as Record<string, string>)[generation.status] ?? generation.status); cell(row, generation.filesCount === undefined ? t('Unavailable') : String(generation.filesCount), true); body.append(row) }; if (!value.generations.length) empty(body, 4, t('The generation read returned no records.')) }
     }
     const paintServices = (services: WhmWebService[]): void => {
       observedServices = services
       const body = root.querySelector<HTMLElement>('[data-whm-web-services]')
       if (body) {
         body.textContent = ''
-        const names: Record<string, string> = { active: t(msgctxt('whm-web-server-client', 'Active')), inactive: t('Inactive'), failed: t(msgctxt('whm-web-server-client', 'Failed')), 'not-installed': t('Not installed'), unchecked: t('Not read') }
-        for (const service of services.filter(item => ['nginx', 'apache', 'php-fpm', 'openlitespeed'].includes(item.id) || item.fpmVersion !== null)) { const row = document.createElement('tr'); cell(row, service.label); cell(row, service.fpmVersion !== null ? 'xpanel-php-fpm-*-' + service.fpmVersion + '.service' : service.unit ?? (service.state === 'not-installed' ? t('Not installed') : t('Not read')), true); cell(row, names[service.state]!); body.append(row) }
+        const names: Record<string, string> = { active: t(msgctxt('whm-web-server-client', 'Active')), inactive: t('Inactive'), failed: t(msgctxt('whm-web-server-client', 'Failed')), 'not-installed': t('Not installed'), unchecked: t('Unavailable') }
+        for (const service of services.filter(item => ['nginx', 'apache', 'php-fpm', 'openlitespeed'].includes(item.id) || item.fpmVersion !== null)) { const row = document.createElement('tr'); cell(row, service.label); cell(row, service.fpmVersion !== null ? 'xpanel-php-fpm-*-' + service.fpmVersion + '.service' : service.unit ?? (service.state === 'not-installed' ? t('Not installed') : t('Unavailable')), true); cell(row, names[service.state]!); body.append(row) }
         if (!body.childElementCount) empty(body, 3, t('No web-service observation was returned. Availability is not assumed.'))
       }
       paintFlow()

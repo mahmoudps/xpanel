@@ -119,7 +119,7 @@ function bindWhmSsl(askDialog: ((options: Record<string, unknown>) => Promise<un
     }
     const details = (certificate: SslCertificateView): void => {
       const panel = control<HTMLElement>('detail'), facts = control<HTMLElement>('facts'); facts.textContent = ''
-      const values = [[t('Names'), certificate.names.join(', ')], [t('Account'), certificate.username ?? t(msgctxt('whm-ssl-client', 'Unassigned'))], [t('Assigned domains'), certificate.assignedDomains.join(', ') || t('None')], [t('Not before (UTC)'), certificate.notBefore === null ? t('Not read') : displayDateTime(certificate.notBefore)], [t('Expires (UTC)'), displayDateTime(certificate.notAfter)], ['SHA-256', certificate.fingerprintSha256 ?? t('Not read')]]
+      const values = [[t('Names'), certificate.names.join(', ')], [t('Account'), certificate.username ?? t(msgctxt('whm-ssl-client', 'Unassigned'))], [t('Assigned domains'), certificate.assignedDomains.join(', ') || t('None')], [t('Not before (UTC)'), certificate.notBefore === null ? t('Unavailable') : displayDateTime(certificate.notBefore)], [t('Expires (UTC)'), displayDateTime(certificate.notAfter)], ['SHA-256', certificate.fingerprintSha256 ?? t('Unavailable')]]
       for(const [label,text]of values){const group=cloneClientTemplate(templates.fact,'div',['label','value']);clientTemplateSlot(group,'label').textContent=label!;clientTemplateSlot(group,'value').textContent=text!;facts.append(group)}
       panel.hidden = false
     }

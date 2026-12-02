@@ -114,7 +114,7 @@ function bindWhmSecurityTools(askDialog: Ask | undefined): void {
     const note = (state: string, message: string): void => { status.dataset.state = state; status.textContent = message; status.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
     const show = (kind: string, message: string): void => { if (!banner) return; banner.hidden = false; banner.dataset.outcome = kind; banner.textContent = message; banner.setAttribute('role', ['unknown', 'denied'].includes(kind) ? 'alert' : 'status') }
     const technical = (value: string): HTMLElement => { const bdi = document.createElement('bdi'); bdi.dir = 'ltr'; bdi.textContent = value; return bdi }
-    const fact = (key: string, value: string | null): void => { const cell = q('[data-whm-security-tools-fact="' + key + '"]'); if (cell) cell.textContent = value ?? t('Not read') }
+    const fact = (key: string, value: string | null): void => { const cell = q('[data-whm-security-tools-fact="' + key + '"]'); if (cell) cell.textContent = value ?? t('Unavailable') }
     const toggle = (selector: string, visible: boolean): void => { const node = q(selector); if (node) node.hidden = !visible }
     const fill = (key: string, rows: (string | Node)[][], empty: string, columns: number): void => {
       const body = q('[data-whm-security-tools-rows="' + key + '"]')
@@ -192,7 +192,7 @@ function bindWhmSecurityTools(askDialog: Ask | undefined): void {
           for (const jail of current?.jails ?? []) { const option = document.createElement('option'); option.value = jail.name; option.textContent = jail.name; jailFilter.append(option) }
           jailFilter.value = current?.jails.some(jail => jail.name === selected) ? selected : ''
         }
-        const number = (value: number | null): string => value === null ? t('Not read') : String(value)
+        const number = (value: number | null): string => value === null ? t('Unavailable') : String(value)
         fill('jails', (current?.jails ?? []).map(jail => [technical(jail.name), number(jail.currentlyFailed), number(jail.totalFailed), number(jail.currentlyBanned), number(jail.totalBanned), jail.state === 'read' ? t(msgctxt('whm-security-tools-client', 'Read')) : t('Unavailable')]),
           !current ? t('No jails have been read.') : current.state === 'read' ? t('Fail2ban reports no jails.') : t('Jails are unavailable.'), 6)
         const jailName = jailFilter?.value ?? '', needle = (textFilter?.value ?? '').trim().toLowerCase()
@@ -328,7 +328,7 @@ function bindWhmSecurityTools(askDialog: Ask | undefined): void {
       fact('account', report?.username ?? null); fact('uid', report ? String(report.uid) : null); fact('account-status', report?.status ?? null)
       fact('state', report ? states[report.state]! : null); fact('observed-at', report ? displayDateTime(report.observedAt) : null)
       toggle('[data-whm-security-tools-drift]', report?.state === 'drift')
-      fill('checks', (report?.checks ?? []).map(item => [labels[item.id] ?? (item.id.startsWith('fpm-') ? t('PHP-FPM identity {name}', { name: item.id.slice(4) }) : item.id), item.expected === null ? t('Not known') : technical(item.expected), item.observed === null ? t('Not read') : technical(item.observed), states[item.state]!]),
+      fill('checks', (report?.checks ?? []).map(item => [labels[item.id] ?? (item.id.startsWith('fpm-') ? t('PHP-FPM identity {name}', { name: item.id.slice(4) }) : item.id), item.expected === null ? t('Not known') : technical(item.expected), item.observed === null ? t('Unavailable') : technical(item.observed), states[item.state]!]),
         t('No account has been inspected.'), 4)
       controls()
     }

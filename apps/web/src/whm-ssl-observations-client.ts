@@ -74,7 +74,7 @@ function bindWhmSslObservations(readWorkspace: (value: unknown) => SslWorkspaceV
       slots.forEach((slot,index)=>{clientTemplateSlot(item,slot).textContent=values[index]!});target.append(item);return item
     }
     const empty=(target:Element|null,queue:boolean,message:string):void=>{if(!target||target.children.length)return;const item=cloneClientTemplate(queue?templates.queueEmpty:templates.logEmpty,'tr',['message']);clientTemplateSlot(item,'message','td').textContent=message;target.append(item)}
-    const phase = (value: string): string => (({ planned: t('Planned checkpoint'), challenged: t('Challenge checkpoint'), issued: t('Issued; installation unverified'), installed: t('Installed checkpoint'), failed: t('Provider recorded failure') } as Record<string, string>)[value] ?? t('Not read'))
+    const phase = (value: string): string => (({ planned: t('Planned checkpoint'), challenged: t('Challenge checkpoint'), issued: t('Issued; installation unverified'), installed: t('Installed checkpoint'), failed: t('Provider recorded failure') } as Record<string, string>)[value] ?? t('Unavailable'))
     let busy = false
     button.addEventListener('click', () => { void (async () => {
       if (busy || !transport || !admitted()) return

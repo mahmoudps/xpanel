@@ -112,7 +112,7 @@ function bindWhmSupport(): void {
       return reply
     }
     let view: SupportView | null = null, busy = false
-    const notRead = t('Not read')
+    const notRead = t('Unavailable')
     const note = (target: HTMLElement, state: string, message: string): void => { target.dataset.state = state; target.textContent = message; target.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
     const ltr = (content: string, wrap = false): HTMLElement => { const node = document.createElement('bdi'); node.dir = 'ltr'; node.textContent = content; if (wrap) node.dataset.wrap = 'anywhere'; return node }
     const fact = (key: string, content: string | Node): void => { root.querySelector('[data-whm-support-fact="' + key + '"]')?.replaceChildren(content) }

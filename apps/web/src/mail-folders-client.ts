@@ -106,8 +106,8 @@ function bindMailFolders(): void {
         const tag = mailSlot(row, 'system'), raw = mailSlot(row, 'raw')
         tag.hidden = !folder.system; tag.textContent = folder.specialUse ? special[folder.specialUse]! : t('System folder')
         raw.hidden = folder.nameDecoded; raw.textContent = t('Name shown as stored by the server')
-        mailSlot(row, 'messages', 'bdi').textContent = folder.messages === null ? t('Not read') : String(folder.messages)
-        mailSlot(row, 'unseen', 'bdi').textContent = folder.unseen === null ? t('Not read') : String(folder.unseen)
+        mailSlot(row, 'messages', 'bdi').textContent = folder.messages === null ? t('Unavailable') : String(folder.messages)
+        mailSlot(row, 'unseen', 'bdi').textContent = folder.unseen === null ? t('Unavailable') : String(folder.unseen)
         const box = mailSlot<HTMLInputElement>(row, 'subscription', 'input'), unknown = mailSlot(row, 'unknown')
         box.hidden = folder.subscribed === null; unknown.hidden = folder.subscribed !== null; unknown.textContent = t('Unknown')
         if (folder.subscribed !== null) {

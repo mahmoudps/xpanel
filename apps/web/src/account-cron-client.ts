@@ -160,7 +160,7 @@ function bindAccountCron(askDialog: ((options: Record<string, unknown>) => Promi
       rows.textContent = ''
       for (const job of view?.jobs ?? []) {
         const row = cloneClientTemplate(rowTemplate, 'tr', rowSlots)
-        const observed = observations.get(job.id), unknown = t('Not observed')
+        const observed = observations.get(job.id), unknown = t('Unavailable')
         // Filter key of the generic list filter: the last result is not a painted cell.
         row.dataset.listResult = !observed ? 'unobserved' : observed.lastResult === 'success' ? 'succeeded' : observed.lastResult === 'unknown' ? 'never' : 'failed'
         for (const [slot, text] of [['name', job.comment || t('Scheduled command')], ['schedule', job.schedule], ['command', job.command], ['last-run', cronLatinDigits(observed?.lastStartedAt ?? observed?.lastTriggerAt ?? unknown)], ['duration', observed?.durationMs === null || observed?.durationMs === undefined ? unknown : String(observed.durationMs) + ' ms'], ['next-run', cronLatinDigits(observed?.nextRunAt ?? unknown)]] as const) clientTemplateSlot(row, slot).textContent = text

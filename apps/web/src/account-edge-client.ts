@@ -72,8 +72,8 @@ function bindAccountEdge(askDialog: unknown, parse: typeof readAccountEdgeView):
         remove.addEventListener('click', () => { void change({ remove: item.entry }, item.entry) })
         rows.append(row)
       }
-      if (!rows.childElementCount) rows.append(cloneViewRecord(root, 'ip-blocker-empty', 'tr', { message: view ? t('No addresses are blocked.') : t('Not read.') }))
-      count.textContent = view ? t('{count, plural, one {# block} other {# blocks}} of {limit}', { count: view.entries.length, limit: view.limit }) : t('Not read')
+      if (!rows.childElementCount) rows.append(cloneViewRecord(root, 'ip-blocker-empty', 'tr', { message: view ? t('No addresses are blocked.') : t('Unavailable') }))
+      count.textContent = view ? t('{count, plural, one {# block} other {# blocks}} of {limit}', { count: view.entries.length, limit: view.limit }) : t('Unavailable')
     }
     const load = async (): Promise<void> => {
       if (busy || !admitted()) return
@@ -119,8 +119,8 @@ function bindAccountEdge(askDialog: unknown, parse: typeof readAccountEdgeView):
       const ready = !busy && !review && admitted() && view !== null && view.enabled !== null
       purge.disabled = !ready || view?.enabled !== true; toggle.disabled = !ready
       toggle.textContent = view?.enabled === false ? t('Turn the cache on') : t('Turn the cache off')
-      state.textContent = !view ? t('Not read') : view.enabled === null ? t('Needs review') : view.enabled ? t('On for your sites') : t('Off for your sites')
-      purged.textContent = !view ? t('Not read') : view.purgedAt ? stamp(view.purgedAt) : t('Never')
+      state.textContent = !view ? t('Unavailable') : view.enabled === null ? t('Needs review') : view.enabled ? t('On for your sites') : t('Off for your sites')
+      purged.textContent = !view ? t('Unavailable') : view.purgedAt ? stamp(view.purgedAt) : t('Never')
     }
     const send = async (op: 'purge' | 'enable' | 'disable'): Promise<void> => {
       if (busy || review || !view || !admitted()) return

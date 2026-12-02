@@ -186,7 +186,7 @@ function bindWhmAccountHealth(): void {
       const set = (name: string, value: string): void => { const node = find(name); if (node) node.textContent = value }
       set('count-accounts', String(all.length)); set('count-affected', String(all.filter(entry => entry.problems > 0).length))
       set('count-problems', String(all.reduce((sum, entry) => sum + entry.problems, 0))); set('count-unavailable', String(all.reduce((sum, entry) => sum + entry.unavailable, 0)))
-      set('observed-at', observedAt ? formatDisplayDateTime(observedAt) : t('Not read'))
+      set('observed-at', observedAt ? formatDisplayDateTime(observedAt) : t('Unavailable'))
     }
     const renderRow = (account: AccountHealthView, checked: boolean): HTMLElement => {
       const row = element('article', undefined, 'account-health-row')

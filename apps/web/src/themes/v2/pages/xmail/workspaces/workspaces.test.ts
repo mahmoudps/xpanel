@@ -50,7 +50,7 @@ describe('v2 sealed mailbox workspace pages', () => {
     expect(find(html, '[data-mail-folders-editor]')?.attributes.hidden).toBe(true)
     expect(find(html, '[name="confirm"]')?.attributes.type).toBe('checkbox')
     expect(find(html, '[data-mail-folders-rows]')?.tag).toBe('tbody')
-    expect(html).toContain('Folders have not been read.')
+    expect(html).toContain('>Pending<')
   })
 
   it('never fabricates quota samples or populated cleanup results and retains preview/purge separation', () => {

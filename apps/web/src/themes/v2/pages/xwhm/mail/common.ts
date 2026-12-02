@@ -28,13 +28,13 @@ export const group = (key: string, title: string, bodyHtml: string, actionsHtml?
   card({ title, titleId: `v2-whm-mail-${key}`, bodyHtml, ...(actionsHtml ? { actionsHtml } : {}) })
 
 export function facts(t: Translate, rows: readonly (readonly [string, string])[], attribute: string): string {
-  return `<dl class="v2-whm-mail__facts">${rows.map(([key, label]) => `<div><dt>${escapeHtml(t(label))}</dt><dd><bdi dir="ltr" ${attribute}="${escapeHtml(key)}">${escapeHtml(t(msgid('Loading...')))}</bdi></dd></div>`).join('')}</dl>`
+  return `<dl class="v2-whm-mail__facts">${rows.map(([key, label]) => `<div><dt>${escapeHtml(t(label))}</dt><dd><bdi dir="ltr" ${attribute}="${escapeHtml(key)}">—</bdi></dd></div>`).join('')}</dl>`
 }
 
 /** Phone rows name each stacked value via table-phone-labels-client without inline style attributes. */
 export const columnLabels = (_headers: readonly string[], _offset = 0): string => ' data-phone-labels'
 
-export function table(t: Translate, title: string, headers: readonly string[], hooks: HookAttributes, empty = t(msgid('Nothing has been read.'))): string {
+export function table(t: Translate, title: string, headers: readonly string[], hooks: HookAttributes, empty = t(msgid('Pending'))): string {
   return `<div class="v2-whm-mail__scroll" role="region" tabindex="0" aria-label="${escapeHtml(title)}"><table class="v2-whm-mail__table" data-phone-labels><caption class="v2-sr">${escapeHtml(title)}</caption><thead><tr>${headers.map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody${hookAttrs(hooks)}><tr><td colspan="${headers.length}">${escapeHtml(empty)}</td></tr></tbody></table></div>`
 }
 

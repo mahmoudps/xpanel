@@ -18,7 +18,7 @@ describe('v2 mailbox organizer workspaces', () => {
     expect(find(html, '[data-contact-save]')?.attrs.get('type')).toBe('submit')
     expect(find(html, '[name="email"]')?.attrs.get('dir')).toBe('ltr')
     expect(find(html, '[data-contact-status]')?.attrs.get('data-state')).toBe('unread')
-    expect(html).toContain('Contacts have not been read.')
+    expect(html).toContain('No records')
     expect(html).not.toContain('data-contact-select=')
     for (const hook of ['[data-contact-save]', '[data-contact-discard]', '[data-contact-delete]', '[data-contact-new]'] as const) expect(find(html, hook)?.attrs.has('disabled'), hook).toBe(true)
   })

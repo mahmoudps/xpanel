@@ -188,7 +188,7 @@ function bindDbEngines(ask: ((options: Record<string, unknown>) => Promise<unkno
       const installed = view.installed as { name: string; version: string } | null, unit = view.unit as { unit: string; active: string } | null, packages = view.packages as { name: string; current: string | null; candidate: string; origin: string; security: boolean }[]
       fact('installed', installed ? technical(installed.name + ' ' + installed.version) : '—'); fact('running', view.running ? technical(String(view.running)) : '—'); fact('unit', unit ? technical(unit.unit) : '—'); fact('active', unit ? serviceState(unit.active) : '—')
       fact('family', view.family === 'debian' ? technical('apt') : view.family === 'rhel' ? technical('dnf') : '—'); fact('observedAt', technical(formatDisplayDateTime(view.observedAt as string)))
-      rows('packages', packages.map(item => [technical(item.name), technical(item.current ?? '—'), technical(item.candidate), item.origin || '—', yes(item.security)]), view.state === 'read' ? t('No MariaDB package upgrade is pending.') : t('Not read'))
+      rows('packages', packages.map(item => [technical(item.name), technical(item.current ?? '—'), technical(item.candidate), item.origin || '—', yes(item.security)]), view.state === 'read' ? t('No MariaDB package upgrade is pending.') : t('Unavailable'))
       const blocked = root.querySelector<HTMLElement>('[data-db-blocked]'), names = view.blocked as string[]
       if (blocked) { blocked.hidden = !names.length; blocked.textContent = names.length ? t('Held or new packages block the upgrade: {names}', { names: names.join(', ') }) : '' }
       ready = view.canApply === true; revision = typeof view.revision === 'string' ? view.revision : null

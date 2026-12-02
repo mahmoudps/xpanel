@@ -125,7 +125,7 @@ describe('independent account password binding', () => {
     const transport = vi.fn(async () => ({ ok: true, reauthenticationRequired: true }))
     boot(transport)
     const rule = element('[data-account-password-rule="length"]', HTMLElement)
-    expect(rule.dataset.state).toBe('unknown'); expect(rule.textContent).toBe('Not read')
+    expect(rule.dataset.state).toBe('unknown'); expect(rule.textContent).toBe('Pending')
     input('newPassword').value = 'short'; input('newPassword').dispatchEvent(new Event('input'))
     expect(rule.dataset.state).toBe('unmet'); expect(rule.textContent).toBe('Invalid')
     input('newPassword').value = desired; input('newPassword').dispatchEvent(new Event('input'))

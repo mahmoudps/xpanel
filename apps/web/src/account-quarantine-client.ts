@@ -130,9 +130,9 @@ function bindAccountQuarantine(askDialog: ((options: Record<string, unknown>) =>
       for (const address of read.context.mailboxes) { const option = document.createElement('option'); option.value = address; option.textContent = address; mailbox.append(option) }
       mailbox.value = read.context.mailbox ?? ''
       selected = page?.messages.find(item => prior && same(item.locator, prior.locator)) ?? null
-      value('total', page ? String(page.totalMessages) : t(msgctxt('account-quarantine-client', 'Not read')), true)
-      value('observed', page ? displayQuarantineDateTime(page.source.observedAt) : t(msgctxt('account-quarantine-client', 'Not read')), true)
-      value('retention', page ? String(page.policy.retentionDays) : t(msgctxt('account-quarantine-client', 'Not read')), true)
+      value('total', page ? String(page.totalMessages) : t('Unavailable'), true)
+      value('observed', page ? displayQuarantineDateTime(page.source.observedAt) : t('Unavailable'), true)
+      value('retention', page ? String(page.policy.retentionDays) : t('Unavailable'), true)
       paintMessages(); paintDetail()
     }
     const load = async (targetMailbox = mailbox.value): Promise<ReturnType<typeof readPage>> => {

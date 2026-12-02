@@ -54,7 +54,7 @@ export const panelRate = (value: Limit | undefined, t: Translate): string => typ
 
 export const panelLimit = (value: Limit | undefined, t: Translate, unit = ''): string =>
   value === 'unlimited' ? t('Unlimited') : typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER
-    ? t(msgid('Loading...')) : `${value}${unit ? ` ${unit}` : ''}`
+    ? '—' : `${value}${unit ? ` ${unit}` : ''}`
 
 export const panelFact = (label: string, value: string, technical = false): string =>
   `<div><dt>${escapeHtml(label)}</dt><dd>${technical ? `<bdi dir="ltr" class="v2-mono">${escapeHtml(value)}</bdi>` : escapeHtml(value)}</dd></div>`
@@ -73,7 +73,7 @@ function quantity(t: Translate, label: string, used: number | undefined, limit: 
     label, valueText: used === undefined && typeof limit === 'number' ? `${usedText} / ⁦${limitText}⁩` : used !== undefined && typeof limit === 'number' ? `⁦${usedText} / ${limitText}⁩` : `${usedText} / ${limitText}`, tone,
     ...(resolved.kind === 'bounded' ? { percent: resolved.fillPercent } : {}),
     ...(resolved.kind === 'zero-limit' ? { note: t(msgctxt('theme:v2', 'Stored limit is 0.')) }
-      : used === undefined ? { note: t('Not reported by the agent') } : {}),
+      : used === undefined ? { note: t(msgid('Unavailable')) } : {}),
   }
 }
 
@@ -88,7 +88,7 @@ export function panelHomeMeters(props: PanelPageProps, t: Translate): MeterProps
     quantity(t, t('Disk'), panelCount(props.usage?.diskBytes), bytesCap(plan?.resources.diskMb), true),
     quantity(t, t('Monthly bandwidth'), panelCount(props.usage?.bandwidthMonth?.totalBytes), bytesCap(plan?.resources.bandwidthMbMonth), true),
     { label: t(msgctxt('theme:v2', 'IO write cap')), valueText: panelRate(plan?.resources.ioWriteBps, t),
-      note: t(props.usage?.ioEnforced === true ? msgid('Verified for this sample') : props.usage?.ioEnforced === false ? msgid('Observed mismatch') : msgid('Loading...')),
+      note: t(props.usage?.ioEnforced === true ? msgid('Verified for this sample') : props.usage?.ioEnforced === false ? msgid('Observed mismatch') : msgid('Pending')),
       tone: props.usage?.ioEnforced === false ? 'warn' : 'neutral' },
     quantity(t, t('Memory'), panelCount(props.usage?.memoryBytes), bytesCap(plan?.resources.memoryMb), true),
     quantity(t, t('Processes'), panelCount(props.usage?.processCount), plan?.resources.maxProcesses),
@@ -113,7 +113,7 @@ function sites(props: PanelPageProps, t: Translate, routes: ReadonlySet<string>)
     const storedCertificate = props.certificates?.find(certificate => certificate.id === domain.certificateId && certificate.accountId === account?.id)
     const expires = storedCertificate && Number.isFinite(Date.parse(storedCertificate.notAfter)) ? new Date(storedCertificate.notAfter).toISOString().slice(0, 16).replace('T', ' ') : undefined
     const certificateLabel = t(domain.certificateId === null ? msgctxt('theme:v2', 'No stored certificate')
-      : storedCertificate ? msgctxt('theme:v2', 'Stored certificate') : msgid('Loading...'))
+      : storedCertificate ? msgctxt('theme:v2', 'Stored certificate') : msgid('Pending'))
     const name = routes.has('/domains/site-settings')
       ? `<a class="v2-mono" href="${escapeHtml(domainHref('/domains/site-settings', domain.name))}"><bdi dir="ltr">${escapeHtml(domain.name)}</bdi></a>`
       : `<bdi dir="ltr" class="v2-mono">${escapeHtml(domain.name)}</bdi>`
@@ -122,7 +122,7 @@ function sites(props: PanelPageProps, t: Translate, routes: ReadonlySet<string>)
       cellsHtml: [
         identity,
         `<bdi dir="ltr" class="v2-mono">${escapeHtml(`${domain.php.version} · ${domain.php.handler}`)}</bdi>`,
-        `<span class="v2-home-site__certificate">${icon('shield', 16)}<span>${escapeHtml(certificateLabel)}</span></span>${expires ? `<span class="v2-home-site__expiry v2-num" data-home-site-expiry>${escapeHtml(t('Expires (UTC)'))} <bdi dir="ltr">${expires}</bdi></span>` : ''}`,
+        `<span class="v2-home-site__certificate">${icon('shield', 16)}<span>${escapeHtml(certificateLabel)}</span></span>${expires ? `<span class="v2-home-site__expiry v2-num" data-home-site-expiry>${escapeHtml(t('Expires'))} <bdi dir="ltr">${expires}</bdi></span>` : ''}`,
         statusPill({ tone: domain.suspended ? 'warn' : 'info', label: t(domain.suspended ? msgid('Suspended') : msgctxt('theme:v2', 'Saved active configuration')) }),
       ],
       actionsHtml: (placement: 'table' | 'card'): string =>
@@ -130,7 +130,7 @@ function sites(props: PanelPageProps, t: Translate, routes: ReadonlySet<string>)
     }
   })
   const rows = siteRows.map(row => ({ cellsHtml: row.cellsHtml, actionsHtml: row.actionsHtml('table') }))
-  const mobile = domains === undefined ? errorState(t, { lead: t(msgctxt('theme:v2', 'The account domain list was not read.')) })
+  const mobile = domains === undefined ? errorState(t, { lead: t(msgid('Pending')) })
     : siteRows.length === 0 ? emptyState({ icon: 'globe', title: t(msgctxt('theme:v2', 'No domains.')) })
       : `<ul class="v2-home-site-cards">${siteRows.map(row => `<li class="v2-home-site-card"><div class="v2-home-site-card__head">${row.cellsHtml[0]}</div><dl class="v2-home-site-card__facts"><div><dt>${escapeHtml(t(msgid('Status')))}</dt><dd>${row.cellsHtml[3]}</dd></div><div><dt>${escapeHtml(t('PHP'))}</dt><dd>${row.cellsHtml[1]}</dd></div><div><dt>${escapeHtml(t(msgid('Certificate')))}</dt><dd>${row.cellsHtml[2]}</dd></div></dl>${row.actionsHtml('card') ? `<div class="v2-home-site-card__actions">${row.actionsHtml('card')}</div>` : ''}</li>`).join('')}</ul>`
   return card({ title: t(msgctxt('theme:v2', 'Your sites')), titleId: 'v2-home-sites-title', flush: true,
@@ -141,7 +141,7 @@ function sites(props: PanelPageProps, t: Translate, routes: ReadonlySet<string>)
       columns: [{ label: t(msgid('Site')) }, { label: t('PHP') }, { label: t(msgid('Certificate')) }, { label: t(msgid('Status')) }],
       rows, actions: true,
       state: domains === undefined ? 'error' : rows.length ? 'ready' : 'empty',
-      error: { lead: t(msgctxt('theme:v2', 'The account domain list was not read.')) }, emptyText: t(msgctxt('theme:v2', 'No domains.')),
+      error: { lead: t(msgid('Pending')) }, emptyText: t(msgctxt('theme:v2', 'No domains.')),
     })}</div><div class="v2-home-sites-mobile">${mobile}</div>`,
   })
 }
@@ -275,12 +275,12 @@ function information(props: PanelPageProps, t: Translate): string {
   const plan = selectedPanelPlan(props)
   return card({ title: t('General information'), titleId: 'v2-home-information-title', bodyHtml:
     `<dl class="v2-panel-facts">${[
-      panelFact(t('Username'), account?.username ?? t('Loading...'), !!account), panelFact(t('Primary domain'), account?.primaryDomain ?? t('Loading...'), !!account),
-      panelFact(t('Home directory'), account?.home ?? t('Loading...'), !!account), panelFact(t('Shared IP'), account?.ipv4 ?? t('Loading...'), !!account?.ipv4),
-      panelFact(t('Plan'), plan?.name ?? t(msgid('Loading...'))),
-      panelFact(t('Default PHP'), props.usage?.phpVersion ?? t('Not reported by the agent'), !!props.usage?.phpVersion),
-      panelFact(t('Isolation slice'), account ? `xpanel-${account.uid}.slice` : t('Loading...'), !!account),
-      panelFact(t('Last sign-in'), props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt)) ? new Date(props.lastSignInAt).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC') : t('Not reported by the agent'), !!props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt))),
+      panelFact(t('Username'), account?.username ?? '—', !!account), panelFact(t('Primary domain'), account?.primaryDomain ?? '—', !!account),
+      panelFact(t('Home directory'), account?.home ?? '—', !!account), panelFact(t('Shared IP'), account?.ipv4 ?? '—', !!account?.ipv4),
+      panelFact(t('Plan'), plan?.name ?? t(msgid('Pending'))),
+      panelFact(t('Default PHP'), props.usage?.phpVersion ?? t(msgid('Unavailable')), !!props.usage?.phpVersion),
+      panelFact(t('Isolation slice'), account ? `xpanel-${account.uid}.slice` : '—', !!account),
+      panelFact(t('Last sign-in'), props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt)) ? new Date(props.lastSignInAt).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC') : t(msgid('Unavailable')), !!props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt))),
     ].join('')}</dl>`,
   })
 }
@@ -288,7 +288,7 @@ function information(props: PanelPageProps, t: Translate): string {
 function recentChanges(props: PanelPageProps, t: Translate): string {
   const events = props.recentAudit
   const emptyCopy = events === undefined
-    ? t(msgctxt('theme:v2', 'Recent account changes were not read.'))
+    ? t(msgid('Pending'))
     : t(msgctxt('theme:v2', 'No recent changes.'))
   return card({ title: t('Recent changes'), titleId: 'v2-home-changes-title', bodyHtml:
     events && events.length ? `<ol class="v2-home-changes">${events.slice(0, 8).map(event => {
@@ -308,7 +308,7 @@ export function renderV2PanelHome(props: PanelPageProps, authority?: SurfaceAuth
   const principal = props.visibility?.principal
   const canReadAnnouncements = !!account && principal?.kind === 'user' && principal.accountId === account.id
     && authority?.presentation === 'live' && authority.canRead
-  const domain = account ? props.domains?.find(item => item.accountId === account.id && item.name === props.activeDomain)?.name ?? account.primaryDomain : t('Loading...')
+  const domain = account ? props.domains?.find(item => item.accountId === account.id && item.name === props.activeDomain)?.name ?? account.primaryDomain : '—'
   const routes = new Set(visibleNavigation(props.visibility, props.catalog).find(surface => surface.surface === 'xpanel')?.sections.flatMap(section => section.pages.map(page => page.route)))
   const domainsDefinition = (props.catalog ?? defaultCatalog).find(tool => tool.id === 'domains')
   const domainsAuthorized = !!props.visibility && !!domainsDefinition && isToolAuthorized(domainsDefinition, props.visibility)

@@ -154,7 +154,7 @@ function bindAccountSessions(askDialog: ((options: Record<string, unknown>) => P
       if (!readable()) {
         rows.textContent = ''; sessions = []
         const count = root.querySelector<HTMLElement>('[data-sessions-count]')
-        if (count) count.textContent = copy('Not read')
+        if (count) count.textContent = copy('Unavailable')
         lock(); throw Object.assign(new Error('session_authority_changed'), { stateChanged: false })
       }
       sessions = next; paint()

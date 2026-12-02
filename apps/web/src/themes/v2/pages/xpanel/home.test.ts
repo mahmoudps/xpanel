@@ -42,8 +42,8 @@ describe('v2 account home', () => {
     expect(html).toContain('Resource usage')
     expect(html).toContain('General information')
     expect(html).toContain('Recent changes')
-    expect(html).toContain('Not reported by the agent')
-    expect(html).toContain('Recent account changes were not read.')
+    expect(html).toContain('Unavailable')
+    expect(html).toContain('>Pending<')
     expect(html).not.toContain('Filesystem quota enforced')
     expect(html).not.toContain('Visitors today')
   })
@@ -85,7 +85,7 @@ describe('v2 account home', () => {
   })
 
   it('distinguishes unread and empty site lists instead of displaying sample sites', () => {
-    expect(renderV2PanelHome(props({ domains: undefined }))).toContain('The account domain list was not read.')
+    expect(renderV2PanelHome(props({ domains: undefined }))).toMatch(/data-home-sites.*Pending/s)
     expect(renderV2PanelHome(props({ domains: [] }))).toContain('No domains.')
     expect(renderV2PanelHome(props({ domains: [] }))).not.toContain('alice-shop.com')
   })
@@ -215,14 +215,14 @@ describe('v2 account home', () => {
     expect(html).not.toContain('>Stored certificate<')
     expect(html).not.toContain('other.test')
     expect(html).not.toContain('>No stored certificate<')
-    expect(html).toContain('Loading...')
+    expect(html).toContain('Pending')
   })
 
   it('shows the stored expiry only under an owned stored certificate', () => {
     const certificateId = 'owned-domain-certificate-reference'
     const certificate = { id: certificateId, accountId: account.id, names: [domain.name], source: 'acme' as const, challenge: 'http-01' as const, notAfter: '2027-01-12T09:00:00Z', autoRenew: true }
     const html = renderV2PanelHome(props({ domains: [{ ...domain, certificateId }], certificates: [certificate] }))
-    expect(html).toContain('data-home-site-expiry>Expires (UTC) <bdi dir="ltr">2027-01-12 09:00</bdi>')
+    expect(html).toContain('data-home-site-expiry>Expires <bdi dir="ltr">2027-01-12 09:00</bdi>')
     expect(renderV2PanelHome(props({ domains: [{ ...domain, certificateId }], certificates: [{ ...certificate, accountId: 'another-account' }] }))).not.toContain('data-home-site-expiry')
     expect(renderV2PanelHome(props())).not.toContain('data-home-site-expiry')
   })
@@ -244,7 +244,7 @@ describe('v2 account home', () => {
     const html = renderV2PanelHome({})
     expect(html).toContain('v2-home-sites-title')
     expect(html).toContain('v2-home-information-title')
-    expect(html).toContain('Loading...')
+    expect(html).toContain('Pending')
     expect(html).not.toContain('data-account=')
   })
 })

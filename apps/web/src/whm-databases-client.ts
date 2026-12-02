@@ -148,7 +148,7 @@ function bindWhmDatabases(askDialog: ((options: Record<string, unknown>) => Prom
     const killable = (): boolean => admitted() && !root.closest(denied) && root.dataset.dbCanKill === 'true' && typeof askDialog === 'function'
     const maintDatabase = root.querySelector<HTMLSelectElement>('[data-whm-db-maint-database]'), maintAction = root.querySelector<HTMLSelectElement>('[data-whm-db-maint-action]'), maintRun = root.querySelector<HTMLButtonElement>('[data-whm-db-maint-run]'), maintStatus = root.querySelector<HTMLElement>('[data-whm-db-maint-status]')
     const repairable = (): boolean => admitted() && !root.closest(denied) && root.dataset.dbCanRepair === 'true' && typeof askDialog === 'function' && !!maintDatabase && !!maintDatabase.value
-    const notObserved = t('Not observed')
+    const notObserved = t('Unavailable')
     let busy = false, confirming = false, readState = 'unread'
     const note = (state: string, message: string): void => { status.dataset.state = state; status.textContent = message; status.setAttribute('role', ['failed', 'uncertain'].includes(state) ? 'alert' : 'status') }
     const lock = (): void => {

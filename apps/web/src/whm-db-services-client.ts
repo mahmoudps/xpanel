@@ -71,7 +71,7 @@ function bindDbServices(askDialog: ((options: Record<string, unknown>) => Promis
     const facts = new Map([...root.querySelectorAll<HTMLElement>('[data-dbs-fact]')].map(node => [node.dataset.dbsFact!, node]))
     let view: Record<string, unknown> = {}
     const lock = (on: boolean): void => root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('button,input,select,textarea').forEach(node => { node.disabled = on || !canManage })
-    const fact = (key: string, value: unknown): void => { const node = facts.get(key); if (node) node.textContent = value === null || value === undefined || value === '' ? t('Not read') : String(value) }
+    const fact = (key: string, value: unknown): void => { const node = facts.get(key); if (node) node.textContent = value === null || value === undefined || value === '' ? t('Unavailable') : String(value) }
     const run = async (message: string, work: () => Promise<string | undefined>, reread = true): Promise<void> => {
       lock(true); say(status, 'reading', message)
       try { const done = await work(); if (reread) await read(); if (done) say(status, 'read', done) }
@@ -221,7 +221,7 @@ function bindDbServices(askDialog: ((options: Record<string, unknown>) => Promis
     const lock = (on: boolean): void => { database.disabled = limit.disabled = save.disabled = clear.disabled = on || !manage }
     const show = (reply: Record<string, unknown>): void => {
       revision = String(reply.revision); const rows = list(reply.rows)
-      fill(body, rows.map(row => [String(row.database), String(row.account), row.sizeBytes === null ? t('Not read') : dbServiceBytes(row.sizeBytes), row.limitMb === null ? t('No limit') : formatClientBytes(Number(row.limitMb) * 1048576), row.locked === true ? t('Over the limit: writes blocked') : row.limitMb === null ? '—' : t('Within the limit')]), 5, t('No saved databases.'))
+      fill(body, rows.map(row => [String(row.database), String(row.account), row.sizeBytes === null ? t('Unavailable') : dbServiceBytes(row.sizeBytes), row.limitMb === null ? t('No limit') : formatClientBytes(Number(row.limitMb) * 1048576), row.locked === true ? t('Over the limit: writes blocked') : row.limitMb === null ? '—' : t('Within the limit')]), 5, t('No saved databases.'))
       const current = database.value
       database.replaceChildren(...rows.map(row => { const option = document.createElement('option'); option.value = option.textContent = String(row.database); return option }))
       if (current) database.value = current

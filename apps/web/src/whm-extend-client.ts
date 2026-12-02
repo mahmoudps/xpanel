@@ -21,7 +21,7 @@ function bindWhmExtend(askDialog: Ask | undefined): void {
   const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
   // A spread of one argument per byte overflows the stack on an archive of 1 MiB.
   const base64 = (bytes: Uint8Array): string => { let text = ''; for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192)); return btoa(text) }
-  const when = (value: unknown): string => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? displayDateTime(value) : t('Not read')
+  const when = (value: unknown): string => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? displayDateTime(value) : t('Unavailable')
   const REASONS: Record<string, string> = {
     demo_mode_readonly: t('This account is in demo mode. It can be viewed but not changed.'),
     unknown_account: t('One of the accounts no longer exists. Reload and try again.'),
@@ -207,7 +207,7 @@ function bindWhmExtend(askDialog: Ask | undefined): void {
     const events: Record<string, string> = { 'account.create': t('Account created'), 'account.suspend': t('Account suspended'), 'account.unsuspend': t('Account unsuspended'), 'account.terminate': t('Account terminated') }
     const review = (id: string): string => {
       const state = view?.observation.state === 'read' ? view.observation.hooks.find(item => item.id === id)?.state : undefined
-      return state === undefined ? t('Not read') : state === 'reviewed' ? t('Unchanged since registration') : REASONS[state] ?? t('Refused')
+      return state === undefined ? t('Unavailable') : state === 'reviewed' ? t('Unchanged since registration') : REASONS[state] ?? t('Refused')
     }
     const paint = (next: NonNullable<typeof view>): void => {
       view = next
@@ -258,7 +258,7 @@ function bindWhmExtend(askDialog: Ask | undefined): void {
         if (!object(value) || !Array.isArray(value.apps)) throw new Error('invalid_registered_apps')
         rows(root.querySelector('[data-registered-apps-rows]'), (value.apps as unknown[]).filter(object).map(app => app.state === 'registered'
           ? [String(app.displayName), surfaces[String(app.surface)] ?? String(app.surface), [...(app.acls as string[]), ...(app.features as string[])].join(', ') || t('None'), String(app.entryUrl), app.origin === 'internal' ? t('Built in') : String(app.origin), t('Registered')]
-          : [String(app.name), t('Not read'), t('Not read'), t('Not read'), String(app.origin), t('Invalid registration ({reason})', { reason: String(app.reason) })]), t('No applications are registered.'), 6)
+          : [String(app.name), t('Unavailable'), t('Unavailable'), t('Unavailable'), String(app.origin), t('Invalid registration ({reason})', { reason: String(app.reason) })]), t('No applications are registered.'), 6)
         f.note('read', value.truncated === true ? t('Read from this server. Only the first 128 registration files are shown.') : t('Read from this server.'))
       } catch (error) { f.note('failed', failure(error).message) }
     })
@@ -436,8 +436,8 @@ function bindWhmExtend(askDialog: Ask | undefined): void {
     }
     const paint = (next: Theme[]): void => {
       themes = next
-      rows(root.querySelector('[data-theme-packages-rows]'), next.map(theme => [theme.builtIn ? builtInName(theme.id) : theme.name ?? theme.id, theme.builtIn ? t('Built in') : theme.base ? builtInName(theme.base) : t('Not read'),
-        theme.version ?? t('Not read'), theme.builtIn ? t('With this release') : when(theme.installedAt), theme.state === 'installed' ? t('Installed') : t('Invalid package file; not loaded')]), t('No themes are installed.'), 5)
+      rows(root.querySelector('[data-theme-packages-rows]'), next.map(theme => [theme.builtIn ? builtInName(theme.id) : theme.name ?? theme.id, theme.builtIn ? t('Built in') : theme.base ? builtInName(theme.base) : t('Unavailable'),
+        theme.version ?? t('Unavailable'), theme.builtIn ? t('With this release') : when(theme.installedAt), theme.state === 'installed' ? t('Installed') : t('Invalid package file; not loaded')]), t('No themes are installed.'), 5)
       options(select, next.map(theme => [theme.id, theme.builtIn ? builtInName(theme.id) : theme.name ?? theme.id]), t('Select a theme'))
       f.note('read', t('Read from this server.'))
     }
@@ -500,11 +500,11 @@ function bindWhmExtend(askDialog: Ask | undefined): void {
     const paint = (next: NonNullable<typeof view>): void => {
       view = next
       const host = next.host, catalog = host?.catalog, offered = next.offer.offered ?? []
-      fact('trust', !host ? t('Not read') : host.trust.state === 'configured' ? t('Release signing key configured') : REASONS[host.trust.reason ?? ''] ?? t('No trusted release signing key'))
+      fact('trust', !host ? t('Unavailable') : host.trust.state === 'configured' ? t('Release signing key configured') : REASONS[host.trust.reason ?? ''] ?? t('No trusted release signing key'))
       fact('keys', host?.trust.keyIds.join(', ') || t('None'))
-      fact('sequence', catalog?.state === 'read' ? String(catalog.sequence) + ' · ' + String(catalog.keyId) : catalog ? REASONS[catalog.reason ?? ''] ?? t('No signed catalog is stored.') : t('Not read'))
-      fact('issued', catalog?.state === 'read' ? when(catalog.issuedAt) : t('Not read'))
-      fact('expires', catalog?.state === 'read' ? when(catalog.expiresAt) : t('Not read'))
+      fact('sequence', catalog?.state === 'read' ? String(catalog.sequence) + ' · ' + String(catalog.keyId) : catalog ? REASONS[catalog.reason ?? ''] ?? t('No signed catalog is stored.') : t('Unavailable'))
+      fact('issued', catalog?.state === 'read' ? when(catalog.issuedAt) : t('Unavailable'))
+      fact('expires', catalog?.state === 'read' ? when(catalog.expiresAt) : t('Unavailable'))
       const listed = [...apps().map(app => [app.id, app.name, app.versions.join(', ')] as const), ...offered.filter(id => !apps().some(app => app.id === id)).map(id => [id, id, t('Not in the stored catalog')] as const)]
       rows(root.querySelector('[data-site-software-rows]'), listed.map(([id, name, versions]) => [name, versions, offered.includes(id) ? t('Offered to accounts') : t('Not offered')]), t('The verified catalog lists no applications.'), 3)
       options(select, listed.map(([id, name]) => [id, name]), t('Select an application'))

@@ -76,7 +76,7 @@ export function bindWhmDatabaseTuning(root: HTMLElement, send: ((method: string,
   let busy = false
   const eligible = (): boolean => root.isConnected && root.dataset.canRead === 'true'
   const note = (state: string, message: string): void => { feedback.dataset.state = state; feedback.textContent = message; feedback.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
-  const text = (value: number | string | null): HTMLElement => { const node = document.createElement(value === null ? 'span' : 'bdi'); if (value !== null) node.dir = 'ltr'; node.textContent = value === null ? t(msgctxt('whm-database-tuning-client', 'Not observed')) : String(value); return node }
+  const text = (value: number | string | null): HTMLElement => { const node = document.createElement(value === null ? 'span' : 'bdi'); if (value !== null) node.dir = 'ltr'; node.textContent = value === null ? t('Unavailable') : String(value); return node }
   const fill = (body: HTMLElement, names: readonly string[], values: Record<string, number | string> | null): void => {
     body.replaceChildren()
     for(const name of names){const row=cloneClientTemplate(rowTemplate,'tr',['name','value']);clientTemplateSlot(row,'name').textContent=name;clientTemplateSlot(row,'value').replaceChildren(text(values?.[name]??null));body.append(row)}

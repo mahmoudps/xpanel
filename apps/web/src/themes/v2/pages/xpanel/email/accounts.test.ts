@@ -67,7 +67,7 @@ describe('v2 email accounts', () => {
     const html = page({ users: { state: 'read', items: [user, { ...user, id: 'ftp-only', login: 'deploy@example.test', services: { email: false, ftp: true, webdisk: true }, mailboxQuotaMb: 'unlimited' }] } })
     expect(html).toContain('public_html/incoming')
     expect(html).toContain('No mailbox')
-    expect(html).toContain('Connection hosts, ports, mailbox usage and delivery health were not read.')
+    expect(html).toContain('Connection hosts, ports, mailbox usage and delivery health remain separate from saved settings.')
     expect(html).not.toContain('data-mailbox-password="ftp-only"')
     expect(html).not.toContain('data-handoff-mailbox="deploy@example.test"')
   })
