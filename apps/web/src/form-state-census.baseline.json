@@ -222,8 +222,6 @@
     "panel-detail-backup-summary-3 cC",
     "panel-detail-backup-wizard-0 cC",
     "panel-detail-backup-wizard-1 cC",
-    "v2-account-backup-confirmation vV",
-    "v2-account-backup-selected vV",
     "website-domain C",
     "website-notify C"
   ],
@@ -822,7 +820,6 @@
     "acct-convert-domain cC",
     "acct-convert-plan cC",
     "acct-convert-username cC",
-    "v2-acct-convert-confirm vV",
     "v2-acct-convert-domain vV",
     "v2-acct-convert-plan vV",
     "v2-acct-convert-username vV"

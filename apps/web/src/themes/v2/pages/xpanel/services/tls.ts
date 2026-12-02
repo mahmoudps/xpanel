@@ -24,15 +24,15 @@ export function renderV2TlsPage(props: PanelSurfaceProps, authority: PanelServic
     return `<tr><td>${certificate.names.map(name => `<div>${technical(name)}</div>`).join('')}</td><td>${escapeHtml(source)}</td><td>${technical(formatAsciiDate(certificate.notAfter, { includeTime: false }))}</td><td>${escapeHtml(certificate.source === 'acme' && certificate.autoRenew ? t('Requested') : t('Not available'))}</td><td>${assigned.length ? assigned.map(name => `<div>${technical(name)}</div>`).join('') : escapeHtml(t('Not installed'))}</td><td><div class="v2-panel-service__actions">${actions}</div></td></tr>`
   }).join('')
   const rows = (!account || props.certificates === undefined || readOnly && !authority.authorizedTools?.has('ssl-tls-status'))
-    ? `<tr><td colspan="6">${escapeHtml(t(msgctxt('theme:v2', 'Stored certificates have not been read.')))}</td></tr>`
+    ? `<tr><td colspan="6">${escapeHtml(t('Pending'))}</td></tr>`
     : storedRows || `<tr><td colspan="6">${escapeHtml(t('No certificates are installed on this account yet.'))}</td></tr>`
   const unreadCertificates = !account || props.certificates === undefined || readOnly && !authority.authorizedTools?.has('ssl-tls-status')
-  const summary = `<section class="v2-kpi-row" aria-label="${escapeHtml(t('Certificate summary'))}">${kpiCard({ label: t('Stored certificates'), headingLevel: 2, value: unreadCertificates ? t('Loading...') : String(certificates.length), tone: 'neutral', icon: 'shield', ...(unreadCertificates ? { hooks: { 'data-unread': true } } : {}), note: t(msgctxt('theme:v2', 'Stored state does not verify the certificate served by the host.')) })}${kpiCard({ label: t(msgctxt('theme:v2', 'Renewing soon')), headingLevel: 2, value: t('Loading...'), tone: 'neutral', icon: 'calendar', hooks: { 'data-unread': true }, note: t('The renewal schedule has not been read yet.') })}${kpiCard({ label: t(msgctxt('theme:v2', 'Host name coverage')), headingLevel: 2, value: t('Loading...'), tone: 'neutral', icon: 'globe', hooks: { 'data-unread': true }, note: t(msgctxt('theme:v2', 'Certificate coverage and live installation are checked separately.')) })}</section>`
+  const summary = `<section class="v2-kpi-row" aria-label="${escapeHtml(t('Certificate summary'))}">${kpiCard({ label: t('Stored certificates'), headingLevel: 2, value: unreadCertificates ? '—' : String(certificates.length), tone: 'neutral', icon: 'shield', ...(unreadCertificates ? { hooks: { 'data-unread': true } } : {}), note: t(msgctxt('theme:v2', 'Stored state does not verify the certificate served by the host.')) })}${kpiCard({ label: t(msgctxt('theme:v2', 'Renewing soon')), headingLevel: 2, value: '—', tone: 'neutral', icon: 'calendar', hooks: { 'data-unread': true }, note: t('Pending') })}${kpiCard({ label: t(msgctxt('theme:v2', 'Host name coverage')), headingLevel: 2, value: '—', tone: 'neutral', icon: 'globe', hooks: { 'data-unread': true }, note: t(msgctxt('theme:v2', 'Certificate coverage and live installation are checked separately.')) })}</section>`
   const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('Installed certificates'))}"><table class="v2-table"${phoneLabels([t('Names'), t('Issuer and key'), t('Expires'), t('Auto-renew'), t('Installed on'), t('Actions')])}><thead><tr>${[t('Names'), t('Issuer and key'), t('Expires'), t('Auto-renew'), t('Installed on'), t('Actions')].map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-account-ssl-rows>${rows}</tbody></table></div>`
   const installed = card({
     title: t('Installed certificates'), titleId: 'v2-ssl-installed-heading',
-    actionsHtml: `<span data-account-ssl-autossl-chip>${statusPill({ tone: 'neutral', label: t('AutoSSL not read') })}</span>`,
-    bodyHtml: `<p data-account-ssl-autossl>${escapeHtml(t('The renewal schedule has not been read yet.'))}</p>${table}<p data-account-ssl-status data-state="unread" role="status" hidden></p><section data-account-ssl-detail hidden aria-labelledby="v2-ssl-detail-heading"><h3 id="v2-ssl-detail-heading">${escapeHtml(t('Certificate details'))}</h3><dl class="v2-panel-service-facts" data-account-ssl-facts></dl></section>`,
+    actionsHtml: `<span data-account-ssl-autossl-chip>${statusPill({ tone: 'neutral', label: t('Pending') })}</span>`,
+    bodyHtml: `<p data-account-ssl-autossl>${escapeHtml(t('Pending'))}</p>${table}<p data-account-ssl-status data-state="unread" role="status" hidden></p><section data-account-ssl-detail hidden aria-labelledby="v2-ssl-detail-heading"><h3 id="v2-ssl-detail-heading">${escapeHtml(t('Certificate details'))}</h3><dl class="v2-panel-service-facts" data-account-ssl-facts></dl></section>`,
   })
   const issue = card({
     title: t('Issue or renew a certificate'), titleId: 'v2-ssl-issue-heading',
@@ -50,7 +50,7 @@ export function renderV2TlsPage(props: PanelSurfaceProps, authority: PanelServic
     bodyHtml: serviceFacts([
       { label: t('Validation'), valueHtml: technical('HTTP-01') },
       { label: t(msgctxt('theme:v2', 'Installation')), valueHtml: escapeHtml(t(msgctxt('theme:v2', 'No installation result has been read.'))) },
-      { label: t('Renewal'), valueHtml: escapeHtml(t('Loading...')) },
+      { label: t('Renewal'), valueHtml: '—' },
     ]),
   })
   const wildcard = card({

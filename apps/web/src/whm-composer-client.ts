@@ -36,7 +36,7 @@ function bindWhmComposer(askDialog: Ask | undefined, parse: typeof readComposerW
     const text = (key: string, value: string, human = false): void => { const node = root.querySelector<HTMLElement>('[data-composer-' + key + ']'); if (!node) return; node.textContent = value; node.toggleAttribute('data-human', human) }
     const note = (state: string, message: string): void => { status.dataset.state = state; status.textContent = message; status.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
     const empty = (message: string): void => { body.replaceChildren(cloneViewRecord(root, 'software-composer-package-empty', 'tr', { message })) }
-    const clear = (): void => { for (const key of ['account', 'directory', 'php', 'manifest', 'lock', 'vendor', 'match']) text(key, t('Not read'), true); empty(t('No selected project has been read.')) }
+    const clear = (): void => { for (const key of ['account', 'directory', 'php', 'manifest', 'lock', 'vendor', 'match']) text(key, t('Pending'), true); empty(t('No selected project has been read.')) }
     const paint = (value: ComposerWorkspaceView): void => {
       current = value; locked = false; clearReview()
       if (runHelp) runHelp.textContent = value.actions.install ? t('Review the locked packages, then submit the run as a host job. Composer runs as the account; project scripts and plugins stay off.') : t('Install, update and custom mirrors require a reviewed account-isolated Composer job runner with script/plugin restrictions, resource limits and verified ownership. That provider is unavailable; no job can be submitted here.')
@@ -69,7 +69,7 @@ function bindWhmComposer(askDialog: Ask | undefined, parse: typeof readComposerW
         const view = parse(await request('GET', '/api/server/composer' + (selector ? '?domainId=' + encodeURIComponent(selector) : '')))
         if ((view.selected?.selector ?? '') !== selector) throw new Error('wrong_project')
         if (admitted()) paint(view)
-      } catch { if (admitted()) { text('version', t('Unavailable'), true); text('observed', t('Not read'), true); clear(); note('failed', t('Composer state could not be verified. Read again; no change was made.')) } }
+      } catch { if (admitted()) { text('version', t('Unavailable'), true); text('observed', t('Unavailable'), true); clear(); note('failed', t('Composer state could not be verified. Read again; no change was made.')) } }
       finally { busy = false; refresh.disabled = !admitted(); target.disabled = !admitted() || projects.length === 0; root.setAttribute('aria-busy', 'false'); lockJobs() }
     }
     const code = (error: unknown): number => error && typeof error === 'object' ? Number((error as Record<string, any>).status) : NaN

@@ -74,9 +74,9 @@ function createMailbox(t: Translate, props: EmailAccountsPageProps): string {
 
 function accountFacts(t: Translate, props: EmailAccountsPageProps): string {
   const facts = [
-    { label: t('Account'), value: props.account?.username ?? t('Loading...'), technical: !!props.account },
-    { label: t('Primary domain'), value: props.account?.primaryDomain ?? t('Loading...'), technical: !!props.account },
-    { label: t('Plan'), value: props.plan?.name ?? t('Loading...'), technical: false },
+    { label: t('Account'), value: props.account?.username ?? '—', technical: !!props.account },
+    { label: t('Primary domain'), value: props.account?.primaryDomain ?? '—', technical: !!props.account },
+    { label: t('Plan'), value: props.plan?.name ?? '—', technical: false },
   ]
   return card({ title: t('Account and plan'), titleId: 'v2-email-account-title', bodyHtml: `<dl class="v2-email-facts">${facts.map(item => `<div><dt>${escapeHtml(item.label)}</dt><dd>${item.technical ? technical(item.value) : escapeHtml(item.value)}</dd></div>`).join('')}</dl>` })
 }
@@ -98,7 +98,7 @@ function usersTable(t: Translate, props: EmailAccountsPageProps): string {
   const table = dataTable(t, {
     id: 'v2-email-users', caption: t('Service users'), columns, actions: true, minWidth: 900,
     state: props.users.state === 'failed' ? 'error' : props.users.state === 'unread' ? 'empty' : users.length ? 'ready' : 'empty',
-    emptyText: props.users.state === 'unread' ? t('Loading...') : t('No service users were returned.'),
+    emptyText: props.users.state === 'unread' ? t('Pending') : t('No service users were returned.'),
     ...(props.users.state === 'failed' ? { error: { lead: t(msgctxt('theme:v2', 'This list could not be read.')) } } : {}),
     rows: users.map(user => ({
       cellsHtml: [
@@ -106,7 +106,7 @@ function usersTable(t: Translate, props: EmailAccountsPageProps): string {
         `<div class="v2-email-services">${[user.services.email ? t('Email') : '', user.services.ftp ? 'FTP' : '', user.services.webdisk ? 'Web Disk' : ''].filter(Boolean).map(label => statusPill({ tone: 'neutral', hollow: true, label })).join('')}</div>`,
         fact(2, user.services.email ? user.mailboxQuotaMb === 'unlimited' ? escapeHtml(t('Unlimited')) : technical(user.mailboxQuotaMb) : escapeHtml(t('No mailbox'))),
         fact(3, user.services.ftp || user.services.webdisk ? technical(user.ftpDir) : escapeHtml(t('No file access'))),
-        fact(4, `<span class="v2-muted">${escapeHtml(t('Loading...'))}</span>`),
+        fact(4, '<span class="v2-muted">—</span>'),
       ],
       hooks: { 'data-email-services': serviceKeys(user).join(' '), 'data-list-row': true, 'data-list-search': user.login.toLowerCase() },
       actionsHtml: rowActions(t, user, props.canManage, props.readOnly === true),
@@ -136,13 +136,13 @@ function connectDevicesCard(t: Translate, props: EmailAccountsPageProps): string
   const canManageDevices = canReadDevices && props.canManage === true
   const mailboxOptions = emailUsers.map((user, index) => `<option value="${escapeHtml(user.login)}"${index === 0 ? ' selected' : ''}>${escapeHtml(user.login)}</option>`).join('')
   const mailboxSelect = `<div class="v2-field" data-account-devices-mailbox-field${emailUsers.length ? '' : ' hidden'}><label for="v2-account-devices-mailbox">${escapeHtml(t('Mailbox'))}</label><span class="v2-select"><select id="v2-account-devices-mailbox" dir="ltr" data-account-devices-mailbox${canReadDevices && emailUsers.length ? '' : ' disabled'}>${mailboxOptions}</select>${icon('chevDown', 16)}</span></div>`
-  const facts = `<dl class="v2-email-facts"><div><dt>${escapeHtml(t('Server'))}</dt><dd><bdi class="v2-mono" dir="ltr" data-account-devices-hostname>${escapeHtml(t('Loading...'))}</bdi></dd></div><div><dt>${escapeHtml(t('Certificate'))}</dt><dd>${escapeHtml(t('Not verified by this page'))}</dd></div></dl>`
+  const facts = `<dl class="v2-email-facts"><div><dt>${escapeHtml(t('Server'))}</dt><dd><bdi class="v2-mono" dir="ltr" data-account-devices-hostname>—</bdi></dd></div><div><dt>${escapeHtml(t('Certificate'))}</dt><dd>${escapeHtml(t('Not verified by this page'))}</dd></div></dl>`
   const tableHtml = dataTable(t, {
     id: 'v2-account-devices-table',
     caption: t('Incoming and outgoing mail servers'),
     columns: [{ label: t('Service') }, { label: t('Server') }, { label: t('Port') }, { label: t('Security') }, { label: t('Username') }],
     state: 'empty',
-    emptyText: t('Settings have not been read.'),
+    emptyText: t('Pending'),
     rows: [],
     bodyHooks: { 'data-account-devices-rows': true },
   })
@@ -154,7 +154,7 @@ function connectDevicesCard(t: Translate, props: EmailAccountsPageProps): string
     title: t('Connect devices'),
     titleId: 'v2-email-connect-devices-title',
     description: t('Use these settings in desktop and mobile mail apps. Your password is the mailbox password; it is never shown here or included in setup files.'),
-    bodyHtml: `<div class="v2-stack" data-account-connect-devices data-account-devices-can-read="${canReadDevices}" data-account-devices-manage="${canManageDevices}">${mailboxSelect}<p data-account-devices-status data-state="unread" role="status">${escapeHtml(t(canReadDevices ? 'Settings have not been read.' : 'Mail client setup is unavailable here. Nothing was read.'))}</p>${facts}${downloads}<p data-account-devices-download-note class="v2-muted">${escapeHtml(t('Setup files are available after the settings are read.'))}</p>${tableHtml}${sendForm}${templates}</div>`,
+    bodyHtml: `<div class="v2-stack" data-account-connect-devices data-account-devices-can-read="${canReadDevices}" data-account-devices-manage="${canManageDevices}">${mailboxSelect}<p data-account-devices-status data-state="unread" role="status">${escapeHtml(t(canReadDevices ? 'Pending' : 'Mail client setup is unavailable here. Nothing was read.'))}</p>${facts}${downloads}<p data-account-devices-download-note class="v2-muted">${escapeHtml(t('Setup files are available after the settings are read.'))}</p>${tableHtml}${sendForm}${templates}</div>`,
   })
 }
 
@@ -165,11 +165,11 @@ export function renderV2EmailAccountsPage(t: Translate, props: EmailAccountsPage
   const users = props.users.state === 'read' ? props.users.items : undefined
   const counts = users ? { email: users.filter(user => user.services.email).length, ftp: users.filter(user => user.services.ftp).length, webdisk: users.filter(user => user.services.webdisk).length } : undefined
   const summaries = kpiStrip({ label: t('Service users'), items: [
-    { label: t('Mailboxes'), value: counts ? String(counts.email) : t('Loading...'), ...(props.plan ? { unit: `/ ${props.plan.caps.mailboxes === 'unlimited' ? t('Unlimited') : props.plan.caps.mailboxes}` } : {}) },
-    { label: t('FTP accounts'), value: counts ? String(counts.ftp) : t('Loading...') },
-    { label: t('Web Disk'), value: counts ? String(counts.webdisk) : t('Loading...') },
+    { label: t('Mailboxes'), value: counts ? String(counts.email) : '—', ...(props.plan ? { unit: `/ ${props.plan.caps.mailboxes === 'unlimited' ? t('Unlimited') : props.plan.caps.mailboxes}` } : {}) },
+    { label: t('FTP accounts'), value: counts ? String(counts.ftp) : '—' },
+    { label: t('Web Disk'), value: counts ? String(counts.webdisk) : '—' },
   ] })
-  const connection = card({ title: t('Connection information'), titleId: 'v2-email-connection-title', bodyHtml: `<p class="v2-muted">${escapeHtml(t('Connection hosts, ports, mailbox usage and delivery health were not read.'))}</p>` })
+  const connection = card({ title: t('Connection information'), titleId: 'v2-email-connection-title', bodyHtml: `<p class="v2-muted">${escapeHtml(t('Connection hosts, ports, mailbox usage and delivery health remain separate from saved settings.'))}</p>` })
   const main = `<div class="v2-stack">${usersTable(t, props)}${connection}${connectDevicesCard(t, props)}${howServiceUsersWork(t)}</div>`
   const create = props.canManage ? createMailbox(t, props) : props.readOnly === true || !props.account ? `<div data-readonly="true"><fieldset disabled>${createMailbox(t, props)}</fieldset></div>` : ''
   const body = `${summaries}${accountFacts(t, props)}<div class="v2-split">${main}${create}</div>${props.canManage ? mailboxDialogs(t) : ''}`

@@ -10,7 +10,7 @@ const MYSQL_SERVICE_SECTIONS: readonly DbSection[] = [
     key: 'service',
     title: msgid('MariaDB / MySQL service'),
     parts: [
-      { kind: 'status', hook: 'data-dbs-status', text: msgid('The service has not been read.') },
+      { kind: 'status', hook: 'data-dbs-status', text: msgid('Pending') },
       { kind: 'facts', attribute: 'data-dbs-fact', rows: [['state', msgid('Service')], ['boot', msgid('Starts at boot')], ['version', msgid('Running version')], ['dataDirectory', msgid('Data directory')], ['listen', msgid('Listen address and port')]] },
       { kind: 'actions', buttons: [{ label: msgid('Start'), hook: 'data-dbs-control', value: 'start' }, { label: msgid('Stop'), hook: 'data-dbs-control', value: 'stop' }, { label: msgid('Restart'), hook: 'data-dbs-control', value: 'restart' }, { label: msgid('Start at boot'), hook: 'data-dbs-control', value: 'enable' }, { label: msgid('Do not start at boot'), hook: 'data-dbs-control', value: 'disable' }] },
     ],

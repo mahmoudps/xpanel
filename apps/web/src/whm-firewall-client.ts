@@ -228,7 +228,7 @@ function bindWhmFirewall(askDialog?: (options: Record<string, unknown>) => Promi
 
     const values = (rule: FirewallRuleView, index: number): Record<string, string | number> => {
       switch (rule.kind) {
-        case 'port': return { position: index + 1, action: action(rule), protocol: rule.protocol ?? '', port: rule.port ?? '', source: rule.source ?? t('Any source'), purpose: t('Not read'), origin: t('Not read'), comment: rule.comment }
+        case 'port': return { position: index + 1, action: action(rule), protocol: rule.protocol ?? '', port: rule.port ?? '', source: rule.source ?? t('Any source'), purpose: t('Unavailable'), origin: t('Unavailable'), comment: rule.comment }
         case 'ip': return { action: action(rule), source: rule.source ?? '', port: rule.port ?? t('All ports'), comment: rule.comment, added: '—', expires: '—' }
         case 'forward': return { protocol: rule.protocol ?? '', port: rule.port ?? '', destination: rule.forwardTo ?? '', source: rule.source ?? t('Any source'), comment: rule.comment }
         default: throw new Error('invalid_firewall_record_kind')

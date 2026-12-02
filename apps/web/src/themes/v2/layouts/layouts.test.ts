@@ -211,7 +211,8 @@ describe('v2 page layouts', () => {
     // Threshold meters: the measured value on its scale with warning and problem ticks, readable as a meter.
     expect(html).toMatch(/<section class="v2-card" aria-labelledby="meters-title">.*<ul class="v2-legend" aria-label="Legend">.*Measured value.*Warning tick.*Problem tick/s)
     expect(html).toContain('<div class="v2-meter__track" role="meter" aria-label="Server health" aria-valuenow="0.26" aria-valuemin="0" aria-valuemax="2.5" aria-valuetext="Server health">')
-    expect(html).toContain('<span class="v2-meter__tick v2-meter__tick--warn" style="inset-inline-start:40%"></span><span class="v2-meter__tick v2-meter__tick--bad" style="inset-inline-start:80%"></span>')
+    expect(html).toContain('<progress class="v2-bar v2-bar--info" max="100" value="10.4" aria-hidden="true"></progress><svg class="v2-meter__ticks" viewBox="0 0 1000 18" preserveAspectRatio="none" aria-hidden="true"><line class="v2-meter__tick v2-meter__tick--warn" x1="400" y1="0" x2="400" y2="18" vector-effect="non-scaling-stroke"/><line class="v2-meter__tick v2-meter__tick--bad" x1="800" y1="0" x2="800" y2="18" vector-effect="non-scaling-stroke"/></svg>')
+    expect(html).not.toContain('style=')
     expect(html).toContain('<div class="v2-meter__scale v2-num" aria-hidden="true"><span>0</span><span>2.5</span></div>')
     expect(html).toContain('<div class="v2-meter__untracked">No swap is configured, so swap is not graded</div>')
     expect(html.indexOf('meters-title')).toBeLessThan(html.indexOf('aria-labelledby="cpu"'))

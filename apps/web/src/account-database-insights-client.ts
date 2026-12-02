@@ -76,7 +76,7 @@ function bindAccountDatabaseInsights(_askDialog: unknown): void {
     const server = (state: 'present' | 'absent' | null): HTMLElement => {
       const chip=cloneClientTemplate(stateTemplate,'span',['label'])
       chip.dataset.stateChip = state === 'present' ? 'ok' : state === 'absent' ? 'problem' : 'unavailable'
-      clientTemplateSlot(chip,'label').textContent = state === 'present' ? t(msgctxt('account-database-insights-client', 'Present')) : state === 'absent' ? t(msgctxt('account-database-insights-client', 'Missing')) : t(msgctxt('account-database-insights-client', 'Not observed'))
+      clientTemplateSlot(chip,'label').textContent = state === 'present' ? t(msgctxt('account-database-insights-client', 'Present')) : state === 'absent' ? t(msgctxt('account-database-insights-client', 'Missing')) : t('Unavailable')
       return chip
     }
     const fill = (body: HTMLElement, rows: (string | HTMLElement)[][], _columns: number, empty: string): void => {
@@ -103,8 +103,8 @@ function bindAccountDatabaseInsights(_askDialog: unknown): void {
       // A total is shown only when every database on the server reported its sizes.
       const known = next.databases.every(row => row.server === 'absent' || row.dataBytes !== null && row.indexBytes !== null && row.tables !== null)
       fact('databases').textContent = String(next.databases.length); fact('users').textContent = String(next.users.length); fact('at').textContent = displayDateTime(next.observedAt)
-      fact('size').textContent = known ? insightsBytes(present.reduce((sum, row) => sum + row.dataBytes! + row.indexBytes!, 0)) : t(msgctxt('account-database-insights-client', 'Not observed'))
-      fact('tables').textContent = known ? String(present.reduce((sum, row) => sum + row.tables!, 0)) : t(msgctxt('account-database-insights-client', 'Not observed'))
+      fact('size').textContent = known ? insightsBytes(present.reduce((sum, row) => sum + row.dataBytes! + row.indexBytes!, 0)) : t('Unavailable')
+      fact('tables').textContent = known ? String(present.reduce((sum, row) => sum + row.tables!, 0)) : t('Unavailable')
       const missing = next.databases.filter(row => row.server === 'absent').length + next.users.filter(row => row.server === 'absent').length
       const extra = (missing ? ' ' + t('{count} saved databases or users were not found on the server.', { count: missing }) : '')
         + (next.omitted.databases || next.omitted.users ? ' ' + t('{count} saved names were not checked.', { count: next.omitted.databases + next.omitted.users }) : '')

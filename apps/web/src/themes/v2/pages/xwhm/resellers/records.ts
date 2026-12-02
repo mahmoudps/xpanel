@@ -21,7 +21,7 @@ export function renderV2WhmResellerRecords(t: Translate, props: WhmSurfaceProps,
   const title = route === '/whm/resellers/more' ? t('Reseller usage & mail') : t('IPs & nameservers')
   const rows = (resellers ?? []).map(reseller => {
     const created = reseller.createdAt ? formatDisplayDateTime(reseller.createdAt) : '—'
-    const lastSignIn = reseller.lastSignInAt === undefined ? escapeHtml(t('Loading...'))
+    const lastSignIn = reseller.lastSignInAt === undefined ? '—'
       : reseller.lastSignInAt === null ? escapeHtml(t(msgid('Never')))
         : `<bdi class="v2-mono v2-num" dir="ltr">${escapeHtml(formatDisplayDateTime(reseller.lastSignInAt))}</bdi>`
     return {
@@ -35,7 +35,7 @@ export function renderV2WhmResellerRecords(t: Translate, props: WhmSurfaceProps,
     }
   })
   const root = readable && principal.kind === 'root' && authority.canManage
-  const records = card({ title, titleId: 'v2-reseller-records-heading', bodyHtml: dataTable(t, { id: 'v2-reseller-records', caption: title, columns: [t('Reseller'), t('Account limit'), t('Created'), t('Last sign-in'), t('Nameservers')].map(label => ({ label })), rows, emptyText: t(resellers === undefined ? msgid('Loading...') : msgctxt('theme:v2', 'No resellers were returned.')) }) })
+  const records = card({ title, titleId: 'v2-reseller-records-heading', bodyHtml: dataTable(t, { id: 'v2-reseller-records', caption: title, columns: [t('Reseller'), t('Account limit'), t('Created'), t('Last sign-in'), t('Nameservers')].map(label => ({ label })), rows, emptyText: t(resellers === undefined ? msgid('Pending') : msgctxt('theme:v2', 'No resellers were returned.')) }) })
   const scoped = { ...props, resellers }
   const tools = !readable ? `<p role="status" data-wiring="unavailable">${escapeHtml(t(msgctxt('theme:v2', 'This document shows stored records only. Use the qualified reseller workspace for individual changes.')))}</p>`
     : route === '/whm/resellers/more' ? (principal.kind === 'root' ? renderV2ResellerUsage(t, scoped) + renderV2ResellerEmail(t, scoped, root) : '')

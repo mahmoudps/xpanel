@@ -97,7 +97,7 @@ function bindAccountStaging(askDialog: ((options: Record<string, unknown>) => Pr
       if (!ready) ack.checked = false
       ack.disabled = busy || !ready; promote.disabled = busy || !ready || !ack.checked
     }
-    const invalidate = (): void => { reviewed = null; ack.checked = false; fill(reviewBody, [], t('No changes have been reviewed.'), 3); ['domain', 'live', 'staging', 'changes'].forEach(name => fact(name, t('Not read'))) }
+    const invalidate = (): void => { reviewed = null; ack.checked = false; fill(reviewBody, [], t('No changes have been reviewed.'), 3); ['domain', 'live', 'staging', 'changes'].forEach(name => fact(name, t('Pending'))) }
     const paint = (view: StagingListView): void => {
       list = view
       fill(rowsBody, view.domains.map(domain => {

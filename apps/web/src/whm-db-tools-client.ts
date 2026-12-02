@@ -105,9 +105,9 @@ function bindDbTools(askDialog: ((options: Record<string, unknown>) => Promise<u
         const view = record(await transport!('GET', '/api/server/databases/postgresql')), without = Array.isArray(view.accountsWithoutRole) ? view.accountsWithoutRole : []
         running = view.running === true; missing = without.length
         const state = fact('state'), count = fact('missing'), version = fact('version')
-        if (state) state.textContent = view.installed === true ? (running ? t('Running') : t('Stopped')) : view.installed === false ? t('Not installed') : t('Not read')
+        if (state) state.textContent = view.installed === true ? (running ? t('Running') : t('Stopped')) : view.installed === false ? t('Not installed') : t('Unavailable')
         if (count) count.textContent = String(missing)
-        if (version) version.textContent = typeof view.version === 'string' ? view.version : t('Not read')
+        if (version) version.textContent = typeof view.version === 'string' ? view.version : t('Unavailable')
         say(status, running ? 'read' : 'unavailable', running ? t('PostgreSQL is ready.') : t('PostgreSQL is not running on this server. Nothing can be changed.'))
       } catch { running = false; say(status, 'failed', t('PostgreSQL could not be read.')) } finally { lock() }
     }

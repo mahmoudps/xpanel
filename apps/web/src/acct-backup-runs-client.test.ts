@@ -36,7 +36,7 @@ describe('backup runs client', () => {
   it('does not display an internal destination identifier when its label is missing', async () => {
     boot(vi.fn(async (_method: string, path: string) => path.endsWith('/runs') ? view() : { ...lifecycle, destinations: [] })); await settle()
     const copies = document.querySelector('[data-backup-runs-rows="copies"]')!
-    expect(copies.textContent).toContain('Not read')
+    expect(copies.textContent).toContain('Unavailable')
     expect(copies.textContent).not.toContain(ID)
   })
   it('refuses missing theme templates before reading backup state', async () => {

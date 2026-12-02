@@ -11,9 +11,9 @@ export function renderV2PanelMailingLists(props: PanelSurfaceProps, authority?: 
   const createAllowed = canManage && domains !== undefined && domains.length > 0
   const domainOptions = domains?.length ? domains.map(row => [row.name, row.name] as const) : [['', t(msgid('No account domain is available'))] as const]
   const saved = section('v2-mailing-lists', title,
-    facts([{ label: t(msgid('Plan limit')), valueHtml: plan?.caps.mailingLists === undefined ? esc(t(msgid('Loading...'))) : technical(plan.caps.mailingLists) }])
+    facts([{ label: t(msgid('Plan limit')), valueHtml: plan?.caps.mailingLists === undefined ? '—' : technical(plan.caps.mailingLists) }])
     + table('v2-mailing-list-records', title, [t(msgid('Address')), t(msgid('Members')), t(msgid('Moderation')), t(msgid('Archive')), t(msgid('Action'))], unread(t, 5), { 'data-mailing-lists-rows': true })
-    + state(t(msgctxt('theme:v2', 'Saved mailing lists have not been read.')), { 'data-mailing-list-status': true })
+    + state(t(msgid('Pending')), { 'data-mailing-list-status': true })
     + `<div class="v2-panel-extra__editor" data-mailing-list-form role="group" aria-labelledby="v2-mailing-list-create-heading"><h3 id="v2-mailing-list-create-heading">${esc(t(msgid('Create mailing list')))}</h3>`
     + fields(field('mailing-list-name', t(msgid('List name')), input('mailing-list-name', { 'data-ml-name': true }, ' type="text" dir="ltr" maxlength="64" autocomplete="off"', !createAllowed))
       + field('mailing-list-domain', t(msgid('Domain')), select('mailing-list-domain', domainOptions, { 'data-ml-domain': true }, !createAllowed, ' dir="ltr"'))
@@ -26,8 +26,8 @@ export function renderV2PanelMailingLists(props: PanelSurfaceProps, authority?: 
   const delivery = section('v2-mailing-list-delivery', t(msgid('List delivery and moderation')),
     `<p>${esc(t(msgid('A list without posting rules is delivered by expanding its address to its members in the Postfix alias table. A list with posting rules reaches its members after the moderation check at delivery.')))}</p>`
     + actions(button(t(msgid('Refresh')), { 'data-mailx-lists-refresh': true }, !canManage))
-    + state(t(msgid('List delivery has not been read.')), { 'data-mailx-lists-status': true })
-    + facts([{ label: t(msgid('Delivery to members')), valueHtml: esc(t(msgid('Loading...'))), hooks: { 'data-mailx-tools-fact': 'delivery' } }, { label: t(msgid('Observed at (UTC)')), valueHtml: esc(t(msgid('Loading...'))), hooks: { 'data-mailx-tools-fact': 'observed-at' } }])
+    + state(t(msgid('Pending')), { 'data-mailx-lists-status': true })
+    + facts([{ label: t(msgid('Delivery to members')), valueHtml: '—', hooks: { 'data-mailx-tools-fact': 'delivery' } }, { label: t(msgid('Observed at')), valueHtml: '—', hooks: { 'data-mailx-tools-fact': 'observed-at' } }])
     + table('v2-list-delivery-records', title, [t(msgid('Address')), t(msgid('Members')), t(msgid('Delivery state'))], unread(t, 3), { 'data-mailx-lists-rows': true })
     + `<p data-mailx-lists-action-status role="status"></p>` + actions(button(t(msgid('Apply saved lists')), { 'data-mailx-lists-apply': true }, true, true)) + v2MailToolsClientTemplates('lists'),
     { 'data-mailx-tools': true, 'data-mailx-tools-section': 'lists', 'data-mailx-can-manage': String(canManage) })

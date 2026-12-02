@@ -74,13 +74,13 @@ function bindWhmDns(askDialog: ((options: Record<string, unknown>) => Promise<un
       const body = workspace.querySelector<HTMLElement>('[data-whm-dns-zone-rows]')
       const serial = workspace.querySelector<HTMLElement>('[data-whm-dns-soa-serial]')
       if (count) count.textContent = String(zones.length)
-      if (serial) { serial.textContent = ''; const isolated = document.createElement('bdi'); isolated.dir = 'ltr'; isolated.textContent = selected ? String(selected.serial) : t('Not read'); serial.append(isolated) }
+      if (serial) { serial.textContent = ''; const isolated = document.createElement('bdi'); isolated.dir = 'ltr'; isolated.textContent = selected ? String(selected.serial) : t('Unavailable'); serial.append(isolated) }
       if (!body) return
       body.textContent = ''
       for (const zone of zones) {
-        const label = zone.accountId === null ? t('Unassigned (server)') : Array.from(account.options).find(option => option.value === zone.accountId)?.textContent ?? t('Not read')
+        const label = zone.accountId === null ? t('Unassigned (server)') : Array.from(account.options).find(option => option.value === zone.accountId)?.textContent ?? t('Unavailable')
         const row=cloneClientTemplate(zoneTemplate,'tr',['name','account','records','serial','provider'])
-        for(const [slot,text] of [['name',zone.name],['account',label],['records',String(zone.records.length)],['serial',String(zone.serial)],['provider',t('Not read')]] as const)clientTemplateSlot(row,slot).textContent=text
+        for(const [slot,text] of [['name',zone.name],['account',label],['records',String(zone.records.length)],['serial',String(zone.serial)],['provider',t('Unavailable')]] as const)clientTemplateSlot(row,slot).textContent=text
         body.append(row)
       }
       if(!zones.length){const row=cloneClientTemplate(zoneEmptyTemplate,'tr',['message']);clientTemplateSlot(row,'message','td').textContent=t('The read returned no DNS zones.');body.append(row)}

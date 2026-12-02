@@ -29,6 +29,8 @@ function bootRuntime(): void {
 
 afterEach(() => {
   document.documentElement.dir = ''
+  document.documentElement.lang = ''
+  document.documentElement.removeAttribute('data-user-timezone')
   document.body.replaceChildren()
   window.sessionStorage.clear()
   window.localStorage.clear()
@@ -1560,5 +1562,149 @@ describe('workspace runtime client', () => {
     expect(p1.hidden).toBe(true)
     expect(p2.hidden).toBe(false)
     window.location.hash = ''
+  })
+
+  it('formats <time datetime> elements dynamically across IANA/UTC/local timezones, preserves <bdi dir="ltr">, skips data-tz-fixed, and stays idempotent on route swaps', () => {
+    document.documentElement.lang = 'ar'
+    document.documentElement.dir = 'rtl'
+    document.body.innerHTML = `
+      <select data-user-timezone-select>
+        <option value="UTC">Server time (UTC)</option>
+        <option value="local">Browser local time</option>
+        <option value="Asia/Gaza">Asia/Gaza</option>
+        <option value="Europe/London">Europe/London</option>
+      </select>
+      <main id="main-content">
+        <time id="t-bare" datetime="2026-07-20T12:00:00Z">2026-07-20 12:00 UTC</time>
+        <time id="t-bdi" datetime="2026-07-20T12:00:00Z"><bdi dir="ltr">2026-07-20 12:00 UTC</bdi></time>
+        <time id="t-fixed" data-tz-fixed datetime="2026-07-20T12:00:00Z">2026-07-20 12:00 UTC</time>
+      </main>
+    `
+    bootRuntime()
+
+    const select = document.querySelector<HTMLSelectElement>('[data-user-timezone-select]')!
+    select.value = 'Asia/Gaza'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+
+    const bare = document.getElementById('t-bare')!
+    const bdi = document.getElementById('t-bdi')!
+    const fixed = document.getElementById('t-fixed')!
+
+    // Asia/Gaza in July (UTC+3), ASCII 0-9 digits, wrapped in <bdi dir="ltr">
+    expect(bare.textContent).toBe('2026-07-20 15:00 Asia/Gaza')
+    expect(bare.querySelector('bdi[dir="ltr"]')?.textContent).toBe('2026-07-20 15:00 Asia/Gaza')
+    expect(bdi.querySelector('bdi[dir="ltr"]')?.textContent).toBe('2026-07-20 15:00 Asia/Gaza')
+    expect(fixed.textContent).toBe('2026-07-20 12:00 UTC')
+
+    // Route swap preserves timezone preference and formats newly injected <time> elements idempotently
+    document.getElementById('main-content')!.innerHTML = '<time id="t-swapped" datetime="2026-07-20T12:00:00Z"><bdi dir="ltr">2026-07-20 12:00 UTC</bdi></time>'
+    document.dispatchEvent(new CustomEvent('xpanel:route-swapped', { detail: { root: document.getElementById('main-content') } }))
+    expect(document.getElementById('t-swapped')!.textContent).toBe('2026-07-20 15:00 Asia/Gaza')
+
+    // Switching via xpanel:timezone-change to Europe/London (DST UTC+1 in July -> 13:00 BST)
+    document.dispatchEvent(new CustomEvent('xpanel:timezone-change', { detail: { timeZone: 'Europe/London' } }))
+    expect(select.value).toBe('Europe/London')
+    expect(document.getElementById('t-swapped')!.textContent).toBe('2026-07-20 13:00 Europe/London')
+    expect(document.getElementById('t-swapped')!.getAttribute('data-tz-short')).toMatch(/^(BST|GMT\+1)$/)
+
+    // Idempotent second call and switching back to UTC
+    const win = window as unknown as { __xpanelMountWorkspace: (root: Document) => void }
+    win.__xpanelMountWorkspace(document)
+    expect(document.getElementById('t-swapped')!.textContent).toBe('2026-07-20 13:00 Europe/London')
+
+    document.dispatchEvent(new CustomEvent('xpanel:timezone-change', { detail: { timeZone: 'UTC' } }))
+    expect(document.getElementById('t-swapped')!.textContent).toBe('2026-07-20 12:00 UTC')
+
+    // Local timezone mode formats cleanly without throwing
+    document.dispatchEvent(new CustomEvent('xpanel:timezone-change', { detail: { timeZone: 'local' } }))
+    expect(document.getElementById('t-swapped')!.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} /)
+
+    document.documentElement.removeAttribute('data-user-timezone')
+    document.documentElement.lang = ''
+  })
+
+  it('initializes [data-wizard="stepped"] toggle state cleanly and resets to step 1 on form reset', () => {
+    document.body.innerHTML = `
+      <div data-wizard="stepped">
+        <button type="button" data-wizard-toggle aria-pressed="false">Step-by-step mode</button>
+        <a href="#ws1" data-wizard-go="1">1</a>
+        <a href="#ws2" data-wizard-go="2">2</a>
+        <form>
+          <fieldset id="ws1" data-wizard-step="1"><input name="username" required value="alice" /></fieldset>
+          <section id="ws2" data-wizard-step="2"><button type="reset">Discard</button></section>
+          <button type="button" data-wizard-prev hidden>Previous</button>
+          <button type="button" data-wizard-next hidden>Next</button>
+        </form>
+      </div>
+    `
+    bootRuntime()
+
+    const wizard = document.querySelector<HTMLElement>('[data-wizard]')!
+    const toggle = document.querySelector<HTMLButtonElement>('[data-wizard-toggle]')!
+    const prev = document.querySelector<HTMLButtonElement>('[data-wizard-prev]')!
+    const next = document.querySelector<HTMLButtonElement>('[data-wizard-next]')!
+
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(toggle.textContent).toBe('Show all steps')
+    expect(prev.hidden).toBe(true)
+    expect(next.hidden).toBe(false)
+    expect(document.getElementById('ws1')!.getAttribute('data-wizard-hidden')).toBe('false')
+    expect(document.getElementById('ws2')!.getAttribute('data-wizard-hidden')).toBe('true')
+
+    next.click()
+    expect(wizard.getAttribute('data-wizard-active')).toBe('2')
+    expect(document.getElementById('ws1')!.getAttribute('data-wizard-hidden')).toBe('true')
+    expect(document.getElementById('ws2')!.getAttribute('data-wizard-hidden')).toBe('false')
+
+    document.querySelector<HTMLFormElement>('form')!.reset()
+    expect(wizard.getAttribute('data-wizard-active')).toBe('1')
+    expect(document.getElementById('ws1')!.getAttribute('data-wizard-hidden')).toBe('false')
+
+    toggle.click()
+    expect(wizard.getAttribute('data-wizard')).toBe('all')
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(toggle.textContent).toBe('Step-by-step mode')
+    expect(document.getElementById('ws1')!.getAttribute('data-wizard-hidden')).toBe('false')
+    expect(document.getElementById('ws2')!.getAttribute('data-wizard-hidden')).toBe('false')
+
+    toggle.click()
+    expect(wizard.getAttribute('data-wizard')).toBe('stepped')
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(document.getElementById('ws2')!.getAttribute('data-wizard-hidden')).toBe('true')
+  })
+
+  it('intercepts Enter and implicit form submission before the final wizard step and advances cleanly', () => {
+    document.body.innerHTML = `
+      <div data-wizard="stepped">
+        <button type="button" data-wizard-toggle aria-pressed="true">Show all steps</button>
+        <a href="#ws1" data-wizard-go="1">1</a>
+        <a href="#ws2" data-wizard-go="2">2</a>
+        <form>
+          <fieldset id="ws1" data-wizard-step="1"><input name="username" required value="alice" /></fieldset>
+          <section id="ws2" data-wizard-step="2"><button type="submit">Create account</button></section>
+          <button type="button" data-wizard-prev hidden>Previous</button>
+          <button type="button" data-wizard-next>Next</button>
+        </form>
+      </div>
+    `
+    bootRuntime()
+    const form = document.querySelector<HTMLFormElement>('form')!
+    let submitted = 0
+    form.addEventListener('submit', ev => { ev.preventDefault(); submitted++ })
+    const wizard = document.querySelector<HTMLElement>('[data-wizard]')!
+    const input = form.querySelector<HTMLInputElement>('input[name="username"]')!
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(submitted).toBe(0)
+    expect(wizard.getAttribute('data-wizard-active')).toBe('2')
+
+    document.querySelector<HTMLButtonElement>('[data-wizard-prev]')!.click()
+    expect(wizard.getAttribute('data-wizard-active')).toBe('1')
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(submitted).toBe(0)
+    expect(wizard.getAttribute('data-wizard-active')).toBe('2')
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(submitted).toBe(1)
   })
 })

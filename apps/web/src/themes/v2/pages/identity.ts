@@ -35,10 +35,10 @@ const button = (ui: Ui, label: string, action: string, primary = false, enabled 
 const help = (ui: Ui, text: string, hooks?: HookAttributes): string => `<p class="v2-muted"${hookAttrs(hooks)}>${esc(ui.t(text))}</p>`
 const check = (ui: Ui, label: string, key: string): string => `<label class="${ui.p}__check"><input type="checkbox" data-sec-input="${esc(key)}" disabled><span>${esc(ui.t(label))}</span></label>`
 const facts = (ui: Ui, items: readonly (readonly [string, string])[]): string =>
-  `<dl class="${ui.p}__facts">${items.map(([key, label]) => `<div><dt>${esc(ui.t(label))}</dt><dd><bdi${LTR_FACTS.has(key) ? ' dir="ltr"' : ''} data-sec-field="${esc(key)}">${esc(ui.t(msgid('Loading...')))}</bdi></dd></div>`).join('')}</dl>`
+  `<dl class="${ui.p}__facts">${items.map(([key, label]) => `<div><dt>${esc(ui.t(label))}</dt><dd><bdi${LTR_FACTS.has(key) ? ' dir="ltr"' : ''} data-sec-field="${esc(key)}">—</bdi></dd></div>`).join('')}</dl>`
 const select = (ui: Ui, id: string, key: string, placeholder: string): string => `<span class="v2-select"><select id="${esc(id)}" data-sec-input="${esc(key)}" disabled><option value="">${esc(ui.t(placeholder))}</option></select></span>`
 const table = (ui: Ui, title: string, columns: readonly string[], rows: string): string =>
-  `<div class="${ui.p === 'v2-observation' ? 'v2-observation__scroll' : 'v2-panel-settings__table'}${columns.length > 2 ? ' v2-identity-rows' : ''}" role="region" tabindex="0" aria-label="${esc(ui.t(title))}"><table><caption class="v2-sr">${esc(ui.t(title))}</caption><thead><tr>${columns.map(label => `<th scope="col">${esc(ui.t(label))}</th>`).join('')}</tr></thead><tbody data-sec-rows="${esc(rows)}"><tr><td colspan="${columns.length}">${esc(ui.t(msgid('Loading...')))}</td></tr></tbody></table></div>`
+  `<div class="${ui.p === 'v2-observation' ? 'v2-observation__scroll' : 'v2-panel-settings__table'}${columns.length > 2 ? ' v2-identity-rows' : ''}" role="region" tabindex="0" aria-label="${esc(ui.t(title))}"><table><caption class="v2-sr">${esc(ui.t(title))}</caption><thead><tr>${columns.map(label => `<th scope="col">${esc(ui.t(label))}</th>`).join('')}</tr></thead><tbody data-sec-rows="${esc(rows)}"><tr><td colspan="${columns.length}">${esc(ui.t(msgid('Pending')))}</td></tr></tbody></table></div>`
 const workspace = (ui: Ui, page: string, title: string, body: string): string => card({
   title: ui.t(title), titleId: `v2-identity-${page}`,
   actionsHtml: button(ui, msgid('Refresh'), 'refresh', false, ui.read),
@@ -64,7 +64,7 @@ export function renderV2RootIdentityCards(t: Translate, canRead: boolean, canMan
     + actions(ui, button(ui, msgid('Generate password'), 'generate') + button(ui, msgid('Change root password'), 'change', true)))
     + workspace(ui, 'admin-group', msgid('Administrator group'),
       help(ui, msgid('Members of wheel (AlmaLinux, Rocky Linux) or sudo (Debian, Ubuntu) can become root. Only hosting accounts are added or removed here; other members stay as they are.'))
-      + facts(ui, [['group', msgid('Group')], ['observed-at', msgid('Observed at (UTC)')]])
+      + facts(ui, [['group', msgid('Group')], ['observed-at', msgid('Observed at')]])
       + table(ui, msgid('Group members'), [msgid('User'), msgid('Kind'), msgid('Action')], 'members')
       + fields(ui, field(ui, 'v2-admin-group-account', msgid('Account'), select(ui, 'v2-admin-group-account', 'account', msgid('Select an account'))))
       + actions(ui, button(ui, msgid('Add to group'), 'add', true)))
@@ -93,7 +93,7 @@ export function renderV2IdentityCards(props: IdentityCardsProps): string {
     + field(ui, `v2-identity-answer-${n}`, msgid('Answer'), control(`v2-identity-answer-${n}`, `answer-${n}`, 'password', ' dir="auto" maxlength="200" autocomplete="off"')), 'v2-identity-pair')).join('')
   const policy = root ? workspace(ui, 'security-policy', msgid('Verified-address sign-in'),
     help(ui, msgid('When this is on, a user who set security questions and signs in from an address they have not verified must answer them. Users with two-factor authentication are not asked.'))
-    + facts(ui, [['policy-state', msgid('Policy')], ['updated', msgid('Last saved (UTC)')]])
+    + facts(ui, [['policy-state', msgid('Policy')], ['updated', msgid('Last saved')]])
     + check(ui, msgid('Ask security questions from unverified addresses'), 'verified-ip') + actions(ui, button(ui, msgid('Save policy'), 'save', true))
     + fields(ui, field(ui, 'v2-identity-reset-user', msgid('User to reset'), control('v2-identity-reset-user', 'reset-username', 'text', ' dir="ltr" maxlength="320" spellcheck="false"'), msgid('Removes the saved questions of a user who lost the answers, so they can sign in and set new ones. Answers are never shown.')))
     + actions(ui, button(ui, msgid('Reset questions'), 'reset-user'))) : ''
@@ -103,12 +103,12 @@ export function renderV2IdentityCards(props: IdentityCardsProps): string {
     + table(ui, msgid('Your security questions'), [msgid('Number'), msgid('Question')], 'questions')
     + suggestions(ui, 'v2-identity-question-suggestions') + questions + fields(ui, field(ui, 'v2-identity-questions-password', msgid('Current password'), password('v2-identity-questions-password', 'current-password', 'current-password')))
     + actions(ui, button(ui, msgid('Save questions'), 'save', true) + button(ui, msgid('Remove questions'), 'clear'))
-    + table(ui, msgid('Verified addresses'), [msgid('Address'), msgid('Source'), msgid('Added (UTC)'), msgid('Action')], 'addresses')
+    + table(ui, msgid('Verified addresses'), [msgid('Address'), msgid('Source'), msgid('Added'), msgid('Action')], 'addresses')
     + fields(ui, field(ui, 'v2-identity-address', msgid('Address'), control('v2-identity-address', 'address', 'text', ' dir="ltr" maxlength="45" spellcheck="false"'), msgid('An IPv4 address may end in * to cover its last part.')))
     + actions(ui, button(ui, msgid('Add address'), 'add-address') + button(ui, msgid('Add this address'), 'add-current')))
   const providers = root ? workspace(ui, 'external-providers', msgid('Identity providers'),
     help(ui, msgid('OpenID Connect providers for sign-in to xPanel and xWHM. A provider is saved only after its discovery document passes; register the redirect addresses below with it. The client secret is never shown again.'))
-    + `<dl class="${ui.p}__facts"><div><dt>${esc(t(msgid('Redirect addresses')))}</dt><dd><bdi dir="ltr" class="v2-sec-redirect-uris" data-sec-field="redirect-uris">${esc(t(msgid('Loading...')))}</bdi></dd></div></dl>`
+    + `<dl class="${ui.p}__facts"><div><dt>${esc(t(msgid('Redirect addresses')))}</dt><dd><bdi dir="ltr" class="v2-sec-redirect-uris" data-sec-field="redirect-uris">—</bdi></dd></div></dl>`
     + table(ui, msgid('Identity providers'), [msgid('Name'), msgid('Issuer'), msgid('Client ID'), msgid('Panels'), msgid('Action')], 'providers')
     + fields(ui, field(ui, 'v2-identity-provider-id', msgid('Provider ID'), control('v2-identity-provider-id', 'provider-id', 'text', ' dir="ltr" maxlength="32" spellcheck="false"'))
       + field(ui, 'v2-identity-provider-label', msgid('Button name'), control('v2-identity-provider-label', 'provider-label', 'text', ' dir="auto" maxlength="64"'))
@@ -117,11 +117,11 @@ export function renderV2IdentityCards(props: IdentityCardsProps): string {
       + field(ui, 'v2-identity-provider-client-secret', msgid('Client secret'), control('v2-identity-provider-client-secret', 'provider-client-secret', 'password', ' dir="ltr" maxlength="512" autocomplete="off"'), msgid('Leave empty to keep the saved secret.')))
     + check(ui, msgid('Offer on the xPanel sign-in page'), 'provider-xpanel') + check(ui, msgid('Offer on the xWHM sign-in page'), 'provider-xwhm')
     + actions(ui, button(ui, msgid('Save provider'), 'save-provider', true) + button(ui, msgid('New provider'), 'new-provider'))
-    + table(ui, msgid('Linked identities'), [msgid('User'), msgid('Provider'), msgid('Identity'), msgid('Linked (UTC)'), msgid('Last used (UTC)'), msgid('Action')], 'links')) : ''
+    + table(ui, msgid('Linked identities'), [msgid('User'), msgid('Provider'), msgid('Identity'), msgid('Added'), msgid('Last used'), msgid('Action')], 'links')) : ''
   const linked = workspace(ui, 'external-identities', msgid('Linked external identities'),
     help(ui, msgid('Sign in with an identity provider the administrator configured. Linking asks for your password first; your password and two-factor sign-in keep working.'))
     + facts(ui, [['availability', msgid('External sign-in')]])
-    + table(ui, msgid('Linked external identities'), [msgid('Provider'), msgid('Identity'), msgid('Linked (UTC)'), msgid('Last used (UTC)'), msgid('Action')], 'identities')
+    + table(ui, msgid('Linked external identities'), [msgid('Provider'), msgid('Identity'), msgid('Added'), msgid('Last used'), msgid('Action')], 'identities')
     + fields(ui, field(ui, 'v2-identity-link-provider', msgid('Provider'), select(ui, 'v2-identity-link-provider', 'provider', msgid('Select a provider')))
       + field(ui, 'v2-identity-link-password', msgid('Current password'), password('v2-identity-link-password', 'current-password', 'current-password')))
     + actions(ui, button(ui, msgid('Link identity'), 'link', true)))

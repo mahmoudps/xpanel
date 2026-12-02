@@ -87,7 +87,7 @@ describe.each(['classic', 'v2'])('%s complete services workspace', theme => {
     q<HTMLButtonElement>('[data-service-select]').click()
     expect(q('[data-host-detail="unit"]').textContent).toBe('apache2.service')
     expect(q('[data-host-detail="version"]').textContent).toBe('2.4.63')
-    expect(q('[data-host-detail="boot"]').textContent).toBe(theme === 'v2' ? 'Loading...' : 'Not read')
+    expect(q('[data-host-detail="boot"]').textContent).toBe(theme === 'v2' ? '—' : 'Not read')
   })
   it.each(['missing', 'duplicate'])('does not borrow%s metadata by matching a label or sharing a unit', async kind => {
     mount(theme, 'en', { services: kind === 'duplicate' ? [health, { ...health, version: 'conflict' }] : [{ ...health, unit: 'httpd.service' }] })
@@ -95,13 +95,13 @@ describe.each(['classic', 'v2'])('%s complete services workspace', theme => {
     const rows = q('[data-host-service-rows]')
     expect(rows.textContent).not.toContain('2.4.63'); expect(rows.textContent).not.toContain('Observed backend')
     q<HTMLButtonElement>('[data-service-select]').click()
-    expect(q('[data-host-detail="version"]').textContent).toBe('Not read')
+    expect(q('[data-host-detail="version"]').textContent).toBe('Unavailable')
   })
   it('does not treat duplicated live units as distinct restart targets', async () => {
     mount(theme, 'en')
     const send = vi.fn<Send>().mockResolvedValue({ services: [live, { ...live, id: 'nginx', label: 'Another label' }] }); boot(send); await tick()
     expect(document.querySelectorAll('[data-service-id]')).toHaveLength(0)
-    expect([...q('[data-host-service-rows]').querySelectorAll('[data-xp-slot="state"]')].every(node => node.textContent === 'Not read')).toBe(true)
+    expect([...q('[data-host-service-rows]').querySelectorAll('[data-xp-slot="state"]')].every(node => node.textContent === 'Unavailable')).toBe(true)
     expect(q('[data-host-service-rows]').textContent).not.toContain('2.4.63')
   })
   it.each(['missing', 'duplicate', 'wrong-root', 'wrong-tag', 'missing-slot', 'duplicate-slot'])('refuses%s prototype before GET, confirmation or effect', async fault => {

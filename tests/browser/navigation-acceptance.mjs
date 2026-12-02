@@ -431,6 +431,8 @@ async function homeBoundary(page, state, expect, observations) {
 }
 
 async function fields(page, state, expect, observations) {
+  const wizardToggle = page.locator('[data-wizard="stepped"] [data-wizard-toggle]')
+  if (await wizardToggle.count()) await wizardToggle.click()
   if (state.path === '/login') {
     await page.locator('#login-username').fill('synthetic_123')
     await page.locator('#login-password').fill('Synthetic123!')
@@ -1247,6 +1249,8 @@ export async function runNavigationAcceptance({ output, filter } = {}) {
         } else if (state.kind === 'scroll') {
           // A usable shorter phone viewport supplies real overflow after compact styling.
           // Verify actual form content rather than adding fixture padding or counting its watermark.
+          const wizardToggle = page.locator('[data-wizard="stepped"] [data-wizard-toggle]')
+          if (await wizardToggle.count()) await wizardToggle.click()
           const form = page.locator('[data-create-account-form]')
           await expect(form).toHaveCount(1)
           await expect(form).toBeVisible()

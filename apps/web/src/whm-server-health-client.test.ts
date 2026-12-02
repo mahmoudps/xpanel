@@ -183,7 +183,7 @@ describe('server health full timestamp display', () => {
     mount('limits', locale); boot(send)
     document.querySelector<HTMLButtonElement>('[data-whm-server-health-refresh]')!.click(); await tick()
     expect(status().dataset.state).toBe('partial')
-    expect(fact('sample-at')).toBe(locale === 'ar' ? 'غير مقروء' : 'Not read')
+    expect(fact('sample-at')).toBe(locale === 'ar' ? 'غير متاح' : 'Unavailable')
     expect(status().textContent).toContain(locale === 'ar' ? 'استخدام المعالج والإدخال والإخراج غير مقاس: آخر عينة للموارد قديمة جدًا.' : 'CPU and IO usage is not measured: The last resource sample is too old.')
     expect(JSON.stringify(payload)).toBe(canonicalPayload)
     expect(send.mock.calls.map(([method]) => method)).toEqual(['GET'])

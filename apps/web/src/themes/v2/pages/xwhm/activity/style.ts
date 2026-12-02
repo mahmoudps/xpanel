@@ -41,7 +41,6 @@ ${page} [data-whm-jobs-rows]>tr>:is(:first-child,:nth-child(n+6):nth-child(-n+8)
 ${page} [data-whm-jobs-rows]>tr>:nth-child(3){min-inline-size:176px}
 ${page} [data-whm-jobs-rows] .v2-btn{justify-content:flex-start;padding-inline:0;text-align:start;white-space:nowrap;min-block-size:var(--target)}
 @media(min-width:601px){${page} .v2-audit__generations td:not(:nth-child(3)){white-space:nowrap}${page} .v2-audit__generations :is(th,td){padding-inline:8px}}
-${page} table[data-phone-labels] td[data-phone-label]::before{content:attr(data-phone-label)}
 @media(max-width:640px){${page} .v2-observation__facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1599px){${phoneRows(JOBS, { name: 2, value: 4 })}
 ${JOB}{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -52,6 +51,7 @@ ${page} [data-whm-jobs-rows] .v2-btn{min-block-size:var(--target);white-space:no
 @media(max-width:600px){${JOB}{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 ${JOB}>:nth-child(2){grid-area:1/1}
 ${JOB}>:nth-child(4){grid-area:1/2}
+${page} table[data-phone-labels] td[data-phone-label]::before{content:attr(data-phone-label)}
 ${TABLES.map(([table, phone]) => phoneRows(`${page} ${table}`, phone)).join('\n')}
 ${page} .v2-audit__generations>tbody>tr>*{min-inline-size:0;white-space:normal}
 ${page} [data-whm-jobs-rows] .v2-btn{min-block-size:44px}}`

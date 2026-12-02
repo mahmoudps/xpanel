@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderWhmTransferWorkspace } from './board-port/whm-transfer-workspace.ts'
+import { renderV2TransferPage } from './themes/v2/pages/xwhm/lifecycle/transfers.ts'
 import { WHM_TRANSFER_CLIENT_BINDING } from './whm-transfer-client.ts'
 import { ASCII_BYTES_BINDING, formatIsolatedBytes } from './display-format.ts'
 
@@ -242,5 +243,31 @@ describe('transfer human session dates preserve persisted option identity', () =
     expect(f.send.mock.calls.map(call => call.slice(0, 2))).toEqual([['GET', '/api/transfers/sessions'], ['GET', '/api/plans']])
     expect(f.writes()).toHaveLength(0); expect(button('discover').disabled).toBe(true); expect(button('run').disabled).toBe(true)
     expect(JSON.stringify(initial)).toBe(original)
+  })
+})
+
+describe('v3 comparison transfer wizard conflict resolution navigation', () => {
+  it('opens the hidden plans wizard step by numeric panel index when resolving a row conflict', async () => {
+    document.body.innerHTML = renderV2TransferPage({ locale: 'en', canRead: true, canManage: true, credentials: [{ id: id(2), label: 'Stored source key', kind: 'ssh-key' }] })
+    const initial = entry('selected', { accounts: [{ username: 'alice', primaryDomain: 'alice.example.test', uid: 1001, plan: 'gold', diskBytes: 64, databases: [], mailboxes: 0 }], plans: [{ name: 'gold' }] })
+    initial.session.selection.accounts = ['alice']
+    ;(initial.session as { conflicts: unknown[] }).conflicts = [{ id: 'c-alice', kind: 'username', subject: 'alice', choices: ['skip', 'rename'] }]
+    const wiz = document.querySelector<HTMLElement>('[data-ds-wizard]')!
+    const panels = [...wiz.querySelectorAll<HTMLElement>('[data-ds-wizard-step]')]
+    const plansPanel = wiz.querySelector<HTMLElement>('[data-ds-wizard-step="plans"]')!
+    expect(panels.indexOf(plansPanel)).toBe(2)
+    expect(plansPanel.hidden).toBe(true)
+    const events: number[] = []
+    wiz.addEventListener('xpanel:wizard-step', event => events.push((event as CustomEvent<{ step: number }>).detail.step))
+    const f = model(initial); f.boot(); await tick()
+    const resolveBtn = document.querySelector<HTMLButtonElement>('[data-transfer-inventory-rows] [data-xp-action="resolve"]')!
+    expect(resolveBtn.disabled).toBe(false)
+    resolveBtn.click()
+    expect(plansPanel.hidden).toBe(false)
+    expect(panels.every(panel => panel.hidden === (panel !== plansPanel))).toBe(true)
+    expect(wiz.dataset.activeStep).toBe('2')
+    expect(events).toEqual([2])
+    expect(document.querySelector<HTMLSelectElement>('[data-transfer-conflict]')!.value).toBe('c-alice')
+    expect(document.querySelector<HTMLSelectElement>('[data-transfer-resolution]')!.disabled).toBe(false)
   })
 })

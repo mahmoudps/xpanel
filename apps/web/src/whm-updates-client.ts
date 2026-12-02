@@ -85,7 +85,7 @@ function bindWhmUpdates(askDialog: ((options: Record<string, unknown>) => Promis
     }
     const placeholder = (message: string): void => { rows.replaceChildren(cloneViewRecord(root, 'software-update-empty', 'tr', { message })) }
     const fact = (key: string, value: string): void => { const target = root.querySelector<HTMLElement>('[data-whm-updates-fact="' + key + '"]'); if (target) target.textContent = value }
-    const notRead = t('Not read')
+    const notRead = t('Unavailable')
     const paint = (value: ReturnType<typeof readUpdatePlanView>): void => {
       plan = value; stale = false
       const read = value.state === 'read'

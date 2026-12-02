@@ -59,12 +59,12 @@ describe('v2 plan family', () => {
     const closed = renderV2WhmPlans(t, props(), authority)
     expect(closed).not.toContain('Editing above')
     expect(closed).toContain('>Create plan</h2>')
-    expect(renderV2WhmPlans(t, props({ planEditorState: { kind: 'edit', plan }, accounts: undefined }), authority)).toContain('Owner Root · Loading... Accounts')
+    expect(renderV2WhmPlans(t, props({ planEditorState: { kind: 'edit', plan }, accounts: undefined }), authority)).toContain('Owner Root · — Accounts')
   })
   it('distinguishes unread assignments from measured empty assignments', () => {
-    expect(renderV2WhmPlans(t, props({ accounts: undefined }), authority)).toContain('Account assignments have not been read.')
+    expect(renderV2WhmPlans(t, props({ accounts: undefined }), authority)).toContain('No records')
     expect(renderV2WhmPlans(t, props({ accounts: [] }), authority)).toContain('No assigned accounts were returned in this snapshot.')
-    expect(renderV2WhmPlans(t, props(), authority)).toContain('Current usage and over-cap accounts have not been observed.')
+    expect(renderV2WhmPlans(t, props(), authority)).toContain('Assignments are desired state. Live usage and over-cap counts are unavailable.')
   })
   it('escapes saved plan and feature-list text while retaining the actual stored values', () => {
     const hostile = { ...plan, name: '<script>bad()</script>' }
@@ -89,7 +89,7 @@ describe('v2 plan family', () => {
     expect(custom).toContain('Acme notes')
     expect(custom).toMatch(/value="plugin:acme"[^>]* checked/)
     const html = renderV2WhmFeatures(t, props({ featureLists: [{ id: plan.featureListId, name: 'Unread features', ownerId: null }] }), authority)
-    expect(html).toContain('Feature membership has not been read. Reload this list before editing its tools.')
+    expect(html).toContain('<p role="status">Pending</p>')
     expect(html).not.toContain('data-feature-list-update-form')
     expect(html).not.toContain('data-feature-list-duplicate-form')
   })
@@ -121,7 +121,7 @@ describe('v2 stored plan facts remain separate from native reads', () => {
     expect(html).toContain('Saved plan')
     expect(html).toContain('data-plan-editable="false"')
     expect(html).not.toContain('data-plan-delete="')
-    expect(html).toContain('Current usage and over-cap accounts have not been observed.')
+    expect(html).toContain('Assignments are desired state. Live usage and over-cap counts are unavailable.')
   })
   it('requires independent feature-list authority for saved membership', () => {
     const denied = renderV2WhmFeatures(t, props({ capabilityUnavailable: true }), { ...stored, authorizedTools: new Set(['add-package']) })
@@ -144,7 +144,7 @@ describe('v2 stored plan facts remain separate from native reads', () => {
   it('keeps account assignment facts behind their independent account-list grant', () => {
     const html = renderV2WhmPlans(t, props({ capabilityUnavailable: true }), { ...stored, authorizedTools: new Set(['add-package']) })
     expect(html).toContain('Saved plan')
-    expect(html).toContain('Account assignments have not been read.')
+    expect(html).toContain('No records')
     expect(html).not.toContain('alice.example.test')
   })
   it('does not promote stored-fact authority to the enhancements provider controller', () => {

@@ -136,10 +136,10 @@ function bindWhmNetwork(askDialog: Ask | undefined): void {
       void run(async () => {
         note(node, 'loading', t('Reading the host report…'))
         const reply = object(await send('GET', '/api/ips/usage')), rows = Array.isArray(reply.ips) ? reply.ips.map(object) : []
-        const labels: Record<string, string> = { configured: t('Bound'), 'other-interface': t('Bound on another interface'), missing: t('Not bound'), unverified: t('Not read') }
+        const labels: Record<string, string> = { configured: t('Bound'), 'other-interface': t('Bound on another interface'), missing: t('Not bound'), unverified: t('Unavailable') }
         root.querySelectorAll<HTMLElement>('[data-ip-binding]').forEach(cell => {
           const row = rows.find(item => item.address === cell.dataset.ipBinding)
-          cell.textContent = labels[String(row?.binding)] ?? t('Not read'); cell.dataset.state = String(row?.binding ?? 'unverified')
+          cell.textContent = labels[String(row?.binding)] ?? t('Unavailable'); cell.dataset.state = String(row?.binding ?? 'unverified')
         })
         note(node, reply.observed === true ? 'saved' : 'unavailable', reply.observed === true ? t('Binding was read from the host interfaces just now.') : t('The host was not read; binding stays unverified.'))
       }, node)

@@ -64,7 +64,7 @@ describe('forwarder human created dates preserve raw records and action targets'
       await new Promise(resolve => setTimeout(resolve, 0)); await new Promise(resolve => setTimeout(resolve, 0))
       const dates = [...document.querySelectorAll<HTMLElement>('[data-forwarder-rows] td:nth-child(3) bdi')]
       expect(dates[0]!.textContent).toBe('2026-10-27 09:01 UTC'); expect(dates[0]!.dir).toBe('ltr')
-      expect(dates[1]!.textContent).toBe(lang === 'ar' ? 'لم تُقرأ البيانات' : 'Not read')
+      expect(dates[1]!.textContent).toBe(lang === 'ar' ? 'غير متاح' : 'Unavailable')
       expect(readForwarderRecords(value)[0]!.createdAt).toBe(rawAt)
       const remove = document.querySelector<HTMLButtonElement>('[data-forwarder-delete="r-date"]')!
       expect(remove.dataset.forwarderSource).toBe('date@tenant.test'); remove.click()

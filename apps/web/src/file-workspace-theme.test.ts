@@ -111,7 +111,7 @@ describe('observed file selection and upload states', () => {
     expect(root.querySelector('[data-capability-unavailable]')!.hasAttribute('disabled')).toBe(true)
     select(root)
     expect(root.querySelector('[data-file-detail="path"]')!.textContent).toBe('/home/alice/alpha.txt')
-    expect(root.querySelector('[data-file-detail="owner"]')!.textContent).toBe('Not read')
+    expect(root.querySelector('[data-file-detail="owner"]')!.textContent).toBe('Unavailable')
     expect(root.querySelector('[data-file-selection-count]')!.textContent).toBe('1')
     const filter = root.querySelector<HTMLInputElement>('[data-file-filter]')!
     filter.value = 'missing'; filter.dispatchEvent(new Event('input', { bubbles: true }))
@@ -150,7 +150,7 @@ describe('observed file selection and upload states', () => {
     const root = mount('trash', request); await settled(root); select(root, 0); expect(root.querySelector('[data-file-detail="mode"]')!.textContent).toBe('Not recorded'); select(root, 1)
     expect(root.querySelector('[data-file-selection-count]')!.textContent).toBe('2')
     expect(root.textContent).not.toContain(items[0]!.id)
-    expect(root.querySelector('[data-file-detail="mode"]')!.textContent).toBe('Not read')
+    expect(root.querySelector('[data-file-detail="mode"]')!.textContent).toBe('Unavailable')
     expect(request).toHaveBeenCalledTimes(1)
   })
 

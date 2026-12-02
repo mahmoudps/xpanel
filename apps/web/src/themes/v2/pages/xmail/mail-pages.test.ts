@@ -26,11 +26,11 @@ const t = v2Messages.translator('en')
 
 describe('v2 mailbox pages', () => {
   it('distinguishes an unread folder, a failed read and an observed empty folder', () => {
-    expect(renderV2MailInbox(t, inbox())).toContain('The inbox has not been read from the mail server.')
+    expect(renderV2MailInbox(t, inbox())).toContain('Pending')
     expect(renderV2MailInbox(t, inbox({ state: 'failed' }))).toContain('The mail server could not be read.')
     const empty = renderV2MailInbox(t, inbox({ state: 'empty', total: 0, countText: '0 messages' }))
     expect(empty).toContain('No messages in this folder.')
-    expect(empty).not.toContain('The inbox has not been read from the mail server.')
+    expect(empty).not.toContain('Pending')
   })
 
   it('keeps provider content as text in rows, reading panes and hidden reading templates', () => {
@@ -74,7 +74,7 @@ describe('v2 mailbox pages', () => {
     expect(unknown).toMatch(/<header class="v2-mail-compose-head"><div><h1 id="compose-title">New message<\/h1><p id="mail-send-status" role="status">/)
     expect(unknown).toMatch(/<a class="v2-btn" href="\/mail\/inbox">.*Back to Inbox<\/a>/)
     expect(unknown.match(/id="compose-title"/g)).toHaveLength(1)
-    expect(unknown).toMatch(/data-mail-storage-card>.*<p role="status">Loading...<\/p>/)
+    expect(unknown).toMatch(/data-mail-storage-card>.*<p role="status">Pending<\/p>/)
     expect(unknown).not.toMatch(/data-mail-storage-card>[^]*?role="meter"[^]*?id="vacation"/)
     const known = renderV2MailCompose(t, compose({ quota: { text: '160 / 1024 MiB', percent: 16 } }))
     expect(known).toMatch(/<bdi class="v2-num" dir="ltr">160 \/ 1024 MiB<\/bdi>/)
@@ -140,7 +140,7 @@ describe('v2 mailbox pages', () => {
     expect(html).toContain('&lt;b&gt;stored&lt;/b&gt;')
     expect(html).not.toContain('<b>stored</b>')
     expect(html).toContain('data-compose-reply-to')
-    expect(html).toContain('Loading...')
+    expect(html).toContain('—')
   })
 
   it('renders Arabic core labels while preserving ASCII digits and isolated mailbox addresses', () => {
