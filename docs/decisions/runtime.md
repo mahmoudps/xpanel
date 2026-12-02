@@ -13,7 +13,7 @@ Use stable releases with exact, reviewed pins. Prerelease, nightly, beta and rel
 | TypeScript | 7.0.2 |
 | Node.js types | 26.6.5 |
 | Vitest | 5.0.5 |
-| WebSocket library | ws 8.22.0 |
+| WebSocket library | ws 8.23.1 |
 | WebSocket types | 8.18.2 |
 | Browser harness | @playwright/test 1.64.1 |
 | Accessibility test engine | axe-core 4.14.0 |

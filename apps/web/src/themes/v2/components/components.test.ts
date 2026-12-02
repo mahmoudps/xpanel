@@ -164,6 +164,8 @@ describe('v2 component kit', () => {
 
     expect(kit.lineChart({ label: 'CPU', max: 100, series: [{ label: 'CPU', values: [0, 50, 100] }, { label: 'Memory', values: [10, 20], dashed: true }] }))
       .toMatch(/role="img" aria-label="CPU".*stroke-dasharray/s)
+    expect(kit.barChart({ label: 'Requests', max: 10, bars: [{ label: 'Mon', value: 4 }], height: 240 })).toContain('class="v2-chart v2-chart--bars v2-chart--h240"')
+    expect(kit.lineChart({ label: 'Custom', max: 10, series: [{ label: 'Custom', values: [1, 5] }], height: 180 })).toContain('class="v2-chart v2-chart--custom"')
     expect(seriesPaths([null, 50, 100], 288, 100, 100)).toEqual({ line: 'M144 50L288 0', area: 'M144 50L288 0L288 100L144 100Z' })
     expect(seriesPaths([25, null, 75], 288, 100, 100)).toEqual({ line: 'M0 75L0 75M288 25L288 25', area: '' })
     expect(kit.kpiCard({ label: 'CPU', value: '28', valueHooks: { 'data-live-kpi': 'cpu' }, meter: { percent: 140 } })).toContain('<span data-live-kpi="cpu">28</span>')
