@@ -24,18 +24,18 @@ function bindSwOptimize(parse: typeof readSwOptimizeView): void {
     let busy = false
     const paint = (view: ReturnType<typeof readSwOptimizeView> | null): void => {
       const p = view?.policy ?? null
-      fact('compression', p ? (p.compression === 'on' ? t('On') : t('Off')) : t('Not read'), true)
-      fact('min', p?.minLength !== null && p?.minLength !== undefined ? t('{bytes, plural, one {# byte} other {# bytes}}', { bytes: p.minLength }) : t('Not read'), true)
-      fact('proxied', p ? (p.proxied.includes('off') ? t('No') : p.proxied.join(' ')) : t('Not read'), !p || p.proxied.includes('off'))
-      fact('cache', p ? (p.cache.configured ? (p.cache.maxSize ? t('On, up to {size}', { size: p.cache.maxSize }) : t('On')) : t('Off')) : t('Not read'), true)
+      fact('compression', p ? (p.compression === 'on' ? t('On') : t('Off')) : t('Unavailable'), true)
+      fact('min', p?.minLength !== null && p?.minLength !== undefined ? t('{bytes, plural, one {# byte} other {# bytes}}', { bytes: p.minLength }) : t('Unavailable'), true)
+      fact('proxied', p ? (p.proxied.includes('off') ? t('No') : p.proxied.join(' ')) : t('Unavailable'), !p || p.proxied.includes('off'))
+      fact('cache', p ? (p.cache.configured ? (p.cache.maxSize ? t('On, up to {size}', { size: p.cache.maxSize }) : t('On')) : t('Off')) : t('Unavailable'), true)
       types.textContent = ''
       if (p) for (const [index, type] of p.types.entries()) { if (index) types.append(', '); types.append(cloneViewRecord(root, 'software-optimize-type', 'bdi', { value: type })) }
-      else types.textContent = t('Not read')
+      else types.textContent = t('Unavailable')
       domains.textContent = ''
       for (const domain of view?.domains ?? []) {
-        domains.append(cloneViewRecord(root, 'software-optimize-domain-row', 'tr', { name: domain.name, compression: !p ? t('Not read') : p.compression === 'on' ? t('Server policy: on') : t('Server policy: off'), cache: !p ? t('Not read') : domain.suspended ? t('Not cached: suspended') : domain.redirect ? t('Not cached: redirect') : p.cache.configured ? t('Cached when eligible') : t('Off') }))
+        domains.append(cloneViewRecord(root, 'software-optimize-domain-row', 'tr', { name: domain.name, compression: !p ? t('Unavailable') : p.compression === 'on' ? t('Server policy: on') : t('Server policy: off'), cache: !p ? t('Unavailable') : domain.suspended ? t('Not cached: suspended') : domain.redirect ? t('Not cached: redirect') : p.cache.configured ? t('Cached when eligible') : t('Off') }))
       }
-      if (!domains.childElementCount) domains.append(cloneViewRecord(root, 'software-optimize-domain-empty', 'tr', { message: view ? t('This account has no domains.') : t('Not read.') }))
+      if (!domains.childElementCount) domains.append(cloneViewRecord(root, 'software-optimize-domain-empty', 'tr', { message: view ? t('This account has no domains.') : t('Unavailable') }))
     }
     const load = async (): Promise<void> => {
       if (busy || !admitted()) return

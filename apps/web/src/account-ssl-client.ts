@@ -65,8 +65,8 @@ function bindAccountSsl(askDialog: ((options: Record<string, unknown>) => Promis
     const details = (certificate: SslCertificateView): void => {
       const facts = control<HTMLElement>('facts'); facts.textContent = ''
       const values: [string, string][] = [[t('Names'), certificate.names.join(', ')], [t('Installed on'), certificate.assignedDomains.join(', ') || t('Not installed')],
-        [t('Not before (UTC)'), certificate.notBefore === null ? t('Not read') : displayDateTime(certificate.notBefore)], [t('Expires (UTC)'), displayDateTime(certificate.notAfter)],
-        [t('Validation'), certificate.challenge ?? t('Not needed')], ['SHA-256', certificate.fingerprintSha256 ?? t('Not read')]]
+        [t('Not before (UTC)'), certificate.notBefore === null ? t('Unavailable') : displayDateTime(certificate.notBefore)], [t('Expires (UTC)'), displayDateTime(certificate.notAfter)],
+        [t('Validation'), certificate.challenge ?? t('Not needed')], ['SHA-256', certificate.fingerprintSha256 ?? t('Unavailable')]]
       for (const [label, text] of values) { const group = cloneClientTemplate(templates.fact,'div',['label','value']);clientTemplateSlot(group,'label').textContent=label;clientTemplateSlot(group,'value').textContent=text;facts.append(group) }
       control<HTMLElement>('detail').hidden = false
     }

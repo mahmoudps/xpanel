@@ -91,7 +91,7 @@ describe('WHM database client binding', () => {
   it('shows unavailable observations and refused replies without inventing values', async () => {
     mount('overview')
     boot(async () => ({ ...overview(), observed: { state: 'unavailable', observedAt: null, version: null, status: null, schemaCount: null, totalSizeBytes: null }, databases: [{ name: 'alpha_wp', account: 'alpha', trashed: false, sizeBytes: null, tables: null, drift: 'unverified' }], drift: null })); await tick()
-    expect(statusOf().dataset.state).toBe('unavailable'); expect(document.querySelector('[data-whm-db-fact="version"]')!.textContent).toBe('Not observed')
+    expect(statusOf().dataset.state).toBe('unavailable'); expect(document.querySelector('[data-whm-db-fact="version"]')!.textContent).toBe('Unavailable')
     expect(document.querySelector('[data-whm-db-rows="databases"]')!.textContent).toContain('Not verified')
     mount('users'); boot(async () => ({ ...users(), ownerPage: '/elsewhere' })); await tick()
     expect(statusOf().dataset.state).toBe('failed'); expect(document.querySelector('[data-whm-db-rows="users"]')!.textContent).toBe('Not read')
@@ -182,6 +182,6 @@ describe('WHM database human observation timestamps preserve raw evidence', () =
     boot(async () => ({ ...overview(), observed: { state: 'unavailable', observedAt: null, version: null, status: null, schemaCount: null, totalSizeBytes: null }, databases: [{ name: 'alpha_wp', account: 'alpha', trashed: false, sizeBytes: null, tables: null, drift: 'unverified' }], drift: null }))
     await tick()
     const fact = document.querySelector<HTMLElement>('[data-whm-db-fact="observedAt"]')!
-    expect(fact.textContent).toBe('Not observed'); expect(fact.querySelector('bdi')).toBeNull()
+    expect(fact.textContent).toBe('Unavailable'); expect(fact.querySelector('bdi')).toBeNull()
   })
 })

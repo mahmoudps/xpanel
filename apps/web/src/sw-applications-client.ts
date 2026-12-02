@@ -44,22 +44,22 @@ function bindSwApplications(askDialog: Ask | undefined, parse: typeof readSwAppl
     const paintVersions = (): void => { const chosen = view?.catalog.applications.find(item => item.id === app.value); options(version, t('Choose a version'), (chosen?.versions ?? []).map(item => [item, item]), version.value); lock() }
     const paint = (): void => {
       const c = view?.catalog, s = view?.selected ?? null
-      fact('catalog', !c ? t('Not read') : c.state === 'read' ? t('Verified signed catalog') : c.reason === 'not-configured' ? t('Not configured') : c.reason === 'expired' ? t('Expired. Installed applications can only be removed.') : t('Could not be verified'), true)
-      fact('sequence', c?.sequence !== null && c?.sequence !== undefined ? String(c.sequence) : t('Not read'), !c || c.sequence === null)
-      fact('expires', c?.expiresAt ? formatDisplayDateTime(c.expiresAt) : t('Not read'), !c?.expiresAt)
+      fact('catalog', !c ? t('Unavailable') : c.state === 'read' ? t('Verified signed catalog') : c.reason === 'not-configured' ? t('Not configured') : c.reason === 'expired' ? t('Expired. Installed applications can only be removed.') : t('Could not be verified'), true)
+      fact('sequence', c?.sequence !== null && c?.sequence !== undefined ? String(c.sequence) : t('Unavailable'), !c || c.sequence === null)
+      fact('expires', c?.expiresAt ? formatDisplayDateTime(c.expiresAt) : t('Unavailable'), !c?.expiresAt)
       rows.textContent = ''
       const nameOf = (id: string): string => c?.applications.find(item => item.id === id)?.name ?? id, where = (item: { domain: string; path: string }): string => item.path ? item.domain + '/' + item.path : item.domain
       for (const item of view?.instances ?? []) { const row = document.createElement('tr'); for (const text of [nameOf(item.appId), where(item), item.version, item.database ?? t('None'), formatDisplayDateTime(item.updatedAt)]) { const cell = document.createElement('td'); cell.textContent = text; row.append(cell) } rows.append(row) }
-      if (!view?.instances.length) { const row = document.createElement('tr'), cell = document.createElement('td'); cell.colSpan = 5; cell.textContent = view ? t('No application is installed on this account.') : t('Not read'); row.append(cell); rows.append(row) }
+      if (!view?.instances.length) { const row = document.createElement('tr'), cell = document.createElement('td'); cell.colSpan = 5; cell.textContent = view ? t('No application is installed on this account.') : t('Unavailable'); row.append(cell); rows.append(row) }
       options(manage, t('Choose an installation'), (view?.instances ?? []).map(item => [item.domainId + '|' + item.path, nameOf(item.appId) + ' · ' + where(item)]), '')
       options(domain, view?.domains.length ? t('Choose a domain') : view ? t('No active sites') : t('Read applications first'), (view?.domains ?? []).map(item => [item.id, item.name]), s?.domainId ?? domain.value)
       options(app, t('Choose an application'), (c?.applications ?? []).map(item => [item.id, item.name]), s?.installation?.appId ?? app.value)
       const installed = s?.installation ?? null
       const name = installed ? c?.applications.find(item => item.id === installed.appId)?.name ?? installed.appId : null
-      fact('installed', !s ? t('Not read') : s.state !== 'read' ? t('Unavailable') : name ?? t('None'), !s || s.state !== 'read' || !installed)
-      fact('version', installed?.version ?? (s?.state === 'read' ? t('None') : t('Not read')), !installed)
-      fact('previous', installed?.previousVersion ?? (s?.state === 'read' ? t('None') : t('Not read')), !installed?.previousVersion)
-      fact('recovery', s?.recoveryRequired === null || !s ? t('Not read') : s.recoveryRequired ? t('Review required') : s.modified ? t('Files changed outside this tool') : t('Clean'), true)
+      fact('installed', !s ? t('Unavailable') : s.state !== 'read' ? t('Unavailable') : name ?? t('None'), !s || s.state !== 'read' || !installed)
+      fact('version', installed?.version ?? (s?.state === 'read' ? t('None') : t('Unavailable')), !installed)
+      fact('previous', installed?.previousVersion ?? (s?.state === 'read' ? t('None') : t('Unavailable')), !installed?.previousVersion)
+      fact('recovery', s?.recoveryRequired === null || !s ? t('Unavailable') : s.recoveryRequired ? t('Review required') : s.modified ? t('Files changed outside this tool') : t('Clean'), true)
       capability.textContent = s?.writesAvailable ? t('Changes run as verified host jobs. A failed job restores the saved recovery copy before it reports.') : s?.state === 'unavailable' && s.reason && Object.hasOwn(REFUSED, s.reason) ? REFUSED[s.reason]! : s?.reason === 'application_catalog_unavailable' || c?.state !== 'read' ? t('No verified signed catalog is available, so nothing can be installed.') : t('Writes need an admitted descriptor-confined artifact provider for account files. Until one is connected, nothing can be installed and nothing is reported as installed.')
       paintVersions()
     }

@@ -50,14 +50,14 @@ function bindDnsCluster(askDialog: Ask | undefined): void {
     const zoneStates: Record<string, string> = { conflict: t('Conflict'), rejected: t('Refused'), dnssec_signed: t('Not copied: the zone is DNSSEC-signed') }
     const memberState = (row: DnsClusterMemberRow): string => {
       const state = row.runtime?.state
-      if (!state) return t('Not read')
-      const label = states[state] ?? t('Not read')
+      if (!state) return t('Unavailable')
+      const label = states[state] ?? t('Unavailable')
       return row.runtime!.outageSince ? t('{state} since {time}', { state: label, time: k.when(row.runtime!.outageSince) ?? '' }) : label
     }
     const paint = (next: DnsClusterView): void => {
       view = next
       k.field('cluster-state', next.state === 'invalid' ? t('The saved configuration could not be verified. Editing is locked pending review.') : next.enabled ? t('On') : t('Off'), next.enabled ? 'good' : 'warn')
-      k.field('cluster-pin', next.pin ?? t('Not read'))
+      k.field('cluster-pin', next.pin ?? t('Unavailable'))
       const enabled = k.input('cluster-enabled'), threshold = k.input('cluster-threshold')
       if (enabled) enabled.checked = next.enabled
       if (threshold && next.failureThreshold !== null) threshold.value = String(next.failureThreshold)

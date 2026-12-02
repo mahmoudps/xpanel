@@ -44,10 +44,10 @@ function bindSwAddons(askDialog: Ask | undefined, parse: typeof readSwAddonServi
       body.textContent = ''
       for (const service of view?.services ?? []) {
         const installed = service.state === 'read' && service.load === 'loaded'
-        const pkg = service.componentId === null ? t('No reviewed package') : packages === null ? t('Not read') : packages[service.componentId] === 'installed' ? t('Installed') : packages[service.componentId] === 'partial' ? t('Partially installed') : packages[service.componentId] === 'absent' ? t('Not installed') : t('Unavailable on this system')
+        const pkg = service.componentId === null ? t('No reviewed package') : packages === null ? t('Unavailable') : packages[service.componentId] === 'installed' ? t('Installed') : packages[service.componentId] === 'partial' ? t('Partially installed') : packages[service.componentId] === 'absent' ? t('Not installed') : t('Unavailable on this system')
         const row = cloneViewRecord(root, 'software-addon-row', 'tr', { service: name(service.id), kind: kind(service.id), package: pkg, unit: service.unit,
           state: service.state !== 'read' ? t('Could not be read') : service.load === 'not-found' ? t('Not installed') : service.active === 'active' ? t('Running') : service.active === 'failed' ? t('Failed') : service.active === 'inactive' ? t('Stopped') : (service.active ?? ''),
-          boot: service.boot === null ? t('Not read') : service.boot === 'enabled' ? t('Yes') : service.boot === 'disabled' ? t('No') : service.boot, 'start-label': t('Start'), 'stop-label': t('Stop'), 'restart-label': t('Restart') })
+          boot: service.boot === null ? t('Unavailable') : service.boot === 'enabled' ? t('Yes') : service.boot === 'disabled' ? t('No') : service.boot, 'start-label': t('Start'), 'stop-label': t('Stop'), 'restart-label': t('Restart') })
         for (const action of ['start', 'stop', 'restart'] as const) {
           const button = viewAction(row, action); button.dataset.swAction = action
           button.setAttribute('aria-label', action === 'start' ? t('Start {service}', { service: name(service.id) }) : action === 'stop' ? t('Stop {service}', { service: name(service.id) }) : t('Restart {service}', { service: name(service.id) }))

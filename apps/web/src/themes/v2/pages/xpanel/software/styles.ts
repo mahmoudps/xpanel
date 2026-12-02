@@ -32,7 +32,7 @@ ${P}-tabs>.v2-tabs{padding-inline:var(--space-2)}
 ${P}-tabs>.v2-tabs>[role=tab]{min-block-size:52px}
 ${P}-tabs>.v2-tabpanel{gap:var(--space-3);padding:var(--v2-panel-padding)}
 ${P}-tabs>.v2-tabpanel[hidden]{display:none}
-${P}-tabs>.v2-tabpanel[hidden]:has(:invalid){display:flex!important;border-block-start:1px solid var(--line)}
+.v2-page ${P}-tabs>.v2-tabpanel[hidden]:has(:invalid){display:flex;border-block-start:1px solid var(--line)}
 ${P}-tabs :is(input,select):invalid:not(:focus):not(:focus-visible){border-color:var(--bad)}
 ${P}-tabs:has(#v2-php-runtime :invalid) #v2-php-tab-runtime,${P}-tabs:has(#v2-php-pool :invalid) #v2-php-tab-pool,${P}-tabs:has(#v2-php-ini :invalid) #v2-php-tab-ini{color:var(--bad);box-shadow:inset 0 -2px 0 var(--bad)}
 ${P}-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1) var(--space-2)}

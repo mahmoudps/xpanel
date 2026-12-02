@@ -27,7 +27,7 @@ describe('v2 WHM activity board regions', () => {
     const empty = render('/whm/audit', { ...admitted, auditEntries: [] })
     expect(empty).toMatch(/<td colspan="7"><div class="v2-state v2-state--empty">.*?<h3>No audit entries yet<\/h3>/s)
     const unread = render('/whm/audit')
-    expect(unread).toMatch(/<td colspan="7"><div class="v2-state v2-state--empty">.*?<h3>Loading...<\/h3><\/div>/s)
+    expect(unread).toMatch(/<td colspan="7"><div class="v2-state v2-state--empty">.*?<h3>Pending<\/h3><\/div>/s)
     expect(unread).not.toContain('No audit entries yet')
   })
 
@@ -84,7 +84,7 @@ describe('v2 WHM activity board regions', () => {
     expect([...section.matchAll(/<span class="v2-pill v2-pill--(\w+)/g)].map(match => match[1])).toEqual(['ok', 'warn', 'neutral'])
     // Actor, duration and the file-set checksum come from the generation rows; the full checksum stays in the title.
     expect(section).toContain(`<td><bdi dir="ltr" class="v2-mono">root</bdi></td><td><bdi dir="ltr" class="v2-mono">1.5 s</bdi></td><td><span title="${'c'.repeat(64)}"><bdi dir="ltr" class="v2-mono">cccccccccccc</bdi></span></td>`)
-    expect(render('/whm/audit')).toContain('<td colspan="8">Loading...</td>')
+    expect(render('/whm/audit')).toContain('<td colspan="8">Pending</td>')
   })
 
   it('counts the entries of the supplied page and stays silent without a read', () => {
@@ -116,6 +116,6 @@ describe('v2 WHM activity board regions', () => {
   it('lays the three unread support manifest lists out in one group', () => {
     const html = render('/whm/support')
     const group = html.match(/<div class="v2-observation__charts">.*?<\/ul><\/div><\/div>/s)?.[0] ?? ''
-    for (const key of ['included', 'excluded', 'redaction']) expect(group).toContain(`data-whm-support-${key}><li>The manifest has not been read.</li>`)
+    for (const key of ['included', 'excluded', 'redaction']) expect(group).toContain(`data-whm-support-${key}><li>Pending</li>`)
   })
 })

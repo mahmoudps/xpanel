@@ -116,7 +116,7 @@ describe('compiler access binding', () => {
     boot('v2', send); await tick()
     expect($('[data-sec-status]').textContent).toBe('Saved configuration read. The host observation is unavailable.')
     expect(text('restriction')).toBe('Not managed; the distribution permissions are unchanged')
-    for (const key of ['host-state', 'commands', 'group', 'hook', 'observed-at']) expect(text(key), key).toBe('Not read')
+    for (const key of ['host-state', 'commands', 'group', 'hook', 'observed-at']) expect(text(key), key).toBe('Unavailable')
     expect(text('reconcile')).toBe('No apply request has been made.')
     expect($('[data-sec-rows="exceptions"]').textContent).toBe('No accounts are granted.')
   })

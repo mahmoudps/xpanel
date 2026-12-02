@@ -11,9 +11,15 @@ const base = { principal, visibility: { principal } }
 describe('v2 server overview observations', () => {
   it('retains unknown resource and reconcile states without invented healthy samples', () => {
     const html = renderV2WhmOverview(t, base)
-    expect(html).toContain('Performance history has not been read.')
-    expect(html).toContain('The applied state has not been read.')
-    expect(html).toContain('Background jobs have not been read.')
+    expect(html).toContain('Server health, accounts, resources and services.')
+    expect(html).toContain('Configuration sync')
+    expect(html).toContain('Awaiting metrics')
+    expect(html).toContain('Awaiting configuration sync status.')
+    expect(html).toContain('No recent jobs')
+    expect(html).toContain('No notifications yet')
+    expect(html).not.toContain('The reconciler, accounts, resources and services.')
+    expect(html).not.toContain('>Reconciler<')
+    expect(html).not.toContain('Loading...')
     expect(html).not.toContain('>In sync<')
     expect(html).not.toContain('gen 142')
     expect(html).not.toContain('>28<')
@@ -38,7 +44,7 @@ describe('v2 server overview observations', () => {
     expect(html).toContain('3 of 4 intervals have samples.')
     expect(html).toContain('d="M0 90L0 90M192 60L288 80"')
     expect(html).toContain('d="M192 60L288 80L288 100L192 100Z"')
-    expect(html).not.toContain('Performance history has not been read.')
+    expect(html.slice(html.indexOf('id="v2-whm-history"'), html.indexOf('id="v2-whm-reconciler"'))).not.toContain('Awaiting metrics')
     // Recent samples keep their end-of-window bucket positions instead of stretching across 24 hours.
     const recent = renderV2WhmOverview(t, { ...base, performanceHistory: { from: '2026-01-01T00:00:00.000Z', to: '2026-01-02T00:00:00.000Z', cpuPercent: [null, null, 10, 20], memoryMb: [null, null, 512, 1024] } })
     expect(recent).toContain('2 of 4 intervals have samples.')

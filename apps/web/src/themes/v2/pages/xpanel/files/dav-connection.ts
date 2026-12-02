@@ -28,7 +28,7 @@ export interface V2DavConnectionInput {
 
 /** Server, principal and collection URLs for devices: every login of the account, or only the signed-in mailbox in xMail. */
 export function v2DavConnection(input: V2DavConnectionInput): string {
-  const { t, factsClass } = input, notRead = t(msgid('Device connection details have not been read.'))
+  const { t, factsClass } = input, notRead = t(msgid('Pending'))
   const fact = (label: string, value: string): string => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`
   return `<div class="v2-card__body" data-dav-connection${input.accountId === undefined ? '' : ` data-account="${esc(input.accountId)}"`}${input.mailbox === undefined ? '' : ` data-dav-mailbox="${esc(input.mailbox)}"`} data-dav-enabled="${input.canRead}">${principalTemplate(t, factsClass, input.actionsClass)}<p data-dav-status role="status" data-state="unread">${esc(notRead)}</p>`
     + input.table([t(msgid('Connection'))], `<tr><td>${esc(notRead)}</td></tr>`)

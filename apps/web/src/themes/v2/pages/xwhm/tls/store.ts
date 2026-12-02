@@ -7,14 +7,14 @@ import { netButton, netField, netTable } from '../domains/common.ts'
  * CSR at once, or install a certificate from root's store for the services that take one.
  */
 export function v2WhmSslStore(t: Translate, mode: 'storage' | 'generate' | 'service', accounts: readonly { username: string }[], canManage: boolean, server = false): string {
-  const id = 'ssl-store-' + mode, unread = t(msgid('SSL storage has not been read.'))
+  const id = 'ssl-store-' + mode, unread = t(msgid('Pending'))
   const options = [...server ? [{ value: '', label: t(msgid('Server store (root)')) }] : [], ...accounts.map(item => ({ value: item.username, label: item.username }))]
   const account = mode === 'service' ? '' : netField(id + '-account', t(msgid('Account')), { kind: 'select', dir: 'ltr', disabled: !canManage, hooks: { 'data-ssl-store-account': true }, options })
   const head = `${account}<p role="status" data-ssl-store-status data-state="unread">${escapeHtml(unread)}</p><div class="v2-whm-network__actions">${netButton(t(msgid('Read SSL storage')), { 'data-ssl-store-refresh': true })}</div>`
   const template = `<template data-xp-template="ssl-store-action"><button type="button" class="v2-btn" data-xp-slot="label" disabled></button></template>`
   const root = (body: string) => `<div class="v2-whm-network__groups" data-ssl-store data-ssl-store-mode="${mode}"${mode === 'service' ? ' data-ssl-store-scope="server"' : ''}${server ? ' data-ssl-store-server="true"' : ''} data-ssl-store-username="" data-ssl-store-can-read="${canManage}" data-ssl-store-can-manage="${canManage}">${body}${template}</div>`
   const table = (key: string, hook: string, caption: string, columns: string[]) => netTable(t, id + '-' + key, caption, columns, [], unread, { [hook]: true })
-  const certificates = table('certificates', 'data-ssl-store-certificates', t(msgid('Certificates')), [t(msgid('ID')), t(msgid('Names')), t(msgid('Issuer')), t(msgid('Expires (UTC)')), t(msgid('Private key')), t(msgid('Public key')), t(msgid('Actions'))])
+  const certificates = table('certificates', 'data-ssl-store-certificates', t(msgid('Certificates')), [t(msgid('ID')), t(msgid('Names')), t(msgid('Issuer')), t(msgid('Expires')), t(msgid('Private key')), t(msgid('Public key')), t(msgid('Actions'))])
   const viewer = `<section class="v2-whm-network__groups" data-ssl-store-viewer hidden aria-labelledby="v2-whm-${id}-viewer"><h3 id="v2-whm-${id}-viewer" data-ssl-store-viewer-title></h3><pre class="v2-mono v2-whm-network__pem" dir="ltr" data-ssl-store-pem></pre><div class="v2-whm-network__actions">${netButton(t(msgid('Close')), { 'data-ssl-store-viewer-close': true })}</div></section>`
   // Without authority the same layout renders with no live form, so nothing can submit.
   const form = (hook: string, extra: string, body: string) => `<${canManage ? 'form' : 'div'} class="v2-whm-network__groups" ${canManage ? hook : hook.replace(/-form$/, '-layout')}${extra}>${body}</${canManage ? 'form' : 'div'}>`

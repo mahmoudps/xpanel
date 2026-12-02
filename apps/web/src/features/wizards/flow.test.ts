@@ -19,20 +19,21 @@ describe('guided wizard helper', () => {
       ],
     })
     expect(html).toContain('data-ds-wizard')
-    expect(html).toContain('data-ds-wizard-step="one" data-ds-wizard-panel-state="active">')
-    expect(html).toContain('data-ds-wizard-step="two" data-ds-wizard-panel-state="inactive">')
-    const collapsed = renderGuidedWizard({
-      id: 'collapsed-wizard',
+    expect(html).toContain('data-ds-wizard-step="one">')
+    expect(html).toContain('data-ds-wizard-step="two" hidden>')
+    const revealed = renderGuidedWizard({
+      id: 'revealed-wizard',
       activeStepIndex: 0,
       disabled: true,
-      revealAllPanels: false,
+      revealAllPanels: true,
       steps: [
         { id: 'one', label: 'First', bodyHtml: '<p>Step one</p>' },
         { id: 'two', label: 'Second', bodyHtml: '<p>Step two</p>' },
       ],
     })
-    expect(collapsed).toContain('data-ds-wizard-step="two" hidden>')
-    expect(collapsed).toContain('data-ds-wizard-next disabled>')
+    expect(revealed).toContain('data-ds-wizard-step="one" data-ds-wizard-panel-state="active">')
+    expect(revealed).toContain('data-ds-wizard-step="two" data-ds-wizard-panel-state="inactive">')
+    expect(revealed).toContain('data-ds-wizard-next disabled>')
     expect(html).toContain('data-ds-wizard-preflight')
     expect(html).toContain('data-ds-wizard-diff')
     expect(html).toContain('data-ds-wizard-custom-submit="true" data-ds-wizard-submit-target="[data-apply-target]">Apply now</button>')

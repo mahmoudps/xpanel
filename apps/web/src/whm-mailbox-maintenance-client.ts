@@ -108,7 +108,7 @@ function bindWhmMailboxMaintenance(askDialog: Ask | undefined): void {
     const note = (state: string, message: string): void => { status.dataset.state = state; status.textContent = message; status.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
     const show = (kind: string, message: string): void => { if (!banner) return; banner.hidden = false; banner.dataset.outcome = kind; banner.textContent = message; banner.setAttribute('role', ['unknown', 'denied'].includes(kind) ? 'alert' : 'status') }
     const technical = (value: string): HTMLElement => { const bdi = document.createElement('bdi'); bdi.dir = 'ltr'; bdi.textContent = value; return bdi }
-    const fact = (key: string, value: string | null): void => { const cell = q('[data-whm-mailbox-maintenance-fact="' + key + '"]'); if (cell) cell.textContent = value ?? t('Not read') }
+    const fact = (key: string, value: string | null): void => { const cell = q('[data-whm-mailbox-maintenance-fact="' + key + '"]'); if (cell) cell.textContent = value ?? t('Unavailable') }
     const toggle = (selector: string, visible: boolean): void => { const node = q(selector); if (node) node.hidden = !visible }
     const bytes = (value: number): string => formatClientBytes(value)
     const fill = (key: string, rows: (string | Node)[][], empty: string, columns: number): void => {

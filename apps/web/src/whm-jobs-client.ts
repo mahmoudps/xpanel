@@ -167,15 +167,15 @@ function bindWhmJobs(askDialog: ((options: Record<string, unknown>) => Promise<u
       lockCancel()
       if (!selected) {
         note(detailStatus, 'none', t('Select a job to read its steps, verification and log.'))
-        for (const key of ['reference', 'kind', 'summary', 'status', 'progress', 'actor', 'created', 'started', 'finished', 'cancellation']) field(key, t('Not read'))
+        for (const key of ['reference', 'kind', 'summary', 'status', 'progress', 'actor', 'created', 'started', 'finished', 'cancellation']) field(key, t('Pending'))
         placeholder(steps, 4, t(msgctxt('whm-jobs-client', 'No job is selected.'))); outcome.hidden = true
-        verification.textContent = t('Not read'); verificationDetail.hidden = true; verificationDetail.textContent = ''
+        verification.textContent = t('Pending'); verificationDetail.hidden = true; verificationDetail.textContent = ''
         paintLog(); return
       }
       const job = selected
       note(detailStatus, 'read', active(job) ? t('This job is still in progress. Its state refreshes while the page is visible.') : t('This job has finished. The record below is final.'))
       field('reference', job.referenceCode === null ? t('Unnumbered') : ltr(job.referenceCode)); field('kind', ltr(job.kind)); field('summary', job.summary || t('No summary')); field('status', badge(job.status)); field('progress', meter(job)); field('actor', ltr(job.actor))
-      field('created', utc(job.createdAt, t('Not read'))); field('started', utc(job.startedAt, t('Not started'))); field('finished', utc(job.finishedAt, t('Not finished')))
+      field('created', utc(job.createdAt, t('Unavailable'))); field('started', utc(job.startedAt, t('Not started'))); field('finished', utc(job.finishedAt, t('Not finished')))
       field('cancellation', job.cancelRequested ? (active(job) ? t('Requested; takes effect before the next step') : t('Requested')) : t('Not requested'))
       steps.textContent = ''
       job.steps.forEach((step, index) => {

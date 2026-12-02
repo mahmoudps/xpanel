@@ -84,7 +84,7 @@ describe.each(['classic', 'v2'] as const)('%s authenticated domain row updates',
       expect(label.querySelector('[data-domain-limit-kind="primary"] [data-domain-limit-value]')?.textContent).toBe('1')
       expect(label.querySelector('[data-domain-limit-kind="addon"] [data-domain-limit-value]')?.textContent).toBe('1')
       expect(label.querySelector('[data-domain-limit-kind="addon"] [data-domain-limit-unit]')?.textContent).toBe('/ 2')
-      expect(label.querySelector<HTMLElement>('[data-domain-limit-kind="addon"] [data-domain-limit-meter]')?.style.inlineSize).toBe('50%')
+      expect(label.querySelector<HTMLProgressElement>('[data-domain-limit-kind="addon"] [data-domain-limit-meter]')?.value).toBe(50)
       expect(label.querySelector('[data-domain-limit-kind="alias"] [data-domain-limit-unit]')?.textContent).toBe('Unlimited')
       expect(document.querySelector('[data-domain-create-review] .v2-domain-fact')).not.toBeNull()
     } else expect(label.querySelectorAll('.xp-extension__fact')).toHaveLength(3)

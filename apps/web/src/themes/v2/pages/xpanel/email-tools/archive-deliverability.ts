@@ -8,11 +8,11 @@ export function renderV2PanelEmailArchive(props: PanelSurfaceProps, authority?: 
   const summary = section('v2-email-archive-state', t(msgid('Archive state')),
     `<p>${esc(t(msgid('A copy of each archived message is delivered to the mailbox you choose and counts toward its quota.')))}</p>`
     + actions(button(t(msgid('Refresh')), { 'data-mailx-archive-refresh': true }, !canManage))
-    + state(t(msgid('The email archive has not been read.')), { 'data-mailx-archive-status': true })
+    + state(t(msgid('Pending')), { 'data-mailx-archive-status': true })
     + facts([
       { label: t(msgid('Saved policy')), key: 'saved' }, { label: t(msgid('Host agent')), key: 'host' }, { label: t(msgid('Applied on this server')), key: 'state' },
-      { label: t(msgid('Observed at (UTC)')), key: 'observed-at' }, { label: t(msgid('Last saved')), key: 'updated' },
-    ].map(row => ({ label: row.label, valueHtml: esc(t(msgid('Loading...'))), hooks: { 'data-mailx-archive-fact': row.key } })))
+      { label: t(msgid('Observed at')), key: 'observed-at' }, { label: t(msgid('Last saved')), key: 'updated' },
+    ].map(row => ({ label: row.label, valueHtml: '—', hooks: { 'data-mailx-archive-fact': row.key } })))
     + `<p>${esc(t(msgid('Retention removes archived messages older than the number of days you set; 0 keeps them until you delete them. Retention runs only when you start it.')))}</p>`)
   const tag = canManage ? 'form' : 'div'
   const domains = section('v2-email-archive-domains', t(msgid('Archived domains')),

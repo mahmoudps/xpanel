@@ -6,15 +6,15 @@ type Translate = ReturnType<typeof operationContext>['t']
 
 /** File and Directory Restoration on /files/backup; the shared backup-files controller runs in owner mode. */
 export function renderV2FileRestorationSection(t: Translate, input: { username: string; canRead: boolean; canRestore: boolean }): string {
-  const unread = t(msgid('Loading...'))
+  const unread = '—'
   const facts = (rows: readonly (readonly [string, string])[]): string => operationFacts(rows.map(([key, label]) => ({ label, valueHtml: `<span data-backup-files-${key}>${escapeHtml(unread)}</span>` })))
   const choice = (value: string, label: string, checked = false): string => `<label class="v2-panel-operation-check"><input type="radio" name="v2-file-restoration-destination" value="${value}"${checked ? ' checked' : ''} disabled><span>${label}</span></label>`
   const steps = [['backup', t(msgid('Backup'))], ['files', t(msgid('Files'))], ['review', t(msgid('Review'))], ['result', t(msgid('Result'))]] as const
   const source = operationCard('v2-file-restoration', t(msgid('File and Directory Restoration')),
     `<ol class="v2-panel-operation-actions" data-backup-files-steps aria-label="${escapeHtml(t(msgid('Restore steps')))}">${steps.map(([key, label], index) => `<li data-step="${key}"${index === 0 ? ' aria-current="step"' : ''}><strong>${index + 1}</strong> ${escapeHtml(label)}</li>`).join('')}</ol>
 <select data-backup-files-account hidden disabled><option value="${escapeHtml(input.username)}">${escapeHtml(input.username)}</option></select>
-<p data-backup-files-status data-state="${input.canRead ? 'unread' : 'unavailable'}" role="status">${escapeHtml(input.canRead ? t(msgid('Backups have not been read.')) : t(msgid('File restoration is not available for this account. Nothing was read or changed.')))}</p>
-${operationTable('v2-file-restoration-archives', t(msgid('Backups of your account')), [t(msgid('Created (UTC)')), t(msgid('Archive')), t(msgid('Size')), t(msgid('Integrity')), t(msgid('Action'))], { 'data-backup-files-archives': true }, unreadRow(5, t(msgid('Backups have not been read.'))))}`,
+<p data-backup-files-status data-state="${input.canRead ? 'unread' : 'unavailable'}" role="status">${escapeHtml(input.canRead ? t(msgid('Pending')) : t(msgid('File restoration is not available for this account. Nothing was read or changed.')))}</p>
+${operationTable('v2-file-restoration-archives', t(msgid('Backups of your account')), [t(msgid('Created')), t(msgid('Archive')), t(msgid('Size')), t(msgid('Integrity')), t(msgid('Action'))], { 'data-backup-files-archives': true }, unreadRow(5, t(msgid('Pending'))))}`,
     t(msgid('Restore single files or folders of your home folder from the server backups. Mail, panel settings and the trash need a full account restore.')))
   const files = operationCard('v2-file-restoration-files', t(msgid('Files in the backup')),
     `${facts([['archive', t(msgid('Archive'))], ['integrity', t(msgid('Integrity'))], ['sha256', t(msgid('Archive SHA-256'))]])}

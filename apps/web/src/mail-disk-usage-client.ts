@@ -128,7 +128,7 @@ function bindMailDiskUsage(): void {
       const sorted = [...usage.folders].sort((left, right) => (right.size.state === 'measured' ? right.size.bytes : -1) - (left.size.state === 'measured' ? left.size.bytes : -1))
       for (const folder of sorted) {
         const row = document.createElement('tr'), cell = (value: string | Node): void => { const td = document.createElement('td'); td.append(value); row.append(td) }
-        cell(bdi(folder.name, 'auto')); cell(bdi(folder.messages === null ? t('Not read') : String(folder.messages))); cell(bdi(folder.unseen === null ? t('Not read') : String(folder.unseen)))
+        cell(bdi(folder.name, 'auto')); cell(bdi(folder.messages === null ? t('Unavailable') : String(folder.messages))); cell(bdi(folder.unseen === null ? t('Unavailable') : String(folder.unseen)))
         cell(folder.size.state === 'measured' ? bdi(bytes(folder.size.bytes)) : notMeasured[folder.size.reason]!)
         cell(folder.size.state === 'measured' ? (folder.size.method === 'status-size' ? t('Server folder size (RFC 8438)') : t('Sum of message sizes')) : '-')
         rows.append(row)

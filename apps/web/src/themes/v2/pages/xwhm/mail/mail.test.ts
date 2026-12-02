@@ -122,7 +122,7 @@ describe('v2 xWHM mail documents', () => {
     for (const operation of ['deliver', 'hold', 'release', 'delete']) expect(node(items, 'data-whm-mail-queue-bulk', operation).attrs.has('disabled')).toBe(true)
     expect(node(items, 'data-whm-mail-queue-bulk', 'delete').attrs.get('class')).toContain('v2-btn--danger')
     expect(node(items, 'data-whm-mail-queue-results').tag).toBe('ol')
-    expect(render('/whm/email/queue')).toContain('No messages have been read.')
+    expect(render('/whm/email/queue')).toContain('>Pending<')
   })
 
   it('keeps delivery filters, keyset controls and the full recipient timeline panel', () => {
@@ -153,7 +153,7 @@ describe('v2 xWHM mail documents', () => {
     const html = render('/whm/email/monitor'), items = parseMarkup(html)
     expect(items.filter(item => item.attrs.has('data-mail-monitor-count'))).toHaveLength(6)
     expect(items.filter(item => item.attrs.has('data-mail-monitor-table')).map(item => item.attrs.get('data-mail-monitor-table'))).toEqual(['senders', 'domains', 'deferrals'])
-    expect(html).toContain('Mail flow has not been read.')
+    expect(html).toContain('data-mail-log-status>Pending<')
     expect(items.filter(item => item.attrs.has('data-mail-monitor-count')).every(item => item.tag === 'dd')).toBe(true)
   })
 

@@ -24,7 +24,7 @@ const ltr = (value: string): string => `<bdi dir="ltr">${escapeHtml(value)}</bdi
 /** A presentation of the supplied host sample. An absent observation is never a healthy zero. */
 function resources(t: Translate, props: WhmSurfaceProps): string {
   const host = props.hostSample
-  const missing = t('Loading...')
+  const missing = t('Awaiting metrics')
   const cpu = finite(host?.load1) && integer(host?.cores) && host.cores > 0
     ? { value: number(host.load1), note: t(msgctxt('theme:v2', 'Load {load} on {cores} cores'), { load: number(host.load1), cores: host.cores }) }
     : { value: '—', note: missing }
@@ -71,7 +71,7 @@ function history(t: Translate, props: WhmSurfaceProps): string {
   ]
   const link = canOpenRegisteredRoute('/whm/monitoring/performance', props.visibility)
   if (!data || !series.length) return card({ title: t(msgctxt('theme:v2', 'CPU and memory, last 24 hours')), titleId: 'v2-whm-history',
-    bodyHtml: `<div class="v2-whm-overview__chart" role="status">${escapeHtml(t('Performance history has not been read.'))}</div>`,
+    bodyHtml: `<div class="v2-whm-overview__chart" role="status">${escapeHtml(t('Awaiting metrics'))}</div>`,
     footerHtml: link ? `<a href="/whm/monitoring/performance">${escapeHtml(t('Performance history'))}</a>` : undefined,
   })
   const sampled = Array.from({ length: count }, (_, index) => cpuBuckets[index] !== null || (memoryBuckets[index] ?? null) !== null).filter(Boolean).length
@@ -94,20 +94,20 @@ function reconciler(t: Translate, props: WhmSurfaceProps): string {
   const gen = integer(props.generationId) && props.generationId > 0 ? props.generationId : undefined
   const knownDrift = integer(props.driftCount ?? undefined)
   const inSync = knownDrift && props.driftCount === 0 && gen !== undefined
-  const check = (value: { ok: boolean; at: string } | undefined): string => value ? t(value.ok ? 'Passed' : 'Failed') : t('Loading...')
+  const check = (value: { ok: boolean; at: string } | undefined): string => value ? t(value.ok ? 'Passed' : 'Failed') : '—'
   const rows: { label: string; value: string; mono?: boolean }[] = [
     { label: 'nginx -t', value: check(props.hostSample?.nginxTest), mono: true },
     { label: 'apachectl configtest', value: check(props.hostSample?.apacheTest), mono: true },
-    { label: t('Rollback target'), value: integer(props.rollbackGenerationId) ? String(props.rollbackGenerationId) : t('Loading...') },
-    { label: t(msgctxt('theme:v2', 'Last drift check')), value: props.driftCheckedAt ? formatDisplayDateTime(props.driftCheckedAt) : t('Loading...') },
+    { label: t('Rollback target'), value: integer(props.rollbackGenerationId) ? String(props.rollbackGenerationId) : '—' },
+    { label: t(msgctxt('theme:v2', 'Last drift check')), value: props.driftCheckedAt ? formatDisplayDateTime(props.driftCheckedAt) : '—' },
   ]
-  const state = !knownDrift ? { tone: 'neutral' as const, label: t('Loading...') }
+  const state = !knownDrift ? { tone: 'neutral' as const, label: t('Pending') }
     : inSync ? { tone: 'ok' as const, label: t('In sync') }
       : { tone: 'warn' as const, label: t('Review required') }
   // "Desired = applied" is stated only for a read drift count of zero; otherwise the tile names the generation alone.
   const generation = inSync ? tile(t(msgctxt('theme:v2', 'Desired = applied')), `${gen} = ${gen}`) : tile(t('Active generation'), gen === undefined ? '\u2014' : String(gen))
-  return card({ title: t('Reconciler'), titleId: 'v2-whm-reconciler', actionsHtml: statusPill(state),
-    bodyHtml: `<p class="v2-muted">${escapeHtml(t(msgctxt('theme:v2', 'Changes are applied as tested configuration generations.')))}</p><div class="v2-whm-overview__tiles">${generation}${tile(t('Drift'), knownDrift ? String(props.driftCount) : '\u2014', { warn: knownDrift && props.driftCount !== 0 })}</div><dl class="v2-whm-overview__rows">${rows.map(row => `<div><dt>${row.mono ? `<span class="v2-mono">${ltr(row.label)}</span>` : escapeHtml(row.label)}</dt><dd class="v2-mono v2-num">${ltr(row.value)}</dd></div>`).join('')}</dl><p class="v2-muted v2-whm-overview__reconciler-note" role="status">${escapeHtml(knownDrift ? t(msgctxt('theme:v2', 'This is the last supplied observation.')) : t(msgctxt('theme:v2', 'The applied state has not been read.')))}</p>`,
+  return card({ title: t('Configuration sync'), titleId: 'v2-whm-reconciler', actionsHtml: statusPill(state),
+    bodyHtml: `<p class="v2-muted">${escapeHtml(t(msgctxt('theme:v2', 'Changes are applied as tested configuration generations.')))}</p><div class="v2-whm-overview__tiles">${generation}${tile(t('Drift'), knownDrift ? String(props.driftCount) : '\u2014', { warn: knownDrift && props.driftCount !== 0 })}</div><dl class="v2-whm-overview__rows">${rows.map(row => `<div><dt>${row.mono ? `<span class="v2-mono">${ltr(row.label)}</span>` : escapeHtml(row.label)}</dt><dd class="v2-mono v2-num">${ltr(row.value)}</dd></div>`).join('')}</dl><p class="v2-muted v2-whm-overview__reconciler-note" role="status">${escapeHtml(knownDrift ? t(msgctxt('theme:v2', 'This is the last supplied observation.')) : t(msgctxt('theme:v2', 'Awaiting configuration sync status.')))}</p>`,
     footerHtml: canOpenRegisteredRoute('/whm/audit', props.visibility) ? `<a href="/whm/audit">${escapeHtml(t(msgctxt('theme:v2', 'View generations')))}</a>` : undefined,
   })
 }
@@ -123,7 +123,7 @@ function accountsCard(t: Translate, props: WhmSurfaceProps): string {
   const near = props.nearLimits
   const attention = near?.length
     ? `<ul class="v2-whm-overview__attention">${near.map(item => `<li><strong class="v2-mono">${ltr(item.name)}</strong><span>${escapeHtml(item.note)}</span><a class="v2-btn" href="/whm/accounts" aria-label="${escapeHtml(t(msgctxt('theme:v2', 'Review {account}'), { account: item.name }))}">${escapeHtml(t('Review'))}</a></li>`).join('')}</ul>`
-    : `<p class="v2-muted" role="status">${escapeHtml(near === undefined ? t(msgctxt('theme:v2', 'Account usage has not been read.')) : t(msgctxt('theme:v2', 'No accounts are near a limit in the supplied observation.')))}</p>`
+    : `<p class="v2-muted" role="status">${escapeHtml(near === undefined ? t('Pending') : t(msgctxt('theme:v2', 'No accounts are near a limit in the supplied observation.')))}</p>`
   const suspended = count('suspended')
   return card({ title: t('Accounts'), titleId: 'v2-whm-accounts', actionsHtml: `<a href="/whm/accounts">${escapeHtml(t('View accounts'))}</a>`,
     bodyHtml: `<div class="v2-whm-overview__tiles v2-whm-overview__tiles--auto">${tile(t('Active'), count('active'), { href: '/whm/accounts' })}${tile(t('Suspended'), suspended, { href: '/whm/accounts', warn: suspended !== '0' && suspended !== '\u2014' })}${resellers}</div>${total}<h3 class="v2-whm-overview__sub">${escapeHtml(t(msgctxt('theme:v2', 'Need attention')))}</h3>${attention}`,
@@ -138,13 +138,13 @@ function services(t: Translate, props: WhmSurfaceProps): string {
   })
   return card({ title: t('Services'), titleId: 'v2-whm-services', flush: true,
     actionsHtml: canOpenRegisteredRoute('/whm/services', props.visibility) ? `<a href="/whm/services">${escapeHtml(t('Manage services'))}</a>` : undefined,
-    bodyHtml: rows?.length ? `<ul class="v2-whm-overview__services">${rows.join('')}</ul>` : `<p class="v2-inset" role="status">${escapeHtml(props.services === undefined ? t(msgctxt('theme:v2', 'Service status has not been read.')) : t('No services were reported.'))}</p>`,
+    bodyHtml: rows?.length ? `<ul class="v2-whm-overview__services">${rows.join('')}</ul>` : `<p class="v2-inset" role="status">${escapeHtml(props.services === undefined ? t('Pending') : t('No services were reported.'))}</p>`,
   })
 }
 
 function hostFacts(t: Translate, props: WhmSurfaceProps): string {
   const sample = props.hostSample
-  const missing = t('Loading...')
+  const missing = '—'
   return card({ title: t(msgctxt('theme:v2', 'Host facts')), titleId: 'v2-whm-host-facts', bodyHtml: factList([
     { label: t('Host'), value: sample?.hostname || props.hostname || missing, mono: true },
     { label: t('System'), value: sample?.system || missing },
@@ -164,7 +164,7 @@ function auditEvents(t: Translate, props: WhmSurfaceProps): string {
     const target = auditTargetLabel(entry.target, t.locale)
     return { cellsHtml: [time, actor ? ltr(actor) : '—', escapeHtml(auditActionLabel(entry.action, t.locale, entry)), target ? ltr(target) : '—', statusPill({ tone: entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad', label: auditOutcomeLabel(entry.action, entry.outcome, t.locale) })] }
   })
-  const bodyHtml = rows === undefined ? `<p class="v2-inset" role="status">${escapeHtml(t('Loading...'))}</p>`
+  const bodyHtml = rows === undefined ? `<p class="v2-inset" role="status">${escapeHtml(t('Pending'))}</p>`
     : dataTable(t, { id: 'v2-whm-audit-table', caption: t(msgctxt('theme:v2', 'Recent audit events')), columns: [t('Time'), t('Actor'), t(msgctxt('xwhm', 'Action')), t('Target'), t('Result')].map(label => ({ label })), rows, emptyText: t('No audit entries yet') })
   return card({ title: t(msgctxt('theme:v2', 'Recent audit events')), titleId: 'v2-whm-recent-audit', flush: true, bodyHtml,
     footerHtml: `<a href="/whm/audit">${escapeHtml(t('Audit log'))}</a>`,
@@ -258,11 +258,11 @@ export function renderV2WhmOverview(t: Translate, props: WhmSurfaceProps): strin
       ...(open('/whm/server/upgrade') ? { action: { label: t('Review the upgrade'), href: '/whm/server/upgrade' } } : {}) }) : ''
   const certStrip = principal.kind === 'root' ? certificateRenewalStrip(t, props, open('/whm/tls')) : ''
   const jobs = card({ title: t(msgctxt('theme:v2', 'Background jobs')), titleId: 'v2-whm-background-jobs',
-    bodyHtml: `<div class="v2-whm-overview__unread" data-ds-live-read="auto" role="status">${emptyState({ icon: 'clock', title: t('Loading...'), text: t(msgctxt('theme:v2', 'Background jobs have not been read.')),
+    bodyHtml: `<div class="v2-whm-overview__unread" data-ds-live-read="auto" role="status">${emptyState({ icon: 'clock', title: t('No recent jobs'), text: t(msgctxt('theme:v2', 'No recent jobs were supplied.')),
       ...(open('/whm/jobs') ? { actionHtml: `<a class="v2-btn" href="/whm/jobs">${escapeHtml(t(msgctxt('theme:v2', 'View jobs')))}</a>` } : {}) })}</div>`,
   })
   const audit = open('/whm/audit') ? auditEvents(t, props) : ''
-  return `<div class="v2-layout v2-whm-overview" data-whm-overview>${pageHeader(t, { breadcrumb: [{ label: t('Home') }, { label: t('Server dashboard') }], route: '/whm', title: t('Server dashboard'), description: t(msgctxt('theme:v2', 'The reconciler, accounts, resources and services.')), actionsHtml: actions })}${attention}${upgrade}${certStrip}${resources(t, props)}<div class="v2-whm-overview__primary">${history(t, props)}${reconciler(t, props)}</div><div class="v2-whm-overview__secondary">${open('/whm/services') ? services(t, props) : ''}<div class="v2-stack">${open('/whm/accounts') ? accountsCard(t, props) : ''}${jobs}</div></div>${renderV2WhmHome(t)}${hostFacts(t, props)}${audit}</div>`
+  return `<div class="v2-layout v2-whm-overview" data-whm-overview>${pageHeader(t, { breadcrumb: [{ label: t('Home') }, { label: t('Server dashboard') }], route: '/whm', title: t('Server dashboard'), description: t(msgctxt('theme:v2', 'Server health, accounts, resources and services.')), actionsHtml: actions })}${attention}${upgrade}${certStrip}${resources(t, props)}<div class="v2-whm-overview__primary">${history(t, props)}${reconciler(t, props)}</div><div class="v2-whm-overview__secondary">${open('/whm/services') ? services(t, props) : ''}<div class="v2-stack">${open('/whm/accounts') ? accountsCard(t, props) : ''}${jobs}</div></div>${renderV2WhmHome(t)}${hostFacts(t, props)}${audit}</div>`
 }
 
 export const WHM_OVERVIEW_CSS = `.v2-whm-overview{gap:var(--space-3)}

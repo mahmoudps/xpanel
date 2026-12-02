@@ -11,9 +11,9 @@ const technical = (slot: string): string => `<bdi dir="ltr" class="v2-mono" data
 export function renderV2ForcePassword(t: Translate, editable: boolean): string {
   const row = `<template data-xp-template="force-password-row"><tr><td><label class="v2-account-tool__choice"><input type="checkbox" data-xp-slot="forced"${editable ? '' : ' disabled'}>${technical('username')}</label></td><td>${technical('domain')}</td><td data-xp-slot="state"></td></tr></template>`
   return toolCard('force-password', t(msgid('Force password change')), `<p>${esc(t(msgid('A selected user is signed out and can only change the password at the next sign-in. The mark stays until the password has been changed.')))}</p>${row}`
-    + table(t(msgid('Force password change')), [t(msgid('Account')), t(msgid('Domain')), t(msgid('Status'))], { 'data-force-password-rows': true }, t(msgid('Accounts have not been read.')))
+    + table(t(msgid('Force password change')), [t(msgid('Account')), t(msgid('Domain')), t(msgid('Status'))], { 'data-force-password-rows': true }, t(msgid('Pending')))
     + actions(button(t(msgid('Select all')), { 'data-force-password-all': true }, editable) + button(t(msgid('Clear all')), { 'data-force-password-none': true }, editable) + button(t(msgid('Save')), { 'data-force-password-save': true }, editable, true))
-    + status(t(msgid('Accounts have not been read.')), { 'data-force-password-status': true }),
+    + status(t(msgid('Pending')), { 'data-force-password-status': true }),
   { 'data-whm-force-password': true, 'data-account-admin-editable': String(editable) })
 }
 
@@ -25,7 +25,7 @@ export function renderV2Rearrange(t: Translate, editable: boolean): string {
     + formBlock(editable, 'data-rearrange-form', fields(select('v2-rearrange-account', 'account', t(msgid('Account')), t(msgid('Select an account'))) + select('v2-rearrange-root', 'root', t(msgid('Home root')), t(msgid('Select a home root'))))
       + `<label class="v2-account-tool__choice"><input type="checkbox" name="acknowledge"${off}><span>${esc(t(msgid('Scripts with the old home path written in them will break.')))}</span></label>`
       + actions(`<button type="submit" class="v2-btn v2-btn--primary" data-rearrange-submit${off}>${esc(t(msgid('Move account')))}</button><button type="button" class="v2-btn" data-rearrange-recover hidden${off}>${esc(t(msgid('Settle an interrupted move')))}</button>`))
-    + status(t(msgid('Accounts have not been read.')), { 'data-rearrange-status': true }),
+    + status(t(msgid('Pending')), { 'data-rearrange-status': true }),
   { 'data-whm-rearrange': true, 'data-account-admin-editable': String(editable) })
 }
 
@@ -33,9 +33,9 @@ export function renderV2Rearrange(t: Translate, editable: boolean): string {
 export function renderV2ShellAccess(t: Translate, editable: boolean): string {
   const row = `<template data-xp-template="shell-access-row"><tr><td>${technical('username')}</td><td><select data-xp-slot="shell"${editable ? '' : ' disabled'}><option value="jailed">${esc(t(msgid('Jailed')))}</option><option value="none">${esc(t(msgid('Disabled')))}</option></select></td><td data-xp-slot="source"></td></tr></template>`
   return toolCard('shell-access', t(msgid('Manage shell access')), `<p>${esc(t(msgid('Jailed gives a confined shell. Disabled blocks shell sign-in and also stops SFTP. Normal shells are not offered, because they would leave the account confinement.')))}</p>${row}`
-    + table(t(msgid('Manage shell access')), [t(msgid('Account')), t(msgid('Shell')), t(msgid('Source'))], { 'data-shell-rows': true }, t(msgid('Accounts have not been read.')))
+    + table(t(msgid('Manage shell access')), [t(msgid('Account')), t(msgid('Shell')), t(msgid('Source'))], { 'data-shell-rows': true }, t(msgid('Pending')))
     + actions(button(t(msgid('Jail all accounts')), { 'data-shell-all': 'jailed' }, editable) + button(t(msgid('Disable all accounts')), { 'data-shell-all': 'none' }, editable))
-    + status(t(msgid('Accounts have not been read.')), { 'data-shell-status': true }),
+    + status(t(msgid('Pending')), { 'data-shell-status': true }),
   { 'data-whm-shell-access': true, 'data-account-admin-editable': String(editable) })
 }
 
@@ -59,7 +59,7 @@ export function renderV2EnhancementAssign(t: Translate, editable: boolean): stri
   return toolCard('assign-enhancements', t(msgid('Assign enhancements')), `<p>${esc(t(msgid('Root sets which enhancements you may assign and how many.')))}</p>`
     + formBlock(editable, 'data-enh-assign-form', fields(select('v2-enh-account', 'account', t(msgid('Account')), t(msgid('Select an account'))) + select('v2-enh-enhancement', 'enhancement', t(msgid('Enhancement')), t(msgid('Select an enhancement'))) + field('v2-enh-value', t(msgid('Value')), `<input id="v2-enh-value" name="value" type="number" dir="ltr" min="0"${off}>`))
       + actions(`<button type="submit" class="v2-btn v2-btn--primary" data-enh-assign${off}>${esc(t(msgid('Assign')))}</button>` + button(t(msgid('Remove')), { 'data-enh-unassign': true }, editable)))
-    + status(t(msgid('Enhancements have not been read.')), { 'data-enh-assign-status': true }),
+    + status(t(msgid('Pending')), { 'data-enh-assign-status': true }),
   { 'data-whm-account-enhancements': true, 'data-account-admin-editable': String(editable) })
 }
 
@@ -67,7 +67,7 @@ export function renderV2EnhancementAssign(t: Translate, editable: boolean): stri
 export function renderV2WhmHome(t: Translate): string {
   return `<div class="v2-whm-overview__secondary">${toolCard('favorites', t(msgid('Favorites')), `<p class="v2-muted" data-whm-favorites-empty>${esc(t(msgid('Star a page in the quick bar to keep it here and in the side menu.')))}</p><ul class="v2-whm-overview__services" data-whm-favorites-list data-sortable-list></ul>`
     + `<label class="v2-account-tool__choice"><input type="checkbox" data-whm-favorites-descriptions checked><span>${esc(t(msgid('Show descriptions')))}</span></label><p role="status" data-whm-favorites-status hidden></p>`, { 'data-whm-favorites': true })}`
-    + `${card({ title: t(msgid('Notifications')), titleId: 'whm-inbox-heading', hooks: { 'data-whm-inbox': true }, actionsHtml: `<label class="v2-whm-inbox__filter"><input type="checkbox" data-whm-inbox-unread-only><span>${esc(t(msgid('Unread only')))}</span></label>`, bodyHtml: status(t(msgid('Notifications have not been read.')), { 'data-whm-inbox-status': true }) + '<ul class="v2-whm-overview__services" data-whm-inbox-list></ul>' + actions(button(t(msgid('Mark all as read')), { 'data-whm-inbox-read': true })) })}</div>`
+    + `${card({ title: t(msgid('Notifications')), titleId: 'whm-inbox-heading', hooks: { 'data-whm-inbox': true }, actionsHtml: `<label class="v2-whm-inbox__filter"><input type="checkbox" data-whm-inbox-unread-only><span>${esc(t(msgid('Unread only')))}</span></label>`, bodyHtml: status(t(msgid('No notifications yet')), { 'data-whm-inbox-status': true }) + '<ul class="v2-whm-overview__services" data-whm-inbox-list></ul>' + actions(button(t(msgid('Mark all as read')), { 'data-whm-inbox-read': true })) })}</div>`
 }
 
 /** WHM Web Template Editor: one editor per page; the host publishes each save. */
@@ -80,7 +80,7 @@ export function renderV2WebTemplates(t: Translate, editable: boolean): string {
   return toolCard('web-templates', t(msgid('Web template editor')), `<p>${esc(t(msgid('Your pages apply to the accounts you own. %contact% becomes your contact address. Saving publishes the page through the web server.')))}</p>`
     + page('default', t(msgid('Default website page')), t(msgid('Shown for a site with an empty public_html instead of an access error.'))) + page('suspended', t(msgid('Suspended account page')), t(msgid('Shown while an account is suspended.')))
     + `<iframe title="${esc(t(msgid('Preview')))}" sandbox="" data-web-template-preview hidden></iframe>`
-    + status(t(msgid('Templates have not been read.')), { 'data-web-template-status': true }),
+    + status(t(msgid('Pending')), { 'data-web-template-status': true }),
   { 'data-whm-web-templates': true, 'data-account-admin-editable': String(editable) })
 }
 
@@ -89,11 +89,11 @@ export function renderV2Skeleton(t: Translate, editable: boolean): string {
   const off = editable ? '' : ' disabled'
   const row = `<template data-xp-template="skeleton-row"><tr><td>${technical('path')}</td><td><bdi dir="ltr" data-xp-slot="size"></bdi></td><td><button type="button" class="v2-btn" data-xp-slot="remove"${off}>${esc(t(msgid('Remove')))}</button></td></tr></template>`
   return toolCard('skeleton', t(msgid('Skeleton directory')), `<p>${esc(t(msgid('Files here are copied into public_html or public_ftp of each new account you create. Existing accounts do not change.')))}</p>${row}`
-    + table(t(msgid('Skeleton directory')), [t(msgid('File')), t(msgid('Size')), t(msgid('Actions'))], { 'data-skeleton-rows': true }, t(msgid('The skeleton has not been read.')))
+    + table(t(msgid('Skeleton directory')), [t(msgid('File')), t(msgid('Size')), t(msgid('Actions'))], { 'data-skeleton-rows': true }, t(msgid('Pending')))
     + formBlock(editable, 'data-skeleton-form', fields(field('v2-skeleton-path', t(msgid('File path')), `<input id="v2-skeleton-path" name="path" class="v2-mono" dir="ltr" maxlength="240" placeholder="public_html/index.html" autocomplete="off" spellcheck="false"${off}>`) + field('v2-skeleton-file', t(msgid('File')), `<input id="v2-skeleton-file" name="file" type="file"${off}>`))
       + field('v2-skeleton-text', t(msgid('Or type the content')), `<textarea id="v2-skeleton-text" name="text" class="v2-mono" rows="4" dir="ltr" spellcheck="false"${off}></textarea>`)
       + actions(`<button type="submit" class="v2-btn v2-btn--primary"${off}>${esc(t(msgid('Save file')))}</button>`))
-    + status(t(msgid('The skeleton has not been read.')), { 'data-skeleton-status': true }),
+    + status(t(msgid('Pending')), { 'data-skeleton-status': true }),
   { 'data-whm-skeleton': true, 'data-account-admin-editable': String(editable) })
 }
 
@@ -102,9 +102,9 @@ export function renderV2LocaleCopy(t: Translate, editable: boolean): string {
   const off = editable ? '' : ' disabled'
   const row = `<template data-xp-template="locale-copy-row"><tr><td>${technical('tag')}</td><td data-xp-slot="name"></td><td>${technical('source')}</td><td>${technical('messages')}</td><td data-xp-slot="state"></td><td><button type="button" class="v2-btn" data-xp-slot="remove"${off}>${esc(t(msgid('Delete')))}</button></td></tr></template>`
   return toolCard('locale-copy', t(msgid('Copy a locale')), `<p>${esc(t(msgid('A copy holds every string of its source. It joins the panels at the next panel start, and can then be offered and translated like any other language.')))}</p>${row}`
-    + table(t(msgid('Locale copies')), [t(msgid('Code')), t(msgid('Name')), t(msgid('Source')), t(msgid('Strings')), t(msgid('Status')), t(msgid('Actions'))], { 'data-locale-copy-rows': true }, t(msgid('Locale copies have not been read.')))
+    + table(t(msgid('Locale copies')), [t(msgid('Code')), t(msgid('Name')), t(msgid('Source')), t(msgid('Strings')), t(msgid('Status')), t(msgid('Actions'))], { 'data-locale-copy-rows': true }, t(msgid('Pending')))
     + formBlock(editable, 'data-locale-copy-form', fields(field('v2-locale-copy-source', t(msgid('Source locale')), `<select id="v2-locale-copy-source" name="source" dir="ltr"${off}></select>`) + field('v2-locale-copy-tag', t(msgid('New code')), `<input id="v2-locale-copy-tag" name="tag" class="v2-mono" dir="ltr" maxlength="35" placeholder="pt-BR" autocomplete="off" spellcheck="false"${off}>`))
       + actions(`<button type="submit" class="v2-btn v2-btn--primary"${off}>${esc(t(msgid('Copy locale')))}</button>`))
-    + status(t(msgid('Locale copies have not been read.')), { 'data-locale-copy-status': true }),
+    + status(t(msgid('Pending')), { 'data-locale-copy-status': true }),
   { 'data-whm-locale-copy': true, 'data-account-admin-editable': String(editable) })
 }

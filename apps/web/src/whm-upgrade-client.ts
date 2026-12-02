@@ -179,7 +179,7 @@ function bindWhmUpgrade(): void {
   const reasons = (list: readonly string[]): string => list.map(code => ((reasonCopy[code]) ? t(reasonCopy[code]!) : null) ?? t('The host gave a reason xPanel does not recognize ({code}).', { code })).join(' ')
   const statusCopy: Record<string, string> = { pending: msgctxt('whm-upgrade-client', 'Pending'), running: msgid('Running'), succeeded: msgctxt('whm-upgrade-client', 'Done'), failed: msgid('Failed'), rolled_back: msgid('Rolled back') }
   const signatureCopy: Record<string, string> = { verified: msgid('Verified'), unverified: msgid('Untrusted key'), invalid: msgid('Invalid'), 'no-trusted-keys': msgid('Not checked: no trusted keys') }
-  const bytes = (value: number | null): string => value === null ? t('Not read') : value >= 1073741824 ? (value / 1073741824).toFixed(1) + ' GB' : (value / 1048576).toFixed(1) + ' MB'
+  const bytes = (value: number | null): string => value === null ? t('Unavailable') : value >= 1073741824 ? (value / 1073741824).toFixed(1) + ' GB' : (value / 1048576).toFixed(1) + ' MB'
   const denied = '[data-wiring="unavailable"],[data-wiring="soon"],[data-readonly="true"],[data-read-only="true"],[data-capability-state="unavailable"],[data-capability-unavailable="true"],[aria-disabled="true"],fieldset:disabled'
   document.querySelectorAll<HTMLElement>('[data-whm-upgrade-workspace]').forEach(root => {
     if (root.dataset.upgradeBound === 'true') return
@@ -188,7 +188,7 @@ function bindWhmUpgrade(): void {
     const send = (window as Window & { xpanelSessionRequest?: Transport }).xpanelSessionRequest
     if (!page) return
     const q = <T extends HTMLElement>(selector: string): T | null => page.querySelector<T>(selector)
-    const fact = (key: string, value: string | number | null | undefined): void => { const node = q('[data-upgrade-fact="' + key + '"]'); if (node) node.textContent = value === null || value === undefined ? t('Not read') : String(value) }
+    const fact = (key: string, value: string | number | null | undefined): void => { const node = q('[data-upgrade-fact="' + key + '"]'); if (node) node.textContent = value === null || value === undefined ? t('Unavailable') : String(value) }
     const banner = q('[data-upgrade-banner]'), note = q('[data-upgrade-status]'), summary = q('[data-upgrade-preflight-summary]'), progress = q('[data-upgrade-progress]')
     const select = q<HTMLSelectElement>('[data-upgrade-target]'), confirm = q<HTMLDetailsElement>('[data-upgrade-confirm]'), phrase = q<HTMLInputElement>('[data-upgrade-confirm-input]')
     const buttons = { refresh: q<HTMLButtonElement>('[data-upgrade-refresh]'), preflight: q<HTMLButtonElement>('[data-upgrade-preflight]'), open: q<HTMLButtonElement>('[data-upgrade-open-confirm]'), cancel: q<HTMLButtonElement>('[data-upgrade-cancel]'), start: q<HTMLButtonElement>('[data-upgrade-start]') }

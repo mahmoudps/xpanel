@@ -38,18 +38,18 @@ export const area = (id: string, hooks: HookAttributes, extra = ''): string => `
 export const select = (t: Translate, id: string, hooks: HookAttributes, choices: readonly (readonly [string, string])[], enabled = false, selected?: string): string => `<span class="v2-select"><select id="${esc(id)}"${hookAttrs(hooks)}${enabled ? '' : ' disabled'}>${choices.map(([value, label]) => `<option value="${esc(value)}"${selected === value ? ' selected' : ''}>${esc(t(label))}</option>`).join('')}</select></span>`
 export const check = (t: Translate, label: string, hooks: HookAttributes, enabled = false, ariaLabel?: string): string => `<label class="v2-observation__check"><input type="checkbox"${hookAttrs(hooks)}${ariaLabel ? ` aria-label="${esc(ariaLabel)}"` : ''}${enabled ? '' : ' disabled'}><span>${esc(t(label))}</span></label>`
 export const status = (t: Translate, text: string, hooks: HookAttributes, state = 'unread', hidden = false): string => `<p class="v2-observation__status" role="status" data-state="${esc(state)}"${hookAttrs(hooks)}${hidden ? ' hidden' : ''}>${esc(t(text))}</p>`
-export function facts(t: Translate, items: readonly (readonly [string, string])[], attribute: `data-${string}`, value = t(msgid('Loading...'))): string {
+export function facts(t: Translate, items: readonly (readonly [string, string])[], attribute: `data-${string}`, value = '—'): string {
   return `<dl class="v2-observation__facts">${items.map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd><bdi dir="auto"${hookAttrs({ [attribute]: key })}>${esc(value)}</bdi></dd></div>`).join('')}</dl>`
 }
 export function markerFacts(t: Translate, items: readonly (readonly [string, string])[], prefix: string): string {
-  return `<dl class="v2-observation__facts">${items.map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd><bdi dir="auto"${hookAttrs({ [`data-${prefix}-${key}`]: true })}>${esc(t(msgid('Loading...')))}</bdi></dd></div>`).join('')}</dl>`
+  return `<dl class="v2-observation__facts">${items.map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd><bdi dir="auto"${hookAttrs({ [`data-${prefix}-${key}`]: true })}>—</bdi></dd></div>`).join('')}</dl>`
 }
 export const section = (t: Translate, id: string, title: string, bodyHtml: string, hooks?: HookAttributes, hidden = false, elementId?: string): string => hidden
   ? `<div${elementId ? ` id="${esc(elementId)}"` : ''}${hookAttrs(hooks)} hidden>${card({ title: t(title), titleId: `v2-observation-${id}`, bodyHtml })}</div>`
   : card({ title: t(title), titleId: `v2-observation-${id}`, bodyHtml, hooks, ...(elementId ? { id: elementId } : {}) })
 /** Phone rows name each stacked value via table-phone-labels-client without inline style attributes. */
 export const columnLabels = (_t: Translate, _columns: readonly string[]): string => ' data-phone-labels'
-export function table(t: Translate, title: string, columns: readonly string[], hooks: HookAttributes, empty = msgid('Loading...'), numeric: readonly number[] = []): string {
+export function table(t: Translate, title: string, columns: readonly string[], hooks: HookAttributes, empty = msgid('Pending'), numeric: readonly number[] = []): string {
   return `<div class="v2-observation__scroll" role="region" tabindex="0" aria-label="${esc(t(title))}"><table data-phone-labels><caption class="v2-sr">${esc(t(title))}</caption><thead><tr>${columns.map((label, index) => `<th scope="col"${numeric.includes(index) ? ' data-numeric' : ''}>${esc(t(label))}</th>`).join('')}</tr></thead><tbody${hookAttrs(hooks)}><tr><td colspan="${columns.length}">${esc(t(empty))}</td></tr></tbody></table></div>`
 }
 export function page(input: WhmObservationInput, route: string, title: string, description: string, body: string, hooks?: HookAttributes): string {

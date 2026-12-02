@@ -314,7 +314,7 @@ function bindAccountFilters(askDialog?: (options: Record<string, unknown>) => Pr
         finally{busy=false;control()}
         if(confirmed!==true||confirmationGeneration!==generation||filterSelectionKey(selection)!==before){select.value=filterSelectionKey(selection);control();return}
       }
-      selection=wanted==='global'?{scope:'global',mailbox:null}:{scope:'mailbox',mailbox:wanted.slice(8)};state=null;generation++;uncertain=false;dirty=false;editing=null;draftRevision=null;if(form)form.hidden=true;list.textContent='';if(traceList)traceList.textContent='';if(outcomeText)outcomeText.textContent='';root.querySelector<HTMLElement>('[data-filter-preview]')!.textContent='';root.querySelector<HTMLElement>('[data-filter-count]')!.textContent='';root.querySelector<HTMLElement>('[data-filter-compilation]')!.textContent=copy(msgctxt('account-filters-client', 'Not read'));await refresh()
+      selection=wanted==='global'?{scope:'global',mailbox:null}:{scope:'mailbox',mailbox:wanted.slice(8)};state=null;generation++;uncertain=false;dirty=false;editing=null;draftRevision=null;if(form)form.hidden=true;list.textContent='';if(traceList)traceList.textContent='';if(outcomeText)outcomeText.textContent='';root.querySelector<HTMLElement>('[data-filter-preview]')!.textContent='';root.querySelector<HTMLElement>('[data-filter-count]')!.textContent='';root.querySelector<HTMLElement>('[data-filter-compilation]')!.textContent=copy('Pending');await refresh()
     })
     root.addEventListener('click',async event=>{
       const button=event.target instanceof Element?event.target.closest<HTMLButtonElement>('[data-filter-action]'):null;if(!button||button.disabled||busy||uncertain||!state||(!ready()&&button.dataset.filterAction!=='delete')||!canManage())return

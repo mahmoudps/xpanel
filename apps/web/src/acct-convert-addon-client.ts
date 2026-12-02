@@ -98,7 +98,7 @@ function bindConvertAddon(askDialog: ((options: Record<string, unknown>) => Prom
     }
     const paintReview = (): void => {
       facts.textContent = ''
-      const notRead = t('Not read')
+      const notRead = t('Unavailable')
       const fact = (label: string, value: string | null, ltr = true): void => { const wrap = cloneViewRecord(root, 'account-convert-fact', 'div', { label, value: value ?? notRead }); wrap.querySelector<HTMLElement>('[data-xp-slot="value"]')!.dir = ltr ? 'ltr' : 'auto'; facts.append(wrap) }
       if (review) {
         const p = review.plan

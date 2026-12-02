@@ -30,11 +30,11 @@ function bindSwContainers(askDialog: Ask | undefined, parseList: typeof readSwCo
     const facts = (view: { observedAt: string; engines: { engine: string; state: string; reason: string | null; version: string | null }[] } | null): void => {
       for (const node of root.querySelectorAll<HTMLElement>('[data-sw-engine-state]')) {
         const item = view?.engines.find(engine => engine.engine === node.dataset.swEngineState)
-        const [text, human] = item ? engineLabel(item) : [t('Not read'), true]
+        const [text, human] = item ? engineLabel(item) : [t('Unavailable'), true]
         node.textContent = text; node.toggleAttribute('data-human', human)
       }
       const observed = root.querySelector<HTMLElement>('[data-sw-observed]')
-      if (observed) { observed.textContent = view ? formatDisplayDateTime(view.observedAt) : t('Not read'); observed.toggleAttribute('data-human', !view) }
+      if (observed) { observed.textContent = view ? formatDisplayDateTime(view.observedAt) : t('Unavailable'); observed.toggleAttribute('data-human', !view) }
     }
     return { status, refresh, admitted, transport, note, facts }
   }
@@ -125,8 +125,8 @@ function bindSwContainers(askDialog: Ask | undefined, parseList: typeof readSwCo
     const paint = (view: SwContainerEngineView | null): void => {
       facts(view)
       const read = (view?.engines ?? []).filter(engine => engine.state === 'read')
-      const yes = (value: boolean | null): string => value === null ? t('Not read') : value ? t('Yes') : t('No')
-      const value = (text: string | null): string => text === null ? t('Not read') : text
+      const yes = (value: boolean | null): string => value === null ? t('Unavailable') : value ? t('Yes') : t('No')
+      const value = (text: string | null): string => text === null ? t('Unavailable') : text
       fill('facts', read.map(engine => ({ engine: engineName(engine.engine), runtime: value(engine.facts!.runtime), driver: value(engine.facts!.storageDriver), cgroup: value(engine.facts!.cgroupVersion), rootless: yes(engine.facts!.rootless) })), view ? t('No engine facts were returned.') : t('No engine facts have been read.'))
       fill('images', read.flatMap(engine => engine.images.map(image => ({ reference: image.id.slice(0, 12), tags: image.tags.length ? image.tags.join(', ') : t('Untagged'), size: value(image.size), engine: engineName(engine.engine) }))), view ? t('The engines report no images.') : t('No images have been read.'))
       fill('registries', read.flatMap(engine => engine.facts!.registries.map(registry => ({ registry, engine: engineName(engine.engine) }))), view ? t('The engines report no configured registries.') : t('No registries have been read.'))

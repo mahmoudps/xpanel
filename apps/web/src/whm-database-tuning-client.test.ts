@@ -72,7 +72,7 @@ describe('database tuning workspace', () => {
     const request = vi.fn().mockResolvedValueOnce(reply()).mockResolvedValueOnce({ ...reply(), variables: { password: 'hidden' } })
     bindWhmDatabaseTuning(mount(), request); await settle(); read().click(); await settle()
     expect(note().dataset.state).toBe('failed'); expect(note().getAttribute('role')).toBe('alert'); expect(read().disabled).toBe(false)
-    expect(document.querySelector('[data-db-tuning-fact="version"]')?.textContent).toBe('Not observed')
+    expect(document.querySelector('[data-db-tuning-fact="version"]')?.textContent).toBe('Unavailable')
     expect(document.querySelectorAll('[data-db-tuning-plan] article')).toHaveLength(0); expect(root().textContent).not.toContain('hidden')
   })
 

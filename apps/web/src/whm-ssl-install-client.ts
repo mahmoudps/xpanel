@@ -189,7 +189,7 @@ function bindWhmSslInstall(askDialog: ((options: Record<string, unknown>) => Pro
       const row = (label: string, ...value: (string | HTMLElement)[]): void => { const group = document.createElement('div'), term = document.createElement('dt'), detail = document.createElement('dd'); term.textContent = label; detail.append(...value); group.append(term, detail); facts.append(group) }
       row(t('Names'), isolated(ack.certificate.names.join(', ')))
       row(t('Expires (UTC)'), isolated(displayDateTime(ack.certificate.notAfter)))
-      row('SHA-256', isolated(ack.certificate.fingerprintSha256 ?? t('Not read')))
+      row('SHA-256', isolated(ack.certificate.fingerprintSha256 ?? t('Unavailable')))
       row(t('Saved configuration'), t('Saved and read back'))
       if (ack.reconcile.generationId !== null) { const [before = '', after = ''] = t('Applied in generation {generation}').split('{generation}'); row(t('Configuration'), before, isolated('#' + ack.reconcile.generationId), after) }
       else row(t('Configuration'), t('No configuration change was needed'))

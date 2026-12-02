@@ -600,7 +600,7 @@ function bindWhmBackups(askDialog: ((options: Record<string, unknown>) => Promis
       body.textContent = ''
       const snapshots = current?.snapshots ?? [], visible = snapshots.slice(snapshotPage * 25, (snapshotPage + 1) * 25)
       for (const snapshot of visible) {
-        const row = backupNode(root, 'snapshot-row', 'tr', { created: formatDisplayDateTime(snapshot.createdAt), kind: t('Recorded metadata'), username: snapshot.username, bytes: formatClientBytes(snapshot.sizeBytes), contents: t('Not read'), integrity: t('Unverified'), state: t('Not a verified archive'), summary: t('Recorded paths') })
+        const row = backupNode(root, 'snapshot-row', 'tr', { created: formatDisplayDateTime(snapshot.createdAt), kind: t('Recorded metadata'), username: snapshot.username, bytes: formatClientBytes(snapshot.sizeBytes), contents: t('Unavailable'), integrity: t('Unverified'), state: t('Not a verified archive'), summary: t('Recorded paths') })
         const list = clientTemplateSlot(row, 'paths', 'ul')
         for (const file of snapshot.files) list.append(backupNode(root, 'path', 'li', { text: file.path + ' · ' + formatClientBytes(file.sizeBytes) }))
         body.append(row)
@@ -869,7 +869,7 @@ function bindWhmBackupOperations(askDialog: ((options: Record<string, unknown>) 
       const done = view?.runs.find(item => item.state !== 'running')
       put('last', done ? formatDisplayDateTime(done.finishedAt ?? done.startedAt) + ' · ' + stateLabel(done.state) : t('None'))
       put('next', view?.schedule?.nextRunAt ? formatDisplayDateTime(view.schedule.nextRunAt) : t('None'))
-      put('local', view?.storage ? t('{used} used · {free} free', { used: size(view.storage.totalBytes - view.storage.freeBytes), free: size(view.storage.freeBytes) }) : t('Not read'))
+      put('local', view?.storage ? t('{used} used · {free} free', { used: size(view.storage.totalBytes - view.storage.freeBytes), free: size(view.storage.freeBytes) }) : t('Unavailable'))
       const remote = destinations.find(item => item.kind === 'sftp' && item.state === 'active') ?? destinations.find(item => item.state === 'active')
       const uploaded = remote ? view?.runs.flatMap(item => item.entries.filter(entry => entry.destinationId === remote.id && entry.outcome === 'verified').map(() => item.finishedAt ?? item.startedAt))[0] : undefined
       put('remote', remote ? remote.name + (uploaded ? ' · ' + t('Uploaded {at}', { at: formatDisplayDateTime(uploaded) }) : '') : t('No active remote destination'))
@@ -908,7 +908,7 @@ function bindWhmBackupOperations(askDialog: ((options: Record<string, unknown>) 
       const line = (entry: WhmBackupRunArchive): (string | Node)[] => [technical(entry.username), ': ', ...entry.integrity === 'verified'
         ? [t('verified') + ' ', technical(size(entry.bytes)), ...entry.databases.length ? [' · ' + t('{count, plural, one {# database} other {# databases}}', { count: entry.databases.length })] : [], ...entry.zones.length ? [' · ' + t('{count, plural, one {# DNS zone} other {# DNS zones}}', { count: entry.zones.length })] : []]
         : [entry.reason === 'integrity_failed' ? t('failed its integrity read') : t('was not built'), ...entry.detail ? [' - ', technical(entry.detail)] : []]]
-      const uploads = item.entries.filter(entry => entry.outcome !== 'verified').map(entry => [technical(entry.username), ' · ', named(destinations.find(target => target.id === entry.destinationId)?.name ?? t('Not read')), ': ' + stateLabel(entry.outcome), ...entry.reason ? [' (', technical(entry.reason), ')'] : []])
+      const uploads = item.entries.filter(entry => entry.outcome !== 'verified').map(entry => [technical(entry.username), ' · ', named(destinations.find(target => target.id === entry.destinationId)?.name ?? t('Unavailable')), ': ' + stateLabel(entry.outcome), ...entry.reason ? [' (', technical(entry.reason), ')'] : []])
       const lines: (string | Node)[][] = [[technical(formatDisplayDateTime(item.startedAt)), ' · ' + stateLabel(item.state)], ...item.control ? [line(item.control)] : [], ...item.archives.map(line), ...uploads,
         ...item.localDeleted !== null ? [[t('{count, plural, one {# older local copy removed} other {# older local copies removed}}', { count: item.localDeleted })]] : []]
       log.replaceChildren(...lines.map(parts => { const row = backupNode(root, 'log', 'li'); row.append(...parts); return row }))

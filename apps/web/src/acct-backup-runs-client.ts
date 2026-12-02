@@ -171,7 +171,7 @@ function bindWhmBackupRuns(ask: ((options: Record<string, unknown>) => Promise<u
       const copies = next.runs.flatMap(run => run.entries.filter(entry => entry.outcome === 'verified' && entry.username !== '_control').map(entry => ({ run, entry })))
       const copyRows = fill('copies', copies.length)
       for (const { run, entry } of copies) {
-        const copyRow = row(copyRows, 'copies', { account: technical(entry.username), destination: names.get(entry.destinationId) ?? t('Not read'), archive: technical(entry.file!), size: size(entry.bytes), started: formatDisplayDateTime(run.startedAt) })
+        const copyRow = row(copyRows, 'copies', { account: technical(entry.username), destination: names.get(entry.destinationId) ?? t('Unavailable'), archive: technical(entry.file!), size: size(entry.bytes), started: formatDisplayDateTime(run.startedAt) })
         const button = clientTemplateSlot(copyRow, 'action', 'button') as HTMLButtonElement
         button.textContent = t('Recover to this server')
         Object.assign(button.dataset, { backupRecover: run.id, username: entry.username, file: entry.file!, destination: entry.destinationId })

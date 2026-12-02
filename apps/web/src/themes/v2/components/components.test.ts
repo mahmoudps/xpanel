@@ -169,7 +169,9 @@ describe('v2 component kit', () => {
     expect(seriesPaths([null, 50, 100], 288, 100, 100)).toEqual({ line: 'M144 50L288 0', area: 'M144 50L288 0L288 100L144 100Z' })
     expect(seriesPaths([25, null, 75], 288, 100, 100)).toEqual({ line: 'M0 75L0 75M288 25L288 25', area: '' })
     expect(kit.kpiCard({ label: 'CPU', value: '28', valueHooks: { 'data-live-kpi': 'cpu' }, meter: { percent: 140 } })).toContain('<span data-live-kpi="cpu">28</span>')
-    expect(kit.kpiCard({ label: 'CPU', value: '28', meter: { percent: 140 } })).toContain('inline-size:100%')
+    const kpiWithMeter = kit.kpiCard({ label: 'CPU', value: '28', meter: { percent: 140 } })
+    expect(kpiWithMeter).toContain('<progress class="v2-bar v2-bar--info" aria-hidden="true" max="100" value="100"></progress>')
+    expect(kpiWithMeter).not.toContain('style=')
     // A value without a digit is a state in words and takes the lighter text style; a number keeps the large figure.
     expect(kit.kpiCard({ label: 'Backup', value: 'Not read' })).toContain('<p class="v2-kpi__value v2-kpi__value--text v2-num">')
     expect(kit.kpiCard({ label: 'CPU', value: '28' })).toContain('<p class="v2-kpi__value v2-num">')
@@ -201,14 +203,15 @@ describe('v2 component kit', () => {
       .toMatch(/^<ol class="v2-steps v2-steps--inline" aria-label="Steps"><li class="v2-step" data-step-status="done"><span class="v2-step__dot">.*<\/span><span class="v2-step__text"><span class="v2-step__label" title="Pick">Pick<\/span><span class="v2-step__sub v2-num">Done<\/span><\/span><span class="v2-step__rail" aria-hidden="true"><\/span><\/li><\/ol>$/)
 
     // Meters report their value; a threshold meter adds its scale and the warning and problem ticks.
-    expect(kit.meter({ label: 'Disk', valueText: '3.2 / 10 GB', percent: 32 })).toContain('<div class="v2-bar" role="meter" aria-label="Disk" aria-valuenow="32" aria-valuemin="0" aria-valuemax="100" aria-valuetext="Disk 3.2 / 10 GB">')
-    expect(kit.meter({ label: 'Mail', valueText: '412 MB / unlimited' })).toContain('<div class="v2-bar" aria-hidden="true">')
+    expect(kit.meter({ label: 'Disk', valueText: '3.2 / 10 GB', percent: 32 })).toContain('<progress class="v2-bar v2-bar--info" role="meter" aria-label="Disk" aria-valuenow="32" aria-valuemin="0" aria-valuemax="100" aria-valuetext="Disk 3.2 / 10 GB" max="100" value="32"></progress>')
+    expect(kit.meter({ label: 'Mail', valueText: '412 MB / unlimited' })).toContain('<progress class="v2-bar v2-bar--info" aria-hidden="true" max="100" value="0"></progress>')
     // Used and limit are isolated so a right-to-left page keeps each part's own reading order.
     expect(kit.meter({ label: 'Disk', valueText: 'Unavailable / 5120 MiB' })).toContain('<span class="v2-meter__pair"><bdi>Unavailable</bdi> / <bdi>5120 MiB</bdi></span>')
     const graded = kit.meter({ label: 'Certificate validity left', valueText: '13 days', unit: 'alice-shop.com', tone: 'warn', scale: { value: 13, max: 60, warn: 14, minText: '0 days', maxText: '60 days' }, note: 'Warning under 14 days' })
     expect(graded).toContain('<span class="v2-meter__value v2-num"><span class="v2-text--warn">13 days</span><span class="v2-meter__unit">alice-shop.com</span></span>')
     expect(graded).toContain('role="meter" aria-label="Certificate validity left" aria-valuenow="13" aria-valuemin="0" aria-valuemax="60" aria-valuetext="Certificate validity left 13 days alice-shop.com"')
-    expect(graded).toContain('<span class="v2-meter__tick v2-meter__tick--warn" style="inset-inline-start:23.3%"></span></div>')
+    expect(graded).toContain('<svg class="v2-meter__ticks" viewBox="0 0 1000 18" preserveAspectRatio="none" aria-hidden="true"><line class="v2-meter__tick v2-meter__tick--warn" x1="233" y1="0" x2="233" y2="18" vector-effect="non-scaling-stroke"/></svg></div>')
+    expect(graded).not.toContain('style=')
     expect(graded).not.toContain('tick--bad')
 
     // Per-field review rows carry Undo with the field it restores; the side review stacks label over value.

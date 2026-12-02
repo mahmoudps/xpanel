@@ -57,7 +57,7 @@ function bindWhmSecurity(): void {
         const nextRows = document.createDocumentFragment(), nextConfig = document.createDocumentFragment()
         for (const check of checks) {
           const row = document.createElement('tr'); row.dataset.checkState = String(check.state)
-          cell(row, names[String(check.id)]!); cell(row, check.state === 'observed-ok' ? t(msgctxt('whm-security-client', 'Observed')) : check.state === 'attention' ? t(msgctxt('whm-security-client', 'Review')) : t('Unavailable')); cell(row, check.value === null ? t('Not observed') : String(check.value), check.value !== null); nextRows.append(row)
+          cell(row, names[String(check.id)]!); cell(row, check.state === 'observed-ok' ? t(msgctxt('whm-security-client', 'Observed')) : check.state === 'attention' ? t(msgctxt('whm-security-client', 'Review')) : t('Unavailable')); cell(row, check.value === null ? t('Unavailable') : String(check.value), check.value !== null); nextRows.append(row)
         }
         const fact = (label: string, value: string, technical = true): void => {
           const group = cloneClientTemplate(clientTemplate(root, technical ? 'whm-security-fact-technical' : 'whm-security-fact-text'), 'div', ['label', 'value'])

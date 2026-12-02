@@ -253,7 +253,7 @@ function bindPanelTools(askDialog: ((options: Record<string, unknown>) => Promis
     const paint = (value: Rec): void => {
       view = value
       const set = (selector: string, text: string): void => { const cell = q(selector); if (cell) cell.textContent = text }
-      set('[data-packages-library]', value.library); set('[data-packages-php]', value.phpVersion ?? t('Not read')); set('[data-packages-snippet]', value.includeSnippet)
+      set('[data-packages-library]', value.library); set('[data-packages-php]', value.phpVersion ?? t('Unavailable')); set('[data-packages-snippet]', value.includeSnippet)
       rows(q('[data-packages-installed]'), value.packages.map((row: Rec) => [row.name, row.version]), t('No packages are installed.'), 2)
       rows(q('[data-packages-system]'), value.system.map((row: Rec) => [row.name, row.version ?? t('System')]), t('No packages were read.'), 2)
       if (value.results.length) rows(q('[data-packages-results]'), value.results.map((row: Rec) => [row.name, row.version, row.summary]), '', 3)

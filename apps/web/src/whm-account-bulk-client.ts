@@ -33,7 +33,7 @@ function bindWhmAccountBulk(askDialog: Ask | undefined): void {
     if (!bar || bar.dataset.accountBulkBound === 'true') return
     bar.dataset.accountBulkBound = 'true'
     const request = (window as Window & { xpanelSessionRequest?: Transport }).xpanelSessionRequest
-    const selectAll = bar.querySelector<HTMLInputElement>('[data-account-select-all]'), count = bar.querySelector<HTMLElement>('[data-account-selected-count]')
+    const selectAll = workspace.querySelector<HTMLInputElement>('[data-account-select-all]'), count = bar.querySelector<HTMLElement>('[data-account-selected-count]')
     const status = bar.querySelector<HTMLElement>('[data-account-bulk-status]'), list = bar.querySelector<HTMLElement>('[data-account-bulk-results]')
     const planChoice = bar.querySelector<HTMLSelectElement>('[data-account-bulk-plan-choice]'), ownerChoice = bar.querySelector<HTMLSelectElement>('[data-account-bulk-owner-choice]')
     const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>('[data-account-bulk-control]'))

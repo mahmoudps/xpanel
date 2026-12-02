@@ -83,7 +83,7 @@ function bindListModeration(askDialog: ((options: Record<string, unknown>) => Pr
     non_member: copy('Sender is not a member'), moderated_member: copy('Member is moderated'), moderated_list: copy('Every post needs approval'), sender_filter: copy('Matches a sender rule'),
     too_large: copy('Larger than the size limit'), automated: copy('Looks automated'), gate_failed: copy('The delivery check failed'),
   }
-  const stateText = (view: ListModerationView): string => view.host.state !== 'connected' ? copy('Not read')
+  const stateText = (view: ListModerationView): string => view.host.state !== 'connected' ? copy('Unavailable')
     : view.host.ready === false ? copy('Unavailable: this server lacks the external programs module')
       : !view.gated ? copy('Not needed: this list has no posting rules')
         : view.host.active ? copy('Checking posts') : copy('Saved, not applied yet')
@@ -148,7 +148,7 @@ function bindListModeration(askDialog: ((options: Record<string, unknown>) => Pr
     approve.addEventListener('click', () => { void decide('approve') })
     reject.addEventListener('click', () => { void decide('reject') })
     discard.addEventListener('click', () => { void decide('discard') })
-    return { read, clear: () => { call = null; rows.textContent = ''; message.textContent = ''; message.hidden = true; if (held) held.textContent = copy('Not read'); buttons() } }
+    return { read, clear: () => { call = null; rows.textContent = ''; message.textContent = ''; message.hidden = true; if (held) held.textContent = copy('Pending'); buttons() } }
   }
   const sayIn = (root: HTMLElement): Say => {
     const status = root.querySelector<HTMLElement>('[data-moderation-status]')

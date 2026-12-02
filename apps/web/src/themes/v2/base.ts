@@ -9,18 +9,22 @@ const CONTROL = 'input:not([type=checkbox],[type=radio],[type=range],[type=file]
 
 // A matrix, or a table whose later columns hold checkboxes, only makes sense under its headers.
 // A table keeps its columns when a later cell holds a checkbox (a matrix) or when it lays out its own phone rows.
-const PT = `${W} :where(table:not(.v2-matrix,.v2-whm-quotas__table,.v2-file-view-permissions,:has(*+td [type=checkbox]),:is(.v2-identity-rows,.v2-boxtrapper,[data-leech-protection]) *))`
+const PT_TABLE = 'table:not(.v2-matrix,.v2-whm-quotas__table,.v2-file-view-permissions,:has(*+td [type=checkbox]),:is(.v2-identity-rows,.v2-boxtrapper,[data-leech-protection]) *)'
+const PT = `${W} :where(${PT_TABLE})`
+const PT_RESET = `${R} .v2-shell :is(.v2-work,.v2-dialog,.v2-drawer) ${PT_TABLE}`
 const CB = 'tr:has(>:first-child [type=checkbox])'
 /**
  * Phone rows keep two columns: the item name with its other facts under it, opposite the second cell (value or status).
  * A leading checkbox sits beside the name. The headers show only while the table has no cells. Zero specificity lets
- * page rules shape their own rows; only the desktop widths and cell spacing are forced.
+ * page rules shape their own rows; only the desktop widths and cell spacing are overridden via container specificity.
  */
-export const V2_PHONE_TABLE_ROWS_CSS = `@media(max-width:600px){${PT}{position:relative;min-width:0!important}
+export const V2_PHONE_TABLE_ROWS_CSS = `@media(max-width:600px){${PT}{position:relative}
+${PT_RESET}{min-width:0;min-inline-size:0}
 ${PT}:not(:has(td)) tr{display:table-row}
 ${PT}:has(td)>thead{position:absolute;top:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 ${PT} tr{display:grid;grid-template-columns:minmax(0,1fr) fit-content(50%);gap:8px 16px;padding:10px 16px}
-${PT} tr>*{grid-column:1;padding:0!important;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere}
+${PT} tr>*{grid-column:1;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere}
+${PT_RESET} tr>*{padding:0}
 ${PT} tbody tr:not(:last-child){border-block-end:1px solid var(--line)}
 ${PT} tr>:nth-child(2):not([colspan]),${PT} ${CB}>:nth-child(3){grid-column:2;grid-row:1;justify-self:end;text-align:end}
 ${PT} tr>:is([colspan],:nth-child(n+3):has(button,input,select)){grid-column:1/-1}
@@ -31,7 +35,7 @@ ${PT} ${CB}>:nth-child(2){grid-column:1;grid-row:1;justify-self:start;text-align
 export const V2_BASE_CSS = `${R}{--v2-panel-padding:24px;--v2-control-align:-webkit-match-parent;--v2-elev:0 20px 48px -12px rgba(7,14,26,.22),0 2px 6px rgba(7,14,26,.06)}
 ${R} body{margin:0;background:var(--bg);color:var(--text);font:14px/var(--lh-body) var(--font-sans);-webkit-font-smoothing:antialiased;text-size-adjust:100%}
 ${R} *,${R} *::before,${R} *::after{box-sizing:border-box}
-${R} [hidden]{display:none!important}
+${R} .v2-shell .v2-main [hidden],${R} .v2-shell [hidden],${R} [hidden]{display:none}
 ${W} :is(h1,h2,h3,h4,p,figure,dl,dd,pre){margin:0}
 ${W} h1{font-size:var(--ds-text-26);line-height:var(--lh-head);font-weight:700;letter-spacing:-.02em}
 ${W}:dir(rtl) :is(h1,h2){letter-spacing:0}
@@ -92,10 +96,6 @@ ${W} ::-webkit-progress-value,${W} ::-webkit-meter-optimum-value{background:var(
 ${W} ::-webkit-meter-suboptimum-value{background:var(--warn)}
 ${W} ::-webkit-meter-even-less-good-value{background:var(--bad)}
 ${W} ::-moz-meter-bar,${W} ::-moz-progress-bar{background:var(--accent-fill)}
-${W} progress.v2-bar--warn::-webkit-progress-value{background:var(--warn)}
-${W} progress.v2-bar--warn::-moz-progress-bar{background:var(--warn)}
-${W} progress.v2-bar--bad::-webkit-progress-value{background:var(--bad)}
-${W} progress.v2-bar--bad::-moz-progress-bar{background:var(--bad)}
 ${W} input[type=file]{max-inline-size:100%;font-size:13px;color:var(--text-2)}
 ${W} ::file-selector-button{min-height:var(--target);margin-inline-end:12px;padding:0 16px;border-radius:var(--radius-control);border:1px solid var(--line-strong);background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
 ${W} ::file-selector-button:hover{background:var(--subtle);border-color:var(--muted)}
@@ -120,6 +120,6 @@ ${W} .v2-table-scroll:focus-visible{outline-offset:-2px}
 @keyframes v2-drain{from{inline-size:100%}to{inline-size:0}}
 @media(max-width:959px){${W} :is(${CONTROL},select,textarea,[contenteditable="true"]){font-size:16px}}
 @media(max-width:600px){${R}{--v2-panel-padding:var(--space-2)}}
-@media(forced-colors:active){${W} select{appearance:auto!important;padding-inline:12px!important;background-image:none!important}${W} .v2-select>.v2-icon{display:none}}
-@media (prefers-reduced-motion:reduce){${R} *,${R} *::before,${R} *::after{animation:none!important;transition:none!important}}
+@media(forced-colors:active){${R}:dir(rtl) :is(.v2-shell,.v2-login,.v2-unavailable) select,${R} :is(.v2-shell,.v2-login,.v2-unavailable) :is(.v2-select>select,select),${R} body select{appearance:auto;padding-inline:12px;background-image:none}${W} .v2-select>.v2-icon{display:none}}
+@media (prefers-reduced-motion:reduce){${R} *,${R} *::before,${R} *::after,${R} body .v2-shell .v2-work *,${R} body .v2-shell .v2-work *::before,${R} body .v2-shell .v2-work *::after{animation:none;transition:none}}
 `

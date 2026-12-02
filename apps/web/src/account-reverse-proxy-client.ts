@@ -104,8 +104,8 @@ function bindAccountReverseProxy(askDialog: ((options: Record<string, unknown>) 
     const fill = (): void => {
       const target = row()
       selectedName.textContent = target ? target.name : t('None selected')
-      current.textContent = target ? MODES[target.siteType] + (target.upstream ? ' · ' + target.upstream : '') : t(msgctxt('account-reverse-proxy-client', 'Not read'))
-      docRoot.textContent = target ? target.docRoot : t(msgctxt('account-reverse-proxy-client', 'Not read'))
+      current.textContent = target ? MODES[target.siteType] + (target.upstream ? ' · ' + target.upstream : '') : t('Unavailable')
+      docRoot.textContent = target ? target.docRoot : t('Unavailable')
       mode.value = target && ['php', 'static', 'proxy'].includes(target.siteType) ? target.siteType : 'proxy'
       upstream.value = target?.upstream ?? ''; fieldError('')
       const options = reverseProxyOptionsOf(target ?? {})

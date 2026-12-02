@@ -137,9 +137,9 @@ function bindWhmServerObservation(): void {
       if (!view) return
       const filter = owner?.value ?? '', needle = (search?.value ?? '').trim().toLowerCase(), owners: Record<string, string> = { system: t('System'), panel: t('Panel'), 'account-cron': t('Account cron') }
       fact('observed-at', formatDisplayDateTime(view.observedAt))
-      fact('timer-total', view.timers.state === 'read' ? String(view.timers.items.length) + (view.timers.truncated ? '+' : '') : t('Not read'))
-      fact('timer-panel', view.timers.state === 'read' ? String(view.timers.items.filter(item => item.owner.kind === 'panel').length) : t('Not read'))
-      fact('timer-account', view.timers.state === 'read' ? String(view.timers.items.filter(item => item.owner.kind === 'account-cron').length) : t('Not read'))
+      fact('timer-total', view.timers.state === 'read' ? String(view.timers.items.length) + (view.timers.truncated ? '+' : '') : t('Unavailable'))
+      fact('timer-panel', view.timers.state === 'read' ? String(view.timers.items.filter(item => item.owner.kind === 'panel').length) : t('Unavailable'))
+      fact('timer-account', view.timers.state === 'read' ? String(view.timers.items.filter(item => item.owner.kind === 'account-cron').length) : t('Unavailable'))
       fill('timer-rows', view.timers.state !== 'read' ? reason(view.timers.reason) : view.timers.items.length ? t('No timers match the filters.') : t('No timers are loaded.'), target => {
         const shown = view.timers.items.filter(item => (!filter || item.owner.kind === filter) && (!needle || item.unit.toLowerCase().includes(needle) || item.activates.some(unit => unit.toLowerCase().includes(needle))))
         for (const item of shown) row(target, [technical(item.unit), item.owner.kind === 'account-cron' ? [owners['account-cron']! + ' · ', technical(item.owner.username)] : owners[item.owner.kind]!, item.activates.length ? technical(item.activates.join(', ')) : t(msgctxt('whm-server-observation-client', 'None reported')),
@@ -197,8 +197,8 @@ function bindWhmServerObservation(): void {
       fill('component-rows', t('No components were returned.'), target => {
         for (const item of view.components) {
           const desired: (string | Node)[] = [...(item.value ? [technical(item.value)] : []), ...(item.count !== null ? [(item.value ? ' · ' : '') + (counted[item.id] ? t(counted[item.id]!, { count: item.count }) : String(item.count))] : [])]
-          const services = view.services.state !== 'read' ? t(msgctxt('whm-server-observation-client', 'Not observed')) : !item.services.length ? t('No reviewed service probe')
-            : item.services.map(id => { const service = observed.get(id); return (service?.label ?? id) + ': ' + (service ? states[service.state] ?? service.state : t(msgctxt('whm-server-observation-client', 'Not observed'))) }).join('; ')
+          const services = view.services.state !== 'read' ? t('Unavailable') : !item.services.length ? t('No reviewed service probe')
+            : item.services.map(id => { const service = observed.get(id); return (service?.label ?? id) + ': ' + (service ? states[service.state] ?? service.state : t('Unavailable')) }).join('; ')
           row(target, [components[item.id] ?? item.id, desired.length ? desired : none, services])
         }
         return view.components.length
