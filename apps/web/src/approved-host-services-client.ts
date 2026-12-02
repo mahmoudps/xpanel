@@ -25,7 +25,7 @@ function bindApprovedHostServices(confirmRestart?: ConfirmRestart): void {
     const unavailable = '[data-wiring="unavailable"],[data-wiring="soon"],[data-readonly="true"],[data-read-only="true"],[data-capability-unavailable="true"],[aria-disabled="true"],fieldset:disabled'
     const admitted = () => typeof request === 'function' && root.isConnected && root.dataset.hostCanRead !== 'false'
     const copy = (message: string, values?: MessageValues) => xpT(message, values)
-    const unread = () => copy('Not read')
+    const unread = () => copy('Unavailable')
     const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
     const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
     const parseFpm = (row: Record<string, unknown>): FpmVersion | null => {

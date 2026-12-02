@@ -112,10 +112,10 @@ function bindDnssec(askDialog: ((options: Record<string, unknown>) => Promise<un
     const paint = (): void => {
       rows.textContent = ''; rollRows.textContent = ''
       const s = state
-      if (facts.signing) facts.signing.textContent = !s ? copy('Not read') : s.store !== 'ready' ? copy('Unavailable') : s.signing === 'signed' ? copy('Signed') : s.signing === 'pending' ? copy('Signing in progress') : copy('Not signed')
+      if (facts.signing) facts.signing.textContent = !s ? copy('Unavailable') : s.store !== 'ready' ? copy('Unavailable') : s.signing === 'signed' ? copy('Signed') : s.signing === 'pending' ? copy('Signing in progress') : copy('Not signed')
       if (facts.publication) facts.publication.textContent = !s || s.publication === 'none' ? copy('No keys') : s.publication === 'current' ? copy('All keys published') : copy('Waiting for the DNS server key cache')
-      if (facts.nsec) facts.nsec.textContent = !s?.nsec ? copy('Not read') : s.nsec.mode === 'nsec' ? 'NSEC' : s.nsec.optOut ? copy('NSEC3 with opt-out') : 'NSEC3'
-      if (facts.observed) facts.observed.textContent = s ? dnssecUtc(s.observedAt) : copy('Not read')
+      if (facts.nsec) facts.nsec.textContent = !s?.nsec ? copy('Unavailable') : s.nsec.mode === 'nsec' ? 'NSEC' : s.nsec.optOut ? copy('NSEC3 with opt-out') : 'NSEC3'
+      if (facts.observed) facts.observed.textContent = s ? dnssecUtc(s.observedAt) : copy('Unavailable')
       for (const key of s?.keys ?? []) {
         const row = cloneClientTemplate(clientTemplate(root, 'dnssec-key'), 'tr', ['id', 'type', 'algorithm', 'tag', 'state', 'actions'])
         clientTemplateSlot(row, 'id').textContent = String(key.id)

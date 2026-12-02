@@ -100,10 +100,10 @@ function bindMailxWhm(): void {
       const hosts: Record<string, string> = { connected: t('Connected'), 'not-connected': t('Not connected'), unverified: t('Not verified') }
       fact('saved', next.saved ? t('Saved') : t('Not saved; defaults are shown'))
       fact('host', hosts[next.host]!); fact('state', states[next.state]!)
-      fact('observed-at', next.observedAt === null ? t('Not read') : formatMailxDateTime(next.observedAt))
+      fact('observed-at', next.observedAt === null ? t('Unavailable') : formatMailxDateTime(next.observedAt))
       fact('updated', next.updatedAt === null ? t('Never') : t('{when} by {who}', { when: formatMailxDateTime(next.updatedAt), who: next.updatedBy ?? '' }))
       if (section === 'spam') {
-        fact('engine', next.engine === null ? t('Not read') : next.engine.engine === null ? t('No supported filter is running') : technical(next.engine.engine))
+        fact('engine', next.engine === null ? t('Unavailable') : next.engine.engine === null ? t('No supported filter is running') : technical(next.engine.engine))
         fact('wiring', next.engine === null || next.engine.wiring === 'unknown' ? t('Not verified') : next.engine.wiring === 'wired' ? t('Yes') : t('No. Postfix gets the filter after the saved policy is applied with filtering on and a supported filter installed.'))
       }
       const policy = next.policy

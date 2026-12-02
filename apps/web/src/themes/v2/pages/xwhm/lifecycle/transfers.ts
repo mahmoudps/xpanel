@@ -26,9 +26,9 @@ export function renderV2TransferPage(props: V2TransferPageProps): string {
   const fields = (body: string): string => `<div class="v2-lifecycle__fields">${body}</div>`
   const actions = (body: string): string => `<div class="v2-lifecycle__actions">${body}</div>`
   const source = lifecycleCard(t, 'transfer-source', msgctxt('theme:v2', 'Connect source'), `
-${status(msgid('No authenticated source inventory has been read.'), 'source-observation')}
+${status(msgid('Awaiting source inventory.'), 'source-observation')}
 ${fields(select('transfer-session', msgid('Saved session'), 'session'))}
-<dl class="v2-lifecycle__fields"><div class="v2-lifecycle__field"><dt>${text(t, msgid('Source'))}</dt><dd data-transfer-source>${text(t, msgid('Loading...'))}</dd></div><div class="v2-lifecycle__field"><dt>${text(t, msgid('State'))}</dt><dd data-transfer-state>${text(t, msgid('Loading...'))}</dd></div></dl>
+<dl class="v2-lifecycle__fields"><div class="v2-lifecycle__field"><dt>${text(t, msgid('Source'))}</dt><dd data-transfer-source>—</dd></div><div class="v2-lifecycle__field"><dt>${text(t, msgid('State'))}</dt><dd data-transfer-state>${text(t, msgid('Pending'))}</dd></div></dl>
 ${actions(button('refresh', msgid('Read saved sessions')) + button('discover', msgid('Connect and discover')) + button('cancel', msgid('Cancel pending session')))}
 <h3>${text(t, msgid('Create a source review'))}</h3>
 ${fields(input('transfer-host', msgid('Source host or HTTPS API URL'), 'text', ' maxlength="1024"')
@@ -48,8 +48,8 @@ ${actions(button('create', msgid('Save source review'), true))}
   const selection = lifecycleCard(t, 'transfer-selection', msgctxt('theme:v2', 'Select accounts'), `
 ${scope === 'server' ? `<p>${text(t, msgid('Whole-server migration selects every source account and plan. An account with a conflict can be skipped when you resolve it.'))}</p>` : ''}
 <div class="v2-lifecycle__choices" data-transfer-plans></div>
-${status(msgid('No authenticated source inventory has been read.'), 'inventory-note')}
-${status(msgctxt('theme:v2', 'Authenticated source inventory has not been read.'), 'identities-observation')}
+${status(msgid('Awaiting source inventory.'), 'inventory-note')}
+${status(msgctxt('theme:v2', 'Awaiting source inventory.'), 'identities-observation')}
 <ul class="v2-transfer-discovery-pills" data-transfer-discovery-pills hidden></ul>
 ${inventoryTable}
 ${actions(button('select', msgid('Save selection'), true))}
@@ -57,7 +57,7 @@ ${actions(button('select', msgid('Save selection'), true))}
 
   const buildTable = lifecycleTable(t, msgid('What will be built here'), [msgid('From source'), msgid('New account'), msgid('New UID'), msgid('Slice'), msgid('Vhost'), msgid('PHP')], { 'data-transfer-build-rows': true }, msgid('Build preview appears once source inventory or review is read.'), { name: 2, value: 3 })
   const mapping = lifecycleCard(t, 'transfer-plans', msgctxt('theme:v2', 'Plans and conflicts'), `
-${status(msgctxt('theme:v2', 'The source plans and their destination mappings have not been read.'), 'plan-observation')}
+${status(msgctxt('theme:v2', 'Awaiting source plans and destination mappings.'), 'plan-observation')}
 ${lifecycleTable(t, msgid('Plan mapping'), [msgid('Source plan'), msgid('Plan here'), msgid('Owner'), msgid('Review')], { 'data-transfer-plan-rows': true }, msgid('No observed records are available for this saved session.'), { value: 4 })}
 ${fields(select('transfer-conflict', msgid('Conflict'), 'conflict')
     + select('transfer-resolution', msgid('Resolution'), 'resolution')
@@ -71,8 +71,8 @@ ${buildTable}
 
   const execution = lifecycleCard(t, 'transfer-run', msgctxt('theme:v2', 'Run transfer'), `
 ${status(msgctxt('theme:v2', 'No transfer has been started.'), 'execution-note')}
-${status(msgctxt('theme:v2', 'No transfer progress has been read.'), 'progress-state')}
-${lifecycleTable(t, msgctxt('theme:v2', 'Account transfer progress'), [msgid('Account'), msgid('Home'), msgid('Databases'), msgid('Mail'), msgid('DNS'), msgid('Apply')], { 'data-transfer-progress-rows': true }, msgctxt('theme:v2', 'No transfer progress has been read.'), { value: 6 })}
+${status(msgctxt('theme:v2', 'Awaiting transfer progress.'), 'progress-state')}
+${lifecycleTable(t, msgctxt('theme:v2', 'Account transfer progress'), [msgid('Account'), msgid('Home'), msgid('Databases'), msgid('Mail'), msgid('DNS'), msgid('Apply')], { 'data-transfer-progress-rows': true }, msgctxt('theme:v2', 'No transfer in progress.'), { value: 6 })}
 ${actions(button('run', msgid('Run reviewed transfer'), true) + button('stop', msgid('Stop after the current account')))}
 <h3>${text(t, msgid('Revert a cutover'))}</h3>
 ${fields(select('transfer-revert-account', msgid('Moved account'), 'revert-account'))}
@@ -87,7 +87,7 @@ ${status(msgid('No parsed archive review was returned.'), 'import-observation')}
 ${fields(input('transfer-archive', msgid('Backup file'), 'file', ' accept=".tar.gz,.tgz"')
     + input('transfer-archive-target', msgid('Destination username (optional)'), 'text', ' maxlength="16"'))}
 <div class="v2-dropzone" data-file-dropzone role="button" tabindex="0" aria-label="${text(t, msgid('Drop a cPanel backup archive (.tar.gz or .tgz) here'))}"><span class="v2-dropzone__title">${text(t, msgid('Drop a cPanel backup archive (.tar.gz or .tgz) here'))}</span><span class="v2-dropzone__hint">${text(t, msgid('Or click to choose a local archive for inspection before import.'))}</span></div>
-${status(msgid('The import limit has not been read.'), 'archive-limit')}
+${status(msgid('Awaiting import size limit.'), 'archive-limit')}
 ${actions(button('inspect', msgid('Upload and read')))}
 <h3>${text(t, msgid('Or fetch it from the cPanel server over SSH'))}</h3>
 ${fields(input('transfer-cpanel-host', 'cPanel host', 'text', ' maxlength="253"')
@@ -108,7 +108,7 @@ ${actions(button('import-discard', msgid('Discard archive')) + button('import-ru
     msgid('Resume a saved review, inspect actual source inventory and resolve conflicts. Connection and execution results are accepted only from the trusted server adapter.'),
     msgctxt('theme:v2', 'No destination account is created until the current review is confirmed. Source identity, resource limits and proposed changes must be checked before running.'),
   ]))
-  const summary = `<dl class="v2-lifecycle__summary">${([['source', msgid('Source server'), 'server'], ['accounts', msgid('Selected accounts'), 'users'], ['conflicts', msgid('Conflicts'), 'shield'], ['ready', msgid('Ready to build'), 'check']] as const).map(([key, label, glyph]) => `<div class="v2-lifecycle__field"><dt><span>${text(t, label)}</span><span class="v2-tile v2-tile--neutral" aria-hidden="true">${icon(glyph)}</span></dt><dd data-transfer-kpi="${key}">${text(t, msgid('Loading...'))}</dd></div>`).join('')}</dl>`
+  const summary = `<dl class="v2-lifecycle__summary">${([['source', msgid('Source server'), 'server'], ['accounts', msgid('Selected accounts'), 'users'], ['conflicts', msgid('Conflicts'), 'shield'], ['ready', msgid('Ready to build'), 'check']] as const).map(([key, label, glyph]) => `<div class="v2-lifecycle__field"><dt><span>${text(t, label)}</span><span class="v2-tile v2-tile--neutral" aria-hidden="true">${icon(glyph)}</span></dt><dd data-transfer-kpi="${key}">—</dd></div>`).join('')}</dl>`
   const stepAnchors = [
     ['source', text(t, msgctxt('theme:v2', 'Connect source')), 'transfer-source'],
     ['selection', text(t, msgctxt('theme:v2', 'Select accounts')), 'transfer-selection'],
@@ -147,7 +147,7 @@ ${scope === 'server' ? renderV2TransferCredentials(t, props.canRead && props.can
 ${summary}
 ${wizard}
 ${scope === 'server' ? `<div hidden>${archive}</div>` : archive}
-<p class="v2-lifecycle__status" role="status" data-transfer-status data-state="unread">${text(t, props.canRead ? msgid('Saved transfer state has not been read.') : msgid('Transfer review is unavailable here. Nothing was read or changed.'))}</p>
+<p class="v2-lifecycle__status" role="status" data-transfer-status data-state="unread">${text(t, props.canRead ? msgid('Awaiting saved transfer state.') : msgid('Transfer review is unavailable here. Nothing was read or changed.'))}</p>
 ${v2TransferClientTemplates(t)}
 </section></div>`
 }

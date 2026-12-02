@@ -9,10 +9,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
 
 const RATCHET_LIMITS = {
-  notReadMax: 560,
-  notObservedMax: 23,
-  importantMax: 349,
-  inlineStyleMax: 815,
+  notReadMax: 301,
+  notObservedMax: 2,
+  importantMax: 339,
+  inlineStyleMax: 812,
 }
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i

@@ -41,8 +41,8 @@ function bindWhmSshPolicy(askDialog: ((options: Record<string, unknown>) => Prom
       // A v2 tile styles a count as a number and a word as text, as it does when rendered.
       const tile = cell.parentElement; if (tile?.classList.contains('v2-kpi__value')) tile.classList.toggle('v2-kpi__value--text', !/\d/.test(value))
     }) }
-    const counted = (value: unknown): string => object(value) && typeof value.accepted === 'number' ? String(value.accepted) : t('Not read')
-    const failed = (value: unknown): string => object(value) && typeof value.failed === 'number' ? String(value.failed) : t('Not read')
+    const counted = (value: unknown): string => object(value) && typeof value.accepted === 'number' ? String(value.accepted) : t('Unavailable')
+    const failed = (value: unknown): string => object(value) && typeof value.failed === 'number' ? String(value.failed) : t('Unavailable')
     const partial = (value: unknown): string => object(value) && value.complete === false ? ' +' : ''
     const lock = (): void => {
       const open = manage && !busy && revision !== null
@@ -62,9 +62,9 @@ function bindWhmSshPolicy(askDialog: ((options: Record<string, unknown>) => Prom
       const host = object(value.host) ? value.host : null, service = host && object(host.service) ? host.service : null
       const openSessions = host && object(host.openSessions) ? host.openSessions : null
       active = service && typeof service.active === 'string' ? service.active : null
-      fact('active', active ?? t('Not read'))
-      fact('enabled', service && typeof service.enabled === 'string' ? service.enabled : t('Not read'))
-      fact('open-sessions', openSessions?.state === 'read' && typeof openSessions.count === 'number' ? String(openSessions.count) : openSessions?.state === 'unavailable' ? t('Unavailable') : t('Not read'))
+      fact('active', active ?? t('Unavailable'))
+      fact('enabled', service && typeof service.enabled === 'string' ? service.enabled : t('Unavailable'))
+      fact('open-sessions', openSessions?.state === 'read' && typeof openSessions.count === 'number' ? String(openSessions.count) : openSessions?.state === 'unavailable' ? t('Unavailable') : t('Unavailable'))
       fact('today-accepted', counted(host?.today) + partial(host?.today)); fact('today-failed', failed(host?.today) + partial(host?.today))
       fact('total-accepted', counted(host?.total) + partial(host?.total)); fact('total-failed', failed(host?.total) + partial(host?.total))
       say(status, 'read', typeof saved.previousPort === 'number' ? t('The previous port {port} is still open. Apply again to finish the change.', { port: String(saved.previousPort) }) : t('Sign-in settings read.'))
@@ -152,7 +152,7 @@ function bindWhmSshPolicy(askDialog: ((options: Record<string, unknown>) => Prom
       rows.textContent = ''
       for (const check of checks) {
         const row = document.createElement('tr')
-        for (const text of [names[check.id] ?? check.id, check.expected ?? '', check.observed ?? t('Not read'), check.state === 'ok' ? t('Proved') : check.state === 'drift' ? t('Not isolated') : t('Not read')]) { const cell = document.createElement('td'); cell.textContent = text; row.append(cell) }
+        for (const text of [names[check.id] ?? check.id, check.expected ?? '', check.observed ?? t('Unavailable'), check.state === 'ok' ? t('Proved') : check.state === 'drift' ? t('Not isolated') : t('Unavailable')]) { const cell = document.createElement('td'); cell.textContent = text; row.append(cell) }
         rows.append(row)
       }
     }

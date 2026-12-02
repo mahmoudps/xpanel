@@ -63,7 +63,7 @@ describe('v2 account resources', () => {
   it('shows the observed IO mismatch rather than assuming an enforced cap', () => {
     const html = renderV2PanelResources(props({ usage: { phpVersion: null, diskBytes: null, memoryBytes: null, processCount: null, bandwidth: 'unmeasured', ioEnforced: false } }))
     expect(html).toContain('Observed mismatch')
-    expect(html).toContain('Not reported by the agent')
+    expect(html).toContain('Unavailable')
     expect(html).not.toContain('IO cap enforced')
   })
 
@@ -71,7 +71,7 @@ describe('v2 account resources', () => {
     const html = renderV2PanelResources({})
     expect(html).toContain('v2-resource-limits')
     expect(html).toContain('v2-resource-processes-title')
-    expect(html).toContain('Loading...')
+    expect(html).toContain('Pending')
     expect(html).not.toContain('xpanel-')
   })
 
@@ -88,11 +88,11 @@ describe('v2 account resources', () => {
     const html = renderV2PanelResources(props())
     expect(html).toContain('<details class="v2-resource-unit"><summary>Service unit details</summary>')
     expect(html).toContain('xpanel-20031.slice')
-    expect(html).toContain('Unit file has not been read.')
+    expect(html).toContain('Pending')
     expect(html).toContain('aria-label="IO direction"')
     expect(html).toContain('aria-label="Request path"')
     expect(html).toContain('Command and unit')
-    expect(html).toContain('Started (UTC)')
+    expect(html).toContain('Started')
     expect(html).toContain('colspan="6"')
     expect(html).toContain('colspan="3"')
     expect(html).not.toMatch(/\[Unit\]|MemoryMax=|data-series|aria-valuenow|onClick=/)

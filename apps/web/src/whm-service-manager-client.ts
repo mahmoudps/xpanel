@@ -55,7 +55,8 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
     const request = frameRequest(root)
     const denied = '[data-wiring="unavailable"],[data-wiring="soon"],[data-readonly="true"],[data-read-only="true"],[data-capability-state="unavailable"],[data-capability-unavailable="true"],[aria-disabled="true"],fieldset:disabled'
     const admitted = (): boolean => !quarantined && typeof request === 'function' && root.isConnected && root.dataset.smCanRead === 'true'
-    let view: ServiceManagerClientView | null = null, busy = false, review = false, rebootBefore: number | null = null, quarantined = false, selectedUnit: string | null = null, area = ''
+    let view: ServiceManagerClientView | null = null, busy = false, review = false, rebootBefore: number | null = null, quarantined = false, selectedUnit: string | null = null, area = '', page = 1
+    const PAGE_SIZE = 25
     const manageable = (): boolean => admitted() && root.dataset.smCanManage === 'true' && view?.state === 'read' && view.manage && typeof askDialog === 'function' && !review && !root.closest(denied)
     const note = (state: string, text: string): void => { status.dataset.state = state; status.textContent = text }
     const outcome = (state: string, text: string): void => { result.dataset.state = state; result.textContent = text; result.hidden = false }
@@ -74,8 +75,8 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
     if (!preflight()) return
     const detail = (): void => {
       const selected = view?.state === 'read' ? view.units.find(row => row.unit === selectedUnit) : undefined
-      const values: Record<string,string> = { unit: selected?.unit ?? t('No service is selected.'), load: selected?.load ?? t('Not read'), active: selected?.active ?? t('Not read'), sub: selected?.sub ?? t('Not read'), boot: selected?.boot ?? t('Not read'), observed: view ? formatDisplayDateTime(view.observedAt) : t('Not read') }
-      root.querySelectorAll<HTMLElement>('[data-sm-detail]').forEach(node => { node.textContent = values[node.dataset.smDetail ?? ''] ?? t('Not read') })
+      const values: Record<string,string> = { unit: selected?.unit ?? t('No service is selected.'), load: selected?.load ?? '—', active: selected?.active ?? '—', sub: selected?.sub ?? '—', boot: selected?.boot ?? '—', observed: view ? formatDisplayDateTime(view.observedAt) : '—' }
+      root.querySelectorAll<HTMLElement>('[data-sm-detail]').forEach(node => { node.textContent = values[node.dataset.smDetail ?? ''] ?? '—' })
       rows.querySelectorAll<HTMLButtonElement>('[data-sm-select]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.smSelect === selected?.unit)))
     }
     const date = (seconds: number | null): string => seconds === null ? t('Unavailable') : formatDisplayDateTime(new Date(seconds * 1000))
@@ -86,7 +87,7 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
       rows.querySelectorAll<HTMLButtonElement>('[data-sm-action]').forEach(button => { button.disabled = busy || !manageable() })
     }
     const paint = (): void => {
-      if (!preflight()) return
+      if (!preflight()) { q('[data-sm-pager]')?.remove(); return }
       const fact = (key: string, value: string) => { const node = q<HTMLElement>('[data-sm-fact="' + key + '"]'); if (node) node.textContent = value }
       fact('services', view?.state === 'read' ? String(view.units.length) : t('Unavailable'))
       fact('active', view?.state === 'read' ? String(view.units.filter(row => row.active === 'active').length) : t('Unavailable'))
@@ -94,8 +95,14 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
       rows.replaceChildren()
       const query = search.value.trim().toLowerCase()
       const visible = (view?.units ?? []).filter(row => (!area || serviceArea(null, row.unit) === area) && row.unit.toLowerCase().includes(query) && (filter.value === 'active' ? row.active === 'active' : filter.value === 'attention' ? row.active === 'failed' || row.load !== 'loaded' : filter.value === 'editable' ? row.bootEditable : true))
-      for (const row of visible) {
-        const tr = cloneViewRecord(root, 'service-manager-row', 'tr', { unit: row.unit, load: row.load ?? t('Not observed'), active: row.active ?? t('Not observed'), sub: row.sub ?? t('Not observed'), boot: row.boot ?? t('Not observed'),
+      const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE))
+      if (page > totalPages) page = totalPages
+      if (page < 1) page = 1
+      const start = (page - 1) * PAGE_SIZE
+      const end = Math.min(start + PAGE_SIZE, visible.length)
+      const slice = visible.slice(start, end)
+      for (const row of slice) {
+        const tr = cloneViewRecord(root, 'service-manager-row', 'tr', { unit: row.unit, load: row.load ?? t('Pending'), active: row.active ?? t('Pending'), sub: row.sub ?? t('Pending'), boot: row.boot ?? t('Pending'),
           'restart-label': t(msgctxt('whm-service-manager-client', 'Restart')), 'boot-label': row.boot === 'enabled' ? t('Disable at boot') : t('Enable at boot'), 'protected-label': !row.restart && !row.bootEditable ? t('Protected or not reviewed') : '' })
         const select = viewAction(tr, 'select'); select.dataset.smSelect = row.unit; const panel = q<HTMLElement>('[data-sm-details]'); if (panel?.id) select.setAttribute('aria-controls', panel.id)
         const restart = viewAction(tr, 'restart'), boot = viewAction(tr, 'boot')
@@ -104,7 +111,39 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
         rows.append(tr)
       }
       if (!visible.length) rows.append(cloneViewRecord(root, 'service-manager-empty', 'tr', { message: view?.state === 'read' ? t('No services match these filters.') : t('No service state is available.') }))
-      root.querySelectorAll<HTMLElement>('[data-sm-area-count]').forEach(node => { const key = node.dataset.smAreaCount ?? ''; node.textContent = view?.state === 'read' ? String(view.units.filter(row => !key || serviceArea(null, row.unit) === key).length) : t('Not read') })
+      const host = rows.closest('.v2-table-scroll, .xp-whm-detail-scroll, table')
+      let pager = q<HTMLElement>('[data-sm-pager]')
+      if (visible.length > PAGE_SIZE) {
+        if (!pager && host) {
+          pager = document.createElement('div')
+          pager.className = 'v2-pagination-bar'
+          pager.dataset.smPager = ''
+          pager.setAttribute('role', 'navigation')
+          pager.setAttribute('aria-label', t('Table pagination'))
+          host.after(pager)
+        }
+        if (pager) {
+          const info = document.createElement('span')
+          info.className = 'v2-num'
+          info.textContent = t('Showing {start}–{end} of {total}', { start: String(start + 1), end: String(end), total: String(visible.length) })
+          const nav = document.createElement('div')
+          nav.className = 'v2-pagination-bar__controls'
+          const prev = document.createElement('button')
+          prev.type = 'button'; prev.className = 'v2-btn'; prev.dataset.smPage = 'prev'; prev.textContent = t('Previous'); prev.disabled = page <= 1
+          prev.addEventListener('click', () => { if (page > 1) { page--; paint() } })
+          const infoPage = document.createElement('span')
+          infoPage.className = 'v2-num'; infoPage.dataset.smPageInfo = ''; infoPage.textContent = String(page) + ' / ' + String(totalPages)
+          const next = document.createElement('button')
+          next.type = 'button'; next.className = 'v2-btn'; next.dataset.smPage = 'next'; next.textContent = t('Next'); next.disabled = page >= totalPages
+          next.addEventListener('click', () => { if (page < totalPages) { page++; paint() } })
+          nav.replaceChildren(prev, infoPage, next)
+          pager.replaceChildren(info, nav)
+        }
+      } else {
+        page = 1
+        pager?.remove()
+      }
+      root.querySelectorAll<HTMLElement>('[data-sm-area-count]').forEach(node => { const key = node.dataset.smAreaCount ?? ''; node.textContent = view?.state === 'read' ? String(view.units.filter(row => !key || serviceArea(null, row.unit) === key).length) : '—' })
       detail(); controls()
     }
     const load = async (): Promise<void> => {
@@ -113,7 +152,7 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
       try {
         const next = readServiceManagerView(await request!('GET', '/api/server/service-manager'))
         if (!admitted() || !preflight()) { view = null; return }
-        view = next; review = false; result.hidden = true; jobNote.hidden = true; confirmation.value = ''
+        view = next; page = 1; review = false; result.hidden = true; jobNote.hidden = true; confirmation.value = ''
         note(next.state, next.state === 'read' ? t('Service state read from this host.') + (next.manage ? '' : ' ' + t('Host changes are unavailable.')) : t('System service state could not be verified. Actions are unavailable.'))
         if (rebootBefore !== null && next.bootTime !== null) {
           outcome(next.bootTime > rebootBefore ? 'verified' : 'unverified', next.bootTime > rebootBefore ? t('The observed server boot time changed after the reboot request.') : t('The observed server boot time has not changed. The reboot remains unverified.'))
@@ -151,8 +190,8 @@ function bindWhmServiceManager(askDialog: ((options: Record<string, unknown>) =>
       } finally { busy = false; controls() }
     }
     rows.addEventListener('click', event => { const selected = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-sm-select]'); if (selected && rows.contains(selected)) { selectedUnit = selected.dataset.smSelect ?? null; detail(); return } const button = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-sm-action]'); if (button && !button.disabled && rows.contains(button) && ['restart', 'enable', 'disable'].includes(button.dataset.smAction ?? '')) void submit(button.dataset.smAction as 'restart' | 'enable' | 'disable', button.dataset.smUnit ?? '') })
-    root.querySelectorAll<HTMLButtonElement>('[data-sm-area]').forEach(button => button.addEventListener('click', () => { area = button.dataset.smArea ?? ''; root.querySelectorAll<HTMLButtonElement>('[data-sm-area]').forEach(item => item.setAttribute('aria-pressed', String(item === button))); paint() }))
-    search.addEventListener('input', paint); filter.addEventListener('change', paint); confirmation.addEventListener('input', controls); refresh.addEventListener('click', () => { void load() }); reboot.addEventListener('click', () => { void submit('reboot', null) })
+    root.querySelectorAll<HTMLButtonElement>('[data-sm-area]').forEach(button => button.addEventListener('click', () => { area = button.dataset.smArea ?? ''; page = 1; root.querySelectorAll<HTMLButtonElement>('[data-sm-area]').forEach(item => item.setAttribute('aria-pressed', String(item === button))); paint() }))
+    search.addEventListener('input', () => { page = 1; paint() }); filter.addEventListener('change', () => { page = 1; paint() }); confirmation.addEventListener('input', controls); refresh.addEventListener('click', () => { void load() }); reboot.addEventListener('click', () => { void submit('reboot', null) })
     if (!admitted()) { controls(); note('unavailable', t('The service manager is unavailable here. Nothing was read or changed.')); return }
     void load()
   })

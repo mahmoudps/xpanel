@@ -93,7 +93,7 @@ describe('mail server client binding', () => {
     boot(async () => offline); await tick()
     expect(status().dataset.state).toBe('unavailable')
     expect(status().textContent).toContain('No protected host agent is connected')
-    expect(rows('settings')[0]!.textContent).toContain('Not read')
+    expect(rows('settings')[0]!.textContent).toContain('Unavailable')
     expect(rows('settings')[0]!.lastElementChild!.textContent).toBe('Not verified')
     const domains = rows('domains')
     expect(domains).toHaveLength(3)

@@ -103,7 +103,7 @@ describe('account native quarantine browser binding', () => {
   it('does not turn unavailable source into an empty collection or a zero count', async () => {
     const f = model(); f.setMode('unavailable'); f.boot(); await tick()
     expect(status().dataset.state).toBe('unavailable')
-    expect(document.querySelector('[data-quarantine-total]')!.textContent).toBe('Not read')
+    expect(document.querySelector('[data-quarantine-total]')!.textContent).toBe('Unavailable')
     expect(button('expire').disabled).toBe(true)
   })
   it('cancels all consequential actions without transmitting a mutation', async () => {

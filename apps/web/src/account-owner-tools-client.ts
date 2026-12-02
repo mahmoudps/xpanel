@@ -49,12 +49,12 @@ function bindAccountOwnerTools(askDialog: ((options: Record<string, unknown>) =>
       note(root.querySelector<HTMLElement>('[data-server-info-status]'), 'reading', t('Reading…'))
       request('GET', '/api/account/server-information').then(raw => {
         const v = raw as { plan: string; hostname: string; panelVersion: string | null; primaryDomain: string; os: { id: string; version: string; arch: string; kernel: string }; versions: Record<string, string | null>; paths: { sendmail: string; perl: string }; services: { label: string; state: string }[] | null }
-        const unread = t('Not read')
+        const unread = t('Unavailable')
         const facts: Record<string, string> = { plan: v.plan, hostname: v.hostname, panel: v.panelVersion ?? unread, os: v.os.id + ' ' + v.os.version, arch: v.os.arch, kernel: v.os.kernel, sendmail: v.paths.sendmail, perl: v.paths.perl }
         for (const [name, version] of Object.entries(v.versions)) facts[name] = version ?? t('Not installed')
         for (const node of root.querySelectorAll<HTMLElement>('[data-server-info]')) { const value = facts[node.dataset.serverInfo ?? '']; if (value !== undefined) node.textContent = value }
         const body = root.querySelector<HTMLElement>('[data-server-services]')
-        body?.replaceChildren(...(v.services ?? []).map(service => { const row = document.createElement('tr'), name = document.createElement('td'), state = document.createElement('td'); name.textContent = service.label; state.textContent = service.state === 'active' ? t('Up') : service.state === 'unchecked' ? t('Not read') : t('Down'); row.append(name, state); return row }))
+        body?.replaceChildren(...(v.services ?? []).map(service => { const row = document.createElement('tr'), name = document.createElement('td'), state = document.createElement('td'); name.textContent = service.label; state.textContent = service.state === 'active' ? t('Up') : service.state === 'unchecked' ? t('Unavailable') : t('Down'); row.append(name, state); return row }))
         note(root.querySelector<HTMLElement>('[data-server-info-status]'), 'read', v.services ? t('Read from the server just now.') : t('Service state could not be read.'))
       }).catch(() => note(root.querySelector<HTMLElement>('[data-server-info-status]'), 'failed', t('Server information could not be read.')))
     }

@@ -70,7 +70,7 @@ describe('v2 xPanel service pages', () => {
     const html = renderV2DnsPage({ account, domains: [domain] }, { canManage: true })
     for (const hook of ['editor', 'zone', 'account', 'new-name', 'records', 'status', 'add-record', 'add-zone', 'save', 'delete']) expect(html).toContain(`data-dns-${hook}`)
     expect(html).not.toContain('data-readonly="true"')
-    expect(html).toContain('Serving state not read')
+    expect(html).toContain('Pending')
     expect(html).not.toContain('In sync')
     expect(html).not.toContain('Passing')
   })
@@ -82,7 +82,7 @@ describe('v2 xPanel service pages', () => {
     expect(html).not.toContain('cert-owned')
     expect(html).not.toContain('foreign-cert')
     expect(html).toContain('Requested')
-    expect(html).toContain('AutoSSL not read')
+    expect(html).toContain('Pending')
   })
 
   it('escapes stored certificate names and keeps private-key inputs empty until user entry', () => {
@@ -98,7 +98,7 @@ describe('v2 xPanel service pages', () => {
     const html = renderV2TlsPage({ account }, { canManage: true })
     for (const hook of ['rows', 'status', 'autossl', 'autossl-chip', 'domain', 'key', 'cert', 'bundle', 'install', 'detail', 'facts']) expect(html).toContain(`data-account-ssl-${hook}`)
     expect(html).toContain('data-ssl-can-manage="false"')
-    expect(html).toContain('Stored certificates have not been read.')
+    expect(html).toContain('Pending')
     expect(html).not.toContain('value="0"')
   })
 
@@ -107,7 +107,7 @@ describe('v2 xPanel service pages', () => {
     for (const hook of ['minute', 'hour', 'day', 'month', 'weekday', 'command', 'comment', 'runtime']) expect(html).toContain(`data-cron-field="${hook}"`)
     for (const hook of ['refresh', 'new', 'save', 'reset', 'run', 'observe', 'capacity', 'preview', 'preview-state', 'username', 'home', 'enabled', 'unlimited', 'preset']) expect(html).toContain(`data-cron-${hook}`)
     expect(html).toContain('data-cron-manage="true"')
-    expect(html).toContain('The scheduled job list has not been read.')
+    expect(html).toContain('data-cron-status data-state="unread" role="status">Pending<')
     expect(html).not.toContain('timers active')
     // The only outcome word is the board filter option; no row or tile claims a result.
     expect(html.split('Succeeded')).toHaveLength(2)

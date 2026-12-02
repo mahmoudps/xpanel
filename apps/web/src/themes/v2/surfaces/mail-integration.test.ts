@@ -78,6 +78,6 @@ describe('v2 complete mailbox surface integration', () => {
     expect(html.match(/data-action-state="conflict"/g)).toHaveLength(1)
     expect(html).toContain('Unnumbered')
     expect(html).not.toContain('opaque-private-job')
-    expect(html).toContain('Saved record not read.')
+    expect(html).toContain('No records')
   })
 })

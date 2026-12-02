@@ -57,7 +57,7 @@ function bindAccountRuntime(askDialog: Ask | undefined, parse: typeof readAccoun
     const stateLabel = (state: string): string => state === 'running' ? t('Running') : state === 'starting' ? t('Starting') : state === 'stopped' ? t('Stopped') : state === 'failed' ? t('Failed') : t('Unknown')
     const chip = (text: string, tone: string): HTMLElement => { const node = templates.chip(); clientTemplateSlot(node, 'label').textContent = text; node.dataset.stateChip = tone; return node }
     const stateChip = (state: string): HTMLElement => chip(stateLabel(state), state === 'running' ? 'ok' : state === 'failed' ? 'problem' : 'unavailable')
-    const megabytes = (bytes: number | null): string => bytes === null ? t('Not read') : formatClientBytes(bytes)
+    const megabytes = (bytes: number | null): string => bytes === null ? t('Unavailable') : formatClientBytes(bytes)
     const row = (cells: Record<string, string | HTMLElement>): HTMLElement => { const tr = templates.row(); for (const [name, value] of Object.entries(cells)) clientTemplateSlot(tr, name).replaceChildren(value); return tr }
     const empty = (body: HTMLElement, text: string, environment = false): void => { const tr = environment ? templates.envEmpty() : templates.empty(); clientTemplateSlot(tr, 'message').textContent = text; body.replaceChildren(tr) }
     const rowButton = (label: string, op: string, name: string, enabled: boolean): HTMLButtonElement => { const b = templates.action() as HTMLButtonElement; clientTemplateSlot(b, 'label').textContent = label; b.dataset.runtimeRow = op; b.dataset.runtimeName = name; b.dataset.runtimeBlocked = String(!enabled); b.disabled = true; return b }
@@ -153,7 +153,7 @@ function bindAccountRuntime(askDialog: Ask | undefined, parse: typeof readAccoun
       const body = q<HTMLElement>('[data-runtime-cache]')!
       body.replaceChildren(...v.cache.map(c => {
         const host = v.host.cache.find(h => h.service === c.service)!
-        return row({ name: c.service === 'redis' ? 'Redis' : 'Memcached', state: host.available || c.enabled ? stateChip(c.enabled ? c.state : 'stopped') : chip(t('Not installed'), 'unavailable'), version: host.version ?? t('Not read'), socket: c.socket,
+        return row({ name: c.service === 'redis' ? 'Redis' : 'Memcached', state: host.available || c.enabled ? stateChip(c.enabled ? c.state : 'stopped') : chip(t('Not installed'), 'unavailable'), version: host.version ?? t('Unavailable'), socket: c.socket,
           memory: c.memoryMb === null ? t('Not set') : formatClientBytes(c.memoryMb * 1048576),
           actions: actions(rowButton(c.enabled ? t('Disable') : t('Enable'), c.enabled ? 'cache.disable' : 'cache.enable', c.service, v.plan.cache && (c.enabled || host.available)), rowButton(t('Log'), 'log:cache', c.service, true)) })
       }))

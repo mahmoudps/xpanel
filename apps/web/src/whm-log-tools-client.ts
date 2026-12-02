@@ -81,9 +81,9 @@ function bindWhmLogTools(): void {
       for (const panel of root.querySelectorAll<HTMLElement>('[data-database-log-panel]')) panel.hidden = panel.dataset.databaseLogPanel !== log
       try {
         const view = readDatabaseLogView(await send('GET', '/api/server/logs/database?log=' + log), log)
-        fact('recording', view.recording === null ? t('Not read') : view.recording.slowQueryLog ? t('On') : t('Off'))
-        fact('threshold', view.recording === null ? t('Not read') : t('{seconds} s', { seconds: view.recording.longQueryTime }))
-        fact('source', view.source === 'journal' ? t('Service journal') : view.path ?? t('Not read'))
+        fact('recording', view.recording === null ? t('Unavailable') : view.recording.slowQueryLog ? t('On') : t('Off'))
+        fact('threshold', view.recording === null ? t('Unavailable') : t('{seconds} s', { seconds: view.recording.longQueryTime }))
+        fact('source', view.source === 'journal' ? t('Service journal') : view.path ?? t('Unavailable'))
         if (log === 'slow') fill(slow, (view.entries as SlowQueryEntry[]).map(entry => [cell(entry.at ? formatDisplayDateTime(entry.at) : t('Unknown'), true), cell(entry.queryTime.toFixed(3), true, true), cell(entry.user, true), cell(entry.schema ?? '', true), cell(String(entry.rowsExamined), true, true), cell(entry.sql, true)]), t('No slow queries are recorded.'))
         else fill(errors, (view.entries as DatabaseErrorEntry[]).map(entry => [cell(entry.at ?? t('Unknown'), true), cell(entry.level === 'error' ? t('Error') : entry.level === 'warning' ? t('Warning') : entry.level === 'note' ? t('Note') : ''), cell(entry.message, true)]), t('The error log has no entries.'))
         if (view.state !== 'read') say(databaseStatus, 'unavailable', REASONS[view.reason ?? ''] ?? t('The database log could not be read.'))

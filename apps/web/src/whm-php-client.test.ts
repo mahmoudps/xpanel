@@ -209,8 +209,8 @@ describe('PHP selected-theme fidelity and finite native admission', () => {
     startPhp(vi.fn(async (_method: string, path: string) => path.endsWith('/manage') ? { state: 'unavailable' } : phpResponse(path, fixtures)))
     await wait(() => expect(phpState().dataset.state).toBe('read'))
     for (const entry of page.querySelectorAll('[data-php-version-entry]')) {
-      expect(entry.querySelector('[data-xp-slot="lifecycle"]')!.textContent).toBe('Not read')
-      expect(entry.querySelector('[data-xp-slot="fpm"]')!.textContent).toBe('Not read')
+      expect(entry.querySelector('[data-xp-slot="lifecycle"]')!.textContent).toBe('Unavailable')
+      expect(entry.querySelector('[data-xp-slot="fpm"]')!.textContent).toBe('Unavailable')
       expect(entry.querySelector<HTMLElement>('[data-xp-slot="default-holder"]')!.hidden).toBe(true)
       expect([...entry.querySelectorAll<HTMLButtonElement>('button')].every(button => button.disabled)).toBe(true)
     }

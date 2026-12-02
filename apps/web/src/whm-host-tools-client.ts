@@ -111,7 +111,7 @@ function bindWhmHostTools(askDialog: Ask | undefined): void {
     const pick = (list: unknown, id: unknown): string => (Array.isArray(list) ? list.find(item => object(item).id === id)?.name : null) ?? '-'
     const cell = (key: string, row: Reply): string => {
       if (key === '@last') { const run = object(object(latest.runs)[row.id]); return run.at ? `${results[String(run.result)] ?? (run.fired ? t('Fired') : t('No match'))} ${stamp(run.at)}` : t('Never') }
-      if (key === '@unit') return String(object(object(latest.units)[row.id]).ActiveState ?? t('Not read'))
+      if (key === '@unit') return String(object(object(latest.units)[row.id]).ActiveState ?? t('Unavailable'))
       if (key === '@ddns') { const item = object(object(object(latest.status).records)[row.id]); return item.ip ? `${item.ip} ${stamp(item.at)}` : item.error ? String(item.error) : t('Never') }
       if (key.startsWith('task:')) return pick(latest.tasks, row[key.slice(5)])
       if (key.startsWith('script:')) return pick(latest.scripts, row[key.slice(7)])
@@ -178,7 +178,7 @@ function bindWhmHostTools(askDialog: Ask | undefined): void {
         select.replaceChildren(...list.map(item => { const option = document.createElement('option'); option.value = String(item.id); option.textContent = String(item.name); return option }))
         select.value = chosen
       })
-      root.querySelectorAll<HTMLElement>('[data-host-tool-fact]').forEach(fact => { const value = latest[fact.dataset.hostToolFact ?? '']; fact.textContent = typeof value === 'boolean' ? yes(value) : value === null || value === undefined ? t('Not read') : String(value) })
+      root.querySelectorAll<HTMLElement>('[data-host-tool-fact]').forEach(fact => { const value = latest[fact.dataset.hostToolFact ?? '']; fact.textContent = typeof value === 'boolean' ? yes(value) : value === null || value === undefined ? t('Unavailable') : String(value) })
       if (rows) {
         const list: Reply[] = (Array.isArray(latest.rows) ? latest.rows as Reply[] : []).filter(row => Object.entries(spec.fixed).every(([key, value]) => row[key] === value))
         rows.replaceChildren(...list.map(row => {

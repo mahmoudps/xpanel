@@ -47,7 +47,7 @@ function bindWhmDbRootPassword(askDialog: ((options: Record<string, unknown>) =>
       submit.disabled = !ready || level === 'invalid' || password.value !== confirmation.value
       root.setAttribute('aria-busy', String(busy))
     }
-    const fileLabels = { absent: t('Not present; it will be created with mode 0600'), managed: t('Written by xPanel'), unmanaged: t('Edited outside xPanel; the password cannot be changed here'), unreadable: t('Not read') }
+    const fileLabels = { absent: t('Not present; it will be created with mode 0600'), managed: t('Written by xPanel'), unmanaged: t('Edited outside xPanel; the password cannot be changed here'), unreadable: t('Unavailable') }
     const load = async (): Promise<void> => {
       if (!transport) return
       busy = true; lock()

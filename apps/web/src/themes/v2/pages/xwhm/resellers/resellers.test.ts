@@ -37,14 +37,14 @@ describe('v2 reseller family', () => {
   it('shows configured caps and assigned plan limits separately from unmeasured resource use', () => {
     const html = renderV2WhmResellers(t, props(), authority)
     expect(html).toContain('5120 MiB')
-    expect(html).toContain('Actual disk use and current-month traffic have not been read.')
+    expect(html).toContain('Allocated plan limits are shown above. Measured disk and traffic use remain separate.')
     expect(html).toMatch(/name="totalBandwidthMbUnlimited"[^>]*data-reseller-unlimited-field="totalBandwidthMb" checked/)
     expect(html).not.toContain('Within capacity')
     expect(html).toContain('v2-meter')
   })
   it('does not treat unread account or plan collections as zero usage', () => {
     const html = renderV2WhmResellers(t, props({ accounts: undefined, plans: undefined }), authority)
-    expect(html).toContain('Loading...')
+    expect(html).toContain('<dt>Owned accounts</dt><dd>—</dd>')
     expect(html).not.toContain('data-reseller-owner-form')
     expect(html).not.toContain('>0 MiB</bdi>')
   })
@@ -58,7 +58,7 @@ describe('v2 reseller family', () => {
   })
   it('never infers contact, created, last sign-in or suspension from a reseller record', () => {
     const html = renderV2WhmResellers(t, props(), authority)
-    expect(html).toContain('Sign-in state not read')
+    expect(html).toContain('Last sign-in: Unavailable')
     expect(html).toContain('Suspend reseller</button>')
     expect(html).not.toContain('>Suspended<')
     expect(html).toContain('<dt>Contact</dt><dd>Not set</dd>')

@@ -95,7 +95,7 @@ function bindMailVacationWorkspace(askDialog:(options:Record<string,unknown>)=>P
       button('save').disabled=disabled||state.reading||!state.dirty;button('refresh').disabled=state.busy||blocked();button('reload').disabled=state.busy||blocked()||!state.loaded&&!state.uncertain;button('cancel').disabled=state.busy||state.uncertain||state.conflict||blocked()||!compact&&!state.dirty;button('open').disabled=state.busy||blocked()
       const snapshot=state.snapshot,record=snapshot?.vacation
       const host=!snapshot?'':snapshot.application.state==='applied'?t('applied on the mail server'):snapshot.application.state==='pending'?t('saved, not applied yet'):snapshot.application.reason?t('not applied: {reason}',{reason:snapshot.application.reason}):t('not applied')
-      root.querySelector<HTMLElement>('[data-vacation-requested]')!.textContent=!state.loaded?t('Not read'):!record?t('Off; no saved configuration'):record.enabled?t('On · {state}',{state:host}):t('Off · {state}',{state:host})
+      root.querySelector<HTMLElement>('[data-vacation-requested]')!.textContent=!state.loaded?t('Pending'):!record?t('Off; no saved configuration'):record.enabled?t('On · {state}',{state:host}):t('Off · {state}',{state:host})
       const recordLine=root.querySelector<HTMLElement>('[data-vacation-record]')!
       recordLine.textContent=!state.loaded?t('Saved record not read.'):!record?t('No saved responder record. These fields are an unsaved draft; choose an interval before saving.') : ''
       if(state.loaded&&record){

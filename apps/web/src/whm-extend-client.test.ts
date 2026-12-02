@@ -78,7 +78,7 @@ describe.each(['classic', 'v2'] as const)('WHM extend workspaces in the %s theme
         { origin: 'broken.json', state: 'invalid', name: 'broken', displayName: null, surface: null, entryUrl: null, acls: [], features: [], description: '', reason: 'registration_unreadable' }] }
       : { state: 'default', hooks: [], revision: R1, observation: { state: 'unavailable', hooks: [] } })
     await tick()
-    expect(cells('[data-registered-apps-rows]')).toEqual([['xWHM', 'xWHM', 'None', '/whm', 'Built in', 'Registered'], ['broken', 'Not read', 'Not read', 'Not read', 'broken.json', 'Invalid registration (registration_unreadable)']])
+    expect(cells('[data-registered-apps-rows]')).toEqual([['xWHM', 'xWHM', 'None', '/whm', 'Built in', 'Registered'], ['broken', 'Unavailable', 'Unavailable', 'Unavailable', 'broken.json', 'Invalid registration (registration_unreadable)']])
   })
 
   it('sends a cPanel plugin archive as base64 with its name from the file', async () => {
@@ -175,7 +175,7 @@ describe.each(['classic', 'v2'] as const)('WHM extend workspaces in the %s theme
     const send = vi.fn(async (method: string) => { if (method === 'POST') throw Object.assign(new Error('refused'), { status: 400, code: 'VALIDATION', details: { stateChanged: false, reason: 'insufficient_contrast' } }); return { themes } })
     boot(theme, '/whm/panel/branding', send)
     await tick()
-    expect(cells('[data-theme-packages-rows]')).toEqual([['Classic', 'Built in', 'Not read', 'With this release', 'Installed']])
+    expect(cells('[data-theme-packages-rows]')).toEqual([['Classic', 'Built in', 'Unavailable', 'With this release', 'Installed']])
     const input = $<HTMLInputElement>('[data-theme-packages-file]')
     Object.defineProperty(input, 'files', { value: [new File(['{"format":"xpanel-theme-package-v1"}'], 'acme.json', { type: 'application/json' })] })
     input.dispatchEvent(new Event('change'))

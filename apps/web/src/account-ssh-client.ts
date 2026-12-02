@@ -105,7 +105,7 @@ function bindAccountSsh(askDialog: ((options: Record<string, unknown>) => Promis
       find('port').textContent = next.login.port === null ? t('Not configured') : String(next.login.port)
       find('shell').textContent = next.login.accountShell + ' / ' + next.login.planShell
       const openSessionsEl = find('open-sessions') as HTMLElement | null
-      if (openSessionsEl) openSessionsEl.textContent = next.openSessions === null ? t('Not read') : next.openSessions.state === 'read' && next.openSessions.count !== null ? String(next.openSessions.count) : t('Unavailable')
+      if (openSessionsEl) openSessionsEl.textContent = next.openSessions === null ? t('Unavailable') : next.openSessions.state === 'read' && next.openSessions.count !== null ? String(next.openSessions.count) : t('Unavailable')
       const notes = [next.directory.exists && next.directory.kind !== 'directory' ? t('~/.ssh is not a regular directory, so keys cannot be managed here.') : next.exists ? t('The key file exists ({size} bytes).', { size: next.sizeBytes }) : t('The key file does not exist yet; adding a key creates it with mode 0600 in ~/.ssh (0700).'),
         next.unrecognizedLines.length ? t('{count} lines are not keys this page can read; they are kept unchanged.', { count: next.unrecognizedLines.length }) : '',
         next.capabilities.reason === 'capacity' ? t('The key limit has been reached.') : '']

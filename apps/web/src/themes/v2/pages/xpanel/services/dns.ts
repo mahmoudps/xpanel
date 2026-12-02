@@ -28,27 +28,27 @@ export function renderV2DnsPage(props: PanelSurfaceProps, authority: PanelServic
     options: [['', t('All')], ...['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'CAA'].map(type => [type, type] as const)] })
   const accountPicker = serviceField('v2-dns-account', t('Account'), serviceSelect(`<select id="v2-dns-account" data-dns-account disabled><option value="${escapeHtml((account?.id ?? ''))}">${escapeHtml((account?.username ?? ''))}</option></select>`))
   const newZone = serviceField('v2-dns-new-name', t('New zone name'), `<input id="v2-dns-new-name" data-dns-new-name dir="ltr" type="text" autocomplete="off" disabled>`)
-  const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('DNS records'))}"><table class="v2-table"${phoneLabels(heads)}><thead><tr>${heads.map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-dns-records><tr><td colspan="6">${escapeHtml(t('Zone records have not been read.'))}</td></tr></tbody></table></div>`
+  const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('DNS records'))}"><table class="v2-table"${phoneLabels(heads)}><thead><tr>${heads.map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-dns-records><tr><td colspan="6">${escapeHtml(t('Pending'))}</td></tr></tbody></table></div>`
   const editor = card({
     title: t('Records and zone editor'), titleId: 'v2-dns-records-heading',
     description: t(msgctxt('theme:v2', 'Changes are saved as desired state. Saving does not prove public DNS propagation.')),
     hooks: { 'data-list-filter': true },
-    bodyHtml: `${filter}${table}${listFilterEmpty(t('No records match the current filter.'))}<p data-dns-status data-state="unread" role="status">${escapeHtml(canManage ? t('Zone records have not been read.') : t('Zone editing is unavailable here. Saved zone records were not read and no change is possible.'))}</p><div class="v2-panel-service__actions">${serviceButton(t('Save zone'), { 'data-dns-save': true }, true, true)}${serviceButton(t('Delete zone'), { 'data-dns-delete': true }, true)}</div><fieldset><legend>${escapeHtml(t('Add zone'))}</legend><div class="v2-panel-service__fields">${accountPicker}${newZone}</div><div class="v2-panel-service__actions">${serviceButton(t('Add zone'), { 'data-dns-add-zone': true }, true)}</div></fieldset>${dnsEditorTemplates(message => escapeHtml(t(message)))}`,
+    bodyHtml: `${filter}${table}${listFilterEmpty(t('No records match the current filter.'))}<p data-dns-status data-state="unread" role="status">${escapeHtml(canManage ? t('Pending') : t('Zone editing is unavailable here. Saved zone records were not read and no change is possible.'))}</p><div class="v2-panel-service__actions">${serviceButton(t('Save zone'), { 'data-dns-save': true }, true, true)}${serviceButton(t('Delete zone'), { 'data-dns-delete': true }, true)}</div><fieldset><legend>${escapeHtml(t('Add zone'))}</legend><div class="v2-panel-service__fields">${accountPicker}${newZone}</div><div class="v2-panel-service__actions">${serviceButton(t('Add zone'), { 'data-dns-add-zone': true }, true)}</div></fieldset>${dnsEditorTemplates(message => escapeHtml(t(message)))}`,
   })
   const summary = card({
     title: selected?.name ?? t('Zone'), titleId: 'v2-dns-summary-heading',
-    actionsHtml: statusPill({ tone: 'neutral', label: t(msgctxt('theme:v2', 'Serving state not read')) }),
+    actionsHtml: statusPill({ tone: 'neutral', label: t('Pending') }),
     bodyHtml: serviceFacts([
-      { label: t('Zone'), valueHtml: selected ? technical(selected.name) : escapeHtml(t('Loading...')) },
-      { label: t(msgctxt('theme:v2', 'Name servers')), valueHtml: escapeHtml(t('Loading...')) },
-      { label: t('Serial'), valueHtml: escapeHtml(t('Loading...')) },
-      { label: t(msgctxt('theme:v2', 'Last update')), valueHtml: escapeHtml(t('Loading...')) },
+      { label: t('Zone'), valueHtml: selected ? technical(selected.name) : '—' },
+      { label: t(msgctxt('theme:v2', 'Name servers')), valueHtml: '—' },
+      { label: t('Serial'), valueHtml: '—' },
+      { label: t(msgctxt('theme:v2', 'Last update')), valueHtml: '—' },
     ]),
   })
   const delivery = card({
     title: t('Email deliverability'), titleId: 'v2-dns-delivery-heading',
     description: t(msgctxt('theme:v2', 'Public SPF, DKIM, DMARC and reverse DNS have not been checked by this page.')),
-    bodyHtml: `<div class="v2-panel-service__fields">${['SPF', 'DKIM', 'DMARC'].map(label => `<div class="v2-panel-service__note"><h3>${label}</h3>${statusPill({ tone: 'neutral', label: t('Loading...') })}</div>`).join('')}</div>`,
+    bodyHtml: `<div class="v2-panel-service__fields">${['SPF', 'DKIM', 'DMARC'].map(label => `<div class="v2-panel-service__note"><h3>${label}</h3>${statusPill({ tone: 'neutral', label: t('Pending') })}</div>`).join('')}</div>`,
   })
   const process = card({
     title: t('How a change is applied'), titleId: 'v2-dns-how-heading',

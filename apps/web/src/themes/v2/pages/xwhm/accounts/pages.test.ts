@@ -4,7 +4,7 @@ import { tools, type CatalogTool } from '@xpanel/catalog'
 import { defaultPlan, type Account, type Principal, type Reseller } from '@xpanel/core'
 import type { WhmSurfaceProps } from '../../../../contract.ts'
 import { v2Messages } from '../../../messages.ts'
-import { renderV2WhmAccountList } from './list.ts'
+import { renderV2WhmAccountList, WHM_ACCOUNTS_CSS } from './list.ts'
 import { renderV2WhmAccountCreate } from './create.ts'
 import { parseMarkup } from '../../../../markup.ts'
 
@@ -32,7 +32,7 @@ describe('v2 account list', () => {
     }
     for (const plans of [undefined, [{ ...plan, id: 'unrelated-plan' }], [{ ...plan, resources: { ...plan.resources, ioWriteBps: Number.NaN } }], [{ ...plan, resources: { ...plan.resources, ioWriteBps: -1 } }]]) {
       const cell = ioCell(renderV2WhmAccountList(translate, { ...props, locale, plans }))
-      expect(cell).toBe(translate('Loading...'))
+      expect(cell).toBe('—')
       expect(cell).not.toContain(' B/s')
     }
   })
@@ -46,7 +46,7 @@ describe('v2 account list', () => {
       expect(cell({ ...scoped, plans: [{ ...plan, ownerId, resources: { ...plan.resources, ioWriteBps: 2_000_000 } }] })).toContain('1.91\u00a0MiB/s')
     }
     const foreignPlan = { ...plan, ownerId: 'other-reseller', resources: { ...plan.resources, ioWriteBps: 9_000_000 } }
-    expect(cell({ ...scoped, plans: [foreignPlan] })).toBe('Loading...')
+    expect(cell({ ...scoped, plans: [foreignPlan] })).toBe('—')
     expect(cell({ ...scoped, accounts: [{ ...account, ownerId: 'other-reseller' }], plans: [foreignPlan] })).toBe('')
   })
 
@@ -62,6 +62,8 @@ describe('v2 account list', () => {
     expect(headers[6]![1]).toBe(translate('IO write cap'))
     expect(cells[6]![0]).toContain('data-account-table-value="io-write"')
     expect(renderV2WhmAccountList(translate, { ...props, locale, accounts: [] })).toContain('<td colspan="8">')
+    expect(WHM_ACCOUNTS_CSS).toContain('.v2-whm-accounts .v2-whm-accounts__table:has(td)>thead{position:static;width:auto;height:auto;overflow:visible;clip-path:none}')
+    expect(WHM_ACCOUNTS_CSS).toContain('.v2-whm-accounts .v2-whm-accounts__table:has(td)>thead th:has([data-account-select-all]) .v2-sr{position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:normal}')
   })
   it('shows measured disk and traffic against the limit with a meter, and Not read for what the host did not report', () => {
     const limited = { ...plan, resources: { ...plan.resources, diskMb: 1000, bandwidthMbMonth: 'unlimited' as const } }
@@ -72,10 +74,10 @@ describe('v2 account list', () => {
     expect(html).toContain('<bdi dir="ltr">5.00\u00a0MiB</bdi> / Unlimited</span></div>')
     // The disk meter is drawn in the row and in the detail panel; unlimited traffic has none.
     expect([...html.matchAll(/role="meter"/g)]).toHaveLength(2)
-    expect(html).not.toContain('Usage / configured plan limit. Usage has not been read.')
+    expect(html).not.toContain('Usage has not been read.')
     const unreported = renderV2WhmAccountList(t, { ...props, plans: [limited], accountUsage: { [account.id]: { disk: read(null), traffic: { state: 'unavailable', bytes: null, observedAt: null, unmeasured: 1 } } } })
-    expect(unreported).toContain('<span>Loading... / <bdi dir="ltr">1000\u00a0MiB</bdi></span></div>')
-    expect(unreported).toContain('<span>Loading... / Unlimited</span></div>')
+    expect(unreported).toContain('<span>— / <bdi dir="ltr">1000\u00a0MiB</bdi></span></div>')
+    expect(unreported).toContain('<span>— / Unlimited</span></div>')
     expect(unreported).not.toContain('role="meter"')
   })
   it('keeps authorized real account actions, the native dialog and list controller hooks', () => {
@@ -89,8 +91,15 @@ describe('v2 account list', () => {
     expect(html).toContain('data-account-id="internal-account"')
     expect(html).not.toContain('>internal-account<')
     expect(html).not.toContain('>internal-plan<')
-    expect(html).toContain('Usage / configured plan limit. Usage has not been read.')
+    expect(html).toContain('Usage / configured plan limit.')
+    expect(html).not.toContain('Usage has not been read.')
     expect(html).toContain('data-account-select-all disabled')
+    const nodes = parseMarkup(html)
+    const selectAll = nodes.find(node => node.attrs.has('data-account-select-all'))!
+    const ancestors: string[] = []
+    for (let parent = selectAll.parent; parent >= 0; parent = nodes[parent]!.parent) ancestors.push(nodes[parent]!.tag)
+    expect(ancestors).toContain('thead')
+    expect(html.slice(html.indexOf('data-approved-account-bulk'), html.indexOf('<table'))).not.toContain('data-account-select-all')
   })
 
   it('filters reseller rows and metadata before rendering without showing neighboring accounts', () => {
@@ -119,7 +128,12 @@ describe('v2 native create account', () => {
     for (const hook of ['data-create-account-form', 'data-account-ip-address', 'data-account-ip-status', 'data-account-ip-refresh', 'data-account-generate-password', 'data-account-toggle-password', 'data-plan-preview-model', 'data-create-plan-preview', 'data-account-create-status', 'data-approved-account-create-status', 'data-account-creation-observation', 'data-account-create-another', 'data-create-route']) expect(html).toContain(hook)
     expect(html).toContain('<option value="dedicated:auto" disabled>')
     expect(html).toContain('No account-creation operation has been observed.')
-    expect(html).toContain('data-account-creation-step-state>Loading...')
+    expect(html).toContain('data-account-creation-step-state>Pending')
+    expect(html).toContain('data-wizard="stepped"')
+    expect(html).toContain('data-wizard-toggle aria-pressed="true"')
+    expect(html).toContain('data-wizard-step="2" data-wizard-hidden="true"')
+    expect(html).toContain('<details class="v2-whm-create__config-preview">')
+    expect(html).not.toContain('Candidate not read')
     expect(html).not.toContain('uid 20017')
     expect(html).not.toContain('value="salma"')
     expect(html).toContain('name="password" type="password" required minlength="8"')
@@ -151,7 +165,7 @@ describe('v2 native create account', () => {
   it('keeps one disabled plan control and an unread review when plans were not read', () => {
     const html = renderV2WhmAccountCreate(t, { ...props, plans: undefined })
     expect(html).toContain('<input type="radio" id="new-acc-plan-empty" name="planId" value="" disabled>')
-    expect(html).toContain('<bdi data-create-review="planId">Loading...</bdi>')
+    expect(html).toContain('<bdi data-create-review="planId">Pending</bdi>')
     expect(html).toContain('type="submit" class="v2-btn v2-btn--primary" disabled')
   })
   it('fails closed without qualification and never exposes another owner’s plans', () => {
@@ -285,7 +299,8 @@ describe('v2 selected account detail composition', () => {
     expect(nodes.filter(node => node.attrs.has('data-account-detail-open'))).toHaveLength(1)
     for (const hook of ['data-account-contact-form', 'data-account-password-form', 'data-account-plan-form', 'data-reseller-owner-form', 'data-handoff']) expect(nodes.some(node => node.attrs.has(hook))).toBe(false)
     for (const field of nodes.filter(node => ['contactEmail', 'password'].includes(node.attrs.get('name') ?? ''))) expect(field.attrs.has('disabled')).toBe(true)
-    expect(html).toContain('Usage / configured plan limit. Usage has not been read.')
+    expect(html).toContain('Usage / configured plan limit.')
+    expect(html).not.toContain('Usage has not been read.')
     expect(html).not.toContain('role="meter"')
   })
 })

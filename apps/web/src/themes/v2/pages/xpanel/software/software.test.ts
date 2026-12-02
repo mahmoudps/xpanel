@@ -51,7 +51,7 @@ describe('V2 account PHP page', () => {
     const html = renderV2PanelPhpPage(props, manage)
     expect(html).toMatch(/<li data-current="true"><strong>PHP-FPM<\/strong>/)
     expect(html).toMatch(/<li data-offered="false"><strong>suPHP<\/strong>/)
-    expect(html).toMatch(/<th scope="row"><bdi dir="ltr" class="v2-mono">pm\.max_children<\/bdi><\/th><td><bdi dir="ltr" class="v2-mono">4<\/bdi><\/td><td>Loading...<\/td>/)
+    expect(html).toMatch(/<th scope="row"><bdi dir="ltr" class="v2-mono">pm\.max_children<\/bdi><\/th><td><bdi dir="ltr" class="v2-mono">4<\/bdi><\/td><td>—<\/td>/)
   })
 
   it('shows no account or domain value without a readable account', () => {
@@ -73,7 +73,8 @@ describe('V2 account software page styles', () => {
   })
 
   it('opens a closed tab panel that holds an invalid field and marks each of the three tabs', () => {
-    expect(PANEL_SOFTWARE_PAGES_CSS).toContain('.v2-panel-php-tabs>.v2-tabpanel[hidden]:has(:invalid){display:flex!important')
+    expect(PANEL_SOFTWARE_PAGES_CSS).toContain('.v2-page .v2-panel-php-tabs>.v2-tabpanel[hidden]:has(:invalid){display:flex')
+    expect(PANEL_SOFTWARE_PAGES_CSS).not.toContain('!important')
     const html = renderV2PanelPhpPage(props, manage)
     for (const key of ['runtime', 'pool', 'ini']) {
       expect(html).toContain(`id="v2-php-${key}"`)

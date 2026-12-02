@@ -146,6 +146,8 @@ try {
         assert.equal(host.requests.slice(start).filter(request => request.fixtureError || ['/api/ips', '/api/accounts'].includes(request.path)).length, 0)
         result.observations.push({ createFormAbsentWithoutPermission: true, ipInventoryRequests: 0 })
       } else {
+      const wizardToggle = page.locator('[data-wizard="stepped"] [data-wizard-toggle]')
+      if (await wizardToggle.count()) await wizardToggle.click()
       assert.equal(await selector.evaluate(element => element.tagName), 'SELECT')
       assert.equal(await selector.getAttribute('aria-describedby'), 'new-acc-ipv4-address new-acc-ipv4-status')
       await expect(page.getByRole('combobox', { name: state.locale === 'ar' ? 'تعيين IPv4' : 'IPv4 assignment', exact: true })).toHaveCount(1)

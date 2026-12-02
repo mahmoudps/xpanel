@@ -14,7 +14,7 @@ const render = (surface: PanelSurfaceProps = {}, canManage = true): string => re
 
 describe('v2 account files pages', () => {
   it('keeps unobserved contents separate from a verified empty result', () => {
-    expect(render()).toContain('Directory contents have not been read.')
+    expect(render()).toContain('<p role="status">Pending</p>')
     expect(render({ files: [] })).toContain('This directory is empty.')
     expect(render()).not.toContain('This directory is empty.')
   })
@@ -76,7 +76,7 @@ describe('v2 account files pages', () => {
   it('renders privacy as unread folders, with optional password fields and all controller hooks', () => {
     const html = renderV2DirectoryPrivacyPage(t, { surface: { account }, canManage: true })
     for (const hook of ['data-directory-privacy', 'data-account-username="alice"', 'data-directory-privacy-path', 'data-directory-privacy-prompt', 'data-directory-privacy-username', 'data-directory-privacy-password', 'data-directory-privacy-add', 'data-directory-privacy-save', 'data-directory-privacy-status', 'data-directory-privacy-rows', 'data-directory-privacy-preview-wrap', 'data-directory-privacy-preview']) expect(html).toContain(hook)
-    expect(html).toContain('Protected folders have not been read.')
+    expect(html).toContain('data-directory-privacy-status>Pending</p>')
     // Leech protection has its own tool: an unqualified host shows the section without opening it.
     expect(html).toContain('data-leech-protection data-lp-username="alice" data-lp-manage="false"')
     expect(html).toContain('data-lp-save disabled')
@@ -112,8 +112,8 @@ it.each(['en', 'ar'] as const)('restores the %s seven-column file layout and mou
 
 it('names the modified time, mode and owner of a file row on a phone', () => {
   const html = render({ files: [{ name: 'a.txt', path: '/home/alice/a.txt', kind: 'file', sizeBytes: 1, modeOctal: '0640', modifiedAt: '2026-10-29T00:00:00.000Z' }] })
-  expect(html).toContain('<td data-label="Modified (UTC)"><time dir="ltr" class="v2-mono" data-xp-slot="modified">')
-  expect(html).toContain('<td data-label="Owner">Loading...</td>')
-  expect(renderV2FilesPage(t, { surface: { account, activeRoute: '/files/trash' }, canManage: true })).toContain('<td data-label="Deleted (UTC)"><time')
+  expect(html).toContain('<td data-label="Modified"><time dir="ltr" class="v2-mono" data-xp-slot="modified">')
+  expect(html).toContain('<td data-label="Owner">—</td>')
+  expect(renderV2FilesPage(t, { surface: { account, activeRoute: '/files/trash' }, canManage: true })).toContain('<td data-label="Deleted"><time')
   expect(V2_FILES_CSS).toContain('td[data-label]::before{content:attr(data-label)')
 })

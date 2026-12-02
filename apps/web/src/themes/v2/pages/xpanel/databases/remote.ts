@@ -8,19 +8,19 @@ import {
 
 export function renderV2DatabaseRemotePage(props: DatabasePageProps, authority: DatabasePageAuthority = NO_DATABASE_AUTHORITY): string {
   const { account, canRead, canManage, direction, locale, t } = databaseContext(props, authority)
-  const unread = t('Loading...')
+  const unread = '—'
   // The existing remote controller has one admission flag for both reads and writes.
   const connected = canRead && canManage
   const note = connected ? '' : notice(t, { tone: 'warn', text: t(msgctxt('theme:v2', 'Remote-host policy controls are unavailable for this session. No policy has been read or changed.')) })
   const saved = dbCard('remote-policy', t('Remote database access'), `${note}
 <p>${escapeHtml(t('Choose outside addresses that may connect to your MariaDB databases. Each allowed host receives the saved grants for all your database users. Localhost is implicit and cannot be removed here.'))}</p>
-<p data-remote-status data-state="unread" role="status">${escapeHtml(t('The remote-host policy has not been read.'))}</p>
+<p data-remote-status data-state="unread" role="status">${escapeHtml(t('Pending'))}</p>
 ${dbFacts([
     { label: t('Account'), valueHtml: account ? technical(account.username) : escapeHtml(unread) },
     { label: t('Applies to'), valueHtml: escapeHtml(unread), hooks: { 'data-remote-scope': true } },
     { label: t('Remote hosts'), valueHtml: `<bdi dir="ltr" data-remote-count>— / 100</bdi>` },
   ])}
-${dbTable('v2-db-remote-hosts', t('Remote database hosts'), [t('Host'), t('Comment'), t('Added (UTC)'), t('Firewall'), t('Grants'), t('Actions')], dbEmptyRow(6, t('No host policy has been read.')), { 'data-remote-rows': true })}
+${dbTable('v2-db-remote-hosts', t('Remote database hosts'), [t('Host'), t('Comment'), t('Added'), t('Firewall'), t('Grants'), t('Actions')], dbEmptyRow(6, t('No records')), { 'data-remote-rows': true })}
 <div class="v2-db-actions">${dbButton(t('Refresh'), { 'data-remote-refresh': true }, { disabled: !connected })}</div>`)
   const editor = dbCard('remote-editor', t('Add or edit a host'), `<div data-remote-selected-panel class="v2-db-stack" hidden>
 ${dbFacts([{ label: t('Selected host'), valueHtml: '<bdi dir="ltr" data-remote-selected></bdi>' }])}

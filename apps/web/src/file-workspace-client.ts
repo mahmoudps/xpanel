@@ -210,7 +210,7 @@ function createFilePresentation(root:HTMLElement,copy:(text:string)=>string,size
   }
   const paint=()=>{
     if(!inScope()){selected.clear();entries=[];entriesByKey.clear();observed=false;rows().forEach(row=>{row.hidden=true});uploads?.replaceChildren();if(uploadCount)uploadCount.textContent='0';if(uploadsEmpty)uploadsEmpty.hidden=false}
-    const chosen=current(),single=chosen.length===1?chosen[0]:undefined,missing=copy('Not read')
+    const chosen=current(),single=chosen.length===1?chosen[0]:undefined,missing=copy('Unavailable')
     count.textContent=String(chosen.length)
     for(const row of rows()){const checkbox=row.querySelector<HTMLInputElement>('[data-xp-slot="select"]');if(checkbox){checkbox.checked=selected.has(row.dataset.fileKey??'');row.toggleAttribute('data-file-selected',checkbox.checked);checkbox.disabled=locked||!observed||!inScope()}}
     const visible=rows().filter(row=>!row.hidden),selectedVisible=visible.filter(row=>selected.has(row.dataset.fileKey??'')).length
@@ -313,7 +313,7 @@ function bindFileWorkspace(askDialog?:WorkspaceConfirm):void{
     const paint=(entries:WorkspaceEntry[],observed:boolean)=>{
       tbody.textContent=''
       for(const entry of entries){
-        const row=templates.cloneRow();row.dataset.filePath=entry.path;row.dataset.fileKind=entry.kind;row.dataset.fileKey=entry.path;clientTemplateSlot(row,'select','input').setAttribute('aria-label',entry.name);clientTemplateSlot(row,'owner','span').textContent=copy('Not read')
+        const row=templates.cloneRow();row.dataset.filePath=entry.path;row.dataset.fileKind=entry.kind;row.dataset.fileKey=entry.path;clientTemplateSlot(row,'select','input').setAttribute('aria-label',entry.name);clientTemplateSlot(row,'owner','span').textContent=copy('Unavailable')
         clientTemplateSlot(row,'name').textContent=entry.name
         if(row.querySelector('[data-xp-slot="path"]'))clientTemplateSlot(row,'path').textContent=entry.path
         clientTemplateSlot(row,'kind').textContent=entry.kind==='directory'?copy(msgctxt('file-workspace-client', 'Folder')):entry.kind==='symlink'?copy('Symbolic link'):copy(msgctxt('file-workspace-client', 'File'))
@@ -478,7 +478,7 @@ function bindTrashWorkspace(askDialog?:WorkspaceConfirm):void{
       if(empty)empty.hidden=items.length>0
       if(table)table.hidden=!items.length
       for(const item of items){
-        const row=templates.cloneRow();row.dataset.filePath=item.originalPath;row.dataset.trashId=item.id;row.dataset.fileKey=item.id;clientTemplateSlot(row,'select','input').setAttribute('aria-label',item.originalPath);clientTemplateSlot(row,'owner','span').textContent=copy('Not read')
+        const row=templates.cloneRow();row.dataset.filePath=item.originalPath;row.dataset.trashId=item.id;row.dataset.fileKey=item.id;clientTemplateSlot(row,'select','input').setAttribute('aria-label',item.originalPath);clientTemplateSlot(row,'owner','span').textContent=copy('Unavailable')
         clientTemplateSlot(row,'name').textContent=item.originalPath;clientTemplateSlot(row,'kind').textContent=copy('Trashed item');clientTemplateSlot(row,'size').textContent=size(item.sizeBytes);clientTemplateSlot(row,'mode').textContent=copy('Not recorded')
         const deletedTime=clientTemplateSlot(row,'modified','time') as HTMLTimeElement;deletedTime.dateTime=item.deletedAt;deletedTime.textContent=when(item.deletedAt)
         const actions=clientTemplateSlot(row,'actions','td')
