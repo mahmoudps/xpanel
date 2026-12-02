@@ -153,12 +153,12 @@ function bindWhmMailQuality(): void {
     }
     const paint = (): void => {
       const current = list, listed = (current?.domains ?? []).map(item => results[item.domain]).filter((item): item is MailQualityResultView & { checkedAt: string } => !!item)
-      fact('hostname', current ? current.hostname ?? t('Not saved') : t('Not read'))
-      fact('helo', current ? current.helo ?? t('Not saved') : t('Not read'))
-      fact('addresses', current ? current.addresses.map(item => item.public ? item.address : t('{address} (not public)', { address: item.address })).join(', ') || t('Not saved') : t('Not read'))
-      fact('checked', current ? String(listed.length) : t('Not read'))
-      fact('problems', current ? String(listed.filter(item => checks.some(key => item[key].state === 'problem')).length) : t('Not read'))
-      fact('unavailable', current ? String(listed.filter(item => checks.some(key => item[key].state === 'unavailable')).length) : t('Not read'))
+      fact('hostname', current ? current.hostname ?? t('Not saved') : t('Unavailable'))
+      fact('helo', current ? current.helo ?? t('Not saved') : t('Unavailable'))
+      fact('addresses', current ? current.addresses.map(item => item.public ? item.address : t('{address} (not public)', { address: item.address })).join(', ') || t('Not saved') : t('Unavailable'))
+      fact('checked', current ? String(listed.length) : t('Unavailable'))
+      fact('problems', current ? String(listed.filter(item => checks.some(key => item[key].state === 'problem')).length) : t('Unavailable'))
+      fact('unavailable', current ? String(listed.filter(item => checks.some(key => item[key].state === 'unavailable')).length) : t('Unavailable'))
       fact('checked-at', listed.length ? formatMailDateTime(listed.map(item => item.checkedAt).sort().pop()!) : t('Not checked'))
       if (truncated) truncated.hidden = !current?.truncated
       rows.textContent = ''

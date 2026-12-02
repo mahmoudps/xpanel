@@ -17,26 +17,26 @@ export function renderV2CronPage(props: PanelSurfaceProps, authority: PanelServi
     const id = `v2-cron-${key}`
     return serviceField(id, label, `<input id="${id}" class="v2-mono" data-cron-field="${key}" dir="${options.auto ? 'auto' : 'ltr'}" type="${options.type ?? 'text'}" value="${escapeHtml(options.value ?? '')}"${options.maxLength ? ` maxlength="${options.maxLength}"` : ''} disabled>`)
   }
-  const unread = t('Loading...')
+  const unread = '—'
   const summaries = `<section class="v2-kpi-row" aria-label="${escapeHtml(t(msgctxt('theme:v2', 'Scheduled job summary')))}">${[t('Scheduled jobs'), t(msgctxt('theme:v2', 'Last run results')), t('Next run'), t(msgctxt('theme:v2', 'Longest last run'))].map((label, index) => kpiCard({ label, headingLevel: 2, value: unread, tone: 'neutral', ...(index === 0 ? { valueHooks: { 'data-cron-kpi': 'jobs' } } : {}), icon: (['calendar', 'check', 'clock', 'activity'] as readonly IconName[])[index], hooks: { 'data-unread': true }, note: t(msgctxt('theme:v2', 'Read saved jobs and host status before interpreting these values.')) })).join('')}</section>`
   const heads = [t('Job'), t('Schedule'), t('Command'), t('Last run'), t('Duration'), t('Next run'), t('Actions')]
   const listed = !!account && !readOnly && authority.canManage
   // Board filter row: the cron controller stamps each job row with data-list-result from its observed last run.
   const filter = listFilter(t, { id: 'v2-cron-filter', label: t('Filter jobs'), group: t('Last run'), key: 'result', open: listed,
     options: [['', t('All')], ['succeeded', t('Succeeded')], ['failed', t('Failed')], ['never', t('Never run')]] })
-  const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('Scheduled commands'))}"><table class="v2-table"${phoneLabels(heads)}><thead><tr>${heads.map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-cron-jobs><tr><td colspan="7">${escapeHtml(t('The scheduled job list has not been read.'))}</td></tr></tbody></table></div>`
+  const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('Scheduled commands'))}"><table class="v2-table"${phoneLabels(heads)}><thead><tr>${heads.map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-cron-jobs><tr><td colspan="7">${escapeHtml(t('Pending'))}</td></tr></tbody></table></div>`
   const jobs = card({
     title: t('Scheduled jobs'), titleId: 'v2-cron-jobs-heading',
     description: t('Saved schedules run as this account through isolated systemd timers after host reconciliation. Saving does not prove a job has run.'),
-    actionsHtml: `<span class="v2-muted v2-num" data-cron-capacity>${escapeHtml(t('Capacity has not been read.'))}</span>${serviceButton(t('Read saved jobs'), { 'data-cron-refresh': true }, !listed)}`,
+    actionsHtml: `<span class="v2-muted v2-num" data-cron-capacity>${escapeHtml(t('Pending'))}</span>${serviceButton(t('Read saved jobs'), { 'data-cron-refresh': true }, !listed)}`,
     hooks: { 'data-list-filter': true },
-    bodyHtml: `${filter}${table}${listFilterEmpty(t('No jobs match these filters'))}<p data-cron-status data-state="unread" role="status">${escapeHtml(t('The scheduled job list has not been read.'))}</p>`,
+    bodyHtml: `${filter}${table}${listFilterEmpty(t('No jobs match these filters'))}<p data-cron-status data-state="unread" role="status">${escapeHtml(t('Pending'))}</p>`,
   })
   const selected = card({
     title: t('Selected job'), titleId: 'v2-cron-selected-heading',
     description: t('Select a saved job to read its host status or request a run. Host qualification and the current saved source are checked before execution. Unobserved values stay explicit.'),
     actionsHtml: `${serviceButton(t('Read selected job status'), { 'data-cron-observe': true }, true)}${serviceButton(t('Run selected job now'), { 'data-cron-run': true }, true, true)}`,
-    bodyHtml: `<section class="v2-panel-service__note" aria-labelledby="v2-cron-last-output-heading"><h3 id="v2-cron-last-output-heading">${escapeHtml(t(msgctxt('theme:v2', 'Last output')))}</h3><p>${escapeHtml(t(msgctxt('theme:v2', 'The selected job journal has not been read. No output or delivery result is assumed.')))}</p><pre class="v2-panel-service__technical v2-mono" dir="ltr" role="region" tabindex="0" aria-label="${escapeHtml(t(msgctxt('theme:v2', 'Last output')))}"></pre></section>`,
+    bodyHtml: `<section class="v2-panel-service__note" aria-labelledby="v2-cron-last-output-heading"><h3 id="v2-cron-last-output-heading">${escapeHtml(t(msgctxt('theme:v2', 'Last output')))}</h3><p>${escapeHtml(t(msgid('Pending')))}</p><pre class="v2-panel-service__technical v2-mono" dir="ltr" role="region" tabindex="0" aria-label="${escapeHtml(t(msgctxt('theme:v2', 'Last output')))}"></pre></section>`,
   })
   const presetValues = [
     ['*/5 * * * *', t('Every 5 minutes')], ['0 * * * *', t('Every hour, on the hour')],
@@ -59,9 +59,9 @@ export function renderV2CronPage(props: PanelSurfaceProps, authority: PanelServi
   const preview = card({
     title: t('Unit preview'), titleId: 'v2-cron-preview-heading',
     bodyHtml: `<p data-cron-preview-state>${escapeHtml(t('No job is selected.'))}</p><pre class="v2-panel-service__technical v2-mono" dir="ltr" data-cron-preview></pre>${serviceFacts([
-      { label: t('Execution user'), valueHtml: `<bdi dir="ltr" data-cron-username>${escapeHtml(t('Loading...'))}</bdi>` },
-      { label: t('Working directory'), valueHtml: `<bdi dir="ltr" data-cron-home>${escapeHtml(t('Loading...'))}</bdi>` },
-    ])}<section class="v2-panel-service__note" aria-labelledby="v2-cron-next-heading"><h3 id="v2-cron-next-heading">${escapeHtml(t('Next runs (UTC)'))}</h3><div class="v2-panel-service__actions">${serviceButton(t('Preview next runs'), { 'data-wc-cron-preview-btn': true }, !listed)}</div><p class="v2-muted" data-wc-cron-preview-status role="status"></p><div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('Next runs (UTC)'))}"><table class="v2-table"><thead><tr><th scope="col">${escapeHtml(t('Run'))}</th><th scope="col">${escapeHtml(t('Scheduled time'))}</th></tr></thead><tbody data-wc-cron-next-runs><tr><td colspan="2">${escapeHtml(t('Select Preview next runs to calculate upcoming UTC trigger times for the current 5-field schedule.'))}</td></tr></tbody></table></div></section>`,
+      { label: t('Execution user'), valueHtml: '<bdi dir="ltr" data-cron-username>—</bdi>' },
+      { label: t('Working directory'), valueHtml: '<bdi dir="ltr" data-cron-home>—</bdi>' },
+    ])}<section class="v2-panel-service__note" aria-labelledby="v2-cron-next-heading"><h3 id="v2-cron-next-heading">${escapeHtml(t('Next run'))}</h3><div class="v2-panel-service__actions">${serviceButton(t('Preview next runs'), { 'data-wc-cron-preview-btn': true }, !listed)}</div><p class="v2-muted" data-wc-cron-preview-status role="status"></p><div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('Next run'))}"><table class="v2-table"><thead><tr><th scope="col">${escapeHtml(t('Run'))}</th><th scope="col">${escapeHtml(t('Scheduled time'))}</th></tr></thead><tbody data-wc-cron-next-runs><tr><td colspan="2">${escapeHtml(t('Select Preview next runs to calculate upcoming UTC trigger times for the current 5-field schedule.'))}</td></tr></tbody></table></div></section>`,
   })
   const how = card({
     title: t('How a job runs'), titleId: 'v2-cron-how-heading',

@@ -183,7 +183,7 @@ function bindTerminals(): void {
         setPill(execPill, available ? 'ok' : 'warn', available ? t('Command execution available') : t('Command execution unavailable'))
         if (banner) banner.hidden = available
         if (reason) reason.textContent = available || typeof execution.reason !== 'string' ? '' : execution.reason
-        const minutes = (value: unknown): string => typeof value === 'number' && value > 0 ? t('{minutes} min', { minutes: Math.round(value / 60) }) : t('Not read')
+        const minutes = (value: unknown): string => typeof value === 'number' && value > 0 ? t('{minutes} min', { minutes: Math.round(value / 60) }) : t('Unavailable')
         fact('execution')?.replaceChildren(available ? t('Available') : t('Unavailable'))
         fact('second-factor')?.replaceChildren(secondFactor ? t('Required') : t('Not enrolled'))
         fact('idle')?.replaceChildren(minutes(execution.idleTimeoutSeconds))

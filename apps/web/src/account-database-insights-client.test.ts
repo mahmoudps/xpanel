@@ -64,7 +64,7 @@ describe('account database insights page', () => {
   it('shows partial and failed reads truthfully', async () => {
     const partial = reply({ state: 'partial', databases: [{ ...reply().databases[0], tables: null, dataBytes: null, indexBytes: null, freeBytes: null, largestTables: null }] })
     await bind(renderAccountDatabaseInsightsWorkspace({ lang: 'ar', accountId, canManage: true }), async () => clone(partial), true)
-    expect($('[data-insights-status]').getAttribute('data-state')).toBe('partial'); expect($('[data-insights-fact="size"]').textContent).toBe('لم تُرصد'); expect(rows('tables')).toEqual([['تعذرت قراءة جداول قاعدة البيانات هذه.']])
+    expect($('[data-insights-status]').getAttribute('data-state')).toBe('partial'); expect($('[data-insights-fact="size"]').textContent).toBe('غير متاح'); expect(rows('tables')).toEqual([['تعذرت قراءة جداول قاعدة البيانات هذه.']])
     document.body.replaceChildren()
     await bind(renderAccountDatabaseInsightsWorkspace({ lang: 'en', accountId, canManage: true }), async () => { throw Object.assign(new Error('nope'), { status: 503 }) })
     expect($('[data-insights-status]').getAttribute('data-state')).toBe('failed'); expect($<HTMLButtonElement>('[data-insights-read]').disabled).toBe(false)

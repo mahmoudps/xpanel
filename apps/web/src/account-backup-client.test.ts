@@ -187,7 +187,7 @@ describe('readable backup archive date metadata', () => {
     expect(time!.dir).toBe('ltr')
     expect(rows[1]!.querySelector('[data-xp-slot="file"]')!.textContent).toBe(invalidCalendar)
     const unread = rows[1]!.querySelector<HTMLTimeElement>('time[data-xp-slot="created"]')!
-    expect(unread.textContent).toBe(locale === 'ar' ? 'لم يُقرأ' : 'Not read')
+    expect(unread.textContent).toBe(locale === 'ar' ? 'غير متاح' : 'Unavailable')
     expect(unread.dir).toBe('ltr')
     expect(unread.hasAttribute('datetime')).toBe(false)
     expect([...element<HTMLSelectElement>('select').options].map(option => option.value)).toEqual([archive, invalidCalendar])

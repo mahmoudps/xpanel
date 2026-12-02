@@ -34,16 +34,16 @@ export function renderV2PanelTraffic(props: PanelSurfaceProps, authority?: Panel
     : domainField
   const scope = section('v2-traffic-selection', t(msgid('Traffic selection')),
     `<div class="v2-panel-obs-select">${domainForm}<div class="v2-field"><span class="v2-label">${esc(t(msgid('Range')))}</span>${windowLinks}</div></div>`)
-  const meta = `<ul class="v2-panel-obs-meta"><li>${esc(t(msgid('Observed at')))} ${snapshot ? technical(formatDisplayDateTime(snapshot.at)) : esc(t(msgid('Loading...')))}</li><li>${esc(readState === 'empty' ? t(msgid('Empty observation')) : readState === 'loaded' ? t(msgctxt('theme:v2', 'Account-scoped log observation')) : t(msgid('Loading...')))}</li></ul>`
+  const meta = `<ul class="v2-panel-obs-meta"><li>${esc(t(msgid('Observed at')))} ${snapshot ? technical(formatDisplayDateTime(snapshot.at)) : '—'}</li><li>${esc(readState === 'empty' ? t(msgid('Empty observation')) : readState === 'loaded' ? t(msgctxt('theme:v2', 'Account-scoped log observation')) : t(msgid('Pending')))}</li></ul>`
   const statusCopy = readState === 'empty'
     ? t(msgid('The account-scoped analytics read returned no hourly rows for this range. Request, bandwidth and visitor totals are not shown because a missing row is not a measured zero.'))
     : readState === 'unavailable'
       ? t(msgid('The account traffic records could not be read. An empty result is not assumed and no totals or time series are shown.'))
-      : readState === 'unread' ? t(msgctxt('theme:v2', 'Account traffic has not been read. No totals, series or delivery state is assumed.'))
+      : readState === 'unread' ? t(msgid('Pending'))
         : t(msgid('Derived incrementally from Nginx edge access logs without external tracking scripts.'))
   const status = notice(t, { tone: readState === 'loaded' ? 'info' : 'warn', lead: readState === 'empty' ? t(msgid('No traffic rows were observed')) : readState === 'loaded' ? t(msgctxt('theme:v2', 'Observed traffic')) : t(msgid('Traffic analytics unavailable')), text: statusCopy })
   const totals = observed?.totals
-  const value = (number: number | undefined, unit?: 'bytes' | 'percent' | 'ms'): string => number === undefined ? t(msgid('Loading...')) : unit === 'bytes' ? formatAsciiBytes(number) : unit === 'percent' ? `${formatAsciiNumber(number, { decimals: 1 })}%` : unit === 'ms' ? `${formatAsciiNumber(number, { decimals: 1 })} ms` : formatAsciiNumber(number)
+  const value = (number: number | undefined, unit?: 'bytes' | 'percent' | 'ms'): string => number === undefined ? '—' : unit === 'bytes' ? formatAsciiBytes(number) : unit === 'percent' ? `${formatAsciiNumber(number, { decimals: 1 })}%` : unit === 'ms' ? `${formatAsciiNumber(number, { decimals: 1 })} ms` : formatAsciiNumber(number)
   const summary = `<section class="v2-kpi-row" aria-label="${esc(t(msgctxt('theme:v2', 'Totals for the selection')))}">${[
     { label: t(msgid('Unique Visitors')), count: totals?.uniqueVisitors, icon: 'users' as const },
     { label: t(msgid('Total Requests')), count: totals?.requests, icon: 'activity' as const },
@@ -56,7 +56,7 @@ export function renderV2PanelTraffic(props: PanelSurfaceProps, authority?: Panel
     const caption = kind === 'requests' ? t(msgid('Requests')) : t(msgid('Transferred'))
     return lineChart({ label: caption, series: [{ label: caption, values: series }], max: Math.max(1, ...series), xTicks: observed.series.length ? [formatDisplayDateTime(observed.series[0]!.at), formatDisplayDateTime(observed.series[observed.series.length - 1]!.at)] : [], yTicks: [value(Math.max(0, ...series), kind === 'bytes' ? 'bytes' : undefined), '0'], height: kind === 'bytes' ? 150 : 230 })
   }
-  const notRead = esc(t(msgid('Loading...')))
+  const notRead = '—'
   const requests = section('v2-traffic-requests', t(msgid('Requests')), chartBody('requests'))
   const bandwidthChart = section('v2-traffic-bandwidth-chart', t(msgid('Bandwidth')), chartBody('bytes'))
   const bandwidth = tableCard('v2-traffic-bandwidth', t(msgid('Bandwidth by domain')), [t(msgid('Domain')), t(msgid('Transferred'))],
@@ -84,7 +84,7 @@ export function renderV2PanelTraffic(props: PanelSurfaceProps, authority?: Panel
   })
   const visitors = section('v2-traffic-visitors', t(msgid('Unique visitors per day')),
     facts([{ label: t(msgid('Unique visitors')), valueHtml: totals ? technical(totals.uniqueVisitors) : notRead }])
-    + table('v2-traffic-daily-visitors', t(msgid('Unique visitors per day')), [t(msgid('Day (UTC)')), t(msgid('Unique visitors')), t(msgid('Requests'))], unread(t, 3), { 'data-traffic-monitor-daily': true }))
+    + table('v2-traffic-daily-visitors', t(msgid('Unique visitors per day')), [t(msgid('Day')), t(msgid('Unique visitors')), t(msgid('Requests'))], unread(t, 3), { 'data-traffic-monitor-daily': true }))
   const latency = section('v2-traffic-cache-latency', t(msgid('Avg / P95 Latency')),
     facts([{ label: t(msgid('Cache Hit Ratio')), valueHtml: totals ? technical(value(totals.cacheHitRatioPercent, 'percent')) : notRead }, { label: t(msgctxt('theme:v2', 'Average request latency')), valueHtml: totals ? technical(value(totals.avgRequestTimeMs, 'ms')) : notRead }, { label: t(msgctxt('theme:v2', 'P95 request latency')), valueHtml: totals ? technical(value(totals.p95RequestTimeMs, 'ms')) : notRead }]))
   const logs = section('v2-traffic-raw-logs', t(msgid('Raw access logs')),
@@ -92,14 +92,14 @@ export function renderV2PanelTraffic(props: PanelSurfaceProps, authority?: Panel
     + actions(authority?.relatedRoutes?.has('/metrics/logs') ? `<a class="v2-btn" href="/metrics/logs?${esc(params.toString())}">${esc(t(msgid('Read log')))}</a>` : `<button type="button" class="v2-btn" disabled>${esc(t(msgid('Read log')))}</button>`))
   const liveOverview = section('v2-traffic-live-monitor', t(msgid('Live visitor stream')),
     actions(button(t(msgid('Read live traffic')), { 'data-traffic-monitor-refresh': true }, !canMonitor, true))
-    + state(canMonitor ? t(msgid('Live traffic has not been read.')) : t(msgid('Live traffic is unavailable here. Nothing was read.')), { 'data-traffic-monitor-status': true })
+    + state(canMonitor ? t(msgid('Pending')) : t(msgid('Live traffic is unavailable here. Nothing was read.')), { 'data-traffic-monitor-status': true })
     + facts([
       monitorFact('requests', t(msgid('Total Requests'))),
       monitorFact('visitors', t(msgid('Unique Visitors'))),
       monitorFact('errors', t(msgid('5xx errors'))),
       monitorFact('blocked', t(msgid('Blocked addresses'))),
     ])
-    + table('v2-traffic-live-requests', t(msgid('Recent requests')), [t(msgid('Time (UTC)')), t(msgid('Method')), t(msgid('Path')), t(msgid('Status')), t(msgid('Client IP')), t(msgid('User agent'))], unread(t, 6), { 'data-traffic-monitor-requests': true }))
+    + table('v2-traffic-live-requests', t(msgid('Recent requests')), [t(msgid('Time')), t(msgid('Method')), t(msgid('Path')), t(msgid('Status')), t(msgid('Client IP')), t(msgid('User agent'))], unread(t, 6), { 'data-traffic-monitor-requests': true }))
   const liveAgents = tableCard('v2-traffic-live-agents', t(msgid('Top user agents')), [t(msgid('User agent')), t(msgid('Requests')), t(msgid('Transferred'))], unread(t, 3), { bodyHooks: { 'data-traffic-monitor-agents': true } })
   const liveIps = tableCard('v2-traffic-live-ips', t(msgid('Live client IP addresses')), [t(msgid('Client IP')), t(msgid('Requests')), t(msgid('Errors')), t(msgid('Action'))], unread(t, 4), { bodyHooks: { 'data-traffic-monitor-ips': true } })
   const liveTemplates = `<template data-xp-template="traffic-monitor-daily-row"><tr><td><bdi dir="ltr" class="v2-mono v2-num" data-xp-slot="date"></bdi></td><td><bdi dir="ltr" class="v2-num" data-xp-slot="visitors"></bdi></td><td><bdi dir="ltr" class="v2-num" data-xp-slot="requests"></bdi></td></tr></template>`
@@ -117,12 +117,12 @@ export function renderV2PanelTraffic(props: PanelSurfaceProps, authority?: Panel
 }
 
 export const ftpReport = (props: PanelSurfaceProps, authority: PanelObservationAuthority | undefined): string => {
-  const { t } = emailContext(props, authority), fact = (key: string, label: string): { label: string; valueHtml: string } => ({ label, valueHtml: `<bdi dir="ltr" data-ftp-report-fact="${key}">${esc(t(msgid('Loading...')))}</bdi>` })
+  const { t } = emailContext(props, authority), fact = (key: string, label: string): { label: string; valueHtml: string } => ({ label, valueHtml: `<bdi dir="ltr" data-ftp-report-fact="${key}">—</bdi>` })
   const rows = (id: string, label: string, heads: readonly string[], hook: string): string => table(id, label, heads, '', { [hook]: true })
   return `<div data-ftp-report${authority?.canRead && authority.presentation !== 'read-only' ? '' : ' data-readonly="true"'}>` + section('v2-ftp-report', t(msgid('FTP statistics')),
     `<div class="v2-panel-obs-select">${field('v2-ftp-report-month', t(msgid('Month')), '<input id="v2-ftp-report-month" type="month" dir="ltr" data-ftp-report-month>')}${actions(button(t(msgid('Read FTP report')), { 'data-ftp-report-read': true }, false))}</div>`
-    + `<p role="status" data-state="unread" data-ftp-report-status>${esc(t(msgid('The FTP report has not been read.')))}</p>` + facts([fact('transfers', t(msgid('Transfers'))), fact('downloads', t(msgid('Downloads'))), fact('uploads', t(msgid('Uploads'))), fact('bytes', t(msgid('Data transferred')))])
+    + `<p role="status" data-state="unread" data-ftp-report-status>${esc(t(msgid('Pending')))}</p>` + facts([fact('transfers', t(msgid('Transfers'))), fact('downloads', t(msgid('Downloads'))), fact('uploads', t(msgid('Uploads'))), fact('bytes', t(msgid('Data transferred')))])
     + rows('v2-ftp-report-days', t(msgid('Transfers by day')), [t(msgid('Day')), t(msgid('Transfers')), t(msgid('Data transferred'))], 'data-ftp-report-days')
-    + rows('v2-ftp-report-hours', t(msgid('Transfers by hour (UTC)')), [t(msgid('Hour')), t(msgid('Transfers')), t(msgid('Data transferred'))], 'data-ftp-report-hours')
+    + rows('v2-ftp-report-hours', t(msgid('Transfers by hour')), [t(msgid('Hour')), t(msgid('Transfers')), t(msgid('Data transferred'))], 'data-ftp-report-hours')
     + rows('v2-ftp-report-users', t(msgid('Transfers by FTP login')), [t(msgid('Login')), t(msgid('Downloads')), t(msgid('Uploads')), t(msgid('Data transferred'))], 'data-ftp-report-users')) + '</div>'
 }

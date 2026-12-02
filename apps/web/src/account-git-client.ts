@@ -130,8 +130,8 @@ function bindAccountGit(askDialog: ((input: Record<string, unknown>) => Promise<
       if (next.repositories.includes(previous)) repository.value = previous
       const selected = next.selected
       selectedEl.textContent = selected?.path ?? '-'; currentEl.textContent = selected?.branch ?? '-'; originEl.textContent = selected?.remote ?? '-'
-      if (deployedFact) { deployedFact.textContent = !selected ? t(msgctxt('account-git-client', 'Not read')) : next.deployed ? gitAscii(next.deployed.commit.slice(0, 12)) + ' ' + formatDisplayDateTime(next.deployed.at) : t('Not deployed') }
-      treeEl.textContent = !selected ? t(msgctxt('account-git-client', 'Not read')) : selected.dirty ? t('{count} changed files', { count: selected.changedFiles }) : t('Clean')
+      if (deployedFact) { deployedFact.textContent = !selected ? t('Unavailable') : next.deployed ? gitAscii(next.deployed.commit.slice(0, 12)) + ' ' + formatDisplayDateTime(next.deployed.at) : t('Not deployed') }
+      treeEl.textContent = !selected ? t('Unavailable') : selected.dirty ? t('{count} changed files', { count: selected.changedFiles }) : t('Clean')
       branch.textContent = ''; for (const item of selected?.branches ?? []) branch.add(new Option(item.name, item.name)); if (selected) branch.value = selected.branch
       history.textContent = ''
       for (const commit of selected?.commits ?? []) {

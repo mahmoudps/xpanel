@@ -184,7 +184,7 @@ function bindWhmBackupFiles(): void {
       entries.querySelectorAll<HTMLInputElement>('input[type=checkbox]').forEach(box => { const inherited = covered(box.value); box.checked = inherited || selected.has(box.value); box.disabled = busy || inherited })
       selectionNote.textContent = selected.size ? t('{count} of 500 files or folders selected. A selected folder includes everything inside it.', { count: selected.size }) : t('Nothing is selected. Up to 500 files or folders can be selected.')
     }
-    const resetFacts = (names: readonly string[]): void => names.forEach(name => fact(name, t('Not read')))
+    const resetFacts = (names: readonly string[]): void => names.forEach(name => fact(name, t('Pending')))
     const invalidate = (): void => {
       reviewed = null; ack.checked = false
       fill(review, [], t('No restore has been reviewed.'), 4)

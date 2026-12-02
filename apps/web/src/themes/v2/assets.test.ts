@@ -265,5 +265,6 @@ describe('v2 stylesheet asset', () => {
     expect(css).toContain('[data-ui-theme="v2"][data-theme="dark"]{color-scheme:dark;')
     expect(css).toContain("[data-ui-theme=\"v2\"]:lang(ar){--font-sans:'IBM Plex Sans Arabic','IBM Plex Sans',system-ui,sans-serif}")
     expect(css).toContain('@media (prefers-reduced-motion:reduce)')
+    expect(css).not.toContain('!important')
   })
 })

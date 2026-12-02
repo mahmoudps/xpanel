@@ -79,7 +79,7 @@ function bindLeechProtection(askDialog: unknown, parse: typeof readLeechView, fo
         remove.addEventListener('click', () => { void change({ remove: item.path }) })
         rows.append(line)
       }
-      if (!rows.childElementCount) rows.append(cloneViewRecord(root, 'leech-empty', 'tr', { message: view ? t('No folder has a login limit.') : t('Not read.') }))
+      if (!rows.childElementCount) rows.append(cloneViewRecord(root, 'leech-empty', 'tr', { message: view ? t('No folder has a login limit.') : t('Unavailable') }))
     }
     const readMessage = (current: LeechClientView): string => current.state === 'invalid' ? t('The saved settings need review by the server administrator. Nothing can be changed here.')
       : current.capabilities.reason === 'engine' ? t('Leech protection needs the Apache web server. Nothing can be changed now.')

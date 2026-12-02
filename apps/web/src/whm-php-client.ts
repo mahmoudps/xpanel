@@ -227,11 +227,11 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
         clientTemplateSlot(node, 'default-holder', 'span').hidden = !isDefault; clientTemplateSlot(node, 'default-label', 'span').textContent = t('Default')
         node.dataset.phpDefault = String(isDefault)
         const lifecycle = current?.lifecycle ?? 'not-read'; node.dataset.phpLifecycle = ['active', 'security', 'end-of-life'].includes(lifecycle) ? lifecycle : 'not-read'
-        clientTemplateSlot(node, 'lifecycle', 'span').textContent = current?.lifecycle === 'active' ? t('Active support') : current?.lifecycle === 'security' ? t('Security fixes') : current?.lifecycle === 'end-of-life' ? t('End of life') : t('Not read')
-        const binary = clientTemplateSlot(node, 'binary', 'span'); binary.replaceChildren(item.binary.state === 'read' ? technical(String(item.binary.version)) : t('Not read'))
-        clientTemplateSlot(node, 'fpm', 'span').textContent = current ? current.fpmInstalled ? t('FPM package installed') : t('FPM not installed') : t('Not read')
+        clientTemplateSlot(node, 'lifecycle', 'span').textContent = current?.lifecycle === 'active' ? t('Active support') : current?.lifecycle === 'security' ? t('Security fixes') : current?.lifecycle === 'end-of-life' ? t('End of life') : t('Unavailable')
+        const binary = clientTemplateSlot(node, 'binary', 'span'); binary.replaceChildren(item.binary.state === 'read' ? technical(String(item.binary.version)) : t('Unavailable'))
+        clientTemplateSlot(node, 'fpm', 'span').textContent = current ? current.fpmInstalled ? t('FPM package installed') : t('FPM not installed') : t('Unavailable')
         const assignment = savedUsage?.find(row => row.version === item.version)
-        clientTemplateSlot(node, 'usage', 'span').textContent = current ? t('Used by {domains} domains · {accounts} accounts', { domains: String(current.domainCount), accounts: String(current.accountCount) }) : savedUsage ? t('Domains') + ': ' + String(assignment?.domains.length ?? 0) : t('Not read')
+        clientTemplateSlot(node, 'usage', 'span').textContent = current ? t('Used by {domains} domains · {accounts} accounts', { domains: String(current.domainCount), accounts: String(current.accountCount) }) : savedUsage ? t('Domains') + ': ' + String(assignment?.domains.length ?? 0) : t('Unavailable')
         const packages = clientTemplateSlot(node, 'packages', 'div')
         for (const pkg of item.packages) packages.append(technical(pkg.name + ' ' + pkg.version))
         if (!item.packages.length) packages.textContent = t('No installed PHP runtime packages were returned.')
@@ -248,7 +248,7 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
           })
           actions.append(action)
         }
-        if (!current || isDefault || current.domainCount !== 0) { const reason = document.createElement('p'); reason.textContent = !current ? t('Not read') : isDefault ? t('Default') : t('Used by {domains} domains · {accounts} accounts', { domains: String(current.domainCount), accounts: String(current.accountCount) }); actions.append(reason) }
+        if (!current || isDefault || current.domainCount !== 0) { const reason = document.createElement('p'); reason.textContent = !current ? t('Unavailable') : isDefault ? t('Default') : t('Used by {domains} domains · {accounts} accounts', { domains: String(current.domainCount), accounts: String(current.accountCount) }); actions.append(reason) }
         result.append(node)
       }
       if (!versions.length) {
@@ -267,20 +267,20 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
         action.addEventListener('click', () => { if (action.disabled || busy || confirmationPending || !action.isConnected || !verifyTemplates() || !writable() || !manage?.installable.includes(version)) return; const input = page.querySelector<HTMLInputElement>('[name="php-install-request"]'), target = hook('install-version'); if (input && !input.disabled && target && !target.disabled) { input.value = version; target.click() } })
         row.append(label, action); list.append(row)
       }
-      if (!list.childElementCount) { const row = document.createElement('li'); row.textContent = manage?.state === 'read' ? t('None') : t('Not read'); list.append(row) }
+      if (!list.childElementCount) { const row = document.createElement('li'); row.textContent = manage?.state === 'read' ? t('None') : t('Unavailable'); list.append(row) }
     }
     const paintHandlerMatrix = (): void => {
       const body = page.querySelector<HTMLTableSectionElement>('[data-whm-php-handler-rows]'), head = body?.closest('table')?.tHead?.rows[0]
       if (!body || !head) return
       const versions = inventory?.state === 'read' ? inventory.versions.map(item => item.version) : []
-      const columns = versions.length ? versions : [t('Not read')]
+      const columns = versions.length ? versions : [t('Unavailable')]
       head.replaceChildren(); body.replaceChildren()
       for (const [index, label] of [t('Handler'), t('Runs as'), t('Where it runs'), ...columns, t('Domains'), t('Offered to accounts')].entries()) { const cell = document.createElement('th'); cell.scope = 'col'; if (versions.length && index >= 3 && index < 3 + versions.length) cell.append(technical(label)); else cell.textContent = label; head.append(cell) }
       for (const [name, key, engine, identity] of [['PHP-FPM', 'fpm', 'Apache', t('Per-account pool')], ['CGI / suexec', 'cgi', 'Apache', t('Account UID')], ['suPHP', 'suphp', 'Apache', t('Account UID')], ['lsphp', 'lsphp', 'OpenLiteSpeed', t('Account external app')]] as const) {
         const row = document.createElement('tr'); cell(row, name, true); cell(row, identity); cell(row, engine, true)
-        for (const _version of columns) cell(row, t('Not read'))
-        cell(row, savedUsage ? String(savedUsage.flatMap(item => item.domains).filter(domain => domain.handler === key).length) : t('Not read'), savedUsage !== null)
-        const td = document.createElement('td'), control = visualButton('whm-php-version-action', t('Not read')); control.disabled = true; control.dataset.phpUnavailable = 'handler'; td.append(control); row.append(td); body.append(row)
+        for (const _version of columns) cell(row, t('Unavailable'))
+        cell(row, savedUsage ? String(savedUsage.flatMap(item => item.domains).filter(domain => domain.handler === key).length) : t('Unavailable'), savedUsage !== null)
+        const td = document.createElement('td'), control = visualButton('whm-php-version-action', t('Unavailable')); control.disabled = true; control.dataset.phpUnavailable = 'handler'; td.append(control); row.append(td); body.append(row)
       }
     }
     const paintVersion = (version: string): void => {
@@ -291,8 +291,8 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
       if (body) {
         body.textContent = ''
         const builtIn = current.binary.builtInExtensions ?? []
-        for (const name of builtIn) { const row = document.createElement('tr'); cell(row, name, true); cell(row, t('Not read')); cell(row, t('Not read')); cell(row, t('Built into the probed binary; FPM not read')); body.append(row) }
-        for (const item of current.packages.filter(item => !['cli', 'fpm', 'cgi', 'common', 'dev', 'dbg', 'embed', 'runtime', 'phpdbg'].includes(item.component))) { const row = document.createElement('tr'); cell(row, item.name, true); cell(row, item.name + ' ' + item.version, true); cell(row, t('Not read')); cell(row, t('Package installed; enablement not read')); body.append(row) }
+        for (const name of builtIn) { const row = document.createElement('tr'); cell(row, name, true); cell(row, t('Unavailable')); cell(row, t('Unavailable')); cell(row, t('Built into the probed binary; FPM not read')); body.append(row) }
+        for (const item of current.packages.filter(item => !['cli', 'fpm', 'cgi', 'common', 'dev', 'dbg', 'embed', 'runtime', 'phpdbg'].includes(item.component))) { const row = document.createElement('tr'); cell(row, item.name, true); cell(row, item.name + ' ' + item.version, true); cell(row, t('Unavailable')); cell(row, t('Package installed; enablement not read')); body.append(row) }
         if (!body.childElementCount) empty(body, 4, t('No extension observation was returned; enablement remains unread.'))
       }
       const message = root.querySelector<HTMLElement>('[data-whm-php-binary-status]')
@@ -359,14 +359,14 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
       if (!current) { empty(body, 4, t('No selected version has been read.')); return }
       body.textContent = ''
       for (const item of current.extensions) {
-        const row = document.createElement('tr'); cell(row, item.module, true); cell(row, item.package ? 'php' + version + '-' + item.package : '—', true); cell(row, t('Not read'))
+        const row = document.createElement('tr'); cell(row, item.module, true); cell(row, item.package ? 'php' + version + '-' + item.package : '—', true); cell(row, t('Unavailable'))
         const td = document.createElement('td'), control = cloneClientTemplate(clientTemplate(root, 'whm-php-extension-switch'), 'div', ['input', 'state']), box = clientTemplateSlot(control, 'input', 'input') as HTMLInputElement
         box.checked = item.enabled === true; box.indeterminate = item.enabled === null; box.dataset.phpExtension = item.module
         if (item.enabled !== null) box.setAttribute('role', 'switch')
         box.setAttribute('aria-label', t('Enable {extension} for PHP {version}', { extension: item.module, version }))
         box.disabled = !writable() || !manage!.extensionsWritable || item.enabled === null || (!item.installed && !item.package)
         box.addEventListener('change', () => { if (box.disabled || busy || confirmationPending || !verifyTemplates() || !writable()) { box.checked = item.enabled === true; return }; void switchExtension(version, item.module, box) })
-        clientTemplateSlot(control, 'state', 'span').textContent = item.enabled === null ? t('Not read') : !item.installed ? t('Package not installed') : item.enabled ? t('On') : t('Off')
+        clientTemplateSlot(control, 'state', 'span').textContent = item.enabled === null ? t('Unavailable') : !item.installed ? t('Package not installed') : item.enabled ? t('On') : t('Off')
         td.append(control); row.append(td); body.append(row)
       }
       if (!body.childElementCount) empty(body, 4, t('No extension observation was returned; enablement remains unread.'))
@@ -455,11 +455,11 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
         const input = page.querySelector<HTMLInputElement>('[name="' + name + '"]')
         if (input) { input.value = draft?.[name] ?? current?.ini?.[name] ?? ''; live(input, writable() && !!current?.ini) }
         const savedCell = savedIniCells[name]
-        if (savedCell) { savedCell.textContent = current?.ini?.[name] ?? t('Not read'); if (current?.ini?.[name]) savedCell.dir = 'ltr' }
+        if (savedCell) { savedCell.textContent = current?.ini?.[name] ?? t('Unavailable'); if (current?.ini?.[name]) savedCell.dir = 'ltr' }
       }
       const displayErrors = page.querySelector<HTMLInputElement>('[data-php-display-errors]'); if (displayErrors) { displayErrors.value = current?.ini?.display_errors ?? ''; displayErrors.disabled = true }
       const savedDisplayErrors = page.querySelector<HTMLElement>('[data-whm-php-saved-ini="display_errors"]')
-      if (savedDisplayErrors) { savedDisplayErrors.textContent = current?.ini?.display_errors ?? t('Not read'); if (current?.ini?.display_errors) savedDisplayErrors.dir = 'ltr' }
+      if (savedDisplayErrors) { savedDisplayErrors.textContent = current?.ini?.display_errors ?? t('Unavailable'); if (current?.ini?.display_errors) savedDisplayErrors.dir = 'ltr' }
       iniShownVersion = version
       live(hook('apply-ini'), writable() && !!current?.ini); live(hook('discard-ini'), writable() && !!current?.ini)
       if (current && current.ini === null) sectionNote('php-configure', 'failed', t('The managed php.ini file was changed outside xPanel. Fix it on the host before saving here.'))
@@ -486,7 +486,7 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
       const focusedVersion = versionButtons.find(button => button === document.activeElement)?.dataset.phpVersionPick
       list.replaceChildren(); versionButtons = []
       const versions = inventory?.state === 'read' ? inventory.versions.map(item => item.version) : []
-      if (state) { state.hidden = versions.length > 0; state.textContent = t('Not read') }
+      if (state) { state.hidden = versions.length > 0; state.textContent = t('Unavailable') }
       if (!versions.length) { list.removeAttribute('role'); panel.setAttribute('role', 'region'); panel.removeAttribute('aria-labelledby'); return }
       list.setAttribute('role', 'tablist')
       for (const version of versions) {

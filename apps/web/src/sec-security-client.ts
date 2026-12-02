@@ -59,10 +59,10 @@ export function secKit(root: HTMLElement, askDialog: Ask | undefined, displayDat
   const note = (state: string, message: string): void => { if (!status || templatesInvalid && state !== 'unavailable') return; status.dataset.state = state; status.textContent = message; status.setAttribute('role', state === 'failed' ? 'alert' : 'status') }
   const show = (kind: string, message: string): void => { if (!banner) return; banner.hidden = false; banner.dataset.outcome = kind; banner.textContent = message; banner.setAttribute('role', ['unknown', 'denied', 'failed'].includes(kind) ? 'alert' : 'status') }
   const technical = (value: string): HTMLElement => { const bdi = document.createElement('bdi'); bdi.dir = 'ltr'; bdi.textContent = value; return bdi }
-  const field = (key: string, value: string | null, tone?: string): void => { const node = q('[data-sec-field="' + key + '"]'); if (!node) return; node.textContent = value ?? t('Not read'); if (tone) node.dataset.tone = tone }
+  const field = (key: string, value: string | null, tone?: string): void => { const node = q('[data-sec-field="' + key + '"]'); if (!node) return; node.textContent = value ?? t('Unavailable'); if (tone) node.dataset.tone = tone }
   const when = (value: unknown): string | null => typeof value === 'string' ? displayDateTime(value) : null
   const input = <T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement = HTMLInputElement>(key: string): T | null => q<T>('[data-sec-input="' + key + '"]')
-  const yesNo = (value: unknown): string => value === true ? t('Yes') : value === false ? t('No') : t('Not read')
+  const yesNo = (value: unknown): string => value === true ? t('Yes') : value === false ? t('No') : t('Unavailable')
   const rows = (key: string, data: (string | Node)[][], empty: string, columns: number): void => {
     const body = q('[data-sec-rows="' + key + '"]')
     if (!body) return
@@ -163,7 +163,7 @@ function bindSecSecurity(askDialog: Ask | undefined): void {
         if (!k.prepareTemplates()) return
         view = next; loaded = true
         const s = next.server, live = next.live
-        k.field('modsec', !live ? t('Not read') : live.active.modsecurity ? t('Active') : live.connector ? t('Installed, not active') : t(msgctxt('sec-security-client', 'Not installed')), live?.active.modsecurity ? 'good' : 'neutral')
+        k.field('modsec', !live ? t('Unavailable') : live.active.modsecurity ? t('Active') : live.connector ? t('Installed, not active') : t(msgctxt('sec-security-client', 'Not installed')), live?.active.modsecurity ? 'good' : 'neutral')
         k.field('crs-version', live?.crsVersion ?? null)
         k.field('rate', s ? (s.requestsPerSecond === null ? t('Unlimited') : String(s.requestsPerSecond) + ' / ' + String(s.burst)) : null)
         k.field('body', s ? (s.maxBodyMb === null ? t('Unlimited') : String(s.maxBodyMb)) : null)
@@ -216,16 +216,16 @@ function bindSecSecurity(askDialog: Ask | undefined): void {
     const paintHost = (next: SecSavedView): void => {
       const o = next.observation as Record<string, any> | null
       if (kind === 'waf') {
-        k.field('lists-active', o ? k.yesNo(o.active?.lists) : t('Not read'))
+        k.field('lists-active', o ? k.yesNo(o.active?.lists) : t('Unavailable'))
         const connector = o?.connector?.nginx, active = o?.active?.modsecurity
-        k.field('modsec-state', !o ? t('Not read') : active ? t('Active') : connector ? t('Installed, not active') : t(msgctxt('sec-security-client', 'Not installed')), active ? 'good' : connector ? 'warn' : 'neutral')
-        k.field('nginx-connector', o ? (connector === true ? t(msgctxt('sec-security-client', 'Installed')) : connector === false ? t(msgctxt('sec-security-client', 'Not installed')) : t('Not read')) : null)
-        k.field('apache-module', o ? (o.connector?.apache === true ? t(msgctxt('sec-security-client', 'Installed')) : o.connector?.apache === false ? t(msgctxt('sec-security-client', 'Not installed')) : t('Not read')) : null)
+        k.field('modsec-state', !o ? t('Unavailable') : active ? t('Active') : connector ? t('Installed, not active') : t(msgctxt('sec-security-client', 'Not installed')), active ? 'good' : connector ? 'warn' : 'neutral')
+        k.field('nginx-connector', o ? (connector === true ? t(msgctxt('sec-security-client', 'Installed')) : connector === false ? t(msgctxt('sec-security-client', 'Not installed')) : t('Unavailable')) : null)
+        k.field('apache-module', o ? (o.connector?.apache === true ? t(msgctxt('sec-security-client', 'Installed')) : o.connector?.apache === false ? t(msgctxt('sec-security-client', 'Not installed')) : t('Unavailable')) : null)
         k.field('rule-engine', o?.engineConf?.ruleEngine ?? null); k.field('crs-version', o?.crs?.version ?? null); k.field('modsec-active', o ? k.yesNo(active) : null); k.field('observed-at', k.when(o?.observedAt))
         const install = k.q('[data-sec-install]'); if (install) install.hidden = !(o && connector === false)
       } else if (kind === 'flood') {
         const state = o?.state
-        k.field('kernel-state', !o ? t('Not read') : state === 'read' ? t(msgctxt('sec-security-client', 'Read')) : state === 'not_installed' ? t('nftables is not installed') : state === 'not_applied' ? t('The xPanel firewall table is not loaded') : t('Unavailable'))
+        k.field('kernel-state', !o ? t('Unavailable') : state === 'read' ? t(msgctxt('sec-security-client', 'Read')) : state === 'not_installed' ? t('nftables is not installed') : state === 'not_applied' ? t('The xPanel firewall table is not loaded') : t('Unavailable'))
         k.field('observed-at', k.when(o?.observedAt))
         const tracked = (o?.tracked ?? []) as { set: string; elements: number }[], sum = (prefix: string): string => String(tracked.filter(item => item.set.startsWith(prefix)).reduce((total, item) => total + item.elements, 0))
         k.rows('kernel', state === 'read' ? [[t('Connections per address'), String(o!.rules.connections), sum('xpanel_flood_conn')], [t('New connections per second per address'), String(o!.rules.rate), sum('xpanel_flood_rate')], [t('Ping requests per second'), String(o!.rules.ping), '-']] : [],

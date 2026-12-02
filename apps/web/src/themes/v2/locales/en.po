@@ -7,19 +7,69 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "X-Message-Format: ICU MessageFormat\n"
 
+#: apps/web/src/themes/v2/shell/activity-control.ts
+msgctxt "theme:v2"
+msgid "{count, plural, =0 {Notifications, none unread} one {Notifications, # unread} other {Notifications, # unread}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# account in total.} other {# accounts in total.}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# account near limit} other {# accounts near limit}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# config drift item} other {# config drift items}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/activity/audit.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# entry on this page} other {# entries on this page}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# failed audit event} other {# failed audit events}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/components/change-review.ts apps/web/src/themes/v2/layouts/common.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# pending change} other {# pending changes}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# stopped service} other {# stopped services}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/home.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {# tool} other {# tools}} in {groups, plural, one {# group} other {# groups}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/databases/mariadb.ts
+msgctxt "theme:v2"
+msgid "{count, plural, one {Other counts DROP, INDEX, REFERENCES and # advanced privilege.} other {Other counts DROP, INDEX, REFERENCES and # advanced privileges.}}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
+msgctxt "theme:v2"
+msgid "{count} of {total} saved domains use CGI."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "{value} available"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
 msgid "15-minute averages, times in UTC. {read} of {total} intervals have samples."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "A DNS zone and a mail domain are requested for this domain."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts
-msgctxt "theme:v2"
-msgid "A URL path under the document root, such as /errors/404.html."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/services/dns.ts
@@ -40,6 +90,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
 msgid "A deployment fast-forwards the saved HTTPS origin as the account user. Root never runs Git inside the account home."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
+msgctxt "theme:v2"
+msgid "A DNS zone and a mail domain are requested for this domain."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
@@ -90,6 +145,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
 msgctxt "theme:v2"
 msgid "A stop sends SIGTERM before engine termination. Host job completion requires the observed new state."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts
+msgctxt "theme:v2"
+msgid "A URL path under the document root, such as /errors/404.html."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/home.ts
@@ -192,19 +252,9 @@ msgctxt "theme:v2"
 msgid "Account rootless containers are managed in each account and are not listed as host containers."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts
-msgctxt "theme:v2"
-msgid "Account traffic has not been read. No totals, series or delivery state is assumed."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
 msgctxt "theme:v2"
 msgid "Account transfer progress"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Account usage has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/files/privacy.ts
@@ -247,11 +297,6 @@ msgctxt "theme:v2"
 msgid "Active rules changed since this draft was staged by {actor}. Restage before applying."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/security/account.ts
-msgctxt "theme:v2"
-msgid "Active sessions have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/server/trusted-proxies.ts
 msgctxt "theme:v2"
 msgid "Active trust is reported only by the native provider; a saved policy is not an activation receipt."
@@ -280,11 +325,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
 msgctxt "theme:v2"
 msgid "Add-on services"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
-msgctxt "theme:v2"
-msgid "Add-on services have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/layouts/editor-page.ts
@@ -429,7 +469,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
-msgid "Application feature key not read."
+msgid "Application feature key unavailable."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
@@ -494,17 +534,12 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
 msgctxt "theme:v2"
-msgid "Assignments are desired state. Current usage and over-cap accounts have not been observed."
+msgid "Assignments are desired state. Live usage and over-cap counts are unavailable."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/activity/audit.ts
 msgctxt "theme:v2"
 msgid "Audit pages"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
-msgctxt "theme:v2"
-msgid "Authenticated source inventory has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/files/privacy.ts
@@ -515,16 +550,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/activity/audit.ts
 msgctxt "theme:v2"
 msgid "Authorized audit entries and configuration generations, with bounded page exports."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/domains/common.ts
-msgctxt "theme:v2"
-msgid "Authorized data has not been read. Controls remain unavailable."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/tls/index.ts
-msgctxt "theme:v2"
-msgid "AutoSSL policy and renewal scheduling have not been read. These controls do not report an active policy."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
@@ -572,14 +597,39 @@ msgctxt "theme:v2"
 msgid "Average request latency"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xmail/compose.ts
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
-msgid "Back to Inbox"
+msgid "Awaiting configuration sync status."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
+msgctxt "theme:v2"
+msgid "Awaiting saved schedule and retention. No scheduling or native archive verification is assumed."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
+msgctxt "theme:v2"
+msgid "Awaiting source inventory."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
+msgctxt "theme:v2"
+msgid "Awaiting source plans and destination mappings."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
+msgctxt "theme:v2"
+msgid "Awaiting transfer progress."
 msgstr ""
 
 #: apps/web/src/themes/v2/components/change-review.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts
 msgctxt "theme:v2"
 msgid "Back to editing"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xmail/compose.ts
+msgctxt "theme:v2"
+msgid "Back to Inbox"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -599,6 +649,11 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
+msgid "Backend connection"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
+msgctxt "theme:v2"
 msgid "Backend HTTP port"
 msgstr ""
 
@@ -607,19 +662,9 @@ msgctxt "theme:v2"
 msgid "Backend TLS port"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Backend connection"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
 msgid "Background jobs"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Background jobs have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
@@ -692,31 +737,6 @@ msgctxt "theme:v2"
 msgid "Bytes"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "CPU and memory use from {from} to {to} UTC"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "CPU and memory, last 24 hours"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "CPU load"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/resources.ts
-msgctxt "theme:v2"
-msgid "CPU usage"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "CPU, peak {value}"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
 msgid "Caching"
@@ -730,11 +750,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/updates.ts
 msgctxt "theme:v2"
 msgid "Candidate"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "Candidate configuration has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
@@ -757,11 +772,6 @@ msgctxt "theme:v2"
 msgid "Catalog sources"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/store/index.ts
-msgctxt "theme:v2"
-msgid "Categories have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
 msgctxt "theme:v2"
 msgid "Certificate coverage and live installation are checked separately."
@@ -780,11 +790,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/tls/index.ts
 msgctxt "theme:v2"
 msgid "Certificate policy and management TLS"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/security/certificates.ts
-msgctxt "theme:v2"
-msgid "Certificate records have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/security/certificates.ts
@@ -880,6 +885,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/operations/backup.ts
 msgctxt "theme:v2"
 msgid "Checksum"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
+msgctxt "theme:v2"
+msgid "children"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xmail/inbox.ts
@@ -999,11 +1009,6 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
-msgid "Composer and project state have not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
 msgid "Composer diagnostics"
 msgstr ""
 
@@ -1042,12 +1047,7 @@ msgctxt "theme:v2"
 msgid "Configuration health"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "Configuration health has not been checked."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
+#: apps/web/src/themes/v2/pages/xpanel/software/php.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
 msgctxt "theme:v2"
 msgid "Configuration preview"
 msgstr ""
@@ -1137,11 +1137,6 @@ msgctxt "theme:v2"
 msgid "Container engines"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
-msgctxt "theme:v2"
-msgid "Containers have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
 msgid "Contains"
@@ -1162,14 +1157,14 @@ msgctxt "theme:v2"
 msgid "Conversion needs the host agent and confined account file runner. A review alone does not prove that either is available."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
-msgctxt "theme:v2"
-msgid "Copy test output"
-msgstr ""
-
 #: apps/web/src/themes/v2/components/code-block.ts
 msgctxt "theme:v2"
 msgid "Copy {name}"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
+msgctxt "theme:v2"
+msgid "Copy test output"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
@@ -1182,9 +1177,29 @@ msgctxt "theme:v2"
 msgid "Counts toward your disk"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
-msgid "Create Web Disk account"
+msgid "CPU and memory use from {from} to {to} UTC"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "CPU and memory, last 24 hours"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "CPU load"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts
+msgctxt "theme:v2"
+msgid "CPU usage"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "CPU, peak {value}"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/domains/staging.ts
@@ -1209,7 +1224,12 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/security/overview.ts
 msgctxt "theme:v2"
-msgid "Create and revoke tokens in their dedicated authenticated workspace. Token values are not read here."
+msgid "Create and revoke tokens in their dedicated authenticated workspace. Token secrets are never shown here."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts
+msgctxt "theme:v2"
+msgid "Create Web Disk account"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
@@ -1225,6 +1245,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "Current"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
+msgctxt "theme:v2"
+msgid "Current · live"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -1247,11 +1272,6 @@ msgctxt "theme:v2"
 msgid "Current session protection."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
-msgctxt "theme:v2"
-msgid "Current · live"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/resellers/index.ts
 msgctxt "theme:v2"
 msgid "Current-month traffic"
@@ -1260,21 +1280,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
 msgid "Custom UTC range"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts
-msgctxt "theme:v2"
-msgid "DNS providers"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "DNS server"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/dns/index.ts
-msgctxt "theme:v2"
-msgid "DNS verification details"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -1304,11 +1309,6 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
-msgid "Database information has not been read yet."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
-msgctxt "theme:v2"
 msgid "Database processes"
 msgstr ""
 
@@ -1325,11 +1325,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Database tuning"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
-msgctxt "theme:v2"
-msgid "Database tuning observations have not been read yet."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -1355,11 +1350,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Databases and drift"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "Date (UTC)"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -1437,11 +1427,6 @@ msgctxt "theme:v2"
 msgid "Deployment refuses uncommitted files, a moved commit or a changed repository list. Git must confirm the resulting commit."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "Deployments have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
 msgid "Desired = applied"
@@ -1502,16 +1487,6 @@ msgctxt "theme:v2"
 msgid "Discard preview"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/resources.ts
-msgctxt "theme:v2"
-msgid "Disk IO history"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
-msgctxt "theme:v2"
-msgid "Disk IO read / write"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/resellers/index.ts
 msgctxt "theme:v2"
 msgid "Disk allocated"
@@ -1524,12 +1499,42 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/resources.ts
 msgctxt "theme:v2"
+msgid "Disk IO history"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
+msgctxt "theme:v2"
+msgid "Disk IO read / write"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts
+msgctxt "theme:v2"
 msgid "Disk usage by folder"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts
+msgctxt "theme:v2"
+msgid "DNS providers"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
+msgctxt "theme:v2"
+msgid "DNS server"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/dns/index.ts
+msgctxt "theme:v2"
+msgid "DNS verification details"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts
 msgctxt "theme:v2"
 msgid "Document root listing"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
+msgctxt "theme:v2"
+msgid "Domain · document root"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/domains/index.ts
@@ -1540,11 +1545,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts
 msgctxt "theme:v2"
 msgid "Domain and file"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
-msgctxt "theme:v2"
-msgid "Domain · document root"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
@@ -1625,11 +1625,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/host/php.ts
 msgctxt "theme:v2"
 msgid "Effective in pools"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "Effective pool values have not been read. No php.ini setting is presented as verified in a running application."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
@@ -1777,56 +1772,6 @@ msgctxt "theme:v2"
 msgid "Extra removals"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "FPM pools"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts
-msgctxt "theme:v2"
-msgid "FTP"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "FTP accounts in saved state"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
-msgctxt "theme:v2"
-msgid "FTP activity has not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/email/accounts.ts
-msgctxt "theme:v2"
-msgid "FTP and Web Disk never see anything outside the directory you choose."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
-msgctxt "theme:v2"
-msgid "FTP events"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts
-msgctxt "theme:v2"
-msgid "FTP information"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
-msgctxt "theme:v2"
-msgid "FTP log analysis"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "FTP server"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts
-msgctxt "theme:v2"
-msgid "FTP service users have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
 msgid "Failed"
@@ -1845,11 +1790,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
 msgid "Failures"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
-msgctxt "theme:v2"
-msgid "Feature lists have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/plans/editor.ts
@@ -1914,7 +1854,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
-msgid "First (UTC)"
+msgid "First"
 msgstr ""
 
 #: apps/web/src/themes/v2/layouts/log-page.ts
@@ -1934,7 +1874,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
 msgctxt "theme:v2"
-msgid "Forward and reverse hostname checks have not been read for this setup request."
+msgid "Forward and reverse hostname checks are pending for this setup request."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
@@ -1942,9 +1882,9 @@ msgctxt "theme:v2"
 msgid "Forwarded client headers are overwritten at the edge. The complete generated configuration includes additional guarded directives."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
 msgctxt "theme:v2"
-msgid "From (UTC)"
+msgid "FPM pools"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts
@@ -1952,9 +1892,44 @@ msgctxt "theme:v2"
 msgid "From address"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts
 msgctxt "theme:v2"
-msgid "Function exceptions have not been read."
+msgid "FTP"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
+msgctxt "theme:v2"
+msgid "FTP accounts in saved state"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/email/accounts.ts
+msgctxt "theme:v2"
+msgid "FTP and Web Disk never see anything outside the directory you choose."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+msgctxt "theme:v2"
+msgid "FTP events"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts
+msgctxt "theme:v2"
+msgid "FTP information"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+msgctxt "theme:v2"
+msgid "FTP log analysis"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
+msgctxt "theme:v2"
+msgid "FTP server"
+msgstr ""
+
+#: apps/web/src/themes/v2/shell/shell.ts
+msgctxt "theme:v2"
+msgid "gen {generation}"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/security/certificates.ts
@@ -1977,14 +1952,14 @@ msgctxt "theme:v2"
 msgid "Generation"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Generation to restore"
-msgstr ""
-
 #: apps/web/src/themes/v2/components/change-review.ts
 msgctxt "theme:v2"
 msgid "Generation {generation} stays on disk as the rollback target. If a test fails, generation {generation} stays live and nothing is reloaded."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
+msgctxt "theme:v2"
+msgid "Generation to restore"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
@@ -2025,16 +2000,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
 msgctxt "theme:v2"
 msgid "Gzip"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
-msgctxt "theme:v2"
-msgid "HTTPS redirect"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "Handler availability has not been read. A saved assignment does not establish runtime compatibility."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
@@ -2142,6 +2107,11 @@ msgctxt "theme:v2"
 msgid "How team access works"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
+msgctxt "theme:v2"
+msgid "HTTPS redirect"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
 msgctxt "theme:v2"
 msgid "I reviewed the proposed site changes."
@@ -2160,21 +2130,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
 msgctxt "theme:v2"
 msgid "ICMP"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/home.ts
-msgctxt "theme:v2"
-msgid "IO write cap"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
-msgctxt "theme:v2"
-msgid "IP addresses and nameservers"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "IP availability has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
@@ -2282,11 +2237,6 @@ msgctxt "theme:v2"
 msgid "Inspect only public lists and verified memberships of this mailbox. Other members are never displayed."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/operations/packages.ts
-msgctxt "theme:v2"
-msgid "Install PEAR packages and Perl modules into your own account libraries."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/tls/install.ts
 msgctxt "theme:v2"
 msgid "Install a certificate"
@@ -2297,6 +2247,11 @@ msgctxt "theme:v2"
 msgid "Install an engine"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/operations/packages.ts
+msgctxt "theme:v2"
+msgid "Install PEAR packages and Perl modules into your own account libraries."
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
 msgctxt "theme:v2"
 msgid "Install service"
@@ -2305,21 +2260,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
 msgctxt "theme:v2"
 msgid "Installation"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/store/index.ts
-msgctxt "theme:v2"
-msgid "Installation domains have not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
-msgctxt "theme:v2"
-msgid "Installed PHP versions"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/store/index.ts
-msgctxt "theme:v2"
-msgid "Installed application records have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
@@ -2344,7 +2284,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
-msgid "Installed packages have not been read. No component is shown as installed or available."
+msgid "Installed PHP versions"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/software/projects.ts
@@ -2359,7 +2299,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
-msgid "Installer activity was not read. General audit events are not installer activity."
+msgid "Installer activity is unavailable here. General audit events are not installer activity."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
@@ -2375,6 +2315,21 @@ msgstr ""
 #: apps/web/src/themes/v2/shell/shell.ts
 msgctxt "theme:v2"
 msgid "Interface theme"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/home.ts
+msgctxt "theme:v2"
+msgid "IO write cap"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
+msgctxt "theme:v2"
+msgid "IP addresses and nameservers"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
+msgctxt "theme:v2"
+msgid "IP availability has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
@@ -2410,6 +2365,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts
 msgctxt "theme:v2"
 msgid "Keep stored NFS policy separate from verified kernel exports."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
+msgctxt "theme:v2"
+msgid "keepalive_timeout (seconds)"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/host/php.ts
@@ -2449,7 +2409,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
-msgid "Last (UTC)"
+msgid "Last"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
@@ -2562,14 +2522,14 @@ msgctxt "theme:v2"
 msgid "Live summary of the form."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
-msgctxt "theme:v2"
-msgid "Load or preview an add-on drop-in configuration."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
 msgid "Load {load} on {cores} cores"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
+msgctxt "theme:v2"
+msgid "Load or preview an add-on drop-in configuration."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
@@ -2637,6 +2597,11 @@ msgctxt "theme:v2"
 msgid "Mailboxes and uploads use the disk quota of your account."
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/home.ts
+msgctxt "theme:v2"
+msgid "Manage {domain}"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
 msgid "Manage Composer package"
@@ -2685,11 +2650,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
 msgctxt "theme:v2"
 msgid "Manage your domains and subdomains."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/home.ts
-msgctxt "theme:v2"
-msgid "Manage {domain}"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -2902,24 +2862,9 @@ msgctxt "theme:v2"
 msgid "Nginx edge"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "No Composer job has been submitted. Live output is unavailable."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts
-msgctxt "theme:v2"
-msgid "No FTP service users were returned."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xmail/compose.ts
-msgctxt "theme:v2"
-msgid "No Sieve rules configured."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
 msgctxt "theme:v2"
-msgid "No account archive has been read."
+msgid "No account archives yet."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
@@ -2977,19 +2922,14 @@ msgctxt "theme:v2"
 msgid "No certificate request has run."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
+#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
-msgid "No components have been read."
+msgid "No Composer job has been submitted. Live output is unavailable."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "No configuration generations were returned."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
-msgctxt "theme:v2"
-msgid "No containers have been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
@@ -3012,11 +2952,6 @@ msgctxt "theme:v2"
 msgid "No diagnostic output was supplied."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "No domains have been read"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
 msgctxt "theme:v2"
 msgid "No domains match this filter."
@@ -3037,6 +2972,11 @@ msgctxt "theme:v2"
 msgid "No feature lists were returned."
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts
+msgctxt "theme:v2"
+msgid "No FTP service users were returned."
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/databases/mariadb.ts
 msgctxt "theme:v2"
 msgid "No generated SQL preview has been read. Saving configuration does not verify a live SQL command."
@@ -3045,6 +2985,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/panel/data.ts
 msgctxt "theme:v2"
 msgid "No generations were returned in this snapshot."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
+msgctxt "theme:v2"
+msgid "No host-specific suggested values are available. The saved worker limits are retained."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
@@ -3077,11 +3022,6 @@ msgctxt "theme:v2"
 msgid "No matching tools."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
-msgctxt "theme:v2"
-msgid "No pending change has been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
 msgctxt "theme:v2"
 msgid "No pending changes"
@@ -3097,11 +3037,6 @@ msgctxt "theme:v2"
 msgid "No preview has been requested."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
-msgctxt "theme:v2"
-msgid "No proposed ruleset has been read. No change is presented as tested or applied."
-msgstr ""
-
 #: apps/web/src/themes/v2/surfaces/slots.ts
 msgctxt "theme:v2"
 msgid "No recent audit observations were supplied."
@@ -3112,7 +3047,7 @@ msgctxt "theme:v2"
 msgid "No recent changes."
 msgstr ""
 
-#: apps/web/src/themes/v2/surfaces/slots.ts
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/surfaces/slots.ts
 msgctxt "theme:v2"
 msgid "No recent jobs were supplied."
 msgstr ""
@@ -3132,19 +3067,9 @@ msgctxt "theme:v2"
 msgid "No reviewed before-and-after values were supplied. Raw audit details are not exposed."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
-msgctxt "theme:v2"
-msgid "No reviewed comparison with host-specific defaults has been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "No reviewed configuration difference has been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
-msgctxt "theme:v2"
-msgid "No reviewed host-specific suggested values have been read. The saved worker limits are retained."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/settings/team.ts
@@ -3167,14 +3092,9 @@ msgctxt "theme:v2"
 msgid "No service users match this filter."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
+#: apps/web/src/themes/v2/pages/xmail/compose.ts
 msgctxt "theme:v2"
-msgid "No services have been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/store/index.ts
-msgctxt "theme:v2"
-msgid "No signed catalog has been read."
+msgid "No Sieve rules configured."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
@@ -3204,27 +3124,12 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
 msgctxt "theme:v2"
-msgid "No transfer progress has been read."
+msgid "No transfer in progress."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/store/index.ts
 msgctxt "theme:v2"
 msgid "No update comparison or backup verification has run."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/updates.ts
-msgctxt "theme:v2"
-msgid "No update plan has been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/updates.ts
-msgctxt "theme:v2"
-msgid "No update plan has been read. Nothing has been changed."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts
-msgctxt "theme:v2"
-msgid "No webhook delivery log has been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/email/accounts.ts
@@ -3277,16 +3182,6 @@ msgctxt "theme:v2"
 msgid "Nothing to show yet."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
-msgctxt "theme:v2"
-msgid "OCI runtime"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/security/overview.ts
-msgctxt "theme:v2"
-msgid "OWASP Core Rule Set on Nginx"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/observations/health.ts
 msgctxt "theme:v2"
 msgid "Observation scope"
@@ -3297,9 +3192,9 @@ msgctxt "theme:v2"
 msgid "Observe scheduled host work without reading cron contents or starting commands."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/server/setup.ts apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/software/containers.ts apps/web/src/themes/v2/pages/xwhm/software/projects.ts apps/web/src/themes/v2/pages/xwhm/software/updates.ts
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
-msgid "Observed at (UTC)"
+msgid "Observed at"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -3367,6 +3262,16 @@ msgctxt "theme:v2"
 msgid "Observed web services"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
+msgctxt "theme:v2"
+msgid "OCI runtime"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/domains/index.ts
+msgctxt "theme:v2"
+msgid "of {total} domains"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
 msgid "Older"
@@ -3429,7 +3334,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/resellers/index.ts
 msgctxt "theme:v2"
-msgid "Only stored delegations are shown. Address availability and routing have not been observed."
+msgid "Only stored delegations are shown. Address availability and routing are unavailable here."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -3457,11 +3362,6 @@ msgctxt "theme:v2"
 msgid "Open .htaccess editor"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
-msgctxt "theme:v2"
-msgid "Open PHP page"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/files/index.ts
 msgctxt "theme:v2"
 msgid "Open a folder from the file list."
@@ -3485,6 +3385,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/updates.ts
 msgctxt "theme:v2"
 msgid "Open job"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
+msgctxt "theme:v2"
+msgid "Open PHP page"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -3514,7 +3419,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
-msgid "OpenLiteSpeed is the saved engine. Its listener and per-site execution identity have not been observed."
+msgid "OpenLiteSpeed is the saved engine. Its listener and per-site execution identity are unverified here."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
@@ -3537,6 +3442,11 @@ msgctxt "theme:v2"
 msgid "Other package managers running"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/security/overview.ts
+msgctxt "theme:v2"
+msgid "OWASP Core Rule Set on Nginx"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/settings/team.ts
 msgctxt "theme:v2"
 msgid "Owner only"
@@ -3550,46 +3460,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts
 msgctxt "theme:v2"
 msgid "P95 request latency"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
-msgctxt "theme:v2"
-msgid "PEM format. The key is never displayed after installation."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "PHP binary"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
-msgctxt "theme:v2"
-msgid "PHP extensions"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
-msgctxt "theme:v2"
-msgid "PHP for this site"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "PHP of the site"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
-msgctxt "theme:v2"
-msgid "PHP · site type"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
-msgctxt "theme:v2"
-msgid "PHP-FPM keeps a pool for the domain. CGI starts a process for each request. Other handlers require server configuration and are not offered as account changes here."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "PHP-FPM process manager"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/software/updates.ts
@@ -3667,9 +3537,9 @@ msgctxt "theme:v2"
 msgid "Peak connections"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
+#: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
 msgctxt "theme:v2"
-msgid "Pending MariaDB packages"
+msgid "PEM format. The key is never displayed after installation."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
@@ -3680,6 +3550,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "Pending configuration difference"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
+msgctxt "theme:v2"
+msgid "Pending MariaDB packages"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/updates.ts
@@ -3702,6 +3577,51 @@ msgctxt "theme:v2"
 msgid "Perl modules"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
+msgctxt "theme:v2"
+msgid "PHP · site type"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
+msgctxt "theme:v2"
+msgid "PHP binary"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
+msgctxt "theme:v2"
+msgid "PHP extensions"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
+msgctxt "theme:v2"
+msgid "PHP for this site"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
+msgctxt "theme:v2"
+msgid "PHP of the site"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
+msgctxt "theme:v2"
+msgid "PHP-FPM keeps a pool for the domain. CGI starts a process for each request. Other handlers require server configuration and are not offered as account changes here."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
+msgctxt "theme:v2"
+msgid "PHP-FPM process manager"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
+msgctxt "theme:v2"
+msgid "phpMyAdmin package"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
+msgctxt "theme:v2"
+msgid "phpPgAdmin package"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
 msgctxt "theme:v2"
 msgid "Plan and owner capacity"
@@ -3712,11 +3632,6 @@ msgctxt "theme:v2"
 msgid "Plan and resources"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
-msgctxt "theme:v2"
-msgid "Plan assignments have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/resources.ts
 msgctxt "theme:v2"
 msgid "Plan, applied limit and usage"
@@ -3725,11 +3640,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
 msgctxt "theme:v2"
 msgid "Plans and conflicts"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
-msgctxt "theme:v2"
-msgid "Plans have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
@@ -3842,14 +3752,14 @@ msgctxt "theme:v2"
 msgid "Proposed"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
-msgctxt "theme:v2"
-msgid "Proposed rules"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
 msgctxt "theme:v2"
 msgid "Proposed · your draft"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
+msgctxt "theme:v2"
+msgid "Proposed rules"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
@@ -3877,14 +3787,24 @@ msgctxt "theme:v2"
 msgid "Proxy configuration reference"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/security/tools.ts
+msgctxt "theme:v2"
+msgid "Public keys allowed to sign in as this account are stored in its authorized_keys file."
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/services/dns.ts
 msgctxt "theme:v2"
 msgid "Public SPF, DKIM, DMARC and reverse DNS have not been checked by this page."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/security/tools.ts
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
-msgid "Public keys allowed to sign in as this account are stored in its authorized_keys file."
+msgid "pure-ftpd service"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
+msgctxt "theme:v2"
+msgid "pure-ftpd settings"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
@@ -3910,21 +3830,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/security/overview.ts
 msgctxt "theme:v2"
 msgid "Rate limits, body cap and deny lists"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
-msgctxt "theme:v2"
-msgid "Read FTP activity"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "Read IOPS"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
-msgctxt "theme:v2"
-msgid "Read MariaDB to prepare the advisory plan."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts
@@ -4022,6 +3927,11 @@ msgctxt "theme:v2"
 msgid "Read engine"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+msgctxt "theme:v2"
+msgid "Read FTP activity"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/email-tools/quarantine.ts
 msgctxt "theme:v2"
 msgid "Read held mail, review headers and confirm each release or permanent removal."
@@ -4040,6 +3950,16 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
 msgid "Read installed packages"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
+msgctxt "theme:v2"
+msgid "Read IOPS"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
+msgctxt "theme:v2"
+msgid "Read MariaDB to prepare the advisory plan."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
@@ -4125,11 +4045,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/updates.ts
 msgctxt "theme:v2"
 msgid "Reboot required"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/home.ts
-msgctxt "theme:v2"
-msgid "Recent account changes were not read."
 msgstr ""
 
 #: apps/web/src/themes/v2/surfaces/slots.ts
@@ -4287,6 +4202,11 @@ msgctxt "theme:v2"
 msgid "Request path"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
+msgctxt "theme:v2"
+msgid "requests"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "Required change workflow. No step is marked passed by this explanatory reference."
@@ -4360,6 +4280,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/panel/data.ts
 msgctxt "theme:v2"
 msgid "Restoring configuration does not imply that account databases, mail or other live user data were restored."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "Review {account}"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
@@ -4492,11 +4417,6 @@ msgctxt "theme:v2"
 msgid "Review the ordered index filenames for an active static or PHP site."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Review {account}"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
 msgid "Reviewed dependency graph"
@@ -4564,17 +4484,17 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
-msgid "Run Composer"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
 msgid "Run a built Go executable or Java archive as one isolated service of an account."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/services/cron.ts
 msgctxt "theme:v2"
 msgid "Run a command on a schedule. Each job becomes a systemd timer that runs as your account, inside your account slice."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
+msgctxt "theme:v2"
+msgid "Run Composer"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -4617,29 +4537,9 @@ msgctxt "theme:v2"
 msgid "Runtime settings"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "Runtimes have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts
 msgctxt "theme:v2"
 msgid "S3"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts
-msgctxt "theme:v2"
-msgid "SFTP"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/panel/notifications.ts
-msgctxt "theme:v2"
-msgid "SMS, chat destinations and delivery of non-monitoring events are unavailable in this workflow."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/domains/index.ts
-msgctxt "theme:v2"
-msgid "SSL certificates"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/destinations.ts
@@ -4655,31 +4555,6 @@ msgstr ""
 #: apps/web/src/themes/v2/layouts/editor-page.ts
 msgctxt "theme:v2"
 msgid "Save is available after the draft passes its test."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Saved Apache MPM: {mpm}. The saved choice does not verify the identity of a serving process."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Saved HTTP port"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "Saved PHP assignment"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
-msgctxt "theme:v2"
-msgid "Saved PHP site"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Saved TLS port"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/home.ts
@@ -4700,6 +4575,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/software/php.ts
 msgctxt "theme:v2"
 msgid "Saved and running"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
+msgctxt "theme:v2"
+msgid "Saved Apache MPM: {mpm}. The saved choice does not verify the identity of a serving process."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
@@ -4752,16 +4632,6 @@ msgctxt "theme:v2"
 msgid "Saved databases"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "Saved domain handlers have not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "Saved domain index configuration has not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "Saved engine"
@@ -4777,14 +4647,14 @@ msgctxt "theme:v2"
 msgid "Saved grants"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
+msgctxt "theme:v2"
+msgid "Saved HTTP port"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/monitoring/resources.ts
 msgctxt "theme:v2"
 msgid "Saved identity is distinct from live host observations."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/email-tools/mailing-lists.ts
-msgctxt "theme:v2"
-msgid "Saved mailing lists have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -4797,6 +4667,16 @@ msgctxt "theme:v2"
 msgid "Saved peer policy, applied PowerDNS configuration and separate transfer observations."
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
+msgctxt "theme:v2"
+msgid "Saved PHP assignment"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
+msgctxt "theme:v2"
+msgid "Saved PHP site"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/security/policies.ts
 msgctxt "theme:v2"
 msgid "Saved policy and its running host readback remain separate sources."
@@ -4807,24 +4687,9 @@ msgctxt "theme:v2"
 msgid "Saved rules"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
-msgctxt "theme:v2"
-msgid "Saved schedule and retention have not been read. No scheduling or native archive verification is assumed."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/monitoring/resources.ts
 msgctxt "theme:v2"
 msgid "Saved server identity"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Saved settings have not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Saved settings, services and generations have not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/home.ts
@@ -4845,6 +4710,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/server/terminal.ts
 msgctxt "theme:v2"
 msgid "Saved terminal transcripts, session replay and file transfer are unavailable in this terminal workspace."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
+msgctxt "theme:v2"
+msgid "Saved TLS port"
 msgstr ""
 
 #: apps/web/src/themes/v2/layouts/common.ts
@@ -4902,11 +4772,6 @@ msgctxt "theme:v2"
 msgid "Search"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
-msgctxt "theme:v2"
-msgid "Search FTP activity"
-msgstr ""
-
 #: apps/web/src/themes/v2/shell/shell.ts
 msgctxt "theme:v2"
 msgid "Search accounts and settings"
@@ -4920,6 +4785,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
 msgctxt "theme:v2"
 msgid "Search containers"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+msgctxt "theme:v2"
+msgid "Search FTP activity"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
@@ -4952,14 +4822,14 @@ msgctxt "theme:v2"
 msgid "Security updates"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
-msgctxt "theme:v2"
-msgid "Select Preview INI to render the validated directives."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
 msgctxt "theme:v2"
 msgid "Select accounts"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
+msgctxt "theme:v2"
+msgid "Select Preview INI to render the validated directives."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
@@ -4987,11 +4857,6 @@ msgctxt "theme:v2"
 msgid "Separate sites, each with its own document root"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
-msgctxt "theme:v2"
-msgid "Server IP pool"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts
 msgctxt "theme:v2"
 msgid "Server default (no managed rule)"
@@ -5000,6 +4865,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
 msgid "Server extensions"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "Server health, accounts, resources and services."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -5012,9 +4882,9 @@ msgctxt "theme:v2"
 msgid "Server identity"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
+#: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
 msgctxt "theme:v2"
-msgid "Server information has not been read yet."
+msgid "Server IP pool"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -5030,6 +4900,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Server-only schemas are not attributed to an account."
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
+msgctxt "theme:v2"
+msgid "servers"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -5052,11 +4927,6 @@ msgctxt "theme:v2"
 msgid "Service state"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Service status has not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
 msgid "Service unit"
@@ -5070,16 +4940,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/panel/tokens.ts
 msgctxt "theme:v2"
 msgid "Service users"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts
-msgctxt "theme:v2"
-msgid "Service users have not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/services/dns.ts
-msgctxt "theme:v2"
-msgid "Serving state not read"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -5110,6 +4970,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Setting or counter"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts
+msgctxt "theme:v2"
+msgid "SFTP"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
@@ -5177,11 +5042,6 @@ msgctxt "theme:v2"
 msgid "Signatures"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/store/index.ts
-msgctxt "theme:v2"
-msgid "Signed application permissions have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
 msgctxt "theme:v2"
 msgid "Signed in"
@@ -5237,6 +5097,11 @@ msgctxt "theme:v2"
 msgid "Slow queries"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/panel/notifications.ts
+msgctxt "theme:v2"
+msgid "SMS, chat destinations and delivery of non-monitoring events are unavailable in this workflow."
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/software/php.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Socket"
@@ -5252,19 +5117,19 @@ msgctxt "theme:v2"
 msgid "Source"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts
-msgctxt "theme:v2"
-msgid "Source UID"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
 msgctxt "theme:v2"
 msgid "Source accounts"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/email-tools/spam.ts
+#: apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts
 msgctxt "theme:v2"
-msgid "Spam settings have not been read."
+msgid "Source UID"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/domains/index.ts
+msgctxt "theme:v2"
+msgid "SSL certificates"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
@@ -5342,11 +5207,6 @@ msgctxt "theme:v2"
 msgid "Stored certificate records do not prove that a certificate is served by a website."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
-msgctxt "theme:v2"
-msgid "Stored certificates have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/home.ts
 msgctxt "theme:v2"
 msgid "Stored limit is 0."
@@ -5412,16 +5272,6 @@ msgctxt "theme:v2"
 msgid "System updates"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
-msgctxt "theme:v2"
-msgid "TCP"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "TLS: policy / host"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Tables"
@@ -5430,6 +5280,11 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
 msgctxt "theme:v2"
 msgid "Tags"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
+msgctxt "theme:v2"
+msgid "TCP"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
@@ -5464,11 +5319,6 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
 msgctxt "theme:v2"
-msgid "Test output has not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
-msgctxt "theme:v2"
 msgid "Test the draft"
 msgstr ""
 
@@ -5497,11 +5347,6 @@ msgctxt "theme:v2"
 msgid "The account archive provider enforces this limit."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/home.ts
-msgctxt "theme:v2"
-msgid "The account domain list was not read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
 msgctxt "theme:v2"
 msgid "The account gets its own UID, slice and quotas. Nothing is created until the server applies the request."
@@ -5517,11 +5362,6 @@ msgctxt "theme:v2"
 msgid "The account issue action uses HTTP-01. It does not issue wildcard certificates."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts
-msgctxt "theme:v2"
-msgid "The account plan has not been read. Nothing was opened."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/observations/health.ts
 msgctxt "theme:v2"
 msgid "The account view does not establish the operating system, global service health or host-wide resource use."
@@ -5530,16 +5370,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts
 msgctxt "theme:v2"
 msgid "The account-security workspace has not been provided. No security setting was changed."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
-msgctxt "theme:v2"
-msgid "The active disabled-function list has not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "The applied state has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts
@@ -5565,16 +5395,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "The client connection is independent of MariaDB server configuration."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/software/containers.ts
-msgctxt "theme:v2"
-msgid "The container engine has not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/panel/data.ts
-msgctxt "theme:v2"
-msgid "The current applied generation has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
@@ -5609,12 +5429,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
-msgid "The intended edge forwards site requests to the loopback backend. Public listeners and generated configuration have not been observed here."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/security/account.ts
-msgctxt "theme:v2"
-msgid "The key list has not been read in this overview."
+msgid "The intended edge forwards site requests to the loopback backend. Public listeners and generated configuration are unverified here."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/services/tls.ts
@@ -5625,11 +5440,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
 msgctxt "theme:v2"
 msgid "The live file and draft have not been compared."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "The managed file has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
@@ -5647,16 +5457,6 @@ msgctxt "theme:v2"
 msgid "The panel stack is managed by server setup and cannot be removed from the software center."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
-msgctxt "theme:v2"
-msgid "The plan has not been read."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/databases/mariadb.ts
-msgctxt "theme:v2"
-msgid "The privilege matrix has not been read. The grant editor below reviews saved privileges for one owned user and database."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts
 msgctxt "theme:v2"
 msgid "The protected Apache parser validates the draft before a file switch. No parser output or site-check result has been read."
@@ -5665,11 +5465,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
 msgctxt "theme:v2"
 msgid "The read returned no plans."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "The reconciler, accounts, resources and services."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/catalog.ts
@@ -5687,24 +5482,9 @@ msgctxt "theme:v2"
 msgid "The same user@domain and password for every service you turn on."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
-msgctxt "theme:v2"
-msgid "The saved choice has not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/services/dns.ts
 msgctxt "theme:v2"
 msgid "The saved desired state is checked and reconciled on the host. A refused request keeps the draft for review; an uncertain result is read back before another change."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/services/cron.ts
-msgctxt "theme:v2"
-msgid "The selected job journal has not been read. No output or delivery result is assumed."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
-msgctxt "theme:v2"
-msgid "The server IP pool has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
@@ -5752,11 +5532,6 @@ msgctxt "theme:v2"
 msgid "The server validates engine support when setup is submitted. A selected engine does not prove installed packages or account isolation."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
-msgctxt "theme:v2"
-msgid "The source plans and their destination mappings have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/store/index.ts
 msgctxt "theme:v2"
 msgid "These actions require a verified signed catalog, an authorized target and a connected installer."
@@ -5789,7 +5564,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
 msgctxt "theme:v2"
-msgid "This is the saved stack model. A live request identity observation has not been read."
+msgid "This is the saved stack model. Live request identity is not observed here."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/resources.ts
@@ -5832,19 +5607,14 @@ msgctxt "theme:v2"
 msgid "This server runs {version}."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "This service has not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/server/common.ts
 msgctxt "theme:v2"
 msgid "This session has no admitted read for this workspace. No private state or host outcome is assumed."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+#: apps/web/src/themes/v2/pages/xwhm/domains/common.ts
 msgctxt "theme:v2"
-msgid "Time (UTC)"
+msgid "This session is unauthorized or unavailable. Controls remain disabled."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -5867,19 +5637,14 @@ msgctxt "theme:v2"
 msgid "Timer summary"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
-msgid "To (UTC)"
+msgid "TLS: policy / host"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts
 msgctxt "theme:v2"
 msgid "To address"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/security/account.ts
-msgctxt "theme:v2"
-msgid "Token metadata has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
@@ -6002,6 +5767,11 @@ msgctxt "theme:v2"
 msgid "Update review"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
+msgctxt "theme:v2"
+msgid "Upgrade {version} is available."
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
 msgctxt "theme:v2"
 msgid "Upgrade behavior and recovery"
@@ -6015,11 +5785,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Upgrade steps"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Upgrade {version} is available."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts
@@ -6117,11 +5882,6 @@ msgctxt "theme:v2"
 msgid "Utilities"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "Valid until (UTC)"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/tls/install.ts
 msgctxt "theme:v2"
 msgid "Validate hosted names, certificate chain and matching private key before guarded installation."
@@ -6202,11 +5962,6 @@ msgctxt "theme:v2"
 msgid "Web Disk accounts"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts
-msgctxt "theme:v2"
-msgid "Web Disk logins have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
 msgid "Web server"
@@ -6232,11 +5987,6 @@ msgctxt "theme:v2"
 msgid "Will run"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts
-msgctxt "theme:v2"
-msgid "Window (UTC)"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/host/php.ts
 msgctxt "theme:v2"
 msgid "Workers start when a request arrives and stop when idle."
@@ -6247,14 +5997,24 @@ msgctxt "theme:v2"
 msgid "Working tree"
 msgstr ""
 
+#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
+msgctxt "theme:v2"
+msgid "Write bandwidth"
+msgstr ""
+
 #: apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
 msgctxt "theme:v2"
 msgid "Write IOPS"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
+#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
-msgid "Write bandwidth"
+msgid "xPanel policy"
+msgstr ""
+
+#: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
+msgctxt "theme:v2"
+msgid "xPanel tool"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xpanel/security/certificates.ts apps/web/src/themes/v2/pages/xwhm/tls/install.ts
@@ -6315,124 +6075,4 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
 msgctxt "theme:v2"
 msgid "Zstandard"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
-msgctxt "theme:v2"
-msgid "children"
-msgstr ""
-
-#: apps/web/src/themes/v2/shell/shell.ts
-msgctxt "theme:v2"
-msgid "gen {generation}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "keepalive_timeout (seconds)"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/domains/index.ts
-msgctxt "theme:v2"
-msgid "of {total} domains"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
-msgctxt "theme:v2"
-msgid "phpMyAdmin package"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
-msgctxt "theme:v2"
-msgid "phpPgAdmin package"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "pure-ftpd service"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "pure-ftpd settings"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
-msgctxt "theme:v2"
-msgid "requests"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/software/php.ts
-msgctxt "theme:v2"
-msgid "servers"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
-msgctxt "theme:v2"
-msgid "xPanel policy"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/plans/features.ts
-msgctxt "theme:v2"
-msgid "xPanel tool"
-msgstr ""
-
-#: apps/web/src/themes/v2/shell/activity-control.ts
-msgctxt "theme:v2"
-msgid "{count, plural, =0 {Notifications, none unread} one {Notifications, # unread} other {Notifications, # unread}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# account in total.} other {# accounts in total.}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# account near limit} other {# accounts near limit}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# config drift item} other {# config drift items}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/activity/audit.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# entry on this page} other {# entries on this page}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# failed audit event} other {# failed audit events}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/components/change-review.ts apps/web/src/themes/v2/layouts/common.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# pending change} other {# pending changes}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# stopped service} other {# stopped services}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/home.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {# tool} other {# tools}} in {groups, plural, one {# group} other {# groups}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/databases/mariadb.ts
-msgctxt "theme:v2"
-msgid "{count, plural, one {Other counts DROP, INDEX, REFERENCES and # advanced privilege.} other {Other counts DROP, INDEX, REFERENCES and # advanced privileges.}}"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/host/php.ts
-msgctxt "theme:v2"
-msgid "{count} of {total} saved domains use CGI."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "{value} available"
 msgstr ""

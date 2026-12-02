@@ -6,7 +6,7 @@ import { V2_WEB_DISK_TEMPLATES, v2DavGuide } from './dav-connection.ts'
 /** Logins and connection facts are read by the shared controller, which checks each change by reading it back. */
 export function renderV2WebDiskPage(props: PanelSurfaceProps, authority: PanelSettingsAuthority = NO_SETTINGS_AUTHORITY): string {
   const c = settingsContext(props, authority), { t } = c, title = t(msgid('Web Disk')), description = t(msgid('Reach your files from a computer or phone as a network drive over HTTPS.'))
-  const notRead = t(msgctxt('theme:v2', 'Web Disk logins have not been read.')), heading = t(msgctxt('theme:v2', 'Web Disk accounts'))
+  const notRead = t(msgid('Pending')), heading = t(msgctxt('theme:v2', 'Web Disk accounts'))
   const logins = section('v2-webdisk-users', heading, table('v2-webdisk-table', heading, [t(msgid('Login')), t(msgid('Access'))], unreadRow(2, notRead), { 'data-web-disk-rows': true })
     + status(notRead, { 'data-web-disk-status': true }), actions(button(t(msgid('Read logins')), { 'data-web-disk-refresh': true }, !c.editable)))
   const create = section('v2-webdisk-create', t(msgctxt('theme:v2', 'Create Web Disk account')), `<h3 data-web-disk-form-title>${esc(t(msgid('Add a Web Disk login')))}</h3>`
@@ -17,7 +17,7 @@ export function renderV2WebDiskPage(props: PanelSurfaceProps, authority: PanelSe
     + check('v2-webdisk-readonly', t(msgid('Read only')), { 'data-web-disk-read-only': true }),
     actions(button(t(msgid('Add login')), { 'data-web-disk-save': true }, true, true) + `<button type="button" class="v2-btn" data-web-disk-cancel hidden disabled>${esc(t(msgid('Cancel')))}</button>`))
   const connection = section('v2-webdisk-connect', t(msgctxt('theme:v2', 'Connect a client')), facts([
-    { label: t(msgid('Web Disk address')), valueHtml: `<ul data-web-disk-addresses></ul><span class="v2-panel-settings__blank">${esc(t(msgid('Loading...')))}</span>` },
+    { label: t(msgid('Web Disk address')), valueHtml: `<ul data-web-disk-addresses></ul><span class="v2-panel-settings__blank">—</span>` },
     { label: t(msgid('Sign-in')), valueHtml: esc(t(msgid('The login and its password. The main login uses the account password.'))) },
     { label: t(msgid('Encryption')), valueHtml: esc(t(msgid('HTTPS only. Plain HTTP is not offered.'))) },
     { label: t(msgid('Storage')), valueHtml: esc(t(msgid('Files count toward the account disk quota.'))) },

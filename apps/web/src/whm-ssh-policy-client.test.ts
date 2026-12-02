@@ -40,7 +40,7 @@ describe('SSH policy client', { tags: ['feature'] }, () => {
     document.body.innerHTML = sshPage().replace('<bdi data-whm-ssh-fact="today-accepted"></bdi>', '<p class="v2-kpi__value"><span data-whm-ssh-fact="today-accepted">0</span></p>')
     bind(() => ({ ...sshView(), host: null }))
     await flush()
-    expect([q('[data-whm-ssh-fact="today-accepted"]').textContent, tile().classList.contains('v2-kpi__value--text')]).toEqual(['Not read', true])
+    expect([q('[data-whm-ssh-fact="today-accepted"]').textContent, tile().classList.contains('v2-kpi__value--text')]).toEqual(['Unavailable', true])
   })
 
   it('sends the reviewed revision and both sign-in switches', async () => {

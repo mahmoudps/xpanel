@@ -144,7 +144,7 @@ describe('WHM updates client binding', () => {
     expect(status().dataset.state).toBe('unavailable')
     expect(status().textContent).toContain('مدير الحزم مشغول')
     expect([action('security').disabled, action('all').disabled, action('selected').disabled]).toEqual([true, true, true])
-    expect(document.querySelector('[data-whm-updates-fact="held"]')!.textContent).toBe('غير مقروء')
+    expect(document.querySelector('[data-whm-updates-fact="held"]')!.textContent).toBe('غير متاح')
     boot(vi.fn(async () => { throw new Error('offline') }))
     action('read').click(); await tick()
     expect(status().dataset.state).toBe('failed')

@@ -229,11 +229,11 @@ function bindWhmMetering(askDialog?: (input: { title: string; body: string; conf
       const accounts = readCustomBandwidthView(await send('GET', '/api/accounts/bandwidth/custom'))
       customRows.replaceChildren()
       const columns = customRows.closest('table')?.querySelectorAll('thead th').length ?? 1
-      const mb = (value: number | 'unlimited' | null): string => value === null ? t('Not read') : value === 'unlimited' ? t('Unlimited') : bytes(value * 1048576)
+      const mb = (value: number | 'unlimited' | null): string => value === null ? t('Unavailable') : value === 'unlimited' ? t('Unlimited') : bytes(value * 1048576)
       if (!accounts.length) { const row = document.createElement('tr'), td = document.createElement('td'); td.colSpan = columns; td.textContent = t('No account has a custom bandwidth limit.'); row.append(td); customRows.append(row) }
       for (const account of accounts) {
         const row = document.createElement('tr')
-        for (const value of [account.username, account.domain, account.planName ?? t('Not read'), mb(account.customLimitMb), mb(account.packageLimitMb)]) { const td = document.createElement('td'), bdi = document.createElement('bdi'); bdi.dir = 'ltr'; bdi.textContent = value; td.append(bdi); row.append(td) }
+        for (const value of [account.username, account.domain, account.planName ?? t('Unavailable'), mb(account.customLimitMb), mb(account.packageLimitMb)]) { const td = document.createElement('td'), bdi = document.createElement('bdi'); bdi.dir = 'ltr'; bdi.textContent = value; td.append(bdi); row.append(td) }
         const cell = document.createElement('td'), reset = document.createElement('button')
         reset.type = 'button'; reset.className = root.querySelector('[data-whm-metering-refresh]')?.className ?? ''; reset.textContent = t('Reset to package limit')
         reset.addEventListener('click', () => { void (async () => {
@@ -341,7 +341,7 @@ function bindWhmMetering(askDialog?: (input: { title: string; body: string; conf
     const editable = root.dataset.quotasCanEdit === 'true' && !root.closest('[data-readonly="true"],[data-capability-state="unavailable"],fieldset:disabled')
     const query = { sort: 'username', dir: 'asc' as 'asc' | 'desc', page: 1 }
     let total = 0, timer: ReturnType<typeof setTimeout> | undefined, busy = false
-    const mb = (value: number | 'unlimited' | null): string => value === null ? t('Not read') : value === 'unlimited' ? t('Unlimited') : bytes(value * 1048576)
+    const mb = (value: number | 'unlimited' | null): string => value === null ? t('Unavailable') : value === 'unlimited' ? t('Unlimited') : bytes(value * 1048576)
     const cell = (row: HTMLElement, lines: (string | null)[], numeric = false): HTMLTableCellElement => {
       const td = document.createElement('td')
       if (numeric) td.dataset.numeric = ''
@@ -369,9 +369,9 @@ function bindWhmMetering(askDialog?: (input: { title: string; body: string; conf
         const row = document.createElement('tr')
         row.dataset.quotaAccount = item.username
         cell(row, [item.username, item.domain, item.owner ? t('Owner: {owner}', { owner: item.owner }) : null]).dataset.quotaCell = 'account'
-        cell(row, [item.owner ?? t('Not read')]).dataset.quotaCell = 'owner'
-        cell(row, [item.usedMb === null ? t('Not read') : bytes(item.usedMb * 1048576)], true).dataset.quotaCell = 'used'
-        cell(row, [mb(item.limitMb), item.source === 'account' ? t('Account limit') : t('Package: {plan}', { plan: item.planName ?? t('Not read') })], true).dataset.quotaCell = 'limit'
+        cell(row, [item.owner ?? t('Unavailable')]).dataset.quotaCell = 'owner'
+        cell(row, [item.usedMb === null ? t('Unavailable') : bytes(item.usedMb * 1048576)], true).dataset.quotaCell = 'used'
+        cell(row, [mb(item.limitMb), item.source === 'account' ? t('Account limit') : t('Package: {plan}', { plan: item.planName ?? t('Unavailable') })], true).dataset.quotaCell = 'limit'
         const change = document.createElement('td')
         change.dataset.quotaCell = 'change'
         if (editable) {

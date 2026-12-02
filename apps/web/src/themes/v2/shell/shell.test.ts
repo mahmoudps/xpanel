@@ -69,6 +69,9 @@ describe('v2 shell', () => {
 
   it('lets the search button shrink below its nowrap label on a phone', () => {
     expect(SHELL_CSS).toMatch(/\.v2-search\{[^}]*min-width:0/)
+    expect(SHELL_CSS).toContain('[data-ui-theme="v2"][data-surface="xpanel"]:not([data-theme="dark"]) .v2-nav a[aria-current="page"]')
+    expect(SHELL_CSS).toContain('[data-ui-theme="v2"][data-surface="xmail"]:not([data-theme="dark"]) .v2-nav a[aria-current="page"]')
+    expect(SHELL_CSS).not.toMatch(/::-webkit-progress-value,[^}]*::-moz-progress-bar/)
   })
 
   it('keeps the element shapes the runtime relies on', () => {

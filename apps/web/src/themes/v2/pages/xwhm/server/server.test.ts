@@ -87,7 +87,7 @@ describe('v2 server administration family', () => {
     for (const hook of ['data-ops-shares-rows', 'data-ops-shares-editor', 'data-ops-shares-foreign-card', 'data-ops-shares-save']) expect(shares).toContain(hook)
     expect(shares).toContain('data-ops-shares-action="apply" disabled')
     for (const hook of ['data-ops-nodes-rows', 'data-ops-nodes-single', 'data-ops-nodes-code', 'data-ops-nodes-add', 'data-ops-nodes-invite-code', 'data-node-cluster-versions']) expect(nodes).toContain(hook)
-    expect(nodes).toContain('No node registry has been read.')
+    expect(nodes).toContain('data-ops-nodes-rows><tr><td colspan="6">Pending</td>')
   })
   it('keeps Arabic direction and ASCII digits without leaking settings to another principal', () => {
     const html = render('/whm/server/setup', { locale: 'ar', serverSettings: settings, principal: { kind: 'reseller', id: 'r', username: 'provider' } })

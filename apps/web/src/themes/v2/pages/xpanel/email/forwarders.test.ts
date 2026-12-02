@@ -41,7 +41,7 @@ describe('v2 email routing', () => {
   it('does not imply a successful read or application when initial records are absent', () => {
     const unread = render()
     const empty = render({ forwarders: [] })
-    expect(unread).toContain('Records have not been read.')
+    expect(unread).toContain('Pending')
     expect(unread).not.toContain('No forwarders.')
     expect(empty).toContain('No forwarders.')
     expect(unread).not.toContain('data-routing-state="applied"')

@@ -147,7 +147,7 @@ describe('support client binding', () => {
     expect(q<HTMLInputElement>('[data-whm-support-confirm]').disabled).toBe(true)
     expect(q<HTMLButtonElement>('[data-whm-support-download]').disabled).toBe(true)
     expect(q<HTMLElement>('[data-whm-support-status]').dataset.state).toBe('unavailable')
-    expect(fact('panel-version')).toBe('غير مقروء')
+    expect(fact('panel-version')).toBe('غير متاح')
     // The manifest stays readable without the agent; its messages and limit values render in Arabic.
     expect(q('[data-whm-support-included]').textContent).toContain('حتى آخر 500 إدخال من اليومية')
     expect(q('[data-whm-support-excluded]').textContent).toBe('المفاتيح والشهادات والرموز وكلمات المرور ومجلد .secrets.')
@@ -207,7 +207,7 @@ describe('readable metadata datetime - support', () => {
     const request = vi.fn(async (_method: string, _path: string) => view({ summary: current }))
     mount(locale); boot(request); await tick()
     expect(fact('observed-at')).toBe('2026-10-27 10:00 UTC')
-    expect(fact('generation-activated')).toBe(locale === 'ar' ? 'غير مقروء' : 'Not read')
+    expect(fact('generation-activated')).toBe(locale === 'ar' ? 'غير متاح' : 'Unavailable')
     expect(q('[data-whm-support-jobs] tr td:nth-child(4)').textContent).toBe('-')
     expect(request.mock.calls).toEqual([['GET', '/api/server/support']])
     expect(readSupportView(view({ summary: current })).summary!.failedJobs.items[0]!.finishedAt).toBeNull()

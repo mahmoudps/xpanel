@@ -111,7 +111,7 @@ function bindAccountContact(askDialog:(options:Record<string,unknown>)=>Promise<
       if(!request)throw new Error('session_request_unavailable')
       return requestContactPreferences(request,canManage,method,body)
     },changed(state){
-      if(saved){const value=document.createElement('bdi');value.textContent=state.observed?(state.observed.contactEmail||t('Not set')):t(msgctxt('account-contact-client', 'Not read'));value.dir=state.observed?.contactEmail?'ltr':'auto';saved.replaceChildren(value)}
+      if(saved){const value=document.createElement('bdi');value.textContent=state.observed?(state.observed.contactEmail||t('Not set')):t('Unavailable');value.dir=state.observed?.contactEmail?'ltr':'auto';saved.replaceChildren(value)}
       if(password&&state.status==='saved')password.value=''
       if(password)password.disabled=!canManage()||state.busy||state.uncertain||!state.baseline
       if(input){if(input.value!==state.draft)input.value=state.draft;input.disabled=!canManage()||state.busy||state.uncertain||!state.baseline}

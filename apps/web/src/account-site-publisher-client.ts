@@ -88,9 +88,9 @@ function bindAccountSitePublisher(askDialog: ((options: Record<string, unknown>)
     }
     const clearPreview = (): void => { previewed = null; frame.removeAttribute('srcdoc'); frame.hidden = true; previewNote.textContent = t('Create a preview to see the generated page here.') }
     const paint = (): void => {
-      path.textContent = view?.context.path ?? t(msgctxt('account-site-publisher-client', 'Not read'))
+      path.textContent = view?.context.path ?? t('Unavailable')
       const labels = { none: t('No publisher backup'), prepared: t('Interrupted operation: recovery required'), published: t('Published; backup available'), restored: t('Latest backup restored') }
-      recovery.textContent = view ? labels[view.recovery.status] : t(msgctxt('account-site-publisher-client', 'Not read')); created.replaceChildren()
+      recovery.textContent = view ? labels[view.recovery.status] : t('Unavailable'); created.replaceChildren()
       if (view?.recovery.createdAt) { const time = document.createElement('time'); time.dateTime = view.recovery.createdAt; time.textContent = formatDisplayDateTime(view.recovery.createdAt); created.append(time) }
       else created.textContent = t('Not available')
       files.textContent = ''

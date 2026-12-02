@@ -117,7 +117,7 @@ describe('account cron page controller', () => {
     const f = model(); f.boot(); await tick()
     expect(status().dataset.state).toBe('read')
     expect(document.querySelector('[data-cron-jobs]')!.textContent).toContain('Scheduled work')
-    expect(document.querySelector('[data-cron-jobs]')!.textContent).toContain('Not observed')
+    expect(document.querySelector('[data-cron-jobs]')!.textContent).toContain('Unavailable')
     expect(document.querySelector('[data-cron-jobs]')!.textContent).not.toContain(jobId)
     expect(document.querySelector('[data-cron-username]')!.textContent).toBe('cronowner')
     expect(action('save').disabled).toBe(true)

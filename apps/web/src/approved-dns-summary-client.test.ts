@@ -30,7 +30,7 @@ describe('authorized DNS read-only summary', () => {
     const zones = [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: '1'.repeat(64), name: 'alpha.example.test', accountId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', serial: 2026102501, records: [{ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', type: 'A', name: '@', ttl: 300, content: '192.0.2.10', priority: null }] }, { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', revision: '2'.repeat(64), name: 'other.example.test', accountId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', serial: 2026102502, records: [] }]
     const send = vi.fn<Request>().mockResolvedValue({ zones }); boot(send); await tick()
     const rows = Array.from(document.querySelectorAll('[data-whm-dns-zone-rows] tr'), row => Array.from(row.querySelectorAll('td'), cell => cell.textContent))
-    expect(rows).toEqual([['alpha.example.test', 'Alpha account', '1', '2026102501', 'Not read'], ['other.example.test', 'Not read', '0', '2026102502', 'Not read']])
+    expect(rows).toEqual([['alpha.example.test', 'Alpha account', '1', '2026102501', 'Unavailable'], ['other.example.test', 'Unavailable', '0', '2026102502', 'Unavailable']])
     expect(document.querySelector('img')).toBeNull(); expect(document.querySelector('[data-whm-dns-zone-rows]')!.textContent).not.toContain('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
     expect(document.querySelector('[data-whm-dns-zone-count]')!.textContent).toBe('2'); expect(document.querySelector('[data-whm-dns-soa-serial]')!.textContent).toBe('2026102501')
     const select = document.querySelector<HTMLSelectElement>('[data-dns-zone]')!; select.value = zones[1]!.name; select.dispatchEvent(new Event('change')); await tick()
@@ -43,7 +43,7 @@ describe('authorized DNS read-only summary', () => {
   })
   it('represents an actually read empty collection without inventing provider health', async () => {
     const send = vi.fn<Request>().mockResolvedValue({ zones: [] }); boot(send); await tick()
-    expect(document.querySelector('[data-whm-dns-zone-count]')!.textContent).toBe('0'); expect(document.querySelector('[data-whm-dns-zone-rows]')!.textContent).toContain('no DNS zones'); expect(document.querySelector('[data-whm-dns-soa-serial]')!.textContent).toBe('Not read')
+    expect(document.querySelector('[data-whm-dns-zone-count]')!.textContent).toBe('0'); expect(document.querySelector('[data-whm-dns-zone-rows]')!.textContent).toContain('no DNS zones'); expect(document.querySelector('[data-whm-dns-soa-serial]')!.textContent).toBe('Unavailable')
   })
   it('does not read or wire an explicitly unavailable workspace', async () => {
     const send = vi.fn<Request>(); boot(send, 'data-capability-unavailable="true"'); await tick()

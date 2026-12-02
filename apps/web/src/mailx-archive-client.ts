@@ -70,7 +70,7 @@ function bindMailxArchive(askDialog: Ask | undefined): void {
       fact('saved', next.saved ? t('Saved') : t('Not saved'))
       fact('host', next.host === 'connected' ? t('Connected') : next.host === 'not-connected' ? t('Not connected') : t('Not verified'))
       fact('state', ({ 'not-saved': t('Not archiving'), applied: t('Applied'), pending: t('Not applied yet'), unavailable: t('Unavailable') } as Record<string, string>)[next.state]!)
-      fact('observed-at', next.observedAt === null ? t('Not read') : formatArchiveDateTime(next.observedAt))
+      fact('observed-at', next.observedAt === null ? t('Unavailable') : formatArchiveDateTime(next.observedAt))
       fact('updated', next.updatedAt === null ? t('Never') : formatArchiveDateTime(next.updatedAt))
       body.textContent = ''
       if (!next.choices.length) { const row = cloneClientTemplate(clientTemplate(root, 'mailx-archive-empty'), 'tr', ['message']); clientTemplateSlot(row, 'message').textContent = t('This account has no domains.'); body.append(row) }

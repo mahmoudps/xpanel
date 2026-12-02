@@ -24,7 +24,7 @@ export const recoveryRules = (t: Translate, rules: readonly string[]): string =>
 export function restoreMoreTemplates(t?: Translate): string {
   const technical = (name: string) => `<bdi dir="ltr" data-xp-slot="${name}"></bdi>`
   const label = (text: string): string => phoneLabel(t, text)
-  return xpTemplate('restore-more-archives', `<tr><td${label(msgid('Created (UTC)'))}>${technical('created')}</td><td>${technical('archive')}</td><td${label(msgid('Size'))}>${technical('bytes')}</td><td data-xp-slot="integrity"></td><td><button type="button" class="v2-btn" data-xp-slot="open"></button></td></tr>`)
+  return xpTemplate('restore-more-archives', `<tr><td${label(msgid('Created'))}>${technical('created')}</td><td>${technical('archive')}</td><td${label(msgid('Size'))}>${technical('bytes')}</td><td data-xp-slot="integrity"></td><td><button type="button" class="v2-btn" data-xp-slot="open"></button></td></tr>`)
     + xpTemplate('restore-more-components', `<tr><td data-xp-slot="name"></td><td data-xp-slot="contents"></td><td data-xp-slot="action"${label(msgid('Restore here'))}></td></tr>`)
     + xpTemplate('restore-more-mailboxes', `<tr><td><input type="checkbox" data-xp-slot="select"></td><td>${technical('address')}</td><td${label(msgid('Messages'))}>${technical('messages')}</td><td${label(msgid('Size'))}>${technical('bytes')}</td><td data-xp-slot="state"${label(msgid('Mailbox now'))}></td></tr>`)
     + xpTemplate('restore-more-review', `<tr><td>${technical('path')}</td><td>${technical('bytes')}</td></tr>`)

@@ -38,7 +38,9 @@ describe('v2 transfer workspace', () => {
     expect(controlTags(html).length).toBeGreaterThan(30)
     expect(controlTags(html).every(control => /\sdisabled(?:\s|>)/.test(control))).toBe(true)
     expect(html).toContain('data-transfer-status data-state="unread"')
-    expect(html).toContain('No authenticated source inventory has been read.')
+    expect(html).toContain('Awaiting source inventory.')
+    expect(html).not.toContain('has not been read')
+    expect(html).not.toContain('Loading...')
     expect(html).not.toContain('Connected ·')
   })
 
@@ -87,7 +89,10 @@ describe('v2 backup workspace', () => {
     expect(html).toContain('data-backup-native="unavailable"')
   })
   it('preserves unread versus an authorized empty account list', () => {
-    expect(renderV2BackupsPage(admitted)).toContain('The account list has not been read.')
+    const html = renderV2BackupsPage(admitted)
+    expect(html).toContain('<p role="status">Pending</p>')
+    expect(html).not.toContain('has not been read')
+    expect(html.slice(0, html.indexOf('data-whm-backup-destinations'))).not.toContain('Loading...')
     expect(renderV2BackupsPage({ ...admitted, accounts: [] })).toContain('No accounts were returned by the authorized read.')
   })
 
@@ -137,8 +142,12 @@ describe('v2 upgrade workspace', () => {
   it('cannot claim a release, preflight or accepted upgrade before a host read', () => {
     const html = renderV2UpgradePage(admitted)
     expect(controlTags(html).every(control => /\sdisabled(?:\s|>)/.test(control))).toBe(true)
-    expect(html).toContain('No verified staged release has been read')
+    expect(html).toContain('Awaiting read')
     expect(html).toContain('No upgrade has been requested from this page.')
+    expect(html).not.toContain('has not been read')
+    expect(html.slice(0, html.indexOf('class="v2-server-ops"'))).not.toContain('Loading...')
+    expect(html).not.toContain('>Not run<')
+    expect(html).not.toContain('(UTC)')
     expect(html).not.toContain('Signature verified')
     expect(html.match(/data-upgrade-check="/g)).toHaveLength(5)
     expect(html.match(/data-upgrade-phase="/g)).toHaveLength(7)
@@ -173,7 +182,7 @@ describe('v2 backup destination lifecycle', () => {
       expect(html).toContain(`data-backup-runs-empty="${key}" hidden`)
     }
     for (const key of ['runs-status', 'runs-loading', 'runs-read', 'runs-start', 'retention-destination', 'retention-preview', 'retention-apply', 'retention-status']) expect(html).toContain(`data-backup-${key}`)
-    expect(html).toContain('Backup runs have not been read.')
+    expect(html).toContain('data-backup-runs-status data-state="unread">Pending<')
     expect(html).toContain('No verified remote copy is recorded.')
   })
 })
@@ -288,7 +297,7 @@ describe('v2 lifecycle board regions', () => {
 
   it('shows the four backup summary tiles unread and the restore rules as a checked list', () => {
     const html = renderV2BackupsPage(admitted)
-    expect(html.match(/<dd data-backup-summary="(?:last|next|local|remote)">Loading...<\/dd>/g)).toHaveLength(4)
+    expect(html.match(/<dd data-backup-summary="(?:last|next|local|remote)">—<\/dd>/g)).toHaveLength(4)
     expect(html.match(/<span class="v2-tile v2-tile--neutral" aria-hidden="true">/g)).toHaveLength(4)
     expect(rulesOf(html)).toHaveLength(1)
     expect(rulesOf(html)[0]!.match(/<li><svg\b/g)).toHaveLength(5)
@@ -317,7 +326,7 @@ describe('v2 lifecycle board regions', () => {
   it('states the automatic rollback with an unread snapshot folder and lists the phases without a current step', () => {
     const html = renderV2UpgradePage(admitted)
     const rollback = html.slice(html.indexOf('id="v2-lifecycle-upgrade-rollback"'), html.indexOf('id="v2-lifecycle-upgrade-boundaries"'))
-    expect(rollback).toContain('<bdi dir="ltr" data-upgrade-fact="snapshot-dir">Loading...</bdi>')
+    expect(rollback).toContain('<bdi dir="ltr" data-upgrade-fact="snapshot-dir">—</bdi>')
     expect(html.match(/data-upgrade-fact="snapshot-dir"/g)).toHaveLength(1)
     expect(html).toContain('<a class="v2-btn" href="#v2-lifecycle-upgrade-history">')
     expect(html).toContain('id="v2-lifecycle-upgrade-history"')

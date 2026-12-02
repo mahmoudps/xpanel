@@ -129,7 +129,7 @@ function bindAccountForwarders(askDialog?: (options: Record<string, unknown>) =>
         cell(row, [item.sourceAddress], true)
         if (item.action === 'reject') cell(row, [copy('Rejected with an error: {message}', { message: item.rejectMessage ?? '' })], false)
         else cell(row, item.destinations, true)
-        cell(row, [item.createdAt === undefined ? copy(msgctxt('account-forwarders-client', 'Not read')) : displayDateTime(item.createdAt)], true)
+        cell(row, [item.createdAt === undefined ? copy('Unavailable') : displayDateTime(item.createdAt)], true)
         cell(row, [stateText(item.application)], false).dataset.routingState = item.application.state
         const action = routingAction(root)
         if (access.writable()) { const button = routingButton(root); button.dataset.forwarderDelete = item.id; button.dataset.forwarderSource = item.sourceAddress; button.textContent = copy('Delete forwarder'); action.appendChild(button) }

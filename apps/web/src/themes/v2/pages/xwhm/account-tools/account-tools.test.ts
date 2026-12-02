@@ -23,7 +23,7 @@ describe('V2 WHM account tools', () => {
 
   it('does not present absent health evidence as a healthy zero or an authorized repair', () => {
     const html = render('/whm/accounts/health')
-    for (const key of ['count-accounts', 'count-affected', 'count-problems', 'count-unavailable', 'observed-at']) expect(html).toContain(`data-whm-health-${key}>Loading...</bdi>`)
+    for (const key of ['count-accounts', 'count-affected', 'count-problems', 'count-unavailable', 'observed-at']) expect(html).toContain(`data-whm-health-${key}>—</bdi>`)
     expect(html).toContain('Not verified means the evidence could not be read. It is never counted as healthy.')
     expect(html).toContain('data-whm-health-run>Run checks</button>')
     expect(html).not.toContain('data-whm-health-repair')
@@ -42,10 +42,10 @@ describe('V2 WHM account tools', () => {
   it('retains all bandwidth sources and unmeasured state, separating plan enforcement from service availability', () => {
     const html = render('/whm/accounts/bandwidth')
     expect(html).toContain('data-whm-metering="bandwidth"')
-    for (const key of ['month', 'since', 'updated', 'pending', 'web', 'mail', 'ftp']) expect(html).toContain(`data-whm-metering-fact="${key}">Loading...`)
+    for (const key of ['month', 'since', 'updated', 'pending', 'web', 'mail', 'ftp']) expect(html).toContain(`data-whm-metering-fact="${key}">—`)
     expect(html).toContain('Mail, FTP and the panels keep working.')
     expect(html).toContain('data-whm-metering-rows="bandwidth" data-xp-columns="8"')
-    expect(html).toContain('No bandwidth has been read.')
+    expect(html).toContain('>Pending<')
   })
 
   it('retains bilingual announcement authoring, named audience selectors and owner previews', () => {
@@ -69,7 +69,8 @@ describe('V2 WHM account tools', () => {
   it('keeps announcements unread and forbids root-editor mutation when only read admission exists', () => {
     const html = renderV2WhmAccountToolsPage({ activeRoute: '/whm/accounts/announcements', locale: 'en' }, { canRead: true, canManage: false })!
     expect(html).toContain('data-announcements-can-manage="false"')
-    expect(html).toContain('No announcement is assumed to be shown.')
+    expect(html).toContain('data-whm-announcements-status data-state="unread"')
+    expect(html).toContain('>Pending<')
     expect(html).not.toContain('<form')
     expect(html).toContain('data-whm-announcements-save disabled')
   })

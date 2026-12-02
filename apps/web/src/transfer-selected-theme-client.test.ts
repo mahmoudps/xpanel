@@ -234,7 +234,7 @@ describe('approved transfer comparison and finite records', () => {
     const send = vi.fn(async (_method: string, _path: string) => _path === '/api/transfers/credentials' ? { credentials: [] } : ({ sessions: [current], cpanelImports: [], capabilities: transferCapabilities }))
     boot(WHM_TRANSFER_CLIENT_BINDING, send); await wait(() => expect(transferState().dataset.state).toBe('read'))
     const row = document.querySelector<HTMLTableSectionElement>('[data-transfer-inventory-rows]')!.rows[0]!
-    for (const column of [2, 3, 4, 5, 6]) expect(row.cells[column]!.textContent).toBe('Not read')
+    for (const column of [2, 3, 4, 5, 6]) expect(row.cells[column]!.textContent).toBe('Unavailable')
     expect(row.cells[1]!.textContent).toContain('Source UID'); expect(row.cells[1]!.textContent).toContain('2020')
     expect(row.textContent).not.toContain('xpanel-2020.slice'); expect(row.querySelector<HTMLButtonElement>('[data-xp-action="resolve"]')!.disabled).toBe(true)
   })

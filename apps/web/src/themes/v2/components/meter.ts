@@ -35,7 +35,8 @@ export interface MeterProps {
 }
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Number.isFinite(value) ? value : min))
-const at = (value: number, min: number, max: number): string => `${Math.round((clamp(value, min, max) - min) / (max - min || 1) * 1000) / 10}%`
+const percentOf = (value: number, min: number, max: number): number => Math.round((clamp(value, min, max) - min) / (max - min || 1) * 1000) / 10
+const tickX = (value: number, min: number, max: number): number => Math.round((clamp(value, min, max) - min) / (max - min || 1) * 1000)
 
 /** Quota or threshold meter. A measured track is a role="meter" with its range and a text equivalent; the label,
  *  value and note carry the same meaning visibly. */
@@ -50,11 +51,14 @@ export function meter(props: MeterProps): string {
   // An unlimited or unread quantity has no value to report: its empty track stays decorative.
   const aria = value === undefined ? 'aria-hidden="true"'
     : `role="meter" aria-label="${escapeHtml(props.label)}" aria-valuenow="${clamp(value, min, max)}" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuetext="${escapeHtml(valueText)}"`
-  const fill = `<span class="v2-bar__fill v2-bar--${tone}" style="inline-size:${value === undefined ? '0%' : at(value, min, max)}"></span>`
-  const tick = (kind: 'warn' | 'bad', mark: number | undefined): string => mark === undefined ? '' : `<span class="v2-meter__tick v2-meter__tick--${kind}" style="inset-inline-start:${at(mark, min, max)}"></span>`
+  const progressValue = value === undefined ? 0 : percentOf(value, min, max)
+  const tick = (kind: 'warn' | 'bad', mark: number | undefined): string => mark === undefined ? ''
+    : `<line class="v2-meter__tick v2-meter__tick--${kind}" x1="${tickX(mark, min, max)}" y1="0" x2="${tickX(mark, min, max)}" y2="18" vector-effect="non-scaling-stroke"/>`
+  const ticks = scale && (scale.warn !== undefined || scale.bad !== undefined)
+    ? `<svg class="v2-meter__ticks" viewBox="0 0 1000 18" preserveAspectRatio="none" aria-hidden="true">${tick('warn', scale.warn)}${tick('bad', scale.bad)}</svg>` : ''
   const track = props.untracked ? `<div class="v2-meter__untracked">${escapeHtml(props.untracked)}</div>`
-    : scale ? `<div class="v2-meter__track" ${aria}><div class="v2-bar">${fill}</div>${tick('warn', scale.warn)}${tick('bad', scale.bad)}</div><div class="v2-meter__scale v2-num" aria-hidden="true"><span>${escapeHtml(scale.minText)}</span><span>${escapeHtml(scale.maxText)}</span></div>`
-    : `<div class="v2-bar" ${aria}>${fill}</div>`
+    : scale ? `<div class="v2-meter__track" ${aria}><progress class="v2-bar v2-bar--${tone}" max="100" value="${progressValue}" aria-hidden="true"></progress>${ticks}</div><div class="v2-meter__scale v2-num" aria-hidden="true"><span>${escapeHtml(scale.minText)}</span><span>${escapeHtml(scale.maxText)}</span></div>`
+    : `<progress class="v2-bar v2-bar--${tone}" ${aria} max="100" value="${progressValue}"></progress>`
   const parts = props.valueText.split(' / ')
   const shown = parts.length === 2 ? parts.map(part => `<bdi>${escapeHtml(part)}</bdi>`).join(' / ') : escapeHtml(props.valueText)
   const unit = props.unit ? `<span class="v2-meter__unit">${escapeHtml(props.unit)}</span>` : ''
@@ -76,9 +80,11 @@ export const METER_CSS = `.v2-meter{display:flex;flex-direction:column;gap:var(-
 .v2-meter--scale .v2-meter__value>.v2-text--bad{color:var(--bad)}
 .v2-meter__track{position:relative;height:18px}
 .v2-meter__track>.v2-bar{position:absolute;inset-inline:0;top:6px}
-.v2-meter__tick{position:absolute;top:0;width:2px;height:18px;margin-inline-start:-1px;border-radius:1px}
-.v2-meter__tick--warn{background:var(--warn)}
-.v2-meter__tick--bad{background:var(--bad)}
+.v2-meter__ticks{position:absolute;inset:0;width:100%;height:18px;pointer-events:none;overflow:visible}
+.v2-meter__ticks:dir(rtl){transform:scaleX(-1)}
+.v2-meter__tick{stroke-width:2}
+.v2-meter__tick--warn{background:var(--warn);stroke:var(--warn)}
+.v2-meter__tick--bad{background:var(--bad);stroke:var(--bad)}
 .v2-meter__scale{display:flex;justify-content:space-between;gap:var(--space-1);font-size:11px;color:var(--muted)}
 .v2-meter__untracked{display:flex;align-items:center;min-height:36px;padding:0 12px;border-radius:var(--radius-chip);border:1px dashed var(--line-strong);font-size:12px;color:var(--muted)}
 `

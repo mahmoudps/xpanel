@@ -64,7 +64,8 @@ describe('v2 panel administration family', () => {
       expect(node?.attrs.has('disabled')).toBe(true)
       expect(node?.attrs.has('checked')).toBe(false)
     }
-    expect(html).toContain('Panel settings have not been read. No saved values are assumed.')
+    expect(html).toContain('data-panel-settings-status')
+    expect(html).toContain('>Pending<')
     expect(one(html, 'data-panel-settings-save')?.attrs.has('disabled')).toBe(true)
   })
   it('keeps WHMCS connection, token issuance, plan mapping and activity independently unread', () => {
@@ -87,7 +88,7 @@ describe('v2 panel administration family', () => {
   })
   it('preserves persisted generation references and does not infer an applied generation when no observation was supplied', () => {
     const unread = render('/whm/panel/data')
-    expect(unread).toContain('The current applied generation has not been read.')
+    expect(unread).toContain('<span data-generations-current-label>Pending</span>')
     expect(unread).not.toContain('No generation is applied yet.')
     const loaded = render('/whm/panel/data', { generationId: 9, generations: [{ generationId: 9, at: '2026-10-29T00:00:00.000Z', actor: 'private-internal-actor', summary: '<script>unsafe</script>', stateChecksum: 'a'.repeat(64), filesCount: 4, durationMs: 120, status: 'active' }] })
     expect(loaded).toContain('#9'); expect(loaded).not.toContain('private-internal-actor')

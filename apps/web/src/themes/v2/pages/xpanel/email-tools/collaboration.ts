@@ -7,7 +7,7 @@ import { actions, button, emailContext, esc, field, fields, header, input, missi
 export function renderV2PanelCalendarsContacts(props: PanelSurfaceProps, authority?: PanelEmailAuthority): string {
   const { locale, t, account, canManage } = emailContext(props, authority)
   const route = '/email/calendars-contacts', title = t(msgid('Calendars and contacts'))
-  const empty = t(msgid('Saved mailbox collections have not been read.'))
+  const empty = t(msgid('Pending'))
   const owned = section('v2-collaboration-collections', t(msgid('Mailbox collections')),
     actions(button(t(msgid('Read saved collections')), { 'data-collaboration-refresh': true }, !canManage))
     + state(empty, { 'data-collaboration-status': true })
@@ -37,7 +37,7 @@ export function renderV2PanelCalendarsContacts(props: PanelSurfaceProps, authori
       + field('mailx-calendar-name', t(msgid('Calendar name')), input('mailx-calendar-name', { 'data-mailx-calendar-name': true }, ' type="text" maxlength="200" autocomplete="off"'))
       + field('mailx-calendar-color', t(msgid('Color (HEX)')), input('mailx-calendar-color', { 'data-mailx-calendar-color': true }, ' type="text" dir="ltr" maxlength="7" autocomplete="off" spellcheck="false"'))
       + field('mailx-calendar-timezone', t(msgid('Time zone')), input('mailx-calendar-timezone', { 'data-mailx-calendar-timezone': true }, ' type="text" dir="ltr" maxlength="100" autocomplete="off" spellcheck="false"')))
-    + state(t(msgid('Saved calendars have not been read.')), { 'data-mailx-calendar-status': true })
+    + state(t(msgid('Pending')), { 'data-mailx-calendar-status': true })
     + actions(button(t(msgid('Edit collection')), { 'data-mailx-calendar-save': true }, true, true) + button(t(msgid('Delete collection')), { 'data-mailx-calendar-delete': true })) + `</${tag}>`)
   const collectionList = (kind: 'address-books' | 'task-lists', label: string, add: string): string =>
     `<section class="v2-panel-extra__groups"${!authority?.canRead || authority.presentation === 'read-only' || !account ? ' data-readonly="true"' : ''}><h3>${esc(label)}</h3>${table(`v2-${kind}`, label, [t(msgid('Name')), t(msgid('Description')), t(msgid('Default')), t(msgid('Actions'))], unread(t, 4), { [`data-mailx-${kind}`]: true })}${actions(button(add, { 'data-mailx-add': kind }))}</section>`
@@ -47,7 +47,7 @@ export function renderV2PanelCalendarsContacts(props: PanelSurfaceProps, authori
       + field('mailx-collections-default', t(msgid('Default calendar')), select('mailx-collections-default', [], { 'data-mailx-collections-default': true }, true, ' dir="ltr"')))
     + `<div class="v2-panel-extra__fields" data-mailx-descriptions><p>${esc(t(msgid('Nothing has been read.')))}</p></div>`
     + collectionList('address-books', t(msgid('Address books')), t(msgid('Add address book'))) + collectionList('task-lists', t(msgid('Task lists')), t(msgid('Add task list')))
-    + state(t(msgid('Collection settings have not been read.')), { 'data-mailx-collections-status': true })
+    + state(t(msgid('Pending')), { 'data-mailx-collections-status': true })
     + actions(`<button type="${canManage ? 'submit' : 'button'}" class="v2-btn v2-btn--primary" data-mailx-collections-save disabled>${esc(t(msgid('Save collection settings')))}</button>` + button(t(msgid('Refresh')), { 'data-mailx-collections-refresh': true }, !canManage)) + `</${tag}>`)
   const davReadable = canManage && props.catalog?.some(tool => tool.id === 'calendars-contacts-config' && tool.status === 'verified') === true
   const dav = section('v2-mailx-dav', t(msgid('Calendar and contact sync (CalDAV and CardDAV)')), v2DavConnection({ t, factsClass: 'v2-panel-extra__facts', actionsClass: 'v2-panel-extra__actions', accountId: account?.id ?? '', canRead: davReadable,

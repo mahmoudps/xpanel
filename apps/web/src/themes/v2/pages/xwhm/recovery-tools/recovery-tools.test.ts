@@ -13,7 +13,7 @@ describe('V2 WHM guarded recovery tools', () => {
       for (const table of tables) expect(table).toMatch(/^<table data-phone-value="[1-4]"(?: data-phone-name="2")?>$/)
     }
     const files = render('/whm/backups/files')
-    expect(files).toContain('<td data-phone-label="Created (UTC)"><bdi dir="ltr" class="v2-mono" data-xp-slot="created"></bdi></td>')
+    expect(files).toContain('<td data-phone-label="Created"><bdi dir="ltr" class="v2-mono" data-xp-slot="created"></bdi></td>')
     expect(files).toContain('<td data-xp-slot="reason" data-phone-label="Reason"></td>')
     expect(render('/whm/backups/restore-more')).toContain('<td data-xp-slot="state" data-phone-label="Mailbox now"></td>')
     expect(renderV2WhmRecoveryToolsPage({ activeRoute: '/whm/backups/files', locale: 'ar' }, admitted)).not.toContain('data-phone-label="Reason"')
@@ -94,7 +94,7 @@ describe('V2 WHM guarded recovery tools', () => {
     expect(html).toContain('data-acct-convert-preview disabled')
     expect(html).toContain('data-acct-convert-apply disabled')
     expect(html).toContain('No conversion has been reviewed.')
-    expect(html).toContain('Conversion availability has not been read.')
+    expect(html).toContain('data-acct-convert-capability>Pending</p>')
     for (const kind of ['domains', 'mail', 'dns', 'conflicts']) expect(html).toContain(`data-acct-convert-rows="${kind}"`)
     expect(html).toContain('type="text" autocomplete="off" spellcheck="false" dir="ltr"')
     expect(html).not.toContain('generation 143')

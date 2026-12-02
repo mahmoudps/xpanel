@@ -60,7 +60,7 @@ export function lifecycleTable(t: Translate, title: string, columns: readonly Li
 }
 
 export function lifecycleFacts(t: Translate, facts: readonly { key: string; label: string; value?: string }[], hook: `data-${string}`): string {
-  return `<dl class="v2-lifecycle__fields">${facts.map(fact => `<div class="v2-lifecycle__field"><dt>${text(t, fact.label)}</dt><dd><bdi dir="ltr"${hookAttrs({ [hook]: fact.key })}>${fact.value === undefined ? text(t, msgid('Loading...')) : escapeHtml(fact.value)}</bdi></dd></div>`).join('')}</dl>`
+  return `<dl class="v2-lifecycle__fields">${facts.map(fact => `<div class="v2-lifecycle__field"><dt>${text(t, fact.label)}</dt><dd><bdi dir="ltr"${hookAttrs({ [hook]: fact.key })}>${fact.value === undefined ? '—' : escapeHtml(fact.value)}</bdi></dd></div>`).join('')}</dl>`
 }
 
 /** The same placement for a table whose markup this page cannot mark: the name and value cells are fixed in the rule. */

@@ -332,11 +332,20 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
       if (boundWizards.has(wizard)) return;
       boundWizards.add(wizard);
       var mode = wizard.getAttribute('data-wizard') || 'stepped';
+      var unsteppedMode = mode === 'stepped' ? 'all' : mode;
       var panels = Array.prototype.slice.call(wizard.querySelectorAll('[data-wizard-step]'));
       var navBtns = Array.prototype.slice.call(wizard.querySelectorAll('[data-wizard-go]'));
       if (panels.length < 2) return;
       var activeIndex = 0;
       var steppedActive = mode === 'stepped';
+
+      function syncToggleButtons() {
+        wizard.setAttribute('data-wizard', steppedActive ? 'stepped' : unsteppedMode);
+        wizard.querySelectorAll('[data-wizard-toggle]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', steppedActive ? 'true' : 'false');
+          btn.textContent = steppedActive ? t('Show all steps') : t('Step-by-step mode');
+        });
+      }
 
       function syncStep(index, focusPanel) {
         activeIndex = Math.max(0, Math.min(panels.length - 1, index));
@@ -398,11 +407,27 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
       wizard.querySelectorAll('[data-wizard-toggle]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           steppedActive = !steppedActive;
-          btn.setAttribute('aria-pressed', steppedActive ? 'true' : 'false');
-          btn.textContent = steppedActive ? t('Show all steps') : t('Step-by-step mode');
+          syncToggleButtons();
           syncStep(activeIndex, false);
         });
       });
+      wizard.querySelectorAll('form').forEach(function (form) {
+        form.addEventListener('invalid', function (ev) {
+          if (!steppedActive) return;
+          var target = ev.target;
+          if (!target || !target.closest) return;
+          var stepPanel = target.closest('[data-wizard-step]');
+          var idx = panels.indexOf(stepPanel);
+          if (idx >= 0 && idx !== activeIndex) syncStep(idx, false);
+        }, true);
+        form.addEventListener('reset', function () {
+          wizard.querySelectorAll('[aria-invalid="true"]').forEach(function (el) {
+            el.removeAttribute('aria-invalid');
+          });
+          syncStep(0, false);
+        });
+      });
+      syncToggleButtons();
       syncStep(0, false);
     });
   }
@@ -632,34 +657,78 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
   }
 
   var TIMEZONE_STORAGE_KEY = 'xpanel.timezone';
+  function toAsciiDigits(value) {
+    return String(value == null ? '' : value).replace(/[\u0660-\u0669\u06F0-\u06F9]/g, function (ch) {
+      var code = ch.charCodeAt(0);
+      return String(code >= 0x06f0 ? code - 0x06f0 : code - 0x0660);
+    });
+  }
   function activeTimeZone() {
     var attr = document.documentElement.getAttribute('data-user-timezone');
-    if (attr) return attr;
+    if (attr) return attr.trim();
     try {
       var stored = window.localStorage ? localStorage.getItem(TIMEZONE_STORAGE_KEY) : null;
-      if (stored) return stored;
+      if (stored) return stored.trim();
     } catch (_error) {}
     return '';
   }
   function formatDateInTimeZone(date, tz) {
     try {
-      var opts = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false };
+      var opts = {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+        numberingSystem: 'latn'
+      };
       if (tz && tz !== 'local') opts.timeZone = tz;
-      var parts = new Intl.DateTimeFormat('en-GB', opts).formatToParts(date);
+      var parts = new Intl.DateTimeFormat('en-CA', opts).formatToParts(date);
       var map = {};
-      parts.forEach(function (part) { map[part.type] = part.value; });
+      parts.forEach(function (part) { map[part.type] = toAsciiDigits(part.value); });
       if (map.year && map.month && map.day && map.hour && map.minute) {
-        return map.year + '-' + map.month + '-' + map.day + ' ' + map.hour + ':' + map.minute;
+        var hour = map.hour === '24' ? '00' : map.hour;
+        return map.year + '-' + map.month + '-' + map.day + ' ' + hour + ':' + map.minute;
       }
     } catch (_error) {}
     var pad = function (n) { return n < 10 ? '0' + n : String(n); };
     return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
   }
-  function enhanceLocalTimes(root) {
+  function shortTimeZoneName(date, tz) {
+    try {
+      var opts = { timeZoneName: 'short', hour: '2-digit', minute: '2-digit' };
+      if (tz && tz !== 'local') opts.timeZone = tz;
+      var parts = new Intl.DateTimeFormat('en-CA', opts).formatToParts(date);
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].type === 'timeZoneName' && parts[i].value) return toAsciiDigits(parts[i].value);
+      }
+    } catch (_error) {}
+    return '';
+  }
+  function setTimeElementText(el, text) {
+    var bdi = el.querySelector('bdi');
+    if (bdi) {
+      if (!bdi.getAttribute('dir')) bdi.setAttribute('dir', 'ltr');
+      bdi.textContent = text;
+      return;
+    }
+    if (el.closest && el.closest('[dir="ltr"]')) {
+      el.textContent = text;
+      return;
+    }
+    var wrapper = document.createElement('bdi');
+    wrapper.setAttribute('dir', 'ltr');
+    wrapper.textContent = text;
+    el.replaceChildren(wrapper);
+  }
+  function formatTimeElements(root) {
+    var scope = root || document;
     var pref = activeTimeZone();
     var browserTz = '';
     try { browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_error) {}
-    root.querySelectorAll('time[datetime]').forEach(function (el) {
+    scope.querySelectorAll('time[datetime]').forEach(function (el) {
+      if (el.hasAttribute('data-tz-fixed')) return;
       var iso = el.getAttribute('datetime');
       if (!iso) return;
       var date = new Date(iso);
@@ -667,23 +736,33 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
       if (el.getAttribute('data-utc-text') === null) {
         el.setAttribute('data-utc-text', el.textContent || '');
       }
-      var targetTz = pref === 'local' ? (browserTz || 'UTC') : (pref || '');
+      var targetTz = pref === 'local' ? (browserTz || 'local') : (pref || '');
       var localFormatted = formatDateInTimeZone(date, targetTz || 'local');
-      var tzLabel = targetTz || browserTz;
+      var tzLabel = targetTz && targetTz !== 'local' ? targetTz : (browserTz || shortTimeZoneName(date, 'local'));
       if (targetTz && targetTz !== 'UTC') {
-        el.textContent = localFormatted + ' ' + targetTz;
+        var badge = targetTz === 'local' ? (tzLabel || 'local') : targetTz;
+        setTimeElementText(el, localFormatted + (badge ? ' ' + badge : ''));
+        var shortTz = shortTimeZoneName(date, targetTz);
         el.title = 'UTC: ' + date.toISOString();
+        if (shortTz) el.setAttribute('data-tz-short', shortTz);
       } else {
-        if (el.getAttribute('data-utc-text') !== null && pref === 'UTC') {
-          el.textContent = el.getAttribute('data-utc-text');
+        var utcText = el.getAttribute('data-utc-text');
+        if (pref === 'UTC') {
+          setTimeElementText(el, utcText || (formatDateInTimeZone(date, 'UTC') + ' UTC'));
         }
         el.title = t('Local time: {time}', { time: localFormatted + (tzLabel ? ' (' + tzLabel + ')' : '') });
+        el.removeAttribute('data-tz-short');
       }
     });
-    root.querySelectorAll('select[data-user-timezone-select]').forEach(function (sel) {
+  }
+  function enhanceLocalTimes(root) {
+    var scope = root || document;
+    var pref = activeTimeZone();
+    formatTimeElements(scope);
+    scope.querySelectorAll('select[data-user-timezone-select]').forEach(function (sel) {
+      if (pref && sel.value !== pref) sel.value = pref;
       if (sel.getAttribute('data-tz-bound') === '1') return;
       sel.setAttribute('data-tz-bound', '1');
-      if (pref) sel.value = pref;
       sel.addEventListener('change', function () {
         applyTimeZone(sel.value);
       });
@@ -701,7 +780,16 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
     else document.documentElement.removeAttribute('data-user-timezone');
     enhanceLocalTimes(document);
   }
+  document.addEventListener('xpanel:timezone-change', function (ev) {
+    var tz = ev && ev.detail && typeof ev.detail.timeZone === 'string' ? ev.detail.timeZone : '';
+    applyTimeZone(tz);
+  });
+  document.addEventListener('xpanel:route-swapped', function (ev) {
+    var target = ev && ev.detail && ev.detail.root ? ev.detail.root : document;
+    enhanceLocalTimes(target);
+  });
   window.__xpanelApplyTimeZone = applyTimeZone;
+  window.__xpanelFormatTimeElements = formatTimeElements;
 
   var SIDEBAR_STORAGE_KEY = 'xpanel.sidebar.collapsed';
   function setSidebarCollapsed(collapsed, persist) {

@@ -37,7 +37,7 @@ describe('add-on services workspace', () => {
   it('keeps package states unread when the catalog fails, and refuses without the runner', async () => {
     document.body.innerHTML = renderSwAddonServicesWorkspace({ locale: 'en', canRead: true, canManage: true })
     boot(vi.fn(async (_method: string, path: string) => { if (path.includes('software-center')) throw new Error('down'); return view(false) }), async () => true); await tick()
-    expect(document.querySelector('[data-sw-addons-rows] tr')!.children[2]!.textContent).toBe('Not read')
+    expect(document.querySelector('[data-sw-addons-rows] tr')!.children[2]!.textContent).toBe('Unavailable')
     expect(document.querySelector<HTMLButtonElement>('[data-sw-action="stop"]')!.disabled).toBe(true)
     expect(() => readAddonPackageStates({ page: 'module', state: 'read', components: [] })).toThrow()
   })

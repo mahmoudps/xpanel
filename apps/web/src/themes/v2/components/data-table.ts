@@ -76,12 +76,15 @@ export function dataTableRow(props: Pick<DataTableProps, 'columns' | 'actions' |
 // A selected row is its checked checkbox, so there is no class to toggle. The actions column scrolls with the table:
 // a sticky one covered the last data column whenever the table was a little wider than its card. The cell stays
 // positioned so its visually hidden header label scrolls with it instead of widening the page.
-export const DATA_TABLE_CSS = `.v2-table th.v2-table__end,.v2-table td.v2-table__end{text-align:end}
+export const DATA_TABLE_CSS = `.v2-table thead th{background:var(--subtle);font-size:12px;text-transform:none;color:var(--muted);border-block-end:1px solid var(--line)}
+.v2-table th.v2-table__end,.v2-table td.v2-table__end{text-align:end}
 .v2-table .v2-table__check{inline-size:48px;padding-inline-end:0}
 .v2-table .v2-table__actions{position:relative;text-align:end;white-space:nowrap}
 .v2-table .v2-table__actions>*{display:inline-flex;gap:var(--space-1);vertical-align:middle}
+.v2-table tbody tr{transition:background-color var(--dur-press) var(--ease-out)}
+.v2-table tbody tr:is(:hover,:focus-within)>:is(td,th[scope=row]){background:var(--subtle)}
 .v2-table tr:has(>.v2-table__check>input:checked)>td{background:var(--accent-soft)}
-.v2-table tbody .v2-table__state:hover>td{background:transparent}
+.v2-table tbody .v2-table__state:is(:hover,:focus-within)>td{background:transparent}
 .v2-table__state>td{padding:var(--space-3);text-align:center;color:var(--muted);font-size:13px}
 .v2-table__state:is([aria-hidden],[data-table-state=loading])>td{padding-block:12px;text-align:start}
 .v2-table__error{display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--text)}
