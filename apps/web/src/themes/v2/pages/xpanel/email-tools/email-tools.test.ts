@@ -80,8 +80,8 @@ describe('v2 account email tool family', () => {
       expect(html).not.toContain(foreignDomain.name)
       expect(html).not.toContain(foreignMailbox.login)
     }
-    expect(renderV2PanelEmailFilters({ account }, authority)).toContain('Mailbox options have not been read.')
-    expect(renderV2PanelEmailFilters({ account, serviceUsers: [] }, authority)).not.toContain('Mailbox options have not been read.')
+    expect(renderV2PanelEmailFilters({ account }, authority)).toContain('>Unavailable<')
+    expect(renderV2PanelEmailFilters({ account, serviceUsers: [] }, authority)).not.toContain('>Unavailable<')
     expect(by(renderV2PanelMailingLists({ account }, authority), 'data-ml-create')?.attrs.has('disabled')).toBe(true)
   })
 
@@ -92,7 +92,7 @@ describe('v2 account email tool family', () => {
     expect(matched).toContain('>17</bdi>')
     const foreign = renderV2PanelMailingLists({ ...props, plan: { ...plan, id: 'neighbor-plan', caps: { ...plan.caps, mailingLists: 901 } } }, authority)
     expect(foreign).not.toContain('>901</bdi>')
-    expect(foreign).toContain('Loading...')
+    expect(foreign).toContain('—')
   })
 
   it('preserves saved list configuration and the independent delivery/moderation workspace', () => {
@@ -120,7 +120,7 @@ describe('v2 account email tool family', () => {
       expect(Object.fromEntries(node.attrs)).toMatchObject({ type: 'number', min: '0', max: '100', step: '0.5', dir: 'ltr' })
     }
     expect(by(html, 'data-mailx-tools')?.attrs.get('data-mailx-tools-section')).toBe('spam')
-    expect(html).toContain('Mailbox spam state has not been read.')
+    expect(html).toContain('Pending')
     expect(by(html, 'data-boxtrapper')?.attrs.get('data-boxtrapper-scope')).toBe('owner')
     // The held-mail read failures have their own line beside the table; the fragment carries no style block.
     expect(by(html, 'data-boxtrapper-queue-status')?.attrs.has('hidden')).toBe(true)

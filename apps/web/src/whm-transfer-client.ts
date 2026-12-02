@@ -35,7 +35,7 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
   }
   const stateLabel = (state: string): string => {
     const copy: Record<string, string> = { created: msgid('Source review saved'), connected: msgid('Source connection observed'), inventoried: msgid('Inventory read'), selected: msgid('Selection saved'), reviewed: msgid('Review ready'), applying: msgid('Transfer running'), completed: msgid('Transfer finished'), failed: msgid('Failed'), cancelled: msgctxt('whm-transfer-client', 'Cancelled') }
-    return ((copy[state]) ? t(copy[state]!) : null) ?? t(msgctxt('whm-transfer-client', 'Not read'))
+    return ((copy[state]) ? t(copy[state]!) : null) ?? t('Unavailable')
   }
   document.querySelectorAll<HTMLElement>('[data-transfer-workspace]').forEach(root => {
     if (root.dataset.transferBound === 'true') return
@@ -313,7 +313,18 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
             if (resolve.disabled || busy || reviewRequired || !row.isConnected || !root.contains(row) || !verifyTemplates() || selected?.session.id !== sessionId || selected?.revision !== revision || selectionChanged()) return
             const id = ids.find(id => [...conflict.options].some(option => option.value === id))
             if (!id) return
-            conflict.value = id; paintResolution(); if (!resolution.disabled) resolution.focus()
+            conflict.value = id; paintResolution()
+            const stepPanel = resolution.closest<HTMLElement>('[data-ds-wizard-step]')
+            const wiz = stepPanel?.closest<HTMLElement>('[data-ds-wizard]')
+            if (stepPanel && stepPanel.hidden && wiz) {
+              const stepIndex = Number(stepPanel.dataset.dsWizardStep)
+              wiz.querySelectorAll<HTMLElement>('[data-ds-wizard-step]').forEach(panel => { panel.hidden = panel !== stepPanel })
+              if (Number.isFinite(stepIndex)) {
+                wiz.dataset.activeStep = String(stepIndex)
+                wiz.dispatchEvent(new CustomEvent('xpanel:wizard-step', { detail: { step: stepIndex } }))
+              }
+            }
+            if (!resolution.disabled) resolution.focus()
           })
           inventoryRows.push({ row, select: choice, resolve, conflicts: ids })
         }
@@ -364,7 +375,7 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
       if (approvedNotice) approvedNotice.textContent = t('The server parsed this archive. Review what is not imported, choose a plan and import the account.')
       const plan = value.plan, account = plan.account as Record<string, unknown>
       const title = document.createElement('p'); title.textContent = display(account.username) + ' · ' + display(account.primaryDomain); archiveBox.append(title)
-      const notRead = t(msgctxt('whm-transfer-client', 'Not read')), reviewOnly = t('Imported')
+      const notRead = t('Unavailable'), reviewOnly = t('Imported')
       const returned = (items: unknown): Record<string, unknown>[] => Array.isArray(items) ? items.filter(object) : []
       const empty = t('No records were returned for this part of the parsed review.')
       fillBody(partBody('domains'), 'transfer-import-part', returned(plan.domains).map(domain => ({ item: domain.name, source: domain.name, target: domain.docRoot, state: reviewOnly })), empty)
@@ -439,12 +450,12 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
         const foundCount = typeof selected?.summary?.foundCount === 'number' ? selected.summary.foundCount : Array.isArray(inventory.accounts) ? inventory.accounts.length : null
         const selCount = typeof selected?.summary?.selectedCount === 'number' ? selected.summary.selectedCount : Array.isArray(selection.accounts) ? selection.accounts.length : null
         const selBytes = typeof selected?.summary?.selectedDiskBytes === 'number' ? selected.summary.selectedDiskBytes : null
-        kpiAccounts.textContent = !selected ? t('No saved sessions') : foundCount === null ? t(msgctxt('whm-transfer-client', 'Not read')) : t('{selected} of {found}', { selected: selCount ?? 0, found: foundCount }) + (selBytes !== null ? ' · ' + formatAsciiBytes(selBytes) : '')
+        kpiAccounts.textContent = !selected ? t('No saved sessions') : foundCount === null ? t('Pending') : t('{selected} of {found}', { selected: selCount ?? 0, found: foundCount }) + (selBytes !== null ? ' · ' + formatAsciiBytes(selBytes) : '')
       }
       if (kpiConflicts) {
         const totalConf = typeof selected?.summary?.conflictCount === 'number' ? selected.summary.conflictCount : object(selected?.session.inventory) ? conflicts.length : null
         const unresolved = typeof selected?.summary?.unresolvedConflictCount === 'number' ? selected.summary.unresolvedConflictCount : null
-        kpiConflicts.textContent = !selected ? t('No saved sessions') : totalConf === null ? t(msgctxt('whm-transfer-client', 'Not read')) : totalConf === 0 ? t('None') : unresolved !== null && unresolved > 0 ? t('{total} ({unresolved} unresolved)', { total: totalConf, unresolved }) : t('{total} resolved', { total: totalConf })
+        kpiConflicts.textContent = !selected ? t('No saved sessions') : totalConf === null ? t('Pending') : totalConf === 0 ? t('None') : unresolved !== null && unresolved > 0 ? t('{total} ({unresolved} unresolved)', { total: totalConf, unresolved }) : t('{total} resolved', { total: totalConf })
       }
       if (kpiReady) {
         const readyCount = typeof selected?.summary?.readyCount === 'number' ? selected.summary.readyCount : selected?.review ? reviewed.length : null
@@ -518,7 +529,7 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
         const selectedNames = new Set(Array.isArray(selection.accounts) ? selection.accounts : [])
         const sourceAccounts = Array.isArray(inventory.accounts) ? inventory.accounts.filter(object) : []
         fillApproved('transfer-identities', sourceAccounts.map(account => {
-          const notRead = t(msgctxt('whm-transfer-client', 'Not read'))
+          const notRead = t('Unavailable')
           const matching = conflicts.filter(value => object(value) && (value.subject === account.username || comparison && typeof account.primaryDomain === 'string' && value.subject === account.primaryDomain)).filter(object)
           const number = (value: unknown): string => Number.isSafeInteger(value) && (value as number) >= 0 ? display(value) : notRead
           return { selected: selectedNames.has(account.username) ? t('Yes') : t('No'), checked: selectedNames.has(account.username), username: account.username, domain: account.primaryDomain,
@@ -530,7 +541,7 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
         }))
         fillApproved('transfer-plans', (Array.isArray(inventory.plans) ? inventory.plans.filter(object) : []).map(plan => {
           const mapped = reviewed.filter(object).find(account => sourceAccounts.some(source => source.username === account.source && source.plan === plan.name))
-          return { source: plan.name, target: mapped?.plan ?? t(msgctxt('whm-transfer-client', 'Not read')), owner: t(msgctxt('whm-transfer-client', 'Not read')), conflict: conflicts.filter(value => object(value) && value.kind === 'plan' && value.subject === plan.name).map(() => t('Review selection')).join(', ') }
+          return { source: plan.name, target: mapped?.plan ?? t('Pending'), owner: t('Unavailable'), conflict: conflicts.filter(value => object(value) && value.kind === 'plan' && value.subject === plan.name).map(() => t('Review selection')).join(', ') }
         }))
         if (planNotice) planNotice.textContent = t('The source plans came from authenticated inventory. Destination mappings appear only after review; ownership has not been read.')
         const notice = pageRoot.querySelector<HTMLElement>('[data-transfer-identities-observation]')
@@ -553,7 +564,7 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
           const count = (key: string): string => Array.isArray(result[key]) ? String((result[key] as unknown[]).length) : typeof result[key] === 'number' ? String(result[key]) : waiting
           return { account: name + (object(value) && typeof value.targetUsername === 'string' && value.targetUsername !== name ? ' → ' + value.targetUsername : ''),
             home: done && object(result.home) ? t('{size}, compared', { size: formatAsciiBytes(Number(result.home.bytes)) }) : waiting, databases: done ? count('databases') : waiting, mail: done ? count('mailboxes') : waiting, dns: done ? count('zones') : waiting,
-            state: (object(value) ? (phases[String(value.phase)] ?? t(msgctxt('whm-transfer-client', 'Not read'))) + ' · ' + formatAsciiBytes(Number(value.bytes)) + ' / ' + formatAsciiBytes(Number(value.totalBytes)) : '') + (object(value) && typeof value.error === 'string' ? ' · ' + value.error : '') }
+            state: (object(value) ? (phases[String(value.phase)] ?? t('Unavailable')) + ' · ' + formatAsciiBytes(Number(value.bytes)) + ' / ' + formatAsciiBytes(Number(value.totalBytes)) : '') + (object(value) && typeof value.error === 'string' ? ' · ' + value.error : '') }
         }))
         const note = pageRoot.querySelector<HTMLElement>('[data-transfer-progress-state]')
         if (note) { note.dataset.transferProgressState = 'read'; note.textContent = selected?.stopRequested && selected.session.state === 'applying' ? t('The transfer stops after the current account.') : selected?.session.live === true ? t('Each account is copied while it stays live. The source is then suspended for the final sync, and its sites and mail pass through to this server.') : t('Accounts are copied one at a time. The source is only read; a failed account is removed again.') }

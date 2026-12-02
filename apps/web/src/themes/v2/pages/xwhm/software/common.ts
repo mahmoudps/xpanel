@@ -39,9 +39,9 @@ export const section = (key: string, title: string, html: string, hooks?: HookAt
   return focusable ? `<div tabindex="-1"${hookAttrs(hooks)}>${body}</div>` : body
 }
 export function facts(t: Translate, rows: readonly (readonly [string, string])[], attribute: string): string {
-  return `<dl class="v2-whm-data__facts">${rows.map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd ${attribute}="${esc(key)}">${esc(t(msgid('Loading...')))}</dd></div>`).join('')}</dl>`
+  return `<dl class="v2-whm-data__facts">${rows.map(([key, label]) => `<div><dt>${esc(t(label))}</dt><dd ${attribute}="${esc(key)}">—</dd></div>`).join('')}</dl>`
 }
-export function table(t: Translate, title: string, headers: readonly string[], hooks: HookAttributes, unread = t(msgid('Loading...'))): string {
+export function table(t: Translate, title: string, headers: readonly string[], hooks: HookAttributes, unread = t(msgid('Pending'))): string {
   return `<div class="v2-whm-data__scroll" role="region" tabindex="0" aria-label="${esc(title)}"><table data-phone-labels><caption class="v2-sr">${esc(title)}</caption><thead><tr>${headers.map(label => `<th scope="col">${esc(t(label))}</th>`).join('')}</tr></thead><tbody${hookAttrs(hooks)} data-columns="${headers.length}"><tr><td colspan="${headers.length}">${esc(unread)}</td></tr></tbody></table></div>`
 }
 export function page(input: WhmDataPageInput, route: string, title: string, description: string, body: string, hooks?: HookAttributes, actionsHtml?: string): string {

@@ -18,7 +18,11 @@ describe('phone table rows keep two columns instead of scrolling sideways', () =
     it(`lays every ${theme} row out as the name opposite its value on a phone`, () => {
       expect(sheet).toContain(block)
       expect(block).toMatch(/^@media ?\(max-width: ?600px\) ?\{/)
-      expect(block).toMatch(/min-(?:inline-size|width): ?0 ?!important/)
+      if (theme === 'classic') expect(block).toMatch(/min-(?:inline-size|width): ?0 ?!important/)
+      else {
+        expect(block).toMatch(/min-(?:inline-size|width): ?0/)
+        expect(block).not.toContain('!important')
+      }
       expect(block).toMatch(/tr(?::not\(\[hidden\]\))? ?\{ ?display: ?grid; ?grid-template-columns: ?minmax\(0, ?1fr\) fit-content\(50%\)/)
     })
   }
@@ -27,7 +31,8 @@ describe('phone table rows keep two columns instead of scrolling sideways', () =
     // The foundation cell border adds no specificity, so the phone reset `tr>*{border:0}` wins for cells and row headers alike.
     expect(V2_BASE_CSS).toContain(':where(td,tbody th){padding:14px 16px;border-top:1px solid var(--line)')
     expect(V2_BASE_CSS).not.toContain(':is(td,tbody th)')
-    expect(V2_PHONE_TABLE_ROWS_CSS).toContain(' tr>*{grid-column:1;padding:0!important;border:0;')
+    expect(V2_PHONE_TABLE_ROWS_CSS).toContain(' tr>*{grid-column:1;border:0;')
+    expect(V2_PHONE_TABLE_ROWS_CSS).toContain(' tr>*{padding:0}')
     expect(V2_PHONE_TABLE_ROWS_CSS).toContain(' tbody tr:not(:last-child){border-block-end:1px solid var(--line)}')
   })
 
@@ -61,7 +66,8 @@ describe('phone table rows keep two columns instead of scrolling sideways', () =
       for (const label of ['Active state', 'Load state']) expect(manager).not.toContain(`data-phone-label="${ar(label)}"`)
     }
     // The services page puts the facts under the name and its state as one wrapping line.
-    expect(WHM_SERVICES_CSS).toMatch(/\.v2-services tbody tr:not\(\[hidden\]\)\{display:flex!important;flex-wrap:wrap/)
+    expect(WHM_SERVICES_CSS).toMatch(/\.v2-services :is\(\.v2-services__table,\.v2-table\) tbody tr:not\(\[hidden\]\)\{display:flex;flex-wrap:wrap/)
+    expect(WHM_SERVICES_CSS).not.toContain('!important')
     expect(dataTable(t, { id: 'units', caption: 'Units', columns: [{ label: 'Unit' }], rows: [], phoneValueColumn: 3 })).toContain('class="v2-table v2-table--value-3"')
   })
 })

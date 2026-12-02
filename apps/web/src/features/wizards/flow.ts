@@ -37,7 +37,7 @@ export function renderGuidedWizard(options: GuidedWizardOptions): string {
     activeStepIndex,
     disabled: Boolean(options.disabled),
     ...(options.hideSubmit ? { hideSubmit: true } : {}),
-    revealAllPanels: options.revealAllPanels ?? true,
+    revealAllPanels: options.revealAllPanels ?? false,
     ...(options.preflightState ? { preflightState: options.preflightState } : {}),
     ...(options.changePlan ? { changePlan: options.changePlan } : {}),
     ...(options.progressSteps ? { progressSteps: options.progressSteps } : {}),

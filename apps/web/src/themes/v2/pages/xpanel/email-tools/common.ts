@@ -61,7 +61,7 @@ export const section = (id: string, title: string, bodyHtml: string, hooks?: Hoo
   card({ title, titleId: `${id}-heading`, bodyHtml, ...(hooks ? { hooks } : {}), ...(actionsHtml ? { actionsHtml } : {}) })
 export const table = (id: string, label: string, columns: readonly string[], bodyHtml: string, hooks?: HookAttributes, headHooks?: HookAttributes): string =>
   `<div class="v2-panel-extra__table" role="region" tabindex="0" aria-label="${esc(label)}"><table id="${esc(id)}" class="v2-table"${phoneLabels(columns)}><caption class="v2-sr">${esc(label)}</caption><thead${hookAttrs(headHooks)}><tr>${columns.map(column => `<th scope="col">${esc(column)}</th>`).join('')}</tr></thead><tbody${hookAttrs(hooks)}>${bodyHtml}</tbody></table></div>`
-export const unread = (t: Translate, columns: number): string => `<tr><td colspan="${columns}">${esc(t(msgid('Nothing has been read.')))}</td></tr>`
+export const unread = (t: Translate, columns: number): string => `<tr><td colspan="${columns}">${esc(t(msgid('Pending')))}</td></tr>`
 export const state = (message: string, hooks?: HookAttributes): string => `<p data-state="unread" role="status"${hookAttrs(hooks)}>${esc(message)}</p>`
 export const header = (t: Translate, route: string, title: string, description: string): string =>
   pageHeader(t, { route, title, description, breadcrumb: [{ label: t(msgid('Home')), href: '/home' }, { label: title }] })

@@ -162,7 +162,7 @@ function bindWhmSoftwareCenter(askDialog: ((options: Record<string, unknown>) =>
       const family = q<HTMLElement>('[data-sc-family]'), observedAt = q<HTMLElement>('[data-sc-observed-at]'), php = q<HTMLElement>('[data-sc-php-versions]')
       if (family) family.textContent = view.family === 'debian' ? 'dpkg / apt' : view.family === 'rhel' ? 'rpm / dnf' : t('Unavailable')
       if (observedAt) observedAt.textContent = formatDisplayDateTime(view.observedAt)
-      if (php) php.textContent = view.state !== 'read' ? t('Not read') : view.phpVersions.length ? view.phpVersions.join(', ') : t('No supported PHP version is installed')
+      if (php) php.textContent = view.state !== 'read' ? t('Unavailable') : view.phpVersions.length ? view.phpVersions.join(', ') : t('No supported PHP version is installed')
       const buckets = new Map<string, any[]>()
       for (const item of view.components) {
         const key = page === 'module' && item.phpVersion ? 'php-' + item.phpVersion : item.category

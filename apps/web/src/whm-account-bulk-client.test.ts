@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { tools } from '@xpanel/catalog'
 import type { Account, Plan } from '@xpanel/core'
 import { renderWhmSurface, type WhmSurfaceProps } from './surfaces/xwhm.ts'
+import { v2Messages } from './themes/v2/messages.ts'
+import { renderV2WhmAccountList } from './themes/v2/pages/xwhm/accounts/list.ts'
 import { readAccountBulkResult, WHM_ACCOUNT_BULK_CLIENT_BINDING } from './whm-account-bulk-client.ts'
 
 const operationId = '50000000-0000-4000-8000-000000000001'
@@ -98,5 +100,19 @@ describe('bulk account bar', { tags: ['feature'] }, () => {
     expect(calls).toBe(1)
     expect(bar().querySelector('[data-account-bulk-status]')!.textContent).toContain('could not be verified')
     expect([control('suspend'), control('unsuspend'), control('plan'), box(1)].every(item => item.disabled)).toBe(true)
+  })
+
+  it('binds select-all from the v2 table thead outside the bulk bar', () => {
+    document.body.innerHTML = renderV2WhmAccountList(v2Messages.translator('en'), props)
+    boot(async () => reply([]), async () => true)
+    const all = document.querySelector<HTMLInputElement>('[data-account-select-all]')!
+    expect(all.closest('thead')).not.toBeNull()
+    expect(bar().contains(all)).toBe(false)
+    all.click()
+    expect([1, 2, 3].map(n => box(n).checked)).toEqual([true, true, true])
+    expect(bar().querySelector('[data-account-selected-count]')!.textContent).toBe('3 selected')
+    all.click()
+    expect([1, 2, 3].map(n => box(n).checked)).toEqual([false, false, false])
+    expect(bar().querySelector('[data-account-selected-count]')!.textContent).toBe('0 selected')
   })
 })

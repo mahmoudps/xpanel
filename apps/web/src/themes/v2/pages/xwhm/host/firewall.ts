@@ -20,7 +20,7 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
   const { t, readable } = hostContext(props, route)
   const qualified = readable && props.catalog?.some(tool => tool.id === 'aapanel-port-rules' && tool.status === 'verified' && tool.delivery.status === 'verified') === true
   const rules = qualified ? props.firewallRules : undefined
-  const unread = t(msgid('Loading...'))
+  const unread = t(msgid('Pending')), dash = '—'
   const action = (rule: FirewallRule): string => statusPill({ label: t(rule.action === 'accept' ? msgid('Allow') : rule.action === 'reject' ? msgid('Reject') : msgid('Drop')), tone: rule.action === 'accept' ? 'ok' : 'bad' })
   const field = (name: string, label: string, type: 'text' | 'textarea' | 'file' = 'text', disabled = true): string => {
     const id = `v2-firewall-${name}`
@@ -34,23 +34,23 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
     forward: [msgid('Protocol'), msgid('Listen port'), msgid('Destination'), msgid('Allowed source'), msgid('Note')],
     icmp: [msgid('Action'), msgid('Source'), msgid('Type and family'), msgid('Rate limit'), msgid('Why')],
     'prefix-list': [msgid('Name'), msgid('Action'), msgid('Entries'), msgid('Ports'), msgid('File'), msgid('Updated')],
-    banned: [msgid('Address'), msgid('Reason'), msgid('Source'), msgid('Banned at (UTC)'), msgid('Expires (UTC)')],
+    banned: [msgid('Address'), msgid('Reason'), msgid('Source'), msgid('Started'), msgid('Expires')],
   }
   const cells = (rule: FirewallRule): readonly string[] => {
     const source = rule.source === null ? escapeHtml(t(msgid('Any source'))) : technical(rule.source)
     switch (rule.kind) {
-      case 'port': return [String(rules!.indexOf(rule) + 1), action(rule), technical(rule.protocol), technical(rule.port), source, escapeHtml(unread), escapeHtml(unread), escapeHtml(rule.comment), hostButton(t(msgid('Manage')), undefined, { disabled: true })]
-      case 'ip': return [action(rule), source, technical(rule.port), escapeHtml(rule.comment), escapeHtml(unread), escapeHtml(unread)]
+      case 'port': return [String(rules!.indexOf(rule) + 1), action(rule), technical(rule.protocol), technical(rule.port), source, dash, dash, escapeHtml(rule.comment), hostButton(t(msgid('Manage')), undefined, { disabled: true })]
+      case 'ip': return [action(rule), source, technical(rule.port), escapeHtml(rule.comment), dash, dash]
       case 'forward': return [technical(rule.protocol), technical(rule.port), technical(rule.forwardTo), source, escapeHtml(rule.comment)]
-      case 'icmp': return [action(rule), source, escapeHtml(unread), escapeHtml(unread), escapeHtml(rule.comment)]
-      case 'prefix-list': return [technical(rule.list), action(rule), escapeHtml(unread), technical(rule.port), escapeHtml(unread), escapeHtml(unread)]
+      case 'icmp': return [action(rule), source, dash, dash, escapeHtml(rule.comment)]
+      case 'prefix-list': return [technical(rule.list), action(rule), dash, technical(rule.port), dash, dash]
     }
   }
   const saved = (kind: typeof CATEGORIES[number][0]) => kind === 'banned' ? undefined : rules?.filter(rule => rule.kind === kind)
   const categories = CATEGORIES.map(([kind, label]) => {
     const selected = saved(kind)
     const table = hostTable(t, `firewall-${kind}`, t(label), headers[kind].map(heading => t(heading)), (selected ?? []).map(rule => ({ hooks: { 'data-list-row': true, 'data-list-action': rule.kind === 'prefix-list' ? undefined : rule.action }, cellsHtml: cells(rule).map((cell, index) => `<span data-phone-label="${escapeHtml(t(headers[kind][index]!))}">${cell}</span>`) })),
-      selected === undefined ? t(msgid('Nothing has been read yet.')) : t(msgid('No saved rules of this type.')))
+      selected === undefined ? t(msgid('Pending')) : t(msgid('No saved rules of this type.')))
     // The generic list filter: a search on every list, and action chips where the rows carry data-list-action (prefix lists and bans do not).
     const chips = kind === 'port' || kind === 'ip' || kind === 'icmp'
     const filter = filterBar({ search: { id: `v2-firewall-${kind}-search`, label: t(msgid('Search')), hooks: { 'data-list-filter-search': true } },
@@ -58,7 +58,7 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
     const extras = kind === 'prefix-list' ? `<div class="v2-host__fields">${field('firewall-prefix-name', msgid('List name'))}${field('firewall-prefix-file', msgid('Prefix file'), 'file')}${field('firewall-prefix-ports', msgid('Ports'))}${select('firewall-prefix-action', msgid('Action'), [['accept', msgid('Allow')], ['drop', msgid('Drop')], ['reject', msgid('Reject')]])}</div><p>${escapeHtml(t(msgid('Plain text, one IPv4 or IPv6 range per line. Each list loads as an nftables interval set, so large lists stay fast.')))}</p><div class="v2-host__actions">${hostButton(t(msgid('Upload prefix list')), { 'data-firewall-action': 'upload-list' }, { disabled: true })}${hostButton(t(msgid('Replace file')), { 'data-firewall-action': 'replace-list' }, { disabled: true })}</div>`
       : kind === 'banned' ? `${field('firewall-unban-address', msgid('Address to unban'))}<div class="v2-host__actions">${hostButton(t(msgid('Unban')), { 'data-firewall-action': 'unban' }, { disabled: true })}</div>`
       : kind === 'icmp' ? `<label class="v2-host__choice"><input type="checkbox" role="switch" data-whm-firewall-ping disabled><span>${escapeHtml(t(msgid('Answer ping from the internet')))}</span></label><p>${escapeHtml(t(msgid('When off, the server ignores ping from every address, with the firewall on or off, and ICMP rules below do not apply to ping. Error messages that IPv6 and path MTU discovery need are always allowed.')))}</p>` : ''
-    return `<section class="v2-host__groups" id="v2-firewall-panel-${kind}" role="tabpanel" aria-labelledby="v2-firewall-tab-${kind}" data-whm-firewall-panel="${kind}" data-firewall-category="${kind}" data-list-filter><h3 class="v2-sr">${escapeHtml(t(label))} <span class="v2-muted">(${selected === undefined ? escapeHtml(unread) : selected.length})</span></h3>${filter}${table}<p class="v2-muted" data-list-filter-empty hidden>${escapeHtml(t(msgid('No loaded rows match these filters.')))}</p><p class="v2-host__rowcount">${escapeHtml(t(msgctxt('theme:v2', 'Rules in this list')))} <span class="v2-num" data-firewall-rule-count>${selected === undefined ? escapeHtml(unread) : selected.length}</span></p>${extras}</section>`
+    return `<section class="v2-host__groups" id="v2-firewall-panel-${kind}" role="tabpanel" aria-labelledby="v2-firewall-tab-${kind}" data-whm-firewall-panel="${kind}" data-firewall-category="${kind}" data-list-filter><h3 class="v2-sr">${escapeHtml(t(label))} <span class="v2-muted">(${selected === undefined ? dash : selected.length})</span></h3>${filter}${table}<p class="v2-muted" data-list-filter-empty hidden>${escapeHtml(t(msgid('No loaded rows match these filters.')))}</p><p class="v2-host__rowcount">${escapeHtml(t(msgctxt('theme:v2', 'Rules in this list')))} <span class="v2-num" data-firewall-rule-count>${selected === undefined ? dash : selected.length}</span></p>${extras}</section>`
   }).join('')
   const tabs = `<div class="v2-tabs" role="tablist" aria-label="${escapeHtml(t(msgid('Rule categories')))}">${CATEGORIES.map(([kind, label], index) => `<button type="button" role="tab" id="v2-firewall-tab-${kind}" aria-controls="v2-firewall-panel-${kind}" aria-selected="${index === 0 ? 'true' : 'false'}" tabindex="${index === 0 ? '0' : '-1'}" data-whm-firewall-tab="${kind}" disabled>${escapeHtml(t(label))}${saved(kind) === undefined ? '' : `<span class="v2-count v2-num">${saved(kind)!.length}</span>`}</button>`).join('')}</div>`
   const power = hostCard('firewall-switch', t(msgid('Firewall')), `<div class="v2-host__power" data-whm-firewall-policy data-whm-firewall-can-manage="${qualified}"><div class="v2-host__groups"><label class="v2-host__choice"><input type="checkbox" role="switch" data-whm-firewall-enabled disabled><span>${escapeHtml(t(msgid('Filter inbound traffic')))}</span></label><p role="status" data-state="unread" data-whm-firewall-policy-status>${escapeHtml(unread)}</p></div><p>${escapeHtml(t(msgid('On drops what no rule allows. A first switch-on writes rules for the panel, SSH, sites, mail, DNS and FTP. Turning it off leaves the rules saved.')))}</p></div>`)
@@ -70,14 +70,14 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
   const ports = ([[settings?.panelPort, 'xWHM'], [settings?.sshPort, 'SSH']] as const).filter(([port]) => port !== undefined)
   const tile = (label: string, valueHtml: string, noteHtml = ''): string => `<div class="v2-host__tile"><dt>${escapeHtml(t(label))}</dt><dd class="v2-num">${valueHtml}</dd>${noteHtml ? `<dd class="v2-host__tile-note">${noteHtml}</dd>` : ''}</div>`
   const overview = hostCard('firewall-overview', t(msgctxt('theme:v2', 'Current ruleset')), `<dl class="v2-host__tiles" data-firewall-tiles>${[
-    tile(msgid('Generation'), qualified ? technical(props.generationId, unread) : escapeHtml(unread), applied ? `${escapeHtml(t(msgctxt('theme:v2', 'Applied at')))} <bdi class="v2-num" dir="ltr">${escapeHtml(applied)}</bdi>` : ''),
-    tile(msgid('Enforcement'), policy ? escapeHtml(t(policy.enabled ? msgid('Enabled') : msgid('Off'))) : escapeHtml(unread)),
-    tile(msgctxt('theme:v2', 'Input policy'), policy ? escapeHtml(t(policy.enabled ? msgid('Drop') : msgid('Allow'))) : escapeHtml(unread)),
-    tile(msgctxt('theme:v2', 'Your session'), qualified ? technical(props.adminSessionIp || undefined, unread) : escapeHtml(unread)),
-    tile(msgctxt('theme:v2', 'Management ports'), ports.length ? `<span class="v2-host__ports">${ports.map(([port, name]) => `<span><bdi class="v2-mono" dir="ltr">${escapeHtml(port!)}</bdi> ${name}</span>`).join('')}</span>` : escapeHtml(unread)),
-    tile(msgctxt('theme:v2', 'Backend'), qualified ? technical(settings?.backendPort, unread) : escapeHtml(unread)),
-    tile(msgctxt('theme:v2', 'Saved rules'), rules ? technical(rules.length) : escapeHtml(unread)),
-    tile(msgctxt('theme:v2', 'Temporary blocks'), escapeHtml(unread)),
+    tile(msgid('Generation'), qualified ? technical(props.generationId, dash) : dash, applied ? `${escapeHtml(t(msgctxt('theme:v2', 'Applied at')))} <bdi class="v2-num" dir="ltr">${escapeHtml(applied)}</bdi>` : ''),
+    tile(msgid('Enforcement'), policy ? escapeHtml(t(policy.enabled ? msgid('Enabled') : msgid('Off'))) : dash),
+    tile(msgctxt('theme:v2', 'Input policy'), policy ? escapeHtml(t(policy.enabled ? msgid('Drop') : msgid('Allow'))) : dash),
+    tile(msgctxt('theme:v2', 'Your session'), qualified ? technical(props.adminSessionIp || undefined, dash) : dash),
+    tile(msgctxt('theme:v2', 'Management ports'), ports.length ? `<span class="v2-host__ports">${ports.map(([port, name]) => `<span><bdi class="v2-mono" dir="ltr">${escapeHtml(port!)}</bdi> ${name}</span>`).join('')}</span>` : dash),
+    tile(msgctxt('theme:v2', 'Backend'), qualified ? technical(settings?.backendPort, dash) : dash),
+    tile(msgctxt('theme:v2', 'Saved rules'), rules ? technical(rules.length) : dash),
+    tile(msgctxt('theme:v2', 'Temporary blocks'), dash),
   ].join('')}</dl>`, undefined, qualified && props.generationId !== undefined ? statusPill({ label: `${t(msgid('Generation'))} ${props.generationId}`, tone: 'neutral' }) : statusPill({ label: unread, tone: 'neutral', hollow: true }))
   const guard = notice(t, { tone: 'info', text: t(msgctxt('theme:v2', 'The server checks proposed desired-state rules against the trusted session address and management ports. Stored rules do not establish live enforcement.')) })
   const categoryCard = hostCard('firewall-categories', t(msgid('Rules')), `<p data-firewall-manage-status role="status"></p><p>${escapeHtml(t(msgctxt('theme:v2', 'Rules are evaluated in stored order; the first match wins.')))}</p><div class="v2-host__groups" data-whm-firewall-tabs>${tabs}${categories}</div>${renderV2WhmFirewallClientTemplates({ port: headers.port, ip: headers.ip, forward: headers.forward, prefix: headers['prefix-list'], ban: headers.banned }, t)}`, { 'data-whm-ops-section': 'firewall-rule-categories' })
@@ -101,7 +101,7 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
       ? statusPill({ label: t(msgid('No pending changes')), tone: 'neutral', hooks: { 'data-firewall-review-pill': true } })
       : statusPill({ label: t(msgid('{count} staged'), { count: stagedDiffCount }), tone: staged.valid && !staged.stale ? 'warn' : 'bad', hooks: { 'data-firewall-review-pill': true } })
   const reviewStatusText = staged === undefined
-    ? t(msgctxt('theme:v2', 'No proposed ruleset has been read. No change is presented as tested or applied.'))
+    ? t(msgid('Pending'))
     : staged === null
       ? t(msgctxt('theme:v2', 'No staged ruleset is waiting for review. Stage a port rule or JSON import to compare current and proposed rules before applying.'))
       : staged.stale
@@ -145,7 +145,7 @@ export function renderV2WhmFirewall(props: HostPageProps): string {
     { label: t(msgid('Proposed rules')), valueHtml: staged ? technical(staged.proposedRuleCount) : escapeHtml('—'), hooks: { 'data-firewall-compare-proposed': true } },
     { label: t(msgid('Changes (+ / ~ / -)')), valueHtml: staged ? technical(`+${staged.counts.added} / ~${staged.counts.changed} / -${staged.counts.removed}`) : escapeHtml('—'), hooks: { 'data-firewall-compare-diff': true } },
   ])
-  const review = hostCard('firewall-review', t(msgctxt('theme:v2', 'Review pending changes')), `<p role="status" data-firewall-review-status>${escapeHtml(reviewStatusText)}</p>${compareFacts}${hostTable(t, 'firewall-review', t(msgctxt('theme:v2', 'Proposed rules')), reviewColumns, reviewRows, staged === null ? t(msgid('No staged changes.')) : t(msgctxt('theme:v2', 'No pending change has been read.')), { 'data-firewall-review-rows': true })}<div class="v2-host__actions">${hostButton(t(msgid('Discard staged')), { 'data-firewall-action': 'discard-staged' }, { disabled: !qualified || !staged })}${hostButton(t(msgid('Apply staged ruleset')), { 'data-firewall-action': 'apply-staged' }, { disabled: !qualified || !staged || !staged.valid || staged.stale, primary: true })}</div><h3>${escapeHtml(t(msgctxt('theme:v2', 'What a save does')))}</h3>${stepper({ label: t(msgctxt('theme:v2', 'What a save does')), inline: true, hooks: { 'data-firewall-apply-steps': true }, steps: stepDefs.map(([id, label]) => ({ label: t(label), state: stepState(id), hooks: { 'data-firewall-step': id } })) })}<p>${escapeHtml(t(msgctxt('theme:v2', 'Use the operation result and a live enforcement probe before reporting a port as opened or blocked.')))}</p>`, { 'data-whm-ops-section': 'firewall-review' }, reviewPill)
+  const review = hostCard('firewall-review', t(msgctxt('theme:v2', 'Review pending changes')), `<p role="status" data-firewall-review-status>${escapeHtml(reviewStatusText)}</p>${compareFacts}${hostTable(t, 'firewall-review', t(msgctxt('theme:v2', 'Proposed rules')), reviewColumns, reviewRows, staged === null ? t(msgid('No staged changes.')) : t(msgid('Pending')), { 'data-firewall-review-rows': true })}<div class="v2-host__actions">${hostButton(t(msgid('Discard staged')), { 'data-firewall-action': 'discard-staged' }, { disabled: !qualified || !staged })}${hostButton(t(msgid('Apply staged ruleset')), { 'data-firewall-action': 'apply-staged' }, { disabled: !qualified || !staged || !staged.valid || staged.stale, primary: true })}</div><h3>${escapeHtml(t(msgctxt('theme:v2', 'What a save does')))}</h3>${stepper({ label: t(msgctxt('theme:v2', 'What a save does')), inline: true, hooks: { 'data-firewall-apply-steps': true }, steps: stepDefs.map(([id, label]) => ({ label: t(label), state: stepState(id), hooks: { 'data-firewall-step': id } })) })}<p>${escapeHtml(t(msgctxt('theme:v2', 'Use the operation result and a live enforcement probe before reporting a port as opened or blocked.')))}</p>`, { 'data-whm-ops-section': 'firewall-review' }, reviewPill)
   return hostPage(props, route, t(msgid('Firewall')), t(msgctxt('theme:v2', 'Review saved rules and the result of the trusted-session lockout check.')), `${power}${overview}${guard}${categoryCard}<div class="v2-host__split"><div class="v2-host__stack">${review}</div><aside class="v2-host__stack" aria-label="${escapeHtml(t(msgid('Add a port rule')))}">${create}</aside></div>${exchange}`,
     { 'data-approved-whm-operations': route, 'data-operation-state': qualified ? 'qualified' : 'unavailable' },
     `<a class="v2-btn" href="#v2-host-firewall-exchange-heading">${escapeHtml(t(msgid('Import and export')))}</a><a class="v2-btn v2-btn--primary" href="#v2-host-firewall-create-heading">${escapeHtml(t(msgid('Add a port rule')))}</a>`)

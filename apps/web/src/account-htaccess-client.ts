@@ -179,7 +179,7 @@ function bindAccountHtaccess(askDialog: unknown): void {
         button('discard').disabled = state.busy || !admitted() || !state.dirty && !state.review
         button('insert').disabled = blocked || !view?.capabilities.canSave
         const path = root.querySelector<HTMLElement>('[data-htaccess-path]'), check = root.querySelector<HTMLElement>('[data-htaccess-http]')
-        if (path) path.textContent = view?.context.path ?? copy(msgctxt('account-htaccess-client', 'Not read'))
+        if (path) path.textContent = view?.context.path ?? copy('Unavailable')
         if (check) check.textContent = view?.application.httpStatus === null || !view ? copy('Not checked') : 'HTTP ' + String(view.application.httpStatus)
         const gutter = root.querySelector<HTMLElement>('[data-htaccess-gutter]')
         if (gutter) gutter.textContent = state.draft.split(/\r\n|\n|\r/).map((_line, index) => String(index + 1)).join('\n')

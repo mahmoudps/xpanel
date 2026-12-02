@@ -50,7 +50,7 @@ describe('v2 remaining account workspaces', () => {
       expect(controls).toHaveLength(0)
     } else {
       expect(outline.some(node => node.attrs.get('class')?.split(' ').includes('v2-card'))).toBe(true)
-      expect(html).toMatch(/Loading...|not been read|unavailable|Unavailable/)
+      expect(html).toMatch(/Loading...|not been read|unavailable|Unavailable|Pending/)
     }
   })
 
@@ -124,8 +124,8 @@ describe('v2 remaining account workspaces', () => {
     }
     // The shell card reads the saved account; the header chips and the checks never invent a count.
     expect(html).toContain('data-v2-account-shell><bdi dir="ltr" class="v2-mono">jailed</bdi>')
-    expect(html).toContain('SSH keys: Loading...')
-    expect(render('/security/account', { canRead: false, canManage: false })).toContain('data-v2-account-shell>Loading...<')
+    expect(html).toContain('SSH keys: Pending')
+    expect(render('/security/account', { canRead: false, canManage: false })).toContain('data-v2-account-shell>Pending<')
   })
 
   it('lays the service user form out full width under the list and keeps its controls closed until read', () => {
@@ -240,7 +240,7 @@ describe('v2 remaining account workspaces', () => {
     expect(nodes(html, '[data-htaccess-workspace]')[0]!.attrs.get('data-htaccess-manage')).toBe('false')
     expect(nodes(html, '[data-htaccess-editor]')[0]!.attrs.has('readonly')).toBe(true)
     expect(nodes(html, '[data-htaccess-save]')[0]!.attrs.has('disabled')).toBe(true)
-    expect(html).toContain('The actual file has not been read.')
+    expect(html).toContain('data-htaccess-status>Pending<')
   })
 
   it('keeps the separate configuration-test output and four-column diff cards in the unavailable file editor', () => {
@@ -264,7 +264,7 @@ describe('v2 remaining account workspaces', () => {
     expect(nodes(html, '[name="contactEmail"]')[0]!.attrs.get('type')).toBe('text')
     expect(nodes(html, '[name="contactEmail"]')[0]!.attrs.has('disabled')).toBe(true)
     expect(nodes(html, '[data-contact-save]')[0]!.attrs.has('disabled')).toBe(true)
-    expect(html).toContain('Saved contact details have not been read.')
+    expect(html).toContain('data-contact-status data-state="unread">Pending<')
     expect(html).not.toContain(account.contactEmail)
   })
 
@@ -286,7 +286,7 @@ describe('v2 remaining account workspaces', () => {
     expect(html).not.toContain(foreign.ftpDir)
     expect(html).not.toContain(`>${user.id}<`)
     const disk = render('/files/web-disk', allowed, { serviceUsers: [user, foreign] })
-    expect(disk).toContain('Web Disk logins have not been read.')
+    expect(disk).toContain('Pending')
     expect(disk).not.toContain(user.login)
     expect(disk).not.toContain(foreign.login)
   })
@@ -327,7 +327,7 @@ describe('v2 remaining account workspaces', () => {
   it.each(['/software/installer', '/software/store', '/software/store/app', '/software/store/install', '/software/store/progress', '/software/store/installed', '/software/store/updates', '/software/store/error'])('preserves an honest signed-catalog and installer state on its distinct route: %s', route => {
     const html = render(route)
     expect(html).toContain('data-installer-state="unavailable"')
-    expect(html).toContain('job state has not been read.')
+    expect(html).toContain('>Unavailable<')
     expect(liveControls(html).every(node => node.attrs.has('disabled'))).toBe(true)
     expect(html).not.toContain('Installation succeeded')
     expect(html).not.toContain('data-install-job-id')

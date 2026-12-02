@@ -166,7 +166,7 @@ function bindWhmDomains(askDialog: ((options: Record<string, unknown>) => Promis
       facts.textContent = ''
       if (state.selected) {
         const row = state.selected
-        fact(facts, t('Domain'), row.name, true); fact(facts, t('Account'), account?.username ?? t(msgctxt('whm-domains-client', 'Not read')))
+        fact(facts, t('Domain'), row.name, true); fact(facts, t('Account'), account?.username ?? t('Unavailable'))
         fact(facts, t('Kind'), row.kind); fact(facts, t('Site type'), row.siteType, true)
         fact(facts, t('PHP'), domainPhpLabel(row), row.siteType === 'php')
         fact(facts, t('Certificate'), row.certificateId ? t('Assigned; coverage unverified') : t('Unassigned'))

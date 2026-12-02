@@ -146,9 +146,9 @@ function bindWhmMailServer(): void {
       const fact = (key: string, value: string): void => { const cell = root.querySelector<HTMLElement>('[data-whm-mail-server-fact="' + key + '"]'); if (cell) cell.textContent = value }
       const source = (state: string): string => state === 'read' ? t(msgctxt('whm-mail-server-client', 'Read')) : state === 'rendered' ? t('Rendered') : t('Unavailable')
       for (const key of ['postfix', 'master', 'dovecot', 'desired'] as const) fact(key, source(view.sources[key]))
-      fact('observed-at', view.observedAt === null ? t('Not read') : formatMailDateTime(view.observedAt))
+      fact('observed-at', view.observedAt === null ? t('Unavailable') : formatMailDateTime(view.observedAt))
       const rendered = (value: string | null): string | Node => shown(value, view.sources.desired === 'rendered' ? t('Not managed by xPanel') : t('Unavailable'))
-      const unread = t('Not read')
+      const unread = t('Unavailable')
       fill(body('settings'), view.settings.map(item => ({ state: item.state, cells: [item.source === 'postfix' ? 'Postfix main.cf' : 'Dovecot', technical(item.key),
         shown(item.observed, view.sources[item.source] !== 'read' ? unread : item.source === 'postfix' ? t('Not set in main.cf') : t('Not returned by doveconf')), rendered(item.desired)] })),
       5, t('No settings are listed.'))

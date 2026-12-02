@@ -13,7 +13,7 @@ export function renderV2NetworkToolsPage(props: PanelSurfaceProps, authority: Pa
     + `<div data-nettools-field="type">${field('v2-network-type', t(msgid('Record type')), select('v2-network-type', '', ['A', 'AAAA', 'MX', 'TXT', 'CNAME', 'NS', 'SOA', 'CAA'].map(type => [type, type]), ' data-nettools-type dir="ltr"', !c.editable))}</div>`
     + `<div data-nettools-field="port" hidden>${field('v2-network-port', t(msgid('Port')), input('v2-network-port', '', 'number', ' class="v2-mono v2-num" inputmode="numeric" dir="ltr" min="1" max="65535" step="1" data-nettools-port', !c.editable))}</div>`)
     + note(t(msgid('Runs from this server, not from your computer. Only public internet addresses are tested: private, loopback, link-local and reserved addresses, and names that resolve to them, are refused. DNS lookup takes a domain name. At most 10 runs per minute, one at a time.'))), actions(button(t(msgid('Run')), { 'data-nettools-run': true }, !c.editable, true)))
-  const result = section('v2-network-result', t(msgid('Result')), facts([['target', msgid('Target')], ['address', msgid('Address used')], ['at', msgid('Ran at (UTC)')]].map(([key, copy]) => ({ label: t(copy!), valueHtml: `<bdi dir="ltr" data-nettools-${key}>${esc(t(msgid('Not run')))}</bdi>` })))
+  const result = section('v2-network-result', t(msgid('Result')), facts([['target', msgid('Target')], ['address', msgid('Address used')], ['at', msgid('When')]].map(([key, copy]) => ({ label: t(copy!), valueHtml: `<bdi dir="ltr" data-nettools-${key}>${esc(t(msgid('Not run')))}</bdi>` })))
     + `<p class="v2-muted" data-nettools-summary>${esc(t(msgid('No diagnostic has run.')))}</p>`
     + `<div class="v2-panel-settings__table" role="region" tabindex="0" aria-labelledby="v2-network-result-heading"><table><thead data-nettools-head><tr><th scope="col">${esc(t(msgid('Details')))}</th></tr></thead><tbody data-nettools-rows>${unreadRow(1, t(msgid('No diagnostic has run.')))}</tbody></table></div>`
     + status(c.editable ? t(msgid('Choose a tool, enter a target and run it.')) : t(msgid('Network tools are unavailable here. Nothing was run.')), { 'data-nettools-status': true }))
@@ -22,14 +22,14 @@ export function renderV2NetworkToolsPage(props: PanelSurfaceProps, authority: Pa
 
 export function renderV2AccountApiExplorerPage(props: PanelSurfaceProps, authority: PanelSettingsAuthority = NO_SETTINGS_AUTHORITY): string {
   const c = settingsContext(props, authority), { t } = c, title = t(msgid('API explorer')), description = t(msgid('Run API functions and supported reads with your current account session.'))
-  const fact = (key: string, label: string) => ({ label, valueHtml: `<span data-dev-fact="${key}">${esc(t(msgid('Loading...')))}</span>` })
+  const fact = (key: string, label: string) => ({ label, valueHtml: `<span data-dev-fact="${key}">—</span>` })
   const request = section('v2-api-request', t(msgid('API request explorer')), note(t(msgid('Read live data using your current signed-in session. Choose a supported operation; its method and route are fixed. No server setting is changed.')))
     + `<form data-dev-form>${field('v2-api-operation', t(msgid('Operation')), select('v2-api-operation', '', [['', t(msgid('Read supported operations first'))]], ' data-dev-operation'))}${facts([fact('method', t(msgid('Method'))), fact('path', t(msgid('API route')))])}${actions(`<button type="submit" class="v2-btn v2-btn--primary" data-dev-run disabled>${esc(t(msgid('Run read request')))}</button>` + button(t(msgid('Read supported operations')), { 'data-dev-refresh': true }, !c.readable))}</form>`
-    + status(t(msgid('Supported operations have not been read.')), { 'data-dev-status': true }))
+    + status(t(msgid('Pending')), { 'data-dev-status': true }))
   const response = section('v2-api-response', t(msgid('Response')), note(t(msgid('Only reviewed response fields are shown. Credential values, session information and internal identifiers are omitted.')))
-    + facts([fact('status', t(msgid('HTTP status'))), fact('observed', t(msgid('Read at (UTC)')))])
+    + facts([fact('status', t(msgid('HTTP status'))), fact('observed', t(msgid('Observed at')))])
     + `<dl class="v2-panel-settings__facts" data-dev-result-fields><div><dt>${esc(t(msgid('Result')))}</dt><dd>${esc(t(msgid('No read request has run.')))}</dd></div></dl>`
-    + `<div data-dev-token-table hidden>${table('v2-api-tokens', t(msgid('Your API token metadata')), [t(msgid('Name')), t(msgid('Scopes')), t(msgid('Expires (UTC)')), t(msgid('State'))], '', { 'data-dev-token-rows': true })}</div>`
+    + `<div data-dev-token-table hidden>${table('v2-api-tokens', t(msgid('Your API token metadata')), [t(msgid('Name')), t(msgid('Scopes')), t(msgid('Expires')), t(msgid('State'))], '', { 'data-dev-token-rows': true })}</div>`
     + actions(button(t(msgid('Copy reviewed response')), { 'data-dev-copy': true })) + '<p data-dev-copy-status role="status" hidden></p>')
   const authorityCard = section('v2-api-authority', t(msgid('Current authority')), note(t(msgid('The account and principal come from this session. Every selected read repeats its normal API authentication and permissions. API tokens cannot operate this console.'))))
   const additional = section('v2-api-additional', t(msgid('Additional capabilities')), note(t(msgid('These providers are not connected. No remote service or callback has been contacted or verified.')))

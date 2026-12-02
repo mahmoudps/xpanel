@@ -57,10 +57,10 @@ export function renderV2WhmMailPolicy(input: WhmMailPageInput, kind: MailPolicyP
     })
   }).join('')
   const summary = group(`${kind}-summary`, t(msgid('Policy and host state')),
-    `${status(t(msgid('The saved mail policy has not been read.')), { 'data-mailx-status': true })}
+    `${status(t(msgid('Pending')), { 'data-mailx-status': true })}
 ${facts(t, [['saved', msgid('Saved policy')], ['host', msgid('Host agent')], ['state', msgid('Applied on this server')],
       ...(kind === 'spam' ? [['engine', msgid('Detected filter')], ['wiring', msgid('Postfix passes mail to the filter')]] as const : []),
-      ['observed-at', msgid('Observed at (UTC)')], ['updated', msgid('Last saved')]], 'data-mailx-fact')}`,
+      ['observed-at', msgid('Observed at')], ['updated', msgid('Last saved')]], 'data-mailx-fact')}`,
     button(t(msgid('Refresh')), { 'data-mailx-refresh': true }, !canRead))
   const tag = canManage ? 'form' : 'div'
   const editor = group(`${kind}-policy`, t(TITLES[kind]), `<${tag} data-mailx-form${canManage ? ' novalidate' : ''}><div class="v2-whm-mail__fields">${controls}</div>

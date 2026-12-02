@@ -90,7 +90,7 @@ describe('v2 account domain workflows', () => {
   it('keeps an unread domain collection distinct from a successfully read empty collection', () => {
     const unread = renderV2DomainsPage({ account }, authority)
     const empty = renderV2DomainsPage({ account, domains: [] }, authority)
-    expect(unread).toContain('<p data-domain-count class="v2-num">Loading...</p>')
+    expect(unread).toContain('<p data-domain-count class="v2-num">—</p>')
     expect(unread).not.toContain('No domains were returned.')
     expect(empty).toContain('<p data-domain-count class="v2-num">0</p>')
     expect(empty).toContain('No domains were returned.')
@@ -102,14 +102,16 @@ describe('v2 account domain workflows', () => {
     const html = renderV2DomainsPage({ ...props, plan }, authority)
     expect(html).not.toContain('979999')
     expect(html).not.toContain('Foreign plan')
-    expect(html).toContain('The plan has not been read.')
+    expect(html).toContain('Pending')
     const empty = renderV2DomainsPage({ account, domains: [] }, authority)
     const nodes = parseMarkup(empty)
     expect(nodes.filter(node => node.attrs.has('data-domain-limit-kind')).map(node => node.attrs.get('data-domain-limit-kind'))).toEqual(['primary', 'addon', 'subdomain', 'alias'])
     const values = [...empty.matchAll(/<span\b[^>]*\bdata-domain-limit-value(?:\s[^>]*)?>([^<]*)<\/span>/g)].map(match => match[1])
     expect(values).toEqual(['0', '0', '0', '0'])
     for (const meter of nodes.filter(node => node.attrs.has('data-domain-limit-meter'))) {
-      expect(meter.attrs.get('style')).toBe('inline-size:0%')
+      expect(meter.tag).toBe('progress')
+      expect(meter.attrs.get('value')).toBe('0')
+      expect(meter.attrs.get('style')).toBeUndefined()
       expect(nodes[meter.parent]?.attrs.has('hidden')).toBe(true)
     }
   })

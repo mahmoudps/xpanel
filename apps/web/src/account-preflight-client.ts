@@ -71,7 +71,7 @@ export const ACCOUNT_PREFLIGHT_CLIENT_BINDING = /* js */ String.raw`(function ()
       }
 
       function resetArtifacts() {
-        var fallback = t('Not observed');
+        var fallback = t('Pending');
         setArtifact('linuxUser', fallback);
         setArtifact('home', fallback);
         setArtifact('apacheVhost', fallback);
@@ -141,7 +141,7 @@ export const ACCOUNT_PREFLIGHT_CLIENT_BINDING = /* js */ String.raw`(function ()
               }
             }
             if (data.preview && typeof data.preview === 'object') {
-              var fallback = t('Not observed');
+              var fallback = t('Unavailable');
               setArtifact('linuxUser', data.preview.linuxUser || fallback);
               setArtifact('home', data.preview.home || fallback);
               setArtifact('apacheVhost', data.preview.apacheVhost || fallback);

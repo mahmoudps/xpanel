@@ -78,7 +78,7 @@ export function bindAccountPassword(navigate: (href: string) => void = href => w
       const state = !readable || !next.value || next.minLength <= 0 ? 'unknown' : next.value.length >= next.minLength ? 'passed' : 'unmet'
       target.dataset.state = state
       const label = unique(target, '[data-account-password-rule-state]')
-      if (label instanceof HTMLElement) label.textContent = copy(state === 'passed' ? 'Valid' : state === 'unmet' ? 'Invalid' : 'Not read')
+      if (label instanceof HTMLElement) label.textContent = copy(state === 'passed' ? 'Valid' : state === 'unmet' ? 'Invalid' : 'Pending')
     }
     const clear = (): void => {
       fields.forEach(field => { if (field.closest('[data-account-password]') === root && field.form === form) { field.value = ''; field.type = 'password' } })

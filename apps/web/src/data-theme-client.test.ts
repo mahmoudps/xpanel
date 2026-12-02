@@ -150,7 +150,7 @@ describe.each(['classic', 'v2'] as const)('%s database and service controller te
     await settle()
     const row = document.querySelector('[data-cron-jobs] tr')!
     expect(row.children).toHaveLength(7); expect(row.querySelector('[data-xp-slot="command"]')?.textContent).toBe(command)
-    expect(row.querySelector('[data-xp-slot="last-run"]')?.textContent).toBe('Not observed')
+    expect(row.querySelector('[data-xp-slot="last-run"]')?.textContent).toBe('Unavailable')
     ownButton(row.querySelector('button')!); expect(send.mock.calls).toHaveLength(1)
   })
 

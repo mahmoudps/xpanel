@@ -15,11 +15,11 @@ export function renderV2AccountDatabaseEnginePage(props: DatabasePageProps, page
   const title = page === 'postgresql' ? t('PostgreSQL databases') : page === 'phpmyadmin' ? 'phpMyAdmin' : 'phpPgAdmin'
   // The existing phpMyAdmin open handler uses its read flag for the SSO POST too.
   const connected = page === 'phpmyadmin' ? canManage : canRead
-  const unread = t('Loading...')
+  const unread = '—'
   const facts = (rows: readonly (readonly [string, string])[]): string => dbFacts(rows.map(([key, label]) => ({
     label, valueHtml: key === 'account' && account ? technical(account.username) : escapeHtml(unread), hooks: { 'data-db-fact': key },
   })))
-  const status = `<p data-db-status data-state="unread" role="status">${escapeHtml(t('Database server information has not been read yet.'))}</p>`
+  const status = `<p data-db-status data-state="unread" role="status">${escapeHtml(t('Pending'))}</p>`
   const refresh = dbButton(t('Refresh'), { 'data-db-action': 'refresh' }, { disabled: !connected })
   let body: string
   if (page === 'phpmyadmin') {
@@ -37,7 +37,7 @@ ${facts([['account', t('Account')], ['installed', t('phpPgAdmin package')], ['po
     const checks = dbCard('phppgadmin-checks', t('Sign-on setup'), `<ol class="v2-db-check-list" data-db-checks><li>${escapeHtml(unread)}</li></ol><p class="v2-db-notes">${escapeHtml(t('Each requirement is checked on the server. Sign-on stays unavailable until all of them pass.'))}</p>`)
     body = `<div class="v2-db-columns v2-db-columns--strip"><div>${launch}</div><aside aria-label="${escapeHtml(t('Sign-on setup'))}">${checks}</aside></div>`
   } else {
-    const server = dbCard('pg-server', t('PostgreSQL server'), `${status}${facts([['account', t('Account')], ['state', t('Server state')], ['version', t('Server version')], ['limit', t('Databases used (MariaDB and PostgreSQL)')], ['observedAt', t('Observed at (UTC)')]])}<div class="v2-db-actions">${refresh}</div>`)
+    const server = dbCard('pg-server', t('PostgreSQL server'), `${status}${facts([['account', t('Account')], ['state', t('Server state')], ['version', t('Server version')], ['limit', t('Databases used (MariaDB and PostgreSQL)')], ['observedAt', t('Observed at')]])}<div class="v2-db-actions">${refresh}</div>`)
     const savedDatabases = canReadPostgreSqlFacts ? props.databases?.filter(database => database.accountId === account!.id && database.engine === 'postgresql') : undefined
     const databaseRows = savedDatabases === undefined ? dbEmptyRow(5, unread) : savedDatabases.length === 0
       ? dbEmptyRow(5, t(msgctxt('theme:v2', 'No saved databases. Create a database configuration to begin.')))

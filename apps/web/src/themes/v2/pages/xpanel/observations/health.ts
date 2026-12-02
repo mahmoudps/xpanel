@@ -12,7 +12,7 @@ export function renderV2PanelSiteHealth(props: PanelSurfaceProps, authority?: Pa
   const notChecked = esc(t(msgid('Not checked')))
   const summary = section('v2-site-health-summary', t(msgid('Health checks')),
     `<p>${esc(t(msgid('Checks every site you own and explains each problem with a link to the page that fixes it. Nothing is changed by a check.')))}</p>`
-    + facts([{ label: t(msgid('Checked at (UTC)')), valueHtml: `<bdi dir="ltr" data-health-at>${notChecked}</bdi>` }, { label: t(msgid('Domains checked')), valueHtml: `<bdi dir="ltr" data-health-count>${notChecked}</bdi>` }, { label: t(msgid('Problems found')), valueHtml: `<bdi dir="ltr" data-health-problems>${notChecked}</bdi>` }])
+    + facts([{ label: t(msgid('Last check')), valueHtml: `<bdi dir="ltr" data-health-at>${notChecked}</bdi>` }, { label: t(msgid('Domains checked')), valueHtml: `<bdi dir="ltr" data-health-count>${notChecked}</bdi>` }, { label: t(msgid('Problems found')), valueHtml: `<bdi dir="ltr" data-health-problems>${notChecked}</bdi>` }])
     + state(t(msgid('Checks have not run.')), { 'data-health-status': true }), undefined, button(t(msgid('Run checks')), { 'data-health-run': true }, false, true))
   const findings = tableCard('v2-site-health', t(msgid('Findings')), [t(msgid('Domain')), t(msgid('Check')), t(msgid('Result')), t(msgid('Details')), t(msgctxt('site-health-workspace', 'Fix'))], `<tr><td colspan="5">${esc(t(msgid('Checks have not run.')))}</td></tr>`, { bodyHooks: { 'data-health-rows': true } })
   const scope = section('v2-site-health-scope', t(msgid('What is checked')),
@@ -24,7 +24,7 @@ export function renderV2PanelSiteHealth(props: PanelSurfaceProps, authority?: Pa
 export function renderV2PanelServerInformation(props: PanelSurfaceProps, authority?: PanelEmailAuthority): string {
   const { locale, t, account, plan } = emailContext(props, authority)
   const route = '/server-information', title = t(msgid('Server information'))
-  const notRead = esc(t(msgid('Loading...')))
+  const notRead = '—'
   const value = (number: number | null | undefined, unit = ''): string => number !== null && number !== undefined && Number.isFinite(number) && number >= 0 ? technical(`${number}${unit}`) : notRead
   // Sizes read like Home and Resources: MiB with two decimals, bytes only below one MiB.
   const size = (bytes: number | null | undefined): string => { const count = panelCount(bytes); return count === undefined ? notRead : technical(formatAsciiBytes(count)) }

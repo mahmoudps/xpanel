@@ -119,7 +119,7 @@ function bindWhmSsh(askDialog: ((options: Record<string, unknown>) => Promise<un
       if (opaque) { opaque.hidden = !keys?.opaqueEntries; opaque.textContent = keys?.opaqueEntries ? String(keys.opaqueEntries) + ' · ' + t('Unrecognized existing entries are preserved and protected.') : '' }
       if (!keys || keys.state === 'unavailable') { placeholder(rows, t('Authorized-key observations are unavailable.'), 6); return }
       for (const key of keys.items) {
-        const row = document.createElement('tr'); textCell(row, key.fingerprint, true); textCell(row, key.keyType, true); textCell(row, key.comment || t('Not shown')); textCell(row, key.addedAt === null ? t('Not observed') : displayDateTime(key.addedAt), key.addedAt !== null); textCell(row, t('Not observed'))
+        const row = document.createElement('tr'); textCell(row, key.fingerprint, true); textCell(row, key.keyType, true); textCell(row, key.comment || t('Not shown')); textCell(row, key.addedAt === null ? t('Unavailable') : displayDateTime(key.addedAt), key.addedAt !== null); textCell(row, t('Unavailable'))
         const cell = document.createElement('td'), remove = cloneClientTemplate(clientTemplate(root, 'whm-ssh-remove'), 'button', ['label']) as HTMLButtonElement
         remove.dataset.whmSshRemove = key.fingerprint; remove.dataset.protected = String(key.protected || !key.managed)
         clientTemplateSlot(remove, 'label', 'span').textContent = key.protected || !key.managed ? t('Protected key') : t('Remove managed key')

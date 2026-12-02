@@ -46,7 +46,7 @@ describe('WHM firewall management', () => {
     boot(send); await tick()
     const row = document.querySelector<HTMLElement>('[data-firewall-rule-id="office"]')!
     expect(row.children).toHaveLength(9); expect(row.querySelector('[class*="xp-"]')).toBeNull()
-    expect(row.children[5]?.textContent).toBe('Not read'); expect(row.children[6]?.textContent).toBe('Not read'); expect(row.children[7]?.textContent).toBe('office')
+    expect(row.children[5]?.textContent).toBe('Unavailable'); expect(row.children[6]?.textContent).toBe('Unavailable'); expect(row.children[7]?.textContent).toBe('office')
     ;[...row.querySelectorAll('button')].find(button => button.textContent === 'Edit')!.click()
     const form = document.querySelector<HTMLFormElement>('[data-firewall-editor="office"] form')!
     expect(form.querySelector('[class*="xp-"]')).toBeNull()
@@ -191,7 +191,7 @@ describe('approved firewall port columns', () => {
   it('renders the saved size of each v2 list as text before any read', () => {
     document.body.innerHTML = firewallMarkup('v2', 'en', [typedPortRule()])
     const count = (kind: string) => document.querySelector('[data-whm-firewall-panel="' + kind + '"] [data-firewall-rule-count]')?.textContent
-    expect([count('port'), count('ip'), count('banned')]).toEqual(['1', '0', 'Loading...'])
+    expect([count('port'), count('ip'), count('banned')]).toEqual(['1', '0', '—'])
   })
 
   for (const theme of ['classic', 'v2'] as const) for (const locale of ['en', 'ar'] as const) {
@@ -199,7 +199,7 @@ describe('approved firewall port columns', () => {
       document.documentElement.lang = locale; document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
       const saved = Object.assign(typedPortRule(), { purpose: 'not an authoritative purpose', origin: 'not an authoritative origin' }), before = JSON.stringify(saved)
       document.body.innerHTML = firewallMarkup(theme, locale, [saved])
-      const table = portTable(), header = table.tHead?.rows[0], row = table.tBodies[0]?.rows[0], t = translator(locale), unread = t('Not read'), ssrUnread = theme === 'v2' ? t('Loading...') : unread
+      const table = portTable(), header = table.tHead?.rows[0], row = table.tBodies[0]?.rows[0], t = translator(locale), unread = t('Unavailable'), ssrUnread = theme === 'v2' ? '—' : t('Not read')
       if (!header || !row) throw new Error('missing_test_port_rows')
       expect(header.cells).toHaveLength(9); expect(row.cells).toHaveLength(9)
       expect(header.cells[5]?.textContent).toBe(locale === 'en' ? 'Purpose' : 'الغرض')

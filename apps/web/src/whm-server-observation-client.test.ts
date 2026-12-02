@@ -111,11 +111,11 @@ describe('server observation client binding', () => {
     expect(status().dataset.state).toBe('read')
     expect([fact('engine'), fact('php-versions'), fact('count-mailboxes'), fact('setup-completed')]).toEqual(['apache mpm-itk', '8.3', '1', '2026-10-01 00:00 UTC'])
     const components = rows('component-rows').map(row => [...row.cells].map(cell => cell.textContent))
-    expect(components).toEqual([['Web edge', 'nginx', 'nginx: Running'], ['Web backend', 'openlitespeed', 'No reviewed service probe'], ['Mail', 'Mailboxes: 1', 'Postfix: Not installed; dovecot: Not observed']])
+    expect(components).toEqual([['Web edge', 'nginx', 'nginx: Running'], ['Web backend', 'openlitespeed', 'No reviewed service probe'], ['Mail', 'Mailboxes: 1', 'Postfix: Not installed; dovecot: Unavailable']])
     expect(rows('service-rows').map(row => row.cells[2]!.textContent)).toEqual(['Running', 'Not installed'])
     mount('role'); boot(async () => ({ ...role(), services: off() })); await tick()
     expect(status().dataset.state).toBe('partial')
-    expect(rows('component-rows')[0]!.cells[2]!.textContent).toBe('Not observed')
+    expect(rows('component-rows')[0]!.cells[2]!.textContent).toBe('Unavailable')
     expect(fact('count-accounts')).toBe('2')
   })
   it('reports refused or malformed reads without painting values', async () => {

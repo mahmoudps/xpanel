@@ -13,7 +13,7 @@ export function renderV2BackupDestinationManager(props: LifecycleAccess, options
   const actions = (body: string): string => `<div class="v2-lifecycle__actions">${body}</div>`
   const list = lifecycleCard(t, 'destination-list', msgid('Saved destinations'), `
 <p>${text(t, msgid('New and changed destinations stay inactive. A trusted remote provider must write, read and delete a small test object before activation. Scheduled backup execution is not verified here.'))}</p>
-${lifecycleTable(t, msgid('Saved backup destinations'), [msgid('Name'), msgid('Kind'), msgid('Endpoint and prefix'), msgid('Verification'), msgid('Actions')], { 'data-destination-rows': true }, msgid('Loading...'), { value: 4 })}
+${lifecycleTable(t, msgid('Saved backup destinations'), [msgid('Name'), msgid('Kind'), msgid('Endpoint and prefix'), msgid('Verification'), msgid('Actions')], { 'data-destination-rows': true }, msgid('Pending'), { value: 4 })}
 `)
   const container = manage ? 'form' : 'div'
   const editor = lifecycleCard(t, 'destination-editor', msgid('Destination configuration'), `
@@ -38,7 +38,7 @@ ${actions(button('create-key', msgid('Create SFTP key pair')))}
 `)
   return `<section class="v2-lifecycle__column" data-whm-backup-destinations data-destination-sftp-projection data-backup-destinations-can-read="${manage}" data-can-manage="${manage}"${options.inline ? ' data-backup-inline-manager' : ''} aria-label="${text(t, msgid('Backup destinations'))}">
 ${actions(button('read', msgid('Read again')) + button('new', msgid('New destination')))}
-${lifecycleStatus(t, msgid('Backup destinations have not been read.'), { 'data-destination-status': true })}
+${lifecycleStatus(t, msgid('Pending'), { 'data-destination-status': true })}
 ${options.inline ? `<div class="v2-lifecycle__grid v2-lifecycle__grid--editor"><div class="v2-lifecycle__column">${list}</div><div class="v2-lifecycle__column">${editor}</div></div>` : list + editor}
 ${options.after ?? ''}
 ${v2BackupDestinationTemplates()}

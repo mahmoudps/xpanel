@@ -121,10 +121,10 @@ function bindWhmMailQueue(askDialog: Ask | undefined): void {
     }
     const paint = (): void => {
       const current = view
-      for (const name of Object.keys(names)) { const cell = root.querySelector<HTMLElement>('[data-whm-mail-queue-count="' + name + '"]'); if (cell) cell.textContent = current ? String(current.counts[name as MailQueueName]) : t('Not read') }
+      for (const name of Object.keys(names)) { const cell = root.querySelector<HTMLElement>('[data-whm-mail-queue-count="' + name + '"]'); if (cell) cell.textContent = current ? String(current.counts[name as MailQueueName]) : t('Unavailable') }
       const total = root.querySelector<HTMLElement>('[data-whm-mail-queue-total-size]'), observed = root.querySelector<HTMLElement>('[data-whm-mail-queue-observed-at]'), truncated = root.querySelector<HTMLElement>('[data-whm-mail-queue-truncated]')
-      if (total) total.textContent = current ? size(current.messages.reduce((sum, item) => sum + item.sizeBytes, 0)) : t('Not read')
-      if (observed) observed.textContent = current ? formatMailDateTime(current.observedAt) : t('Not read')
+      if (total) total.textContent = current ? size(current.messages.reduce((sum, item) => sum + item.sizeBytes, 0)) : t('Unavailable')
+      if (observed) observed.textContent = current ? formatMailDateTime(current.observedAt) : t('Unavailable')
       if (truncated) truncated.hidden = !current?.truncated
       rows.textContent = ''
       const visible = shown()

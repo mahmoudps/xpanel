@@ -118,7 +118,7 @@ function bindAccountBackup(askDialog: ((options: Record<string, unknown>) => Pro
     const clearPreview = (): void => {
       preview = null; confirmation.value = ''; acknowledgement.checked = false
       differences.textContent = ''; emptyRow(differences, t('No archive has been compared.'))
-      root.querySelectorAll<HTMLElement>('[data-account-backup-count]').forEach(count => { count.textContent = t(msgctxt('account-backup-client', 'Not read')) })
+      root.querySelectorAll<HTMLElement>('[data-account-backup-count]').forEach(count => { count.textContent = t('Pending') })
       limit.hidden = true
     }
     const paintArchives = (wanted = selected): void => {
@@ -129,7 +129,7 @@ function bindAccountBackup(askDialog: ((options: Record<string, unknown>) => Pro
         const stamp = /-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z/.exec(archive.file)
         const date = stamp ? stamp[1] + '-' + stamp[2] + '-' + stamp[3] + 'T' + stamp[4] + ':' + stamp[5] + ':' + stamp[6] + 'Z' : ''
         const createdAt = date && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 19) === date.slice(0, 19) ? date : null
-        const created = createdAt ? formatDisplayDateTime(createdAt) : t(msgctxt('account-backup-client', 'Not read'))
+        const created = createdAt ? formatDisplayDateTime(createdAt) : t('Unavailable')
         const row = cloneClientTemplate(archiveTemplate, 'tr', ['file', 'created', 'bytes', 'integrity'])
         clientTemplateSlot(row, 'file').textContent = archive.file
         clientTemplateSlot(row, 'bytes').textContent = formatClientBytes(archive.bytes)
