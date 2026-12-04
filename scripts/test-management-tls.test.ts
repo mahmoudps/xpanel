@@ -70,7 +70,7 @@ const transactionBindings = (fs: ReturnType<typeof modelFilesystem>) => ({ ...fs
 
 const OLD_CERTIFICATE = 'old certificate bytes'
 // As releases up to 0.1.23 wrote it: fc2b082f added the HTTP/2 styles, bf326620 the TLS policy include.
-const oldStyleIngress = (value: ReturnType<typeof config>, generation: string) => renderIngress(value, generation, 'directive').replace(/    # These paths carry a credential[^\n]*\n    location ~ [^\n]*\n[^}]*\n    \}\n/g, '').replaceAll('\n    http2 on;', '').replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')
+const oldStyleIngress = (value: ReturnType<typeof config>, generation: string) => renderIngress(value, generation, 'directive').replace(/    # These paths carry a credential[^\n]*\n    location ~ [^\n]*\n[^}]*\n    \}\n/g, '').replaceAll('\n    proxy_hide_header X-Content-Type-Options;', '').replaceAll('\n    add_header Strict-Transport-Security "max-age=31536000" always;', '').replaceAll('\n    http2 on;', '').replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')
 const accountVhost = (http2: 'listen' | 'directive') => renderNginxSite(account(), [domain()], { ...settings(), edge: { http2 } }, cert())
 const INGRESS_DEPRECATION = `nginx: [warn] the "listen ... http2" directive is deprecated, use the "http2" directive instead in ${PATHS.ingress}:4\n`
 const PROTOCOLS_REDEFINED = 'nginx: [warn] protocol options redefined for 0.0.0.0:443 in /etc/nginx/sites-enabled/account.conf:3\n'
@@ -174,6 +174,9 @@ describe('management TLS source diagnostics (not public CA or installed-host qua
     expect(rendered.match(/proxy_pass http:\/\/127\.0\.0\.1:120(83|87|96);/g)).toHaveLength(6)
     expect(rendered.match(/^ {8}proxy_read_timeout 300s;$/gm)).toHaveLength(6)
     expect(rendered.match(/^ {8}access_log off;$/gm)).toHaveLength(3)
+    expect(rendered.match(/^ {4}proxy_hide_header X-Content-Type-Options;$/gm)).toHaveLength(3)
+    expect(rendered.match(/^ {4}add_header X-Content-Type-Options nosniff always;$/gm)).toHaveLength(3)
+    expect(rendered.match(/^ {4}add_header Strict-Transport-Security "max-age=31536000" always;$/gm)).toHaveLength(6)
   })
   it('keeps every managed directory under root-only ancestors, never the group-writable /var/log', () => {
     for (const path of [PATHS.webroot, PATHS.acme, PATHS.logs, PATHS.certs]) expect(path.startsWith('/var/log/')).toBe(false)

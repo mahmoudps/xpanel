@@ -195,8 +195,11 @@ describe('identity: bounded native password work', () => {
         }, 10)
         releaseLookups.resolve()
 
-        // Dispatch concurrent health probe only after release, while the real KDF burst is active
-        await new Promise((resolve) => setTimeout(resolve, 15))
+        // Dispatch concurrent health probe only after release, once the real KDF worker has entered derivation
+        const activeDeadline = performance.now() + 2000
+        while (auth.getPasswordDerivationStats().active === 0 && performance.now() < activeDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5))
+        }
         observedActiveDuringHealth = auth.getPasswordDerivationStats().active
         const healthStart = performance.now()
         const healthRes = await app.fetch(new Request('http://localhost/api/health'))

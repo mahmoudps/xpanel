@@ -36682,6 +36682,14 @@ msgstr "فتح تقويمات xMail"
 msgid "Open xMail contacts"
 msgstr "فتح جهات اتصال xMail"
 
+#: apps/web/src/themes/v2/surfaces/status.ts
+msgid "Open xPanel"
+msgstr "فتح xPanel"
+
+#: apps/web/src/themes/v2/surfaces/status.ts
+msgid "Open xWHM"
+msgstr "فتح xWHM"
+
 #: apps/api/src/mail/document.ts
 msgid "OpenDKIM is signing"
 msgstr "OpenDKIM يوقّع"
@@ -65046,6 +65054,10 @@ msgstr "منفذ الخادم هذا مستخدم بالفعل. لم يتغير 
 msgid "This hostname is already linked."
 msgstr "اسم المضيف هذا مرتبط بالفعل."
 
+#: apps/web/src/themes/v2/surfaces/status.ts
+msgid "This hosting account can access xPanel, not the xWHM server administration surface."
+msgstr "يمكن لحساب الاستضافة هذا الوصول إلى xPanel، وليس إلى واجهة إدارة الخادم xWHM."
+
 #: apps/web/src/models/mail-cert-panels.ts
 msgid "This hour"
 msgstr "هذه الساعة"
@@ -70494,6 +70506,10 @@ msgstr "xMail وإعداد الأجهزة"
 msgid "xMail navigation"
 msgstr "التنقل في xMail"
 
+#: apps/web/src/themes/v2/surfaces/status.ts
+msgid "xMail requires a mailbox sign-in with your full email address and mailbox password."
+msgstr "يتطلب xMail تسجيل الدخول بصندوق بريد باستخدام عنوان البريد الإلكتروني الكامل وكلمة مرور الصندوق."
+
 #: apps/web/src/board-port/xpanel-home.ts apps/web/src/themes/v2/pages/xpanel/home.ts
 msgid "xMail webmail"
 msgstr "بريد xMail"
@@ -70614,6 +70630,10 @@ msgstr "غير مصرّح لك بهذا الحساب أو الإجراء."
 #: apps/web/src/surfaces/login.ts apps/web/src/themes/v2/surfaces/login.ts
 msgid "You are signed in"
 msgstr "تم تسجيل الدخول"
+
+#: apps/web/src/themes/v2/surfaces/status.ts
+msgid "You are signed in as a server administrator. Open xWHM to manage accounts or launch xPanel for a specific hosting account."
+msgstr "أنت مسجّل الدخول بصفتك مسؤول خادم. افتح xWHM لإدارة الحسابات أو تشغيل xPanel لحساب استضافة محدد."
 
 #: apps/api/src/mail-marketing.ts
 msgid "You are unsubscribed from this list."
@@ -71059,3 +71079,167 @@ msgstr "المناطق: {total}. المطابقة: {matched}. المخصّصة: 
 #: packages/core/src/tweaks/compression.ts
 msgid "Zstandard compression level"
 msgstr "مستوى ضغط Zstandard"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Exit fullscreen editor"
+msgstr "إنهاء وضع ملء الشاشة"
+
+#: apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Expand editor"
+msgstr "توسيع المحرر"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "{count} item(s) ready to move"
+msgstr "{count} عنصر جاهز للنقل"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "{count} item(s) copied"
+msgstr "تم نسخ {count} عنصر"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Enter a valid file or folder name without slashes."
+msgstr "أدخل اسم ملف أو مجلد صالحاً دون شرطات مائلة."
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Renamed to {path}."
+msgstr "تمت إعادة التسمية إلى {path}."
+
+#: apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Cut"
+msgstr "قص"
+
+#: apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Paste here"
+msgstr "لصق هنا"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Copy to…"
+msgstr "نسخ إلى…"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Move to…"
+msgstr "نقل إلى…"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Actions for {name}"
+msgstr "إجراءات {name}"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Folder actions"
+msgstr "إجراءات المجلد"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Rename {name}"
+msgstr "إعادة تسمية {name}"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "{items} items · {dirs} folders · {size}"
+msgstr "{items} عنصر · {dirs} مجلد · {size}"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Go to folder"
+msgstr "الانتقال إلى مجلد"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Enter a folder path inside your home directory (leave empty for home)."
+msgstr "أدخل مسار مجلد داخل المجلد الرئيسي (اتركه فارغاً للانتقال للمجلد الرئيسي)."
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Find in file"
+msgstr "بحث داخل الملف"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Find…"
+msgstr "بحث…"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Previous match"
+msgstr "النتيجة السابقة"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Next match"
+msgstr "النتيجة التالية"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Replace with"
+msgstr "استبدال بـ"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Replace with…"
+msgstr "استبدال بـ…"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Replace all"
+msgstr "استبدال الكل"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Close find"
+msgstr "إغلاق البحث"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Find and replace"
+msgstr "بحث واستبدال"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Word wrap"
+msgstr "التفاف الأسطر"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Editor payload size"
+msgstr "حجم محتوى المحرر"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Go to path"
+msgstr "الانتقال إلى مسار"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Layout view"
+msgstr "طريقة العرض"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "List view"
+msgstr "عرض القائمة"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Icons view"
+msgstr "عرض الأيقونات"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Copy to clipboard"
+msgstr "نسخ إلى الحافظة"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Clipboard"
+msgstr "الحافظة"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
+msgid "Double-click to open · Right-click for menu · F2 rename · Drag folders to move"
+msgstr "نقر مزدوج للفتح · كليك يمين للقائمة · F2 إعادة التسمية · اسحب وأسقط للنقل"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/templates.ts
+msgid "selected"
+msgstr "محدد"
+
+#: apps/web/src/themes/v2/pages/xpanel/files/templates.ts
+msgid "Double-click a text or code file, or choose Edit in its menu or details, to open it in the code editor."
+msgstr "انقر نقراً مزدوجاً على ملف نصي أو برمجي، أو اختر تحرير من قائمته أو تفاصيله لفتحه في محرر الكود."
+
+#: apps/web/src/chrome.ts apps/web/src/themes/v2/shell/shell.ts
+msgid "Signature theme"
+msgstr "ثيم سيجنتشر"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Go to line"
+msgstr "الانتقال إلى سطر"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Line number"
+msgstr "رقم السطر"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Go"
+msgstr "انتقال"
+
+#: apps/web/src/file-workspace-client.ts
+msgid "Load subfolders"
+msgstr "تحميل المجلدات الفرعية"

@@ -5,7 +5,7 @@
 import { fail, RESOURCE_RULES } from '@xpanel/core'
 import type { Account, HostAction, Limit, OsProfile, Plan } from '@xpanel/core'
 import { accountSliceName, sliceControlDirs } from './slice.ts'
-import { runtimeConfigDir, fpmAccountLogDir, fpmPaths, loginSliceDropinPath } from './units.ts'
+import { cronCommandDir, runtimeConfigDir, fpmAccountLogDir, fpmPaths, loginSliceDropinPath } from './units.ts'
 import {
   assertAbsPath,
   assertAccountHome,
@@ -181,6 +181,7 @@ export const accountTerminateActions = (account: Account, os: OsProfile, opts: T
     }),
     { kind: 'remove-path', path: fpmAccountLogDir(id.username) },
     { kind: 'remove-path', path: runtimeConfigDir(id.username) },
+    { kind: 'remove-path', path: cronCommandDir(id.username) },
     { kind: 'systemd-daemon-reload' },
   )
   if (opts.quotaFilesystem) {
