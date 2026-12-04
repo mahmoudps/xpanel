@@ -3362,11 +3362,6 @@ msgctxt "theme:v2"
 msgid "Open .htaccess editor"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xpanel/files/index.ts
-msgctxt "theme:v2"
-msgid "Open a folder from the file list."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts
 msgctxt "theme:v2"
 msgid "Open account preferences"

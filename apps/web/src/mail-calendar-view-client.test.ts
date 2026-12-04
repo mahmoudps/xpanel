@@ -8,6 +8,18 @@ import {
 
 const MAILBOX = 'owner@example.test'
 const hostZone = process.env.TZ
+const OriginalDateTimeFormat = Intl.DateTimeFormat
+let activeViewerZone = 'UTC'
+const TestDateTimeFormat = new Proxy(OriginalDateTimeFormat, {
+  apply(target, _thisArg, args: [Intl.LocalesArgument?, Intl.DateTimeFormatOptions?]) {
+    const [locales, opts] = args
+    return target(locales, opts?.timeZone ? opts : { ...opts, timeZone: activeViewerZone })
+  },
+  construct(target, args: [Intl.LocalesArgument?, Intl.DateTimeFormatOptions?], newTarget) {
+    const [locales, opts] = args
+    return Reflect.construct(target, [locales, opts?.timeZone ? opts : { ...opts, timeZone: activeViewerZone }], newTarget)
+  },
+})
 const day = (value: string): number => calendarDayNumber(value)
 const range = (mode: 'month' | 'week' | 'day', anchor: string) => { const { first, last } = calendarRange(mode, day(anchor)); return [calendarDayString(first), calendarDayString(last), last - first + 1] }
 const id = (number: number): string => 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(number).padStart(12, '0')
@@ -66,13 +78,15 @@ const boot = (send?: unknown, options: { locale?: 'en' | 'ar'; canManage?: boole
 
 beforeAll(() => {
   process.env.TZ = 'UTC'
+  activeViewerZone = 'UTC'
+  Intl.DateTimeFormat = TestDateTimeFormat
   for (const locale of ['en', 'ar'] as const) for (const canManage of [true, false]) {
     const tpl = document.createElement('template')
     tpl.innerHTML = renderMailCalendarView({ locale, mailbox: MAILBOX, canManage })
     calendarViewTemplateCache.set(`${locale}:${canManage}`, tpl)
   }
 })
-afterAll(() => { if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone })
+afterAll(() => { Intl.DateTimeFormat = OriginalDateTimeFormat; if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone })
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-04T12:00:00Z')); delete (window as Window & { xpanelSessionRequest?: unknown }).xpanelSessionRequest })
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); document.documentElement.lang = 'en'; document.documentElement.dir = 'ltr' })
 
@@ -114,8 +128,8 @@ describe('calendar date grid math', () => {
   it('builds the same grid in any host timezone, including daylight saving months', () => {
     const grids = () => ['20260315', '20261025', '20261101', '20240310'].map(value => range('month', value))
     const baseline = grids()
-    for (const zone of ['America/New_York', 'Europe/Berlin', 'Asia/Tokyo', 'Australia/Lord_Howe']) { process.env.TZ = zone; expect(grids()).toEqual(baseline) }
-    process.env.TZ = 'UTC'
+    for (const zone of ['America/New_York', 'Europe/Berlin', 'Asia/Tokyo', 'Australia/Lord_Howe']) { process.env.TZ = zone; activeViewerZone = zone; expect(grids()).toEqual(baseline) }
+    process.env.TZ = 'UTC'; activeViewerZone = 'UTC'
     const { first, last } = calendarRange('month', day('20260315'))
     const labels = Array.from({ length: last - first + 1 }, (_, index) => calendarDayString(first + index))
     expect(new Set(labels).size).toBe(labels.length)
