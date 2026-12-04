@@ -536,6 +536,7 @@ export const GENERATED_ACCOUNT_TREE_RES: readonly RegExp[] = Object.freeze([
   /^\/var\/log\/xpanel\/[a-z_][a-z0-9_-]{0,31}$/,
   /^\/var\/log\/xpanel\/[a-z][a-z0-9-]{0,16}\/[a-z_][a-z0-9_-]{0,31}$/,
   /^\/etc\/xpanel\/runtime\/[a-z_][a-z0-9_-]{0,31}$/,
+  /^\/etc\/xpanel\/cron\/[a-z][a-z0-9]{0,15}$/,
   /^\/run\/xpanel-fpm\/[a-z_][a-z0-9_-]{0,31}-[5-9]\.[0-9]{1,2}$/,
   /^\/run\/xpanel-ctr\/[a-z_][a-z0-9_-]{0,31}$/,
 ])
@@ -575,7 +576,7 @@ export const createProductionHostTargetMatcher = (): ((path: string, operation: 
     if (path === CTR_REGISTRIES_DIR) return operation === 'ensure-directory'
     if (path === CTR_REGISTRIES_CONF || path === system.CONTAINER_GUARD_PATH) return operation === 'read' || operation === 'write' || operation === 'remove'
     if (path === '/etc/xpanel/cron') return operation === 'ensure-directory'
-    if (/^\/etc\/xpanel\/cron\/[a-z][a-z0-9]{0,15}$/.test(path)) return operation === 'ensure-directory'
+    if (/^\/etc\/xpanel\/cron\/[a-z][a-z0-9]{0,15}$/.test(path)) return operation === 'ensure-directory' || operation === 'remove'
     if (/^\/etc\/xpanel\/cron\/[a-z][a-z0-9]{0,15}\/[A-Za-z0-9_-]{1,64}\.(?:command|mail)$/.test(path)) return operation === 'read' || operation === 'write' || operation === 'remove'
     if (path === '/var/lib/xpanel/backups' || path === '/var/lib/xpanel/backups/account-workspaces'
       || /^\/var\/lib\/xpanel\/backups\/account-workspaces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/[a-z][a-z0-9]{0,15})?$/.test(path)

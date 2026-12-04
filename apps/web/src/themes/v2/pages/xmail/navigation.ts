@@ -24,7 +24,8 @@ function folder(item: MailFolderFacts): string {
   const glyph = folderIcon(item.id)
   const label = `<span class="v2-mail-folder__label">${escapeHtml(item.label)}</span>${item.count === undefined ? '' : `<span class="v2-num" data-mail-count="${escapeHtml(item.id)}">${item.count}</span>`}`
   const attrs = ` data-mail-folder="${escapeHtml(item.id)}" title="${escapeHtml(item.label)}"${item.current ? ' aria-current="page"' : ''}`
-  return `<li>${item.href ? `<a class="v2-mail-folder" href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.href)}" aria-label="${escapeHtml(item.label)}"${attrs}>${glyph}${label}</a>` : `<span class="v2-mail-folder"${attrs}>${glyph}${label}</span>`}</li>`
+  const folderAria = item.count === undefined ? item.label : `${item.label} ${item.count}`
+  return `<li>${item.href ? `<a class="v2-mail-folder" href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.href)}" aria-label="${escapeHtml(folderAria)}"${attrs}>${glyph}${label}</a>` : `<span class="v2-mail-folder"${attrs}>${glyph}${label}</span>`}</li>`
 }
 
 /** Only core-qualified folder links are interactive; observed names alone never grant folder access. */

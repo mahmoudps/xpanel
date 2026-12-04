@@ -32,7 +32,6 @@ const chromeExecutable = (): string => {
   assert.ok(existsSync(candidate), 'Required Chromium is unavailable; install the pinned Playwright browser or set a valid trusted CHROME_PATH')
   return candidate
 }
-const executable = chromeExecutable()
 
 const inboxDocument = (): string => `<!doctype html>
 <html lang="en" dir="ltr">
@@ -457,7 +456,7 @@ const open = async (browser: Browser, html: string): Promise<Page> => {
 describe('Arabic computed type', () => {
   it('keeps body and nav at least 14.5px and labels at least 12.5px', { tags: ['slow', 'visual'], timeout: 60_000 }, async () => {
     const browser = await chromium.launch({
-      executablePath: executable as string,
+      executablePath: chromeExecutable(),
       args: ['--font-render-hinting=none', '--disable-lcd-text'],
     })
     try {
@@ -549,8 +548,9 @@ describe('Arabic computed type', () => {
   })
 
   it('does not scroll sideways at 390', { tags: ['slow', 'visual'], timeout: 60_000 }, async () => {
+    const executable = chromeExecutable()
     const browser = await chromium.launch({
-      executablePath: executable as string,
+      executablePath: executable,
       args: ['--font-render-hinting=none', '--disable-lcd-text'],
     })
     const screens: Array<[string, string]> = [

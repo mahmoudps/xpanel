@@ -366,6 +366,35 @@ const newDocRootContextActions = (snapshot: StateSnapshot, applied: StateSnapsho
   })
 }
 
+/** Drops MariaDB users removed since the previously active generation so deleted logins do not linger in mysql.user. */
+export const removedDatabaseUserActions = (
+  snapshot: StateSnapshot,
+  applied: StateSnapshot | null,
+  databaseClientHost?: string | null,
+): HostAction[] => {
+  if (!applied) return []
+  const currentKeys = new Set(snapshot.databaseUsers.map(user => `${user.accountId}:${user.name}`))
+  const currentAccounts = new Map(snapshot.accounts.map(account => [account.id, account]))
+  const appliedAccounts = new Map(applied.accounts.map(account => [account.id, account]))
+  const statements: string[] = []
+  for (const prevUser of applied.databaseUsers) {
+    if (currentKeys.has(`${prevUser.accountId}:${prevUser.name}`)) continue
+    const prevAccount = appliedAccounts.get(prevUser.accountId)
+    if (!prevAccount || prevAccount.status === 'terminating') continue
+    const currentAccount = currentAccounts.get(prevUser.accountId)
+    const hosts = [...new Set([
+      'localhost',
+      ...databaseUserRemoteSqlHosts(prevAccount),
+      ...(currentAccount ? databaseUserRemoteSqlHosts(currentAccount) : []),
+      ...(databaseClientHost ? [databaseClientHost] : []),
+    ])]
+    for (const host of hosts) {
+      statements.push(...services.dropUser(prevUser.name, prevAccount.username, [host]))
+    }
+  }
+  return statements.length > 0 ? [services.sqlAction(statements)] : []
+}
+
 /**
  * Pure compiler: turns a validated `StateSnapshot` and `OsProfile` into the complete set
  * of rendered configuration files, preflight config tests, and host reconciliation actions.
@@ -2368,6 +2397,7 @@ export class HostReconciler {
     // Once per new document root, so it stays out of the effects checksum that decides a no-op.
     if (selinux) compiled.preActions.push(...newDocRootContextActions(snapshot, appliedSnapshot))
     compiled.postActions.push(...siteQuotaActions(snapshot.domains, appliedSnapshot?.domains ?? []))
+    compiled.postActions.push(...removedDatabaseUserActions(snapshot, appliedSnapshot, databaseClientHost))
 
     await assertHostEffectAuthority(this.deps.executor)
     const pendingGen = await createGeneration(this.deps.db, {
