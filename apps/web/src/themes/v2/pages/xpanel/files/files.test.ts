@@ -117,3 +117,14 @@ it('names the modified time, mode and owner of a file row on a phone', () => {
   expect(renderV2FilesPage(t, { surface: { account, activeRoute: '/files/trash' }, canManage: true })).toContain('<td data-label="Deleted"><time')
   expect(V2_FILES_CSS).toContain('td[data-label]::before{content:attr(data-label)')
 })
+
+it('renders Windows-style Explorer grid, tree, breadcrumbs, bulk/clipboard bars and IDE editor chrome without inline styles', () => {
+  const html = render({ files: [{ name: 'public_html', path: 'public_html', kind: 'folder', sizeBytes: 0, modeOctal: '0750', modifiedAt: '2026-10-29T00:00:00.000Z' }] })
+  for (const hook of [
+    'data-file-view-mode="list"', 'data-file-view-mode="grid"', 'data-file-grid',
+    'data-file-tree-list', 'data-file-crumbs', 'data-file-bulk-bar hidden', 'data-file-clipboard-bar hidden',
+    'data-editor-lang', 'data-editor-gutter', 'data-editor-find-bar hidden', 'data-editor-wrap', 'data-editor-fullscreen',
+    'data-xp-template="file-grid-item"', 'data-xp-template="file-tree-item"', 'data-xp-template="file-crumb-item"',
+  ]) expect(html).toContain(hook)
+  expect(html).not.toMatch(/style="/i)
+})

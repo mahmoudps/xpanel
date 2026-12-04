@@ -41,9 +41,9 @@ describe('theme manager', { tags: ['feature'] }, () => {
 
   it('installs, clones, downloads and deletes packages, and lists the built-in themes', async () => {
     const h = harness()
-    expect((await h.themes(await h.send('GET'))).map(row => [row.id, row.builtIn])).toEqual([['classic', true], ['v2', true]])
+    expect((await h.themes(await h.send('GET'))).map(row => [row.id, row.builtIn])).toEqual([['classic', true], ['v2', true], ['signature', true]])
     const installed = await h.themes(await h.send('POST', undefined, pkg))
-    expect(installed[2]).toMatchObject({ id: 'acme', name: 'Acme', base: 'classic', state: 'installed', installedBy: 'root', installedAt: '2026-11-07T08:00:00.000Z' })
+    expect(installed.find(row => row.id === 'acme')).toMatchObject({ id: 'acme', name: 'Acme', base: 'classic', state: 'installed', installedBy: 'root', installedAt: '2026-11-07T08:00:00.000Z' })
     expect(resolveUiTheme('acme').baseId).toBe('classic')
     expect(JSON.parse(await readFile(join(root, 'extended', 'panel', 'themes', 'acme.json'), 'utf8'))).toMatchObject({ version: 1, package: { id: 'acme' } })
     expect(h.helpers.emitAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'server.theme.installed', target: 'theme:acme' }))
@@ -58,8 +58,8 @@ describe('theme manager', { tags: ['feature'] }, () => {
     await h.send('POST', '/api/server/themes/v2/clone', { id: 'mine', name: 'Mine' })
     expect(resolveUiTheme('mine').baseId).toBe('v2')
     const remaining = await h.themes(await h.send('DELETE', '/api/server/themes/acme'))
-    expect(remaining.map(row => row.id)).toEqual(['classic', 'v2', 'acme-blue', 'mine'])
-    expect(resolveUiTheme('acme').id).toBe('v2')
+    expect(remaining.map(row => row.id)).toEqual(['classic', 'v2', 'signature', 'acme-blue', 'mine'])
+    expect(resolveUiTheme('acme').id).toBe('signature')
   })
 
   it('refuses invalid packages with their reason, duplicates, built-in changes and resellers', async () => {
