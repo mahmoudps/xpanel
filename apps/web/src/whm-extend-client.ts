@@ -425,7 +425,7 @@ function bindWhmExtend(askDialog: Ask | undefined): void {
       if (buttons.refresh) buttons.refresh.disabled = !f.admitted()
     })
     if (!f.admitted()) { f.note('unavailable', unavailable); f.lock(); return }
-    const builtInName = (id: string): string => id === 'classic' ? t('Classic') : id === 'v2' ? 'V2' : id
+    const builtInName = (id: string): string => id === 'classic' ? t('Classic') : id === 'v2' ? 'V2' : id === 'signature' ? t('Signature theme') : id
     const read = (value: unknown): Theme[] => {
       if (!object(value) || !Array.isArray(value.themes)) throw new Error('invalid_theme_packages')
       const list = (value.themes as unknown[]).map(item => object(item) && typeof item.id === 'string' && typeof item.builtIn === 'boolean' && typeof item.state === 'string'

@@ -32,7 +32,7 @@ describe('functional production host target admission', () => {
   })
 
   it('confines cron command files to their account directory and required suffix', () => {
-    only('/etc/xpanel/cron', ['ensure-directory']); only('/etc/xpanel/cron/alice', ['ensure-directory'])
+    only('/etc/xpanel/cron', ['ensure-directory']); only('/etc/xpanel/cron/alice', ['ensure-directory', 'remove'])
     only('/etc/xpanel/cron/alice/aaaaaaaaaaaa4aaa.command', ['read', 'write', 'remove'])
     denied(['/etc/xpanel/cron/alice/../bob/aaaaaaaaaaaa4aaa.command', '/etc/xpanel/cron/alice/aaaaaaaaaaaa4aaa.command/extra', '/etc/xpanel/cron/alice/aaaaaaaaaaaa4aaa.service', '/etc/xpanel/cron/alice/.command', '/etc/xpanel/cron/alice/command.txt', '/etc/xpanel/cron/ALICE/aaaaaaaaaaaa4aaa.command'])
   })

@@ -7,7 +7,7 @@ import { createTestDb, latestActive, type TestDbHandle } from '@xpanel/db'
 import { profileFor } from '@xpanel/os'
 import { createTestStateStore, type TestStateStoreHandle } from '@xpanel/state'
 import { FakeHostExecutor } from './executor.ts'
-import { HostReconciler } from './reconciler.ts'
+import { HostReconciler, removedDatabaseUserActions } from './reconciler.ts'
 
 const ARGON2 = '$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g'
 
@@ -65,18 +65,59 @@ describe('database-only desired state applies as host effects', { tags: ['featur
     assert.ok(initial.generation)
     assert.equal((await reconciler.reconcile({ actor: 'root', mailAuth: null })).status, 'noop')
 
-    await stateHandle.store.createDatabase({ accountId: account.id, name: 'alice_app' })
+    const db = await stateHandle.store.createDatabase({ accountId: account.id, name: 'alice_app' })
+    const dbUser = await stateHandle.store.createDatabaseUser({
+      accountId: account.id,
+      name: 'alice_usr',
+      authPlugin: 'mysql_native_password',
+      authString: '*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9',
+      initialGrant: { databaseId: db.id, privileges: ['SELECT', 'INSERT'] },
+    })
     const applied = await reconciler.reconcile({ actor: 'root', mailAuth: null })
     assert.equal(applied.status, 'applied', 'a database-only change must not be reported as noop')
     assert.ok(applied.generation)
     assert.equal(applied.generation.checksum, initial.generation.checksum, 'the rendered file set is unchanged')
     const statements = executor.sqlStatements.map(entry => entry.statement)
     assert.ok(statements.some(statement => /^CREATE DATABASE IF NOT EXISTS `alice_app`/.test(statement)), JSON.stringify(statements))
+    assert.ok(statements.some(statement => /CREATE USER IF NOT EXISTS 'alice_usr'@'localhost'/.test(statement)), JSON.stringify(statements))
+
+    assert.equal((await reconciler.reconcile({ actor: 'root', mailAuth: null })).status, 'noop')
+
+    const beforeDropCount = executor.sqlStatements.length
+    await stateHandle.store.deleteDatabaseUser(dbUser.id)
+    const dropped = await reconciler.reconcile({ actor: 'root', mailAuth: null })
+    assert.equal(dropped.status, 'applied', 'deleting a database user must reconcile and drop the live SQL user')
+    const dropStatements = executor.sqlStatements.slice(beforeDropCount).map(entry => entry.statement)
+    assert.ok(dropStatements.some(statement => /DROP USER IF EXISTS 'alice_usr'@'localhost'/.test(statement)), JSON.stringify(dropStatements))
 
     assert.equal((await reconciler.reconcile({ actor: 'root', mailAuth: null })).status, 'noop')
     const active = await latestActive(dbHandle.db)
     assert.ok(active)
     assert.equal(active.checksum, initial.generation.checksum)
+  })
+
+  it('computes DROP USER actions only for MariaDB users removed since the previous generation', () => {
+    const baseAccount = {
+      id: '11111111-1111-4111-8111-111111111111',
+      username: 'alice',
+      status: 'active',
+      databaseRemoteAccess: [{ host: '203.0.113.50', comment: '', createdAt: '2026-12-04T00:00:00.000Z' }],
+    } as never
+    const removedUser = { id: '33333333-3333-4333-8333-333333333333', accountId: '11111111-1111-4111-8111-111111111111', name: 'alice_old' } as never
+    const keptUser = { id: '44444444-4444-4444-8444-444444444444', accountId: '11111111-1111-4111-8111-111111111111', name: 'alice_keep' } as never
+    const applied = { accounts: [baseAccount], databaseUsers: [removedUser, keptUser] } as never
+    const next = { accounts: [baseAccount], databaseUsers: [keptUser] } as never
+    const actions = removedDatabaseUserActions(next, applied, '10.0.0.5')
+    assert.equal(actions.length, 1)
+    assert.equal(actions[0]?.kind, 'sql')
+    const sql = (actions[0] as { statements: string[] }).statements
+    assert.deepEqual(sql, [
+      "DROP USER IF EXISTS 'alice_old'@'localhost'",
+      "DROP USER IF EXISTS 'alice_old'@'203.0.113.50'",
+      "DROP USER IF EXISTS 'alice_old'@'10.0.0.5'",
+    ])
+    assert.deepEqual(removedDatabaseUserActions(next, next, '10.0.0.5'), [])
+    assert.deepEqual(removedDatabaseUserActions(next, null, '10.0.0.5'), [])
   })
 
   it('applies once for a legacy manifest that predates the host-effect identity, then noops', { tags: ['slow'] }, async () => {

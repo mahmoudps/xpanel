@@ -127,9 +127,10 @@ describe('trusted read-only theme composition', () => {
     expect(installed).toEqual([
       { id: 'classic', label: translator('ar')('Classic'), surfaces: ['xpanel', 'xwhm', 'xmail'], available: true },
       { id: 'v2', label: 'V2', surfaces: ['xpanel', 'xwhm', 'xmail'], available: true },
+      { id: 'signature', label: 'Signature theme', surfaces: ['xpanel', 'xwhm', 'xmail'], available: true },
     ])
     expect(v2Theme.id).toBe('v2')
-    expect(registeredUiThemeIds()).toEqual(['classic', 'v2'])
+    expect(registeredUiThemeIds()).toEqual(['classic', 'v2', 'signature'])
     expect(v2Theme.slots).toHaveProperty('accountSecurity')
   })
 })
