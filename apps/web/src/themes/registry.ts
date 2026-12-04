@@ -1,16 +1,17 @@
 import { createHash } from 'node:crypto'
 import { classicTheme } from './classic/index.ts'
+import { createSignatureTheme } from './signature/theme.ts'
 import { v2Theme } from './v2/theme.ts'
 import type { ThemeAsset, UiTheme, UiThemeId } from './contract.ts'
 
-const DEFAULT_UI_THEME = 'v2' as const
-const registered = Object.freeze([classicTheme, v2Theme])
+const DEFAULT_UI_THEME = 'signature' as const
+const registered = Object.freeze([classicTheme, v2Theme, createSignatureTheme(v2Theme)])
 const themes = new Map<UiThemeId, UiTheme>()
 const assets = new Map<string, ThemeAsset>()
 
 const validAsset = (theme: UiTheme, asset: ThemeAsset): boolean => {
   const legacyClassic = theme.id === 'classic' && asset.path === '/assets/tokens.css'
-  const allowedPath = new RegExp(`^/assets/themes/${theme.id}/[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
+  const allowedPath = new RegExp(`^/assets/themes/(?:${theme.id}${theme.baseId ? '|' + theme.baseId : ''})/[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
   return (legacyClassic || allowedPath.test(asset.path)) && !asset.path.includes('..') && !assets.has(asset.path)
     && asset.href.startsWith(asset.path + '?v=') && /^[a-f0-9]{16,64}$/.test(asset.href.slice(asset.path.length + 3))
     && typeof asset.body === 'string' && typeof asset.contentType === 'string' && !/[\r\n]/.test(asset.contentType)
@@ -19,7 +20,7 @@ const validAsset = (theme: UiTheme, asset: ThemeAsset): boolean => {
 
 for (const theme of registered) {
   if (themes.has(theme.id) || !/^[a-z][a-z0-9-]*$/.test(theme.id)
-    || (theme.messages && theme.messages.themeId !== theme.id)) throw new Error('Invalid UI theme registry')
+    || (theme.messages && theme.messages.themeId !== theme.id && theme.messages.themeId !== theme.baseId)) throw new Error('Invalid UI theme registry')
   themes.set(theme.id, theme)
   for (const asset of theme.assets) {
     if (!validAsset(theme, asset)) throw new Error('Invalid UI theme asset')

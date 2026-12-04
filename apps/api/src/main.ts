@@ -475,9 +475,11 @@ export const createDefaultWebRenderer = async (deps: {
       || (documentRoute.surface === 'xpanel' && mailboxIdentity && url.pathname !== '/')
     if (wrongRole && documentRoute.surface !== 'login') {
       const deniedSurface: EntryPoint = documentRoute.surface === 'xwhm' || documentRoute.surface === 'xmail' ? documentRoute.surface : 'xpanel'
+      const roleHome = mailboxIdentity ? '/mail' : principal.kind === 'user' ? '/panel' : '/whm'
       return documentStatus(403, {
         surface: deps.entryPoint ?? deniedSurface,
         visibility: { principal, disabledFeatures: new Set() },
+        ...(!deps.entryPoint ? { workspaceHref: roleHome } : {}),
       })
     }
     const surface: EntryPoint = documentRoute.surface === 'xwhm' || documentRoute.surface === 'xmail' ? documentRoute.surface : 'xpanel'
@@ -556,11 +558,15 @@ export const createDefaultWebRenderer = async (deps: {
       ...(caller.team ? { allowedToolIds: new Set(teamToolIds(caller.team.roles)) } : {}),
     }
     if (!canOpenRegisteredRoute(documentRoute.activeRoute, scopedVisibility)) {
+      const roleMismatchOnXpanel = surface === 'xpanel' && principal.kind !== 'user'
+      const fallbackHome = roleMismatchOnXpanel
+        ? (!deps.entryPoint ? '/whm' : undefined)
+        : ENTRY_POINTS[surface].home
       return documentStatus(403, {
         surface,
         visibility: scopedVisibility,
         ...(ownAccountId ? { accountId: ownAccountId } : {}),
-        workspaceHref: ENTRY_POINTS[surface].home,
+        ...(fallbackHome ? { workspaceHref: fallbackHome } : {}),
       })
     }
     // Self-auth decisions use the existing authenticated actor and desired account/feature

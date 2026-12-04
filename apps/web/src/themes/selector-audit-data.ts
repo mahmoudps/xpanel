@@ -1,16 +1,15 @@
-// Source-bound classifications for the core browser selector audit. Runtime rendering does not run the audit.
-export type SelectorMethod = 'querySelector' | 'querySelectorAll' | 'closest' | 'matches' | 'getElementById'
+// Authoritative source-level review inventory for dynamic DOM selector sites.
+// Every non-literal selector site outside packages/ and apps/web/src/themes/ must appear here cleanly.
 export interface SelectorSiteReview {
   readonly line: number
   readonly column: number
-  readonly method: SelectorMethod
+  readonly method: string
   readonly argument: string
   readonly classification: string
   readonly controllers: readonly string[]
 }
 export interface SelectorSourceReview {
   readonly path: string
-  /** SHA-256 of the UTF-8 source after CRLF is normalized to LF. */
   readonly sha256: string
   readonly sites: readonly SelectorSiteReview[]
 }
@@ -568,7 +567,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "column": 95,
         "method": "querySelector",
         "argument": "'[data-quarantine-' + name + ']'",
-        "classification": "finite-helper-or-variant-selector",
+        "classification": "nullable-optional-fact-helper",
         "controllers": [
           "account-quarantine"
         ]
@@ -1870,11 +1869,11 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/file-workspace-client.ts",
-    "sha256": "1abe9af5288bb6d0093021f9d9c0bac32d6e67e389dc815abee9e6222ec74897",
+    "sha256": "56680782ff3ba70ed53d07b221c09239a70173ff29378dc8151591f6413d87d0",
     "sites": [
       {
-        "line": 176,
-        "column": 56,
+        "line": 416,
+        "column": 58,
         "method": "querySelectorAll",
         "argument": "selector",
         "classification": "finite-helper-or-variant-selector",
@@ -1884,41 +1883,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 208,
-        "column": 71,
-        "method": "querySelector",
-        "argument": "'[data-file-workspace-action=\"'+action+'\"]'",
-        "classification": "finite-source-classified",
-        "controllers": [
-          "file-workspace-browse",
-          "file-workspace-trash"
-        ]
-      },
-      {
-        "line": 224,
-        "column": 77,
-        "method": "querySelector",
-        "argument": "'[data-file-workspace-action=\"'+action+'\"]'",
-        "classification": "finite-source-classified",
-        "controllers": [
-          "file-workspace-browse",
-          "file-workspace-trash"
-        ]
-      },
-      {
-        "line": 225,
-        "column": 74,
-        "method": "querySelector",
-        "argument": "'[data-file-workspace-action=\"'+(browse?'chmod':'purge')+'\"]'",
-        "classification": "finite-source-classified",
-        "controllers": [
-          "file-workspace-browse",
-          "file-workspace-trash"
-        ]
-      },
-      {
-        "line": 297,
-        "column": 93,
+        "line": 886,
+        "column": 103,
         "method": "closest",
         "argument": "denied",
         "classification": "literal-ineligibility-ancestor-policy",
@@ -1927,8 +1893,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 310,
-        "column": 239,
+        "line": 939,
+        "column": 55,
         "method": "closest",
         "argument": "denied",
         "classification": "literal-ineligibility-ancestor-policy",
@@ -1937,8 +1903,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 356,
-        "column": 241,
+        "line": 1556,
+        "column": 44,
         "method": "closest",
         "argument": "denied",
         "classification": "literal-ineligibility-ancestor-policy",
@@ -1947,8 +1913,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 440,
-        "column": 183,
+        "line": 1789,
+        "column": 47,
         "method": "closest",
         "argument": "denied",
         "classification": "literal-ineligibility-ancestor-policy",
@@ -1957,8 +1923,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 461,
-        "column": 92,
+        "line": 1855,
+        "column": 102,
         "method": "closest",
         "argument": "denied",
         "classification": "literal-ineligibility-ancestor-policy",
@@ -1967,8 +1933,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 473,
-        "column": 264,
+        "line": 1867,
+        "column": 284,
         "method": "closest",
         "argument": "denied",
         "classification": "literal-ineligibility-ancestor-policy",
@@ -2527,7 +2493,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[data-mailx-tools-fact=\"' + key + '\"]'",
         "classification": "source-classified",
         "controllers": [
-          "mailx-list-delivery-facts"
+          "mailx-spam-delivery-facts"
         ]
       },
       {
@@ -3388,7 +3354,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'#backup-layout-' + key",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-backups-dynamic-104"
+          "whm-backups-dynamic-105"
         ]
       },
       {
@@ -3682,7 +3648,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-firewall-dynamic-164"
+          "whm-firewall-dynamic-175"
         ]
       },
       {
@@ -4034,7 +4000,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[data-whm-alerts-' + name + ']'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-monitoring-alerts-dynamic-112"
+          "whm-monitoring-alerts-dynamic-119"
         ]
       },
       {
@@ -4241,7 +4207,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-php-dynamic-91"
+          "whm-php-dynamic-276"
         ]
       },
       {
@@ -4315,8 +4281,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-php-dynamic-201",
-          "whm-php-dynamic-248"
+          "whm-php-dynamic-276"
         ]
       },
       {
@@ -4326,8 +4291,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-php-dynamic-201",
-          "whm-php-dynamic-248"
+          "whm-php-dynamic-276"
         ]
       },
       {
@@ -4337,8 +4301,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-php-dynamic-201",
-          "whm-php-dynamic-248"
+          "whm-php-dynamic-276"
         ]
       },
       {
@@ -4714,7 +4677,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[data-whm-support-' + marker + ']'",
         "classification": "finite-source-classified",
         "controllers": [
-          "whm-support-dynamic-96"
+          "whm-support-dynamic-134"
         ]
       },
       {
@@ -5066,7 +5029,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "source-classified",
         "controllers": [
-          "account-creation-required-values"
+          "mailbox-password-dialog-field",
+          "mailbox-quota-dialog-field"
         ]
       },
       {
@@ -5076,7 +5040,8 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "'[name=\"' + name + '\"]'",
         "classification": "source-classified",
         "controllers": [
-          "userdata-config-fields"
+          "mailbox-password-dialog-field",
+          "mailbox-quota-dialog-field"
         ]
       },
       {
@@ -5086,8 +5051,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         "argument": "selector",
         "classification": "source-classified",
         "controllers": [
-          "mailbox-password-dialog-field",
-          "mailbox-quota-dialog-field"
+          "tool-dialog-root-forwarder"
         ]
       },
       {
