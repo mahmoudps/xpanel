@@ -1623,6 +1623,37 @@ describe('workspace runtime client', () => {
     document.documentElement.lang = ''
   })
 
+  it('switches document data-density cleanly via [data-user-density-select] and persists preference across route swaps', () => {
+    window.localStorage.removeItem('xpanel.density')
+    document.documentElement.setAttribute('data-density', 'comfortable')
+    document.body.innerHTML = `
+      <select data-user-density-select>
+        <option value="comfortable">Comfortable</option>
+        <option value="compact">Compact</option>
+      </select>
+      <main id="main-content"></main>
+    `
+    bootRuntime()
+
+    const select = document.querySelector<HTMLSelectElement>('[data-user-density-select]')!
+    expect(select.value).toBe('comfortable')
+
+    select.value = 'compact'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(document.documentElement.getAttribute('data-density')).toBe('compact')
+    expect(window.localStorage.getItem('xpanel.density')).toBe('compact')
+
+    document.dispatchEvent(new CustomEvent('xpanel:route-swapped', { detail: { root: document } }))
+    expect(document.documentElement.getAttribute('data-density')).toBe('compact')
+    expect(select.value).toBe('compact')
+
+    document.dispatchEvent(new CustomEvent('xpanel:density-change', { detail: { density: 'comfortable' } }))
+    expect(document.documentElement.getAttribute('data-density')).toBe('comfortable')
+    expect(select.value).toBe('comfortable')
+
+    window.localStorage.removeItem('xpanel.density')
+  })
+
   it('initializes [data-wizard="stepped"] toggle state cleanly and resets to step 1 on form reset', () => {
     document.body.innerHTML = `
       <div data-wizard="stepped">

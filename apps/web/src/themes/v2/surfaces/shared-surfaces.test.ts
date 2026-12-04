@@ -115,6 +115,35 @@ describe('v2 status and unqualified routes', () => {
     }
   })
 
+  it('renders clear role guidance without an empty sidebar when root hits a 403 on xpanel', () => {
+    const html = renderV2Status(statusModel(403, {
+      surface: 'xpanel',
+      signedIn: true,
+      username: 'root',
+      role: 'root',
+      workspaceHref: '/whm',
+      visibility: { principal: { kind: 'root', id: 'root-id', username: 'root' } },
+    }))
+    expect(html).toContain('data-status-role-mismatch="true"')
+    expect(html).toContain('data-status-role-guidance')
+    expect(html).toContain('Open xWHM')
+    expect(html).toContain('data-action="logout"')
+    expect(html).not.toContain('data-navigation-empty="true"')
+    expect(html).not.toContain('These tools are not available on this server yet.')
+    const ar = renderV2Status(statusModel(403, {
+      locale: 'ar',
+      surface: 'xpanel',
+      signedIn: true,
+      username: 'root',
+      role: 'root',
+      visibility: { principal: { kind: 'root', id: 'root-id', username: 'root' } },
+    }))
+    expect(ar).toContain('data-status-role-mismatch="true"')
+    expect(ar).toContain('أنت مسجّل الدخول بصفتك مسؤول خادم')
+    expect(ar).not.toContain('/panel?')
+    expect(ar).not.toMatch(/[\u0660-\u0669\u06f0-\u06f9]/)
+  })
+
   it('never substitutes a generic unavailable card for a missing admitted layout', () => {
     expect(() => createV2UnavailableRenderer(() => undefined)(unavailable())).toThrow('v2_unqualified_layout_missing')
     const renderPage = vi.fn(() => '<article data-readonly-page><h1>Full read-only layout</h1><button disabled>Apply</button></article>')

@@ -31,7 +31,7 @@ describe('primary Panel read-only layouts', () => {
       const t = v2Messages.translator(locale)
       const files = renderV2FilesPage(t, { surface: {}, canManage: true, authority: authority() })
       expect(files).toContain('data-file-manager-table')
-      expect(files).toContain('data-file-upload hidden disabled')
+      expect(files).toMatch(/<input[^>]*data-file-upload[^>]*\bhidden\b[^>]*\bdisabled\b/)
       expect(files).toContain('v2-file-editor')
       expect(files).toContain('data-read-only="true"')
       const privacy = renderV2DirectoryPrivacyPage(t, { surface: {}, canManage: true, authority: authority() })

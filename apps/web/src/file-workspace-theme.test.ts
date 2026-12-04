@@ -228,3 +228,175 @@ it.each(['headers', 'details', 'foreign-detail'] as const)('fails closed before 
   expect(request).not.toHaveBeenCalled()
   expect(root.querySelector<HTMLElement>('[data-file-status]')!.dataset.state).toBe('unavailable')
 })
+
+describe('v2 Explorer view modes, context menu, inline rename, drag-drop, multi-upload and IDE editor', () => {
+  const mountFullV2 = async (send: (method: string, path: string, body: Record<string, unknown>) => Promise<unknown>) => {
+    const { renderV2FilesPage } = await import('./themes/v2/pages/xpanel/files/index.ts')
+    const { v2Messages } = await import('./themes/v2/messages.ts')
+    const account = {
+      id: 'acc-1', username: 'alice', uid: 20014, gid: 20014, home: '/home/alice',
+      primaryDomain: 'alice.test', planId: 'plan-1', ownerId: null, status: 'active' as const,
+      suspendReason: null, contactEmail: 'alice@example.test', ipv4: '192.0.2.10', shell: 'none' as const,
+      createdAt: '2026-10-29T00:00:00.000Z',
+    }
+    document.body.innerHTML = renderV2FilesPage(v2Messages.translator('en'), { surface: { account, files: [] }, canManage: true })
+    ;(window as Window & { xpanelSessionRequest?: unknown }).xpanelSessionRequest = send
+    const ask = vi.fn(async (): Promise<string | boolean> => true)
+    new Function('return ' + FILE_WORKSPACE_CLIENT_BINDING)()(ask)
+    const root = document.querySelector<HTMLElement>('[data-file-manager="browse"]')!
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('[data-file-status]')!.dataset.state).toBe('read'))
+    return { root, ask }
+  }
+
+  it('switches between List and Icons Grid views, sorts folders first, and supports double-click + inline F2 rename', async () => {
+    const entries = [
+      { name: 'notes.txt', path: 'notes.txt', kind: 'file', sizeBytes: 12, mode: 0o640, mtime: timestamp },
+      { name: 'public_html', path: 'public_html', kind: 'directory', sizeBytes: 0, mode: 0o750, mtime: timestamp },
+      { name: 'wp-config.php', path: 'wp-config.php', kind: 'file', sizeBytes: 42, mode: 0o640, mtime: timestamp },
+    ]
+    let current = [...entries]
+    const request = vi.fn(async (_m: string, _p: string, body: Record<string, unknown>) => {
+      if (body.op === 'list') return { entries: current.filter(e => e.path.split('/').slice(0, -1).join('/') === body.path) }
+      if (body.op === 'read') return { path: body.path, content: '<?php\necho 1;\n', sizeBytes: 14, mtime: timestamp }
+      if (body.op === 'move') {
+        const src = current.find(e => e.path === body.path)!
+        current = current.filter(e => e.path !== body.path)
+        current.push({ ...src, name: String(body.destination).split('/').at(-1)!, path: String(body.destination) })
+        return current.find(e => e.path === body.destination)!
+      }
+      throw new Error('unexpected op ' + String(body.op))
+    })
+    const { root } = await mountFullV2(request)
+    expect([...root.querySelectorAll<HTMLElement>('[data-file-manager-table] tbody tr')].map(r => r.dataset.filePath)).toEqual(['notes.txt', 'public_html', 'wp-config.php'])
+    root.querySelector<HTMLButtonElement>('[data-file-sort="name"]')!.click()
+    expect([...root.querySelectorAll<HTMLElement>('[data-file-manager-table] tbody tr')].map(r => r.dataset.filePath)).toEqual(['public_html', 'notes.txt', 'wp-config.php'])
+
+    root.querySelector<HTMLButtonElement>('[data-file-view-mode="grid"]')!.click()
+    expect(root.querySelector<HTMLElement>('[data-file-table-wrap]')!.hidden).toBe(true)
+    expect(root.querySelector<HTMLElement>('[data-file-grid]')!.hidden).toBe(false)
+    expect(root.querySelectorAll('[data-file-grid-key]')).toHaveLength(3)
+
+    const gridCard = root.querySelector<HTMLElement>('[data-file-grid-key="notes.txt"]')!
+    gridCard.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    root.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    const renameInput = root.querySelector<HTMLInputElement>('.v2-file-rename-input')!
+    expect(renameInput.value).toBe('notes.txt')
+    renameInput.value = 'readme.md'
+    renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('[data-file-status]')!.dataset.state).toBe('saved'))
+    expect(current.some(e => e.path === 'readme.md')).toBe(true)
+
+    root.querySelector<HTMLButtonElement>('[data-file-view-mode="list"]')!.click()
+    root.querySelector<HTMLElement>('tr[data-file-path="wp-config.php"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('[data-file-editor-panel]')!.hidden).toBe(false))
+    expect(root.querySelector('[data-editor-lang]')!.textContent).toBe('PHP')
+    expect(root.querySelector('[data-editor-gutter]')!.textContent).toContain('2')
+
+    root.querySelector<HTMLButtonElement>('[data-editor-find-toggle]')!.click()
+    const findQuery = root.querySelector<HTMLInputElement>('[data-editor-find-query]')!
+    const replaceInput = root.querySelector<HTMLInputElement>('[data-editor-replace-value]')!
+    findQuery.value = 'echo'; findQuery.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(root.querySelector('[data-editor-find-count]')!.textContent).toBe('1 / 1')
+    replaceInput.value = 'print'
+    root.querySelector<HTMLButtonElement>('[data-editor-replace-all]')!.click()
+    expect(root.querySelector<HTMLTextAreaElement>('#jailed-code-editor')!.value).toContain('print 1;')
+  })
+
+  it('opens body-level Context Menu on right-click and uploads multiple dropped files sequentially', async () => {
+    const uploaded: string[] = []
+    const filesMap = new Map<string, Uint8Array>()
+    const entries: Array<Record<string, unknown>> = [
+      { name: 'docs', path: 'docs', kind: 'directory', sizeBytes: 0, mode: 0o750, mtime: timestamp },
+      { name: 'index.php', path: 'index.php', kind: 'file', sizeBytes: 5, mode: 0o640, mtime: timestamp },
+    ]
+    const request = vi.fn(async (_m: string, _p: string, body: Record<string, unknown>) => {
+      if (body.op === 'list') return { entries: entries.filter(e => String(e.path).split('/').slice(0, -1).join('/') === body.path) }
+      if (body.op === 'put-bytes') {
+        const bytes = Uint8Array.from(atob(String(body.contentBase64)), c => c.charCodeAt(0))
+        filesMap.set(String(body.path), bytes)
+        uploaded.push(String(body.path))
+        const row = { name: String(body.path).split('/').at(-1)!, path: body.path, kind: 'file', sizeBytes: bytes.length, mode: 0o640, mtime: timestamp }
+        entries.push(row)
+        return row
+      }
+      if (body.op === 'get-bytes') {
+        const bytes = filesMap.get(String(body.path))!
+        let bin = ''
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!)
+        return { path: body.path, contentBase64: btoa(bin), sizeBytes: bytes.length, mtime: timestamp }
+      }
+      throw new Error('unexpected op')
+    })
+    const { root } = await mountFullV2(request)
+    const row = root.querySelector<HTMLElement>('tr[data-file-path="index.php"]')!
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 }))
+    const menu = document.body.querySelector<HTMLElement>('[data-file-context-menu]')!
+    expect(menu.hidden).toBe(false)
+    expect(menu.closest('main')).toBeNull()
+    expect(menu.textContent).toContain('Rename')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(menu.hidden).toBe(true)
+
+    const f1 = { name: 'one.txt', size: 1, arrayBuffer: async () => new Uint8Array([65]).buffer }
+    const f2 = { name: 'two.txt', size: 1, arrayBuffer: async () => new Uint8Array([66]).buffer }
+    root.dispatchEvent(new CustomEvent('xpanel:files-dropped', { bubbles: true, cancelable: true, detail: { files: [f1, f2] } }))
+    await vi.waitFor(() => expect(uploaded).toEqual(['one.txt', 'two.txt']))
+    expect(root.querySelectorAll('[data-file-uploads] li')).toHaveLength(2)
+  })
+
+  it('uploads canvas drops once without duplication, moves items via drag-drop onto folders, and supports Ctrl+G go-to-line', async () => {
+    const ops: Array<Record<string, unknown>> = []
+    let entries: Array<Record<string, unknown>> = [
+      { name: 'docs', path: 'docs', kind: 'directory', sizeBytes: 0, mode: 0o750, mtime: timestamp },
+      { name: 'app.ts', path: 'app.ts', kind: 'file', sizeBytes: 18, mode: 0o640, mtime: timestamp },
+    ]
+    const request = vi.fn(async (_m: string, _p: string, body: Record<string, unknown>) => {
+      ops.push(body)
+      if (body.op === 'list') return { entries: entries.filter(e => String(e.path).split('/').slice(0, -1).join('/') === body.path) }
+      if (body.op === 'put-bytes') {
+        const row = { name: String(body.path).split('/').at(-1)!, path: body.path, kind: 'file', sizeBytes: 2, mode: 0o640, mtime: timestamp }
+        entries.push(row)
+        return row
+      }
+      if (body.op === 'get-bytes') return { path: body.path, contentBase64: btoa('ok'), sizeBytes: 2, mtime: timestamp }
+      if (body.op === 'move') {
+        const src = entries.find(e => e.path === body.path)!
+        entries = entries.filter(e => e.path !== body.path)
+        entries.push({ ...src, name: String(body.destination).split('/').at(-1)!, path: String(body.destination) })
+        return entries.find(e => e.path === body.destination)!
+      }
+      if (body.op === 'read') return { path: body.path, content: 'line1\nline2\nline3\n', sizeBytes: 18, mtime: timestamp }
+      throw new Error('unexpected op ' + String(body.op))
+    })
+    const { root, ask } = await mountFullV2(request)
+    const canvas = root.querySelector<HTMLElement>('.v2-file-canvas')!
+    const dropped = { name: 'solo.txt', size: 2, arrayBuffer: async () => new Uint8Array([111, 107]).buffer }
+    const dropEvt = new Event('drop', { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown }
+    Object.defineProperty(dropEvt, 'dataTransfer', { value: { files: [dropped], types: ['Files'] } })
+    canvas.dispatchEvent(dropEvt)
+    await vi.waitFor(() => expect(ops.filter(o => o.op === 'put-bytes')).toHaveLength(1))
+
+    const fileRow = root.querySelector<HTMLElement>('tr[data-file-path="app.ts"]')!
+    const dirRow = root.querySelector<HTMLElement>('tr[data-file-path="docs"]')!
+    const ds = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(ds, 'dataTransfer', { value: { effectAllowed: '', setData: vi.fn() } })
+    fileRow.dispatchEvent(ds)
+    expect(fileRow.hasAttribute('data-dragging')).toBe(true)
+    const dr = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(dr, 'dataTransfer', { value: { files: [], types: [] } })
+    dirRow.dispatchEvent(dr)
+    await vi.waitFor(() => expect(ops.some(o => o.op === 'move' && o.path === 'app.ts' && o.destination === 'docs/app.ts')).toBe(true))
+    fileRow.dispatchEvent(new Event('dragend', { bubbles: true }))
+
+    await root.dispatchEvent(new MouseEvent('click'))
+    entries.push({ name: 'sample.txt', path: 'sample.txt', kind: 'file', sizeBytes: 18, mode: 0o640, mtime: timestamp })
+    root.querySelector<HTMLButtonElement>('[data-action="refresh-files"]')!.click()
+    await vi.waitFor(() => expect(root.querySelector('tr[data-file-path="sample.txt"]')).not.toBeNull())
+    root.querySelector<HTMLElement>('tr[data-file-path="sample.txt"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>('[data-file-editor-panel]')!.hidden).toBe(false))
+    ask.mockResolvedValueOnce('2')
+    const ed = root.querySelector<HTMLTextAreaElement>('#jailed-code-editor')!
+    ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', ctrlKey: true, bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(root.querySelector('[data-editor-cursor]')!.textContent).toContain('Ln 2,'))
+  })
+})

@@ -291,7 +291,7 @@ describe('personal UI preference request integration', () => {
     const application = app(db, state, 'xwhm'), auth = await session(db, root, 'xwhm')
     expect((await request(application, 'xwhm', null)).status).toBe(401)
     const view = await read(application, 'xwhm', auth)
-    expect(view).toMatchObject({ state: 'default', uiTheme: 'v2', choices: ['classic', 'v2'] })
+    expect(view).toMatchObject({ state: 'default', uiTheme: 'signature', choices: ['classic', 'v2', 'signature'] })
     expect(view.choices).not.toContain('unregistered-test-theme')
     const body = { uiTheme: 'classic', expectedRevision: view.revision }
     expect((await request(application, 'xwhm', auth, { method: 'PUT', body, csrf: 'wrong' })).status).toBe(403)
@@ -302,7 +302,7 @@ describe('personal UI preference request integration', () => {
     const classic = await read(application, 'xwhm', auth)
     expect(classic).toMatchObject({ state: 'saved', uiTheme: 'classic' })
     expect((await request(application, 'xwhm', auth, { method: 'PUT', body: { uiTheme: 'v2', expectedRevision: classic.revision } })).status).toBe(200)
-    expect(await read(application, 'xwhm', auth)).toMatchObject({ state: 'saved', uiTheme: 'v2', choices: ['classic', 'v2'] })
+    expect(await read(application, 'xwhm', auth)).toMatchObject({ state: 'saved', uiTheme: 'v2', choices: ['classic', 'v2', 'signature'] })
   }))
 
   it('preserves optional MFA, forced-password and bearer restrictions', () => withFixture(async ({ db, state }) => {
