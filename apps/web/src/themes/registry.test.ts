@@ -16,13 +16,13 @@ const unknownPreference = (() => {
 })()
 
 it.each([undefined, null, '', unknownPreference, '../v2', '__proto__', 'constructor', { id: 'classic' }])('falls back for an unregistered preference %j', preference => {
-  expect(resolveUiTheme(preference).id).toBe('v2')
+  expect(resolveUiTheme(preference).id).toBe('signature')
 })
 
-it('exposes unique immutable registered packages with v2 as the default', () => {
+it('exposes unique immutable registered packages with signature as the default', () => {
   const ids = registeredUiThemeIds()
-  expect(ids).toEqual(['classic', 'v2'])
-  expect(resolveUiTheme().id).toBe('v2')
+  expect(ids).toEqual(['classic', 'v2', 'signature'])
+  expect(resolveUiTheme().id).toBe('signature')
   expect(new Set(ids).size).toBe(ids.length)
   for (const id of ids) {
     expect(resolveUiTheme(id).id).toBe(id)

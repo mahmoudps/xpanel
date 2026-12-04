@@ -32,7 +32,7 @@ describe('theme packages', { tags: ['unit'] }, () => {
   it('installs a package as its own theme rendered by the base, with a stylesheet linked only while it is active', () => {
     const parsed = parseThemePackage(pkg())
     installThemePackage(parsed)
-    expect(registeredUiThemeIds()).toEqual(['classic', 'v2', 'acme'])
+    expect(registeredUiThemeIds()).toEqual(['classic', 'v2', 'signature', 'acme'])
     const theme = resolveUiTheme('acme')
     expect(theme).toMatchObject({ id: 'acme', baseId: 'classic', label: 'Acme' })
     const asset = theme.assets[0]!
@@ -44,7 +44,7 @@ describe('theme packages', { tags: ['unit'] }, () => {
     expect(renderWebApp({ surface: 'login', locale: 'en', uiTheme: 'classic' })).not.toContain('/assets/themes/acme/')
     expect(() => installThemePackage(parsed)).toThrow()
     removeUiThemePackage('acme')
-    expect(resolveUiTheme('acme').id).toBe('v2')
+    expect(resolveUiTheme('acme').id).toBe('signature')
     expect(findUiThemeAsset('/assets/themes/acme/tokens.css')).toBeUndefined()
   })
 
