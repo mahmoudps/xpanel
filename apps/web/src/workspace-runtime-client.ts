@@ -800,9 +800,77 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
   document.addEventListener('xpanel:route-swapped', function (ev) {
     var target = ev && ev.detail && ev.detail.root ? ev.detail.root : document;
     enhanceLocalTimes(target);
+    enhanceDensityControl(target);
   });
   window.__xpanelApplyTimeZone = applyTimeZone;
   window.__xpanelFormatTimeElements = formatTimeElements;
+
+  var DENSITY_STORAGE_KEY = 'xpanel.density';
+  function normalizeDensity(value) {
+    return value === 'compact' ? 'compact' : value === 'comfortable' ? 'comfortable' : '';
+  }
+  function activeDensity() {
+    var urlDensity = '';
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      urlDensity = normalizeDensity(params.get('density'));
+    } catch (_error) {}
+    if (urlDensity) return urlDensity;
+    try {
+      var stored = window.localStorage ? normalizeDensity(localStorage.getItem(DENSITY_STORAGE_KEY)) : '';
+      if (stored) return stored;
+    } catch (_error) {}
+    return normalizeDensity(document.documentElement.getAttribute('data-density')) || 'comfortable';
+  }
+  function applyDensity(mode, persist) {
+    var clean = normalizeDensity(mode) || 'comfortable';
+    document.documentElement.setAttribute('data-density', clean);
+    if (persist) {
+      try { if (window.localStorage) localStorage.setItem(DENSITY_STORAGE_KEY, clean); } catch (_error) {}
+      try {
+        var curUrl = new URL(window.location.href);
+        if (curUrl.searchParams.get('density') !== clean) {
+          curUrl.searchParams.set('density', clean);
+          if (window.history && typeof window.history.replaceState === 'function') {
+            window.history.replaceState(window.history.state, '', curUrl.pathname + curUrl.search + curUrl.hash);
+          }
+        }
+        document.querySelectorAll('a[href]').forEach(function (link) {
+          var raw = link.getAttribute('href');
+          if (!raw || raw.charAt(0) === '#' || raw.indexOf('density=') === -1) return;
+          try {
+            var nextUrl = new URL(raw, window.location.origin);
+            if (nextUrl.origin !== window.location.origin || !nextUrl.searchParams.has('density')) return;
+            nextUrl.searchParams.set('density', clean);
+            link.setAttribute('href', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+          } catch (_linkErr) {}
+        });
+      } catch (_urlErr) {}
+    }
+    document.querySelectorAll('select[data-user-density-select]').forEach(function (sel) {
+      if (sel.value !== clean) sel.value = clean;
+    });
+  }
+  function enhanceDensityControl(root) {
+    var scope = root || document;
+    var current = activeDensity();
+    if (document.documentElement.getAttribute('data-density') !== current) {
+      document.documentElement.setAttribute('data-density', current);
+    }
+    scope.querySelectorAll('select[data-user-density-select]').forEach(function (sel) {
+      if (sel.value !== current) sel.value = current;
+      if (sel.getAttribute('data-density-bound') === '1') return;
+      sel.setAttribute('data-density-bound', '1');
+      sel.addEventListener('change', function () {
+        applyDensity(sel.value, true);
+      });
+    });
+  }
+  document.addEventListener('xpanel:density-change', function (ev) {
+    var mode = ev && ev.detail && typeof ev.detail.density === 'string' ? ev.detail.density : '';
+    applyDensity(mode, true);
+  });
+  window.__xpanelApplyDensity = applyDensity;
 
   var SIDEBAR_STORAGE_KEY = 'xpanel.sidebar.collapsed';
   function setSidebarCollapsed(collapsed, persist) {
@@ -2451,6 +2519,7 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
     bindCronPreviews(scope);
     bindDesignSystemWidgets(scope);
     enhanceLocalTimes(scope);
+    enhanceDensityControl(scope);
     bindSidebarCollapse(scope);
     bindTablePagination(scope);
     bindDropzones(scope);

@@ -162,6 +162,7 @@ describe('accountTerminateActions', () => {
       // logs of a terminated account must not reach the next account with the same name
       '/var/log/xpanel/php-fpm/alice',
       '/etc/xpanel/runtime/alice',
+      '/etc/xpanel/cron/alice',
     ]))
     expect(new Set(removed).size).toBe(removed.length)
     expect(kinds.indexOf('systemd-daemon-reload')).toBeGreaterThan(kinds.lastIndexOf('systemd'))
