@@ -161,6 +161,7 @@ ${shared443}
     server_name ${point.host};
 ${tls}
     if ($host != "${point.host}") { return 421; }
+    add_header Strict-Transport-Security "max-age=31536000" always;
     return 308 https://${point.host}:${point.port}$request_uri;
 }
 server {
@@ -168,7 +169,9 @@ ${listen(config, point.port, true)}
     server_name ${point.host};
 ${tls}
     if ($http_host != "${point.host}:${point.port}") { return ${point.bound ? 403 : 421}; }
+    proxy_hide_header X-Content-Type-Options;
     add_header X-Content-Type-Options nosniff always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
     location / {
 ${proxy(point)}
     }
@@ -425,7 +428,11 @@ function managedIngress(text, config, generation) {
 // Every ingress a release wrote: a plain 443 listen before the HTTP/2 styles, inline protocols before the TLS policy file.
 function releasedIngress(text, config, generation) {
   const shapes = [...NGINX_HTTP2_STYLES.map(http2 => renderIngress(config, generation, http2)), renderIngress(config, generation, 'directive').replaceAll('\n    http2 on;', '')]
-  return shapes.flatMap(shape => [shape, shape.replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')]).flatMap(shape => [shape, shape.replace(/    # These paths carry a credential[^\n]*\n    location ~ [^\n]*\n[^}]*\n    \}\n/g, '')]).includes(text)
+  return shapes
+    .flatMap(shape => [shape, shape.replaceAll('\n    proxy_hide_header X-Content-Type-Options;', '').replaceAll('\n    add_header Strict-Transport-Security "max-age=31536000" always;', '')])
+    .flatMap(shape => [shape, shape.replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')])
+    .flatMap(shape => [shape, shape.replace(/    # These paths carry a credential[^\n]*\n    location ~ [^\n]*\n[^}]*\n    \}\n/g, '')])
+    .includes(text)
 }
 
 async function observeNginxHttp2() {
