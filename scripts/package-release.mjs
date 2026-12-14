@@ -7,6 +7,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -14,10 +15,14 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, posix, relative, resolve } from 'node:path'
 import { isBuiltin, stripTypeScriptTypes } from 'node:module'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { init, parse as parseModules } from 'es-module-lexer'
+import { buildAccountFileHelper } from '../helpers/account-files/build.mjs'
+import { buildTerminalPtyHelper } from '../helpers/terminal-pty/build.mjs'
+import { buildPeerIdentityAddon } from '../helpers/peer-identity/build.mjs'
 import { withAuthenticatedReleaseArchive, stageAuthenticatedReleaseArchive } from './release-verifier.mjs'
 import { REQUIRED_LIFECYCLE_CONTROL_FILES } from './release-verifier.mjs'
 import { captureReleaseSource, createPublisherManifest, publisherManifestPath, writePublisherOutput } from './release-publisher.mjs'
@@ -48,6 +53,8 @@ export const REQUIRED_ROOT_FILES = Object.freeze([
   'CONTRIBUTING.md',
   'CODE_OF_CONDUCT.md',
   'CLA.md',
+  'Cargo.toml',
+  'Cargo.lock',
   'scripts/install.sh',
   'scripts/management-tls.mjs',
   'scripts/nginx-http2.mjs',
@@ -85,11 +92,8 @@ export const REQUIRED_ROOT_FILES = Object.freeze([
   'scripts/evidence/files.mjs',
   'scripts/evidence/shared.mjs',
   'helpers/account-files/build.mjs',
-  'helpers/account-files/xpanel-account-files.c',
   'helpers/terminal-pty/build.mjs',
-  'helpers/terminal-pty/xpanel-terminal-pty.c',
   'helpers/peer-identity/build.mjs',
-  'apps/agent/src/peer-identity-source.ts',
   'apps/agent/src/boxtrapper-program.cjs',
   'apps/agent/src/host-task-program.cjs',
   'apps/agent/src/list-gate-program.cjs',
@@ -109,6 +113,12 @@ export const REQUIRED_ROOT_FILES = Object.freeze([
   'apps/ui/dist/fonts/plex/IBMPlexMono-Regular.woff2',
   'apps/ui/dist/fonts/plex/IBMPlexMono-Medium.woff2',
   'apps/ui/dist/fonts/plex/IBMPlexMono-SemiBold.woff2',
+])
+
+export const REQUIRED_HELPER_BINARIES = Object.freeze([
+  'helpers/account-files/bin/xpanel-account-files',
+  'helpers/terminal-pty/bin/xpanel-terminal-pty',
+  'helpers/peer-identity/bin/xpanel-peer-identity.node',
 ])
 
 // Visual references never enter a production release archive.
@@ -131,6 +141,7 @@ export const EXCLUDED_DIR_NAMES = new Set([
   'node_modules',
   'coverage',
   'dist',
+  'target',
   'tmp',
   'docs',
 ])
@@ -188,7 +199,7 @@ const toPosix = (p) => p.replaceAll('\\', '/')
  * @returns {Buffer}
  */
 export const normalizeArtifactBytes = (relPath, raw) => {
-  const isText = /\.(?:ts|js|mjs|cjs|c|h|json|yaml|yml|sql|sh|service|conf|slice|md|css|html|txt|patch)$|^\.node-version$|^VERSION$/.test(relPath)
+  const isText = /\.(?:ts|js|mjs|cjs|c|h|rs|toml|lock|json|yaml|yml|sql|sh|service|conf|slice|md|css|html|txt|patch)$|^\.node-version$|^VERSION$/.test(relPath)
   if (!isText) return raw
   const text = raw.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   return Buffer.from(text, 'utf8')
@@ -290,7 +301,10 @@ export const parseSystemdUnitContract = (unitName, content) => {
 const isIncludedRuntimeSource = (relPath) => {
   if (isDesignReference(relPath)) return false
   if (REQUIRED_ROOT_FILES.includes(relPath)) return true
+  if (REQUIRED_HELPER_BINARIES.includes(relPath)) return true
   if (REQUIRED_LIFECYCLE_CONTROL_FILES.includes(relPath)) return true
+  if (relPath === 'rust-toolchain.toml') return true
+  if (/^rust\/crates\/(?:xpanel-core|xpanel-account-files|xpanel-terminal-pty|xpanel-peer-identity)\/(?:Cargo\.toml|build\.rs|src\/.+\.(?:rs|json))$/.test(relPath)) return true
   // Root lifecycle helpers ship when present; legacy release verification and
   // recovery admission keep their existing required-root contract.
   if ([
@@ -926,12 +940,49 @@ export const buildReleaseArtifact = async (options) => {
         failRelease('SECRET_LEAK_DETECTED', `Web source file contains forbidden credential pattern: ${relPath}`, { path: relPath })
       }
     }
-    const mode = relPath.endsWith('.sh') || ['bin/xpanel-ctl', 'bin/xuapi', 'bin/xwhmapi'].includes(relPath) ? 0o755 : 0o644
+    const mode = relPath.endsWith('.sh') || REQUIRED_HELPER_BINARIES.includes(relPath) || ['bin/xpanel-ctl', 'bin/xuapi', 'bin/xwhmapi'].includes(relPath) ? 0o755 : 0o644
     stagedFiles.set(relPath, {
       bytes: normalized,
       sha256: sha256Hex(normalized),
       mode,
     })
+  }
+
+  const missingHelperBinaries = REQUIRED_HELPER_BINARIES.filter((relPath) => options.rebuildHelpers === true || !stagedFiles.has(relPath))
+  if (missingHelperBinaries.length > 0) {
+    const targetDir = join(sourceRoot, 'target')
+    const targetArtifacts = new Map([
+      ['helpers/account-files/bin/xpanel-account-files', join(targetDir, 'release', 'xpanel-account-files')],
+      ['helpers/terminal-pty/bin/xpanel-terminal-pty', join(targetDir, 'release', 'xpanel-terminal-pty')],
+      ['helpers/peer-identity/bin/xpanel-peer-identity.node', join(targetDir, 'release', 'libxpanel_peer_identity.so')],
+    ])
+    const builders = new Map([
+      ['helpers/account-files/bin/xpanel-account-files', (outputPath) => buildAccountFileHelper({ outputPath, workspaceRoot: sourceRoot, targetDir, chownRoot: false, rebuild: true })],
+      ['helpers/terminal-pty/bin/xpanel-terminal-pty', (outputPath) => buildTerminalPtyHelper({ outputPath, workspaceRoot: sourceRoot, targetDir, chownRoot: false, rebuild: true })],
+      ['helpers/peer-identity/bin/xpanel-peer-identity.node', (outputPath) => buildPeerIdentityAddon({ outputPath, workspaceRoot: sourceRoot, targetDir, chownRoot: false, rebuild: true })],
+    ])
+    let tempHelperDir = null
+    try {
+      for (const relPath of missingHelperBinaries) {
+        const prebuiltTarget = targetArtifacts.get(relPath)
+        let bytes = null
+        if (options.rebuildHelpers !== true && prebuiltTarget && existsSync(prebuiltTarget)) {
+          const candidate = readFileSync(prebuiltTarget)
+          if (candidate.length >= 4 && candidate[0] === 0x7f && candidate[1] === 0x45 && candidate[2] === 0x4c && candidate[3] === 0x46) {
+            bytes = candidate
+          }
+        }
+        if (!bytes) {
+          tempHelperDir ??= mkdtempSync(join(tmpdir(), 'xpanel-release-helpers-'))
+          const outPath = join(tempHelperDir, posix.basename(relPath))
+          const built = builders.get(relPath)(outPath)
+          bytes = readFileSync(built.binaryPath)
+        }
+        stagedFiles.set(relPath, { bytes, sha256: sha256Hex(bytes), mode: 0o755 })
+      }
+    } finally {
+      if (tempHelperDir) rmSync(tempHelperDir, { recursive: true, force: true })
+    }
   }
 
   const sourceClosure = verifySourceClosure(stagedFiles)
@@ -1323,7 +1374,7 @@ const verifyManifestObject = (manifest, options = {}) => {
       failRelease('MISSING_ENTRYPOINT', `Release manifest is missing required systemd unit: ${unit}`, { unit })
     }
   }
-  for (const rootFile of REQUIRED_ROOT_FILES) {
+  for (const rootFile of [...REQUIRED_ROOT_FILES, ...REQUIRED_HELPER_BINARIES]) {
     if (!filePaths.has(rootFile)) {
       failRelease('MISSING_ENTRYPOINT', `Release manifest is missing required root file: ${rootFile}`, { file: rootFile })
     }

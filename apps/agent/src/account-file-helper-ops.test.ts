@@ -2,41 +2,56 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 // @ts-expect-error build.mjs is an untyped Node build script
-import { ACCOUNT_FILE_HELPER_SOURCE_PATH, COMPILER_FLAGS, buildAccountFileHelper } from '../../../helpers/account-files/build.mjs'
+import { buildAccountFileHelper } from '../../../helpers/account-files/build.mjs'
 
-const COMPILER = '/usr/bin/gcc'
-// Unprivileged on purpose: the refusal cases rely on ordinary permission checks.
-const compilable = process.platform === 'linux' && existsSync(COMPILER) && process.getuid?.() !== 0
-
-// Runs the helper's own operation code as the current unprivileged user; the root supervisor, cgroup and privilege drop stay covered by the native suite.
-const harnessSource = (source: string): string => `#define main xpanel_account_files_main
-#include "${source}"
-#undef main
-int main(int argc, char **argv) {
-  static char input[XP_MAX_STDIN_BYTES + 1];
-  size_t total = 0;
-  if (argc != 3) return 2;
-  for (;;) {
-    ssize_t n = read(STDIN_FILENO, input + total, XP_MAX_STDIN_BYTES - total);
-    if (n < 0 && errno == EINTR) continue;
-    if (n < 0 || total + (size_t)n >= XP_MAX_STDIN_BYTES) return 3;
-    if (n == 0) break;
-    total += (size_t)n;
+const resolveCargoExecutable = (): string | null => {
+  const candidates = [
+    process.env.CARGO,
+    process.env.HOME ? join(process.env.HOME, '.cargo', 'bin', 'cargo') : undefined,
+    '/usr/local/cargo/bin/cargo',
+    '/usr/bin/cargo',
+  ].filter((value): value is string => Boolean(value))
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
   }
-  JsonParser parser = {.src = input, .len = total, .pos = 0};
-  JsonVal *req = jp_parse_value(&parser, 0);
-  const char *op = NULL;
-  if (!req || req->kind != JV_OBJECT || !jv_get_str(req, "op", &op, NULL) || strlen(op) >= sizeof(g_worker.op)) return 4;
-  snprintf(g_worker.op, sizeof(g_worker.op), "%s", op);
-  int home = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (home < 0) return 5;
-  run_operation(op, home, geteuid(), req, XP_MAX_EDIT_BYTES_CEILING, 0640, 0750, strtoll(argv[2], NULL, 10));
-  return 6;
+  const which = spawnSync('which', ['cargo'], { encoding: 'utf8' })
+  return which.status === 0 && which.stdout.trim() ? which.stdout.trim() : null
 }
-`
+
+const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+const CARGO = resolveCargoExecutable()
+// Unprivileged on purpose: the refusal cases rely on ordinary permission checks.
+const compilable = process.platform === 'linux' && CARGO !== null && process.getuid?.() !== 0
+
+const latestMtimeMs = async (target: string): Promise<number> => {
+  const info = await lstat(target)
+  if (!info.isDirectory()) return info.mtimeMs
+  let latest = info.mtimeMs
+  for (const entry of await readdir(target)) {
+    const childMtime = await latestMtimeMs(join(target, entry))
+    if (childMtime > latest) latest = childMtime
+  }
+  return latest
+}
+
+const isHarnessFresh = async (harnessBinary: string): Promise<boolean> => {
+  if (!existsSync(harnessBinary)) return false
+  const binaryMtime = (await stat(harnessBinary)).mtimeMs
+  const inputs = [
+    join(workspaceRoot, 'Cargo.toml'),
+    join(workspaceRoot, 'rust', 'crates', 'xpanel-account-files', 'Cargo.toml'),
+    join(workspaceRoot, 'rust', 'crates', 'xpanel-account-files', 'src'),
+    join(workspaceRoot, 'rust', 'crates', 'xpanel-account-files', 'examples', 'unprivileged_ops_harness.rs'),
+    join(workspaceRoot, 'rust', 'crates', 'xpanel-core', 'Cargo.toml'),
+    join(workspaceRoot, 'rust', 'crates', 'xpanel-core', 'src'),
+  ]
+  const newestInput = Math.max(...await Promise.all(inputs.map(latestMtimeMs)))
+  return binaryMtime >= newestInput
+}
 
 interface Envelope { protocolVersion: number; ok: boolean; op: string; result?: Record<string, unknown>; error?: { code: string; errnoName: string } }
 
@@ -60,13 +75,16 @@ describe.runIf(compilable)('account file helper move and copy operations', { tag
 
   beforeAll(async () => {
     scratch = await mkdtemp(join(tmpdir(), 'xpanel-helper-ops-'))
-    const source = join(scratch, 'harness.c')
-    harness = join(scratch, 'harness')
-    await writeFile(source, harnessSource(ACCOUNT_FILE_HELPER_SOURCE_PATH))
-    // The renamed production main loses the implicit return that only main gets.
-    execFileSync(COMPILER, [...COMPILER_FLAGS, '-Wno-return-type', source, '-o', harness], { stdio: 'pipe', timeout: 60_000 })
+    harness = join(workspaceRoot, 'target', 'release', 'examples', 'unprivileged_ops_harness')
+    if (!await isHarnessFresh(harness)) {
+      execFileSync(CARGO!, ['build', '--release', '-p', 'xpanel-account-files', '--example', 'unprivileged_ops_harness'], {
+        cwd: workspaceRoot,
+        stdio: 'pipe',
+        timeout: 120_000,
+      })
+    }
     production = buildAccountFileHelper({ outputPath: join(scratch, 'bin', 'xpanel-account-files'), chownRoot: false }).binaryPath
-  })
+  }, 120_000)
   afterAll(async () => { if (scratch) await rm(scratch, { recursive: true, force: true }) })
   beforeEach(async () => {
     await rm(join(scratch, 'home'), { recursive: true, force: true })

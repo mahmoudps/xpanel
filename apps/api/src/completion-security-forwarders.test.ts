@@ -299,7 +299,7 @@ describe('forwarder configuration security acceptance with synthetic state', () 
     expect(response.status).toBe(422)
   })
 
-  it('applies a saved mailbox-only CSV import on the host in one reconcile', { tags: ['feature'] }, async () => {
+  it('applies a saved mailbox-only CSV import on the host in one reconcile', { tags: ['slow'] }, async () => {
     const domain = f.owner.primaryDomain
     const response = await f.request(credential, '/api/mail/import-csv', 'POST', { kind: 'mailboxes', accountId: f.owner.id,
       csv: [`one@${domain},SyntheticMailboxPassword!2026,100`, `two@${domain},SyntheticMailboxPassword!2026,100`].join('\n') }, f.hosted)

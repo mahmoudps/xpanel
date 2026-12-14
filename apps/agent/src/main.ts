@@ -13,7 +13,11 @@ import { detectOs, XPANEL_FPM_SOCKET_DIR } from '@xpanel/os'
 import type { XpanelOsProfile } from '@xpanel/os'
 import { StateStore, atomicWriteJson, backgroundStateWrite, readJsonIfExists } from '@xpanel/state'
 import { createProductionAccountFileRunner, DEFAULT_FILE_WORKER_INCIDENT_DIR } from './production-file-runner.ts'
-import { refreshAccountFileHelperIfStale } from './refresh-account-file-helper.ts'
+import {
+  DEFAULT_TERMINAL_PTY_RELEASE_BINARY_PATH,
+  refreshAccountFileHelperIfStale,
+  refreshInstalledHelperIfStale,
+} from './refresh-account-file-helper.ts'
 import { CanonicalIoResourcePipeline, IoAnalyticsEngine, readWebsiteAnalyticsStore, WEBSITE_ANALYTICS_PATH, WebsiteAnalyticsEngine } from './analytics.ts'
 import { createProductionHostTargetMatcher, LinuxHostExecutor } from './executor.ts'
 import { ensureAcmeWebRoot } from './host-access.ts'
@@ -368,6 +372,12 @@ export const startAgentDaemon = async (opts: AgentDaemonOptions = {}) => {
         if (process.platform === 'linux') leechMonitor = createNativeLeechMonitor({ store, runner: accountFileRunner!, audit: entry => withLifecycleWriterAdmission(() => appendAudit(dbHandle.db, entry)) })
         // Terminal sessions exist only with a verified root-owned PTY helper; otherwise they stay unavailable.
         const terminalHelperPath = opts.terminalPtyBinaryPath ?? process.env.XPANEL_TERMINAL_PTY_BINARY ?? DEFAULT_TERMINAL_PTY_HELPER
+        if (process.platform === 'linux' && process.getuid?.() === 0 && dbPath !== ':memory:'
+          && opts.terminalPtyBinaryPath === undefined && process.env.XPANEL_TERMINAL_PTY_BINARY === undefined) {
+          await refreshInstalledHelperIfStale(terminalHelperPath, {
+            releaseBinaryPath: DEFAULT_TERMINAL_PTY_RELEASE_BINARY_PATH,
+          })
+        }
         if (await verifyTerminalPtyHelper(terminalHelperPath)) terminals = new TerminalSessionManager(createSystemdPtySpawner(terminalHelperPath))
 
         const { reconciler, dnsPublication } = await createNativeHostReconciler({ store, db: dbHandle.db, executor, os, quotaFilesystem, ioDevices })

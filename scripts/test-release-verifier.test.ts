@@ -6,7 +6,7 @@ import { join, resolve, dirname, basename } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { Readable } from 'node:stream'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { buildReleaseArtifact, createTarGzBuffer, parseTarGzBuffer, REQUIRED_ROOT_FILES, REQUIRED_RELEASE_ENTRYPOINTS, REQUIRED_SYSTEMD_UNITS } from './package-release.mjs'
+import { buildReleaseArtifact, createTarGzBuffer, parseTarGzBuffer, REQUIRED_HELPER_BINARIES, REQUIRED_ROOT_FILES, REQUIRED_RELEASE_ENTRYPOINTS, REQUIRED_SYSTEMD_UNITS } from './package-release.mjs'
 import { normalizeDependencyModes, offlineDependencyInstallArguments, RELEASE_VERIFICATION_LIMITS, REQUIRED_LIFECYCLE_CONTROL_FILES, serializeManifestPayload, signManifestPayload, stageAuthenticatedReleaseArchive, verifyAuthenticatedReleaseArchive, verifyAuthenticatedReleaseTree, withAuthenticatedReleaseArchive } from './release-verifier.mjs'
 
 const roots: string[] = []
@@ -45,6 +45,7 @@ beforeAll(async () => {
   for (const path of REQUIRED_LIFECYCLE_CONTROL_FILES.filter(path => !path.startsWith('scripts/install-bootstrap.'))) {
     if (!REQUIRED_ROOT_FILES.includes(path)) write(path, path.endsWith('.sh') || path === 'bin/xpanel-ctl' ? '#!/bin/sh\nexit 0\n' : 'export {}\n')
   }
+  for (const path of REQUIRED_HELPER_BINARIES) write(path, Buffer.from('\x7fELF\x02\x01\x01\x00xpanel-fixture-elf'))
   for (const path of REQUIRED_RELEASE_ENTRYPOINTS) write(path, 'export {}\n')
   for (const name of ['api', 'agent']) {
     write(`apps/${name}/package.json`, JSON.stringify({ name: `@xpanel/${name}`, type: 'module', exports: { '.': './src/index.ts' } }))

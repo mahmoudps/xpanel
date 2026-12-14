@@ -1,11 +1,10 @@
 import { AsyncResource } from 'node:async_hooks'
-import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { constants, existsSync, realpathSync } from 'node:fs'
-import { chmod, chown, lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { constants, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { chmod, chown, copyFile, lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { fail, isXpanelError } from '@xpanel/core'
-import { PEER_IDENTITY_C_SOURCE } from './peer-identity-source.ts'
 
 export const DEFAULT_AGENT_SOCKET_BACKLOG = 32
 export const MAX_AGENT_SOCKET_CONNECTIONS = 64
@@ -295,9 +294,7 @@ export const resolveProvisionedPeerUids = async (
   return normalizeAllowedPeerUids([...candidateUids], opts.allowRootPeer ?? true)
 }
 
-export { PEER_IDENTITY_C_SOURCE }
-
-/** Built by install.sh from helpers/peer-identity as root:root 0755, with its SHA-256 in `<path>.sha256`. */
+/** Built from rust/crates/xpanel-peer-identity as root:root, with its SHA-256 in `<path>.sha256`. */
 export const INSTALLED_PEER_IDENTITY_ADDON = '/opt/xpanel/bin/xpanel-peer-identity.node'
 
 let cachedNativeAddon: NativePeerIdentityAddon | null = null
@@ -336,12 +333,22 @@ const verifyRootOwnedDirectoryChain = async (dirPath: string): Promise<void> => 
   }
 }
 
-const verifyCompiledAddonBinary = async (binaryPath: string, expectedSha256?: string): Promise<string> => {
+const verifyCompiledAddonBinary = async (
+  binaryPath: string,
+  expectedSha256?: string,
+  requireMode?: number,
+): Promise<string> => {
   await verifyRootOwnedDirectoryChain(dirname(binaryPath))
   const handle = await open(binaryPath, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const st = await handle.stat()
-    if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || (st.mode & 0o6000) !== 0) {
+    if (
+      !st.isFile() ||
+      st.uid !== 0 ||
+      (st.mode & 0o022) !== 0 ||
+      (st.mode & 0o6000) !== 0 ||
+      (requireMode !== undefined && (st.mode & 0o7777) !== requireMode)
+    ) {
       fail('PRECONDITION_FAILED', 'native peer identity binary must be a root-owned non-writable regular file without set-ID bits')
     }
     const content = await handle.readFile()
@@ -355,30 +362,50 @@ const verifyCompiledAddonBinary = async (binaryPath: string, expectedSha256?: st
   }
 }
 
-const resolveCompilerExecutable = (): string => {
-  for (const candidate of ['/usr/bin/gcc', '/usr/bin/cc', '/bin/gcc', '/bin/cc']) {
-    if (existsSync(candidate)) {
-      try {
-        return realpathSync(candidate)
-      } catch {
-        continue
-      }
-    }
+const PEER_IDENTITY_CRATE_DIR = fileURLToPath(new URL('../../../rust/crates/xpanel-peer-identity/', import.meta.url))
+const DEFAULT_PREBUILT_PEER_IDENTITY_ADDON = fileURLToPath(new URL('../../../helpers/peer-identity/bin/xpanel-peer-identity.node', import.meta.url))
+const TARGET_RELEASE_PEER_IDENTITY_CDYLIB = fileURLToPath(new URL('../../../target/release/libxpanel_peer_identity.so', import.meta.url))
+
+export const getPeerIdentitySourceDigest = (): string => {
+  const hash = createHash('sha256')
+  hash.update('Cargo.toml\0')
+  hash.update(readFileSync(join(PEER_IDENTITY_CRATE_DIR, 'Cargo.toml')))
+  const srcDir = join(PEER_IDENTITY_CRATE_DIR, 'src')
+  const sources = readdirSync(srcDir).filter(name => name.endsWith('.rs')).sort()
+  for (const file of sources) {
+    hash.update(`src/${file}\0`)
+    hash.update(readFileSync(join(srcDir, file)))
   }
-  return fail('PRECONDITION_FAILED', 'a root-owned C compiler (/usr/bin/gcc or /usr/bin/cc) is required to build the native SO_PEERCRED verifier')
+  hash.update(process.version)
+  hash.update(process.arch)
+  return hash.digest('hex')
 }
 
-export const getPeerIdentitySourceDigest = (): string =>
-  createHash('sha256')
-    .update(PEER_IDENTITY_C_SOURCE)
-    .update(process.version)
-    .update(process.arch)
-    .digest('hex')
+const loadVerifiedAddonModule = (binaryPath: string): NativePeerIdentityAddon => {
+  try {
+    const mod = { exports: {} as NativePeerIdentityAddon }
+    process.dlopen(mod, binaryPath)
+    if (
+      typeof mod.exports.openListener !== 'function' ||
+      typeof mod.exports.acceptPeer !== 'function' ||
+      typeof mod.exports.verifyListenerSocket !== 'function' ||
+      typeof mod.exports.closeListener !== 'function' ||
+      typeof mod.exports.closeFd !== 'function' ||
+      typeof mod.exports.getSocketPeerCred !== 'function'
+    ) {
+      fail('PRECONDITION_FAILED', 'native SO_PEERCRED verifier did not export the required interface')
+    }
+    return contextualPeerIdentityAddon(mod.exports)
+  } catch (err) {
+    if (isXpanelError(err)) throw err
+    return fail('PRECONDITION_FAILED', 'unable to load native SO_PEERCRED verifier')
+  }
+}
 
 /**
- * Compiles (if absent) and loads the audited C N-API SO_PEERCRED addon on Linux.
+ * Loads the installed Rust/N-API SO_PEERCRED addon on Linux (or builds/caches it in dev/test fallback).
  * Fails closed (`PRECONDITION_FAILED`) if not running as root on Linux or if
- * compilation/verification fails.
+ * verification/loading fails.
  */
 export const loadNativePeerIdentityAddon = async (options?: {
   cacheDir?: string
@@ -394,9 +421,7 @@ export const loadNativePeerIdentityAddon = async (options?: {
   const prebuiltPath = INSTALLED_PEER_IDENTITY_ADDON
   if (!options?.cacheDir && !options?.forceRebuild && existsSync(prebuiltPath)) {
     await verifyCompiledAddonBinary(prebuiltPath)
-    const mod = { exports: {} as NativePeerIdentityAddon }
-    process.dlopen(mod, prebuiltPath)
-    cachedNativeAddon = contextualPeerIdentityAddon(mod.exports)
+    cachedNativeAddon = loadVerifiedAddonModule(prebuiltPath)
     return cachedNativeAddon
   }
 
@@ -413,45 +438,43 @@ export const loadNativePeerIdentityAddon = async (options?: {
   if (!options?.forceRebuild && existsSync(binaryPath) && existsSync(digestPath)) {
     const expectedSha = (await readFile(digestPath, 'utf8').catch(() => '')).trim()
     if (/^[0-9a-f]{64}$/.test(expectedSha)) {
-      await verifyCompiledAddonBinary(binaryPath, expectedSha)
-      const mod = { exports: {} as NativePeerIdentityAddon }
-      process.dlopen(mod, binaryPath)
-      const addon = contextualPeerIdentityAddon(mod.exports)
+      await verifyCompiledAddonBinary(binaryPath, expectedSha, 0o500)
+      const addon = loadVerifiedAddonModule(binaryPath)
       if (!options?.cacheDir) cachedNativeAddon = addon
       return addon
     }
   }
 
-  const compiler = resolveCompilerExecutable()
-  await verifyCompiledAddonBinary(compiler)
-
   const uniqueSuffix = `${process.pid}.${randomBytes(6).toString('hex')}`
-  const tempSourcePath = join(cacheRoot, `peer-identity-${uniqueSuffix}.c`)
   const tempBinaryPath = join(cacheRoot, `peer-identity-${uniqueSuffix}.node`)
   const tempDigestPath = join(cacheRoot, `peer-identity-${uniqueSuffix}.sha256`)
 
   try {
-    await writeFile(tempSourcePath, PEER_IDENTITY_C_SOURCE, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-    await chown(tempSourcePath, 0, 0)
-    await chmod(tempSourcePath, 0o600)
-
-    const compileResult = spawnSync(
-      compiler,
-      ['-shared', '-fPIC', '-O2', '-std=c11', '-Wall', '-Wextra', '-Werror', '-o', tempBinaryPath, tempSourcePath],
-      {
-        encoding: 'utf8',
-        timeout: 20_000,
-        env: { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C' },
-      },
-    )
-
-    if (compileResult.status !== 0 || compileResult.error) {
-      fail('PRECONDITION_FAILED', 'failed to compile native SO_PEERCRED verifier')
+    let built = false
+    try {
+      // @ts-expect-error build.mjs is an untyped Node build script
+      const { buildPeerIdentityAddon } = await import('../../../helpers/peer-identity/build.mjs') as {
+        buildPeerIdentityAddon: (opts?: { outputPath?: string; chownRoot?: boolean }) => { binaryPath: string }
+      }
+      buildPeerIdentityAddon({ outputPath: tempBinaryPath, chownRoot: true })
+      built = true
+    } catch {
+      if (!options?.forceRebuild) {
+        const prebuiltCandidate = [DEFAULT_PREBUILT_PEER_IDENTITY_ADDON, TARGET_RELEASE_PEER_IDENTITY_CDYLIB]
+          .find(candidate => existsSync(candidate))
+        if (prebuiltCandidate) {
+          await copyFile(prebuiltCandidate, tempBinaryPath)
+          built = true
+        }
+      }
+    }
+    if (!built) {
+      fail('PRECONDITION_FAILED', 'failed to build native SO_PEERCRED verifier')
     }
 
     await chown(tempBinaryPath, 0, 0)
     await chmod(tempBinaryPath, 0o500)
-    const compiledSha = await verifyCompiledAddonBinary(tempBinaryPath)
+    const compiledSha = await verifyCompiledAddonBinary(tempBinaryPath, undefined, 0o500)
     await writeFile(tempDigestPath, `${compiledSha}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     await chown(tempDigestPath, 0, 0)
     await chmod(tempDigestPath, 0o600)
@@ -459,34 +482,16 @@ export const loadNativePeerIdentityAddon = async (options?: {
     await rename(tempBinaryPath, binaryPath)
     await rename(tempDigestPath, digestPath)
   } finally {
-    await rm(tempSourcePath, { force: true }).catch(() => undefined)
     await rm(tempBinaryPath, { force: true }).catch(() => undefined)
     await rm(tempDigestPath, { force: true }).catch(() => undefined)
   }
 
   const expectedSha = (await readFile(digestPath, 'utf8')).trim()
-  await verifyCompiledAddonBinary(binaryPath, expectedSha)
+  await verifyCompiledAddonBinary(binaryPath, expectedSha, 0o500)
 
-  try {
-    const mod = { exports: {} as NativePeerIdentityAddon }
-    process.dlopen(mod, binaryPath)
-    if (
-      typeof mod.exports.openListener !== 'function' ||
-      typeof mod.exports.acceptPeer !== 'function' ||
-      typeof mod.exports.verifyListenerSocket !== 'function' ||
-      typeof mod.exports.closeListener !== 'function' ||
-      typeof mod.exports.closeFd !== 'function' ||
-      typeof mod.exports.getSocketPeerCred !== 'function'
-    ) {
-      fail('PRECONDITION_FAILED', 'native SO_PEERCRED verifier did not export the required interface')
-    }
-    const addon = contextualPeerIdentityAddon(mod.exports)
-    if (!options?.cacheDir) cachedNativeAddon = addon
-    return addon
-  } catch (err) {
-    if (isXpanelError(err)) throw err
-    return fail('PRECONDITION_FAILED', 'unable to load native SO_PEERCRED verifier')
-  }
+  const addon = loadVerifiedAddonModule(binaryPath)
+  if (!options?.cacheDir) cachedNativeAddon = addon
+  return addon
 }
 
 /**

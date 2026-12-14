@@ -127,7 +127,9 @@ describe('B03 source snapshot & receipt verifier (A01, A02)', () => {
   it('extracts a valid archive, runs frozen install hook, re-verifies source and lockfile, and writes a valid receipt', () => {
     const work = makeTempDir()
     const fixture = createValidFixtureSnapshot(work, {
-      'helpers/account-files/xpanel-account-files.c': 'int main(void) { return 0; }\n',
+      'Cargo.toml': '[workspace]\nmembers = ["rust/crates/xpanel-account-files"]\n',
+      'rust/crates/xpanel-account-files/Cargo.toml': '[package]\nname = "xpanel-account-files"\nversion = "0.1.0"\n',
+      'rust/crates/xpanel-account-files/src/main.rs': 'fn main() {}\n',
     })
     const destination = join(work, 'extracted')
 

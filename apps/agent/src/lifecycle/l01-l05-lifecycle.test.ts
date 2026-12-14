@@ -1981,7 +1981,7 @@ describe('L05 (A53): PanelUpgradeRunner & ProductionUpgradePorts', () => {
       return { result, reconciler, previous, manifest, active: await latestActive(h.testDb.db), audit, close: async () => { await state.close(); await h.testDb.close() } }
     }
 
-    it('supersedes the attention of the rewound generation and serves the previous release on its restored generation', { tags: ['feature'] }, async () => {
+    it('supersedes the attention of the rewound generation and serves the previous release on its restored generation', { tags: ['slow'] }, async () => {
       const run = await upgradeThenRewind(false)
       try {
         expect(run.result).toMatchObject({ outcome: 'retirement_pending', hostOutcome: 'rolled_back' })

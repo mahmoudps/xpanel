@@ -257,6 +257,31 @@ fn read_bounded_stdin() -> HelperResult<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn execute_dispatched_op(
+    op: &str,
+    home_dirfd: std::os::fd::BorrowedFd<'_>,
+    uid: u32,
+    req: &Value,
+    max_edit_bytes: usize,
+    max_file_mode: i64,
+    max_dir_mode: i64,
+    max_list_entries: usize,
+    archive_quota_bytes: u64,
+) -> HelperResult<Value> {
+    run_operation(
+        op,
+        home_dirfd,
+        uid,
+        req,
+        max_edit_bytes,
+        max_file_mode,
+        max_dir_mode,
+        max_list_entries,
+        archive_quota_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_operation(
     op: &str,
     home_dirfd: std::os::fd::BorrowedFd<'_>,

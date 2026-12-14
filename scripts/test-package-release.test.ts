@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import {
   DEV_ONLY_PACKAGES,
   DESIGN_REFERENCE_INPUTS,
+  REQUIRED_HELPER_BINARIES,
   REQUIRED_RELEASE_ENTRYPOINTS,
   REQUIRED_ROOT_FILES,
   REQUIRED_SYSTEMD_UNITS,
@@ -105,6 +106,9 @@ const makeSourceFixture = (root = makeTempDir()): string => {
   const workspace = resolve(import.meta.dirname, '..')
   for (const path of [...REQUIRED_ROOT_FILES, ...REQUIRED_SYSTEMD_UNITS, 'scripts/management-tls-activation.mjs']) {
     writeSourceFile(root, path, isolatedNativeControlFixtures.has(path) ? 'export {}\n' : readFixtureInput(workspace, path))
+  }
+  for (const path of REQUIRED_HELPER_BINARIES) {
+    writeSourceFile(root, path, Buffer.from('\x7fELF\x02\x01\x01\x00xpanel-fixture-elf'))
   }
   for (const path of REQUIRED_RELEASE_ENTRYPOINTS) writeSourceFile(root, path, 'export {}\n')
   for (const name of ['api', 'agent']) {
@@ -230,7 +234,7 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
   })
 
   // One journey over the real tree: what only the real sources prove (closure, SBOM, exclusions, real-file verification).
-  it('builds a deterministic, signed release bundle with verified entrypoints, systemd units, migrations, and SBOM', { tags: ['slow'], timeout: 120_000 }, async () => {
+  it('builds a deterministic, signed release bundle with verified entrypoints, systemd units, migrations, and SBOM', { tags: ['slow'], timeout: 300_000 }, async () => {
     const outDir = makeTempDir()
     const signingKey = 'xpanel-release-signing-key-2026-10-22'
     const built = await buildReleaseArtifact({
@@ -282,9 +286,9 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
     expect(built.sbom.provenance.excludedDesignReferences).toEqual(DESIGN_REFERENCE_INPUTS)
     expect(built.manifest.sourcePolicy.sourceClosure.checkedSources).toBeGreaterThan(0)
     expect(built.manifest.sourcePolicy.sourceClosure.checkedImports).toBeGreaterThan(0)
-    for (const path of ['helpers/account-files/build.mjs', 'helpers/account-files/xpanel-account-files.c', 'apps/agent/src/peer-identity.ts']) {
-      expect(filePaths.has(path)).toBe(true)
-      expect(archivePaths.has(path)).toBe(true)
+    for (const path of ['Cargo.toml', 'Cargo.lock', 'helpers/account-files/build.mjs', 'rust/crates/xpanel-account-files/src/main.rs', ...REQUIRED_HELPER_BINARIES, 'apps/agent/src/peer-identity.ts']) {
+      expect(filePaths.has(path), path).toBe(true)
+      expect(archivePaths.has(path), path).toBe(true)
     }
 
     // Verify both staged directory and tarball pass full verification
@@ -413,12 +417,12 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
 
   it('requires the native account-file helper source and build script', async () => {
     const sourceRoot = makeSourceFixture()
-    unlinkSync(join(sourceRoot, 'helpers/account-files/xpanel-account-files.c'))
+    unlinkSync(join(sourceRoot, 'helpers/account-files/build.mjs'))
     const err = await expectReleaseError(
       () => buildReleaseArtifact({ sourceRoot, outputDir: makeTempDir(), createTarball: false }),
       'MISSING_ENTRYPOINT',
     )
-    expect(err.detail.path).toBe('helpers/account-files/xpanel-account-files.c')
+    expect(err.detail.path).toBe('helpers/account-files/build.mjs')
   })
 
   it('ships every vendored web font byte for byte with its license and notice', () => {

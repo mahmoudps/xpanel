@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -6,15 +7,27 @@ import type { Socket } from 'node:net'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { NativePeerIdentityAddon } from '@xpanel/agent'
 // @ts-expect-error build.mjs is an untyped Node build script
-import { buildPeerIdentityAddon } from '../../../../helpers/peer-identity/build.mjs'
+import { DEFAULT_PEER_IDENTITY_ADDON_PATH, buildPeerIdentityAddon } from '../../../../helpers/peer-identity/build.mjs'
 import type { ApiApp, TransportContext } from '../server.ts'
 import { listenCliApiSocket } from './socket.ts'
+
+const hasPeerIdentityToolchain = (): boolean => {
+  if (existsSync(DEFAULT_PEER_IDENTITY_ADDON_PATH) || existsSync('/usr/bin/gcc')) return true
+  const cargoCandidates = [
+    process.env.CARGO,
+    process.env.HOME ? join(process.env.HOME, '.cargo', 'bin', 'cargo') : undefined,
+    '/usr/local/cargo/bin/cargo',
+    '/usr/bin/cargo',
+  ].filter((value): value is string => Boolean(value))
+  if (cargoCandidates.some(existsSync)) return true
+  return spawnSync('which', ['cargo'], { stdio: 'ignore' }).status === 0
+}
 
 const work = mkdtempSync(join(tmpdir(), 'xpanel-cli-peer-'))
 afterAll(() => rmSync(work, { recursive: true, force: true }))
 
 describe('command-line API socket on Linux', { tags: ['feature'] }, () => {
-  it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/gcc'))('names the caller by the kernel SO_PEERCRED UID of the connection', async () => {
+  it.skipIf(process.platform !== 'linux' || !hasPeerIdentityToolchain())('names the caller by the kernel SO_PEERCRED UID of the connection', async () => {
     const built = buildPeerIdentityAddon({ outputPath: join(work, 'xpanel-peer-identity.node'), chownRoot: false })
     const mod = { exports: {} as NativePeerIdentityAddon }
     process.dlopen(mod, built.binaryPath)
@@ -35,5 +48,5 @@ describe('command-line API socket on Linux', { tags: ['feature'] }, () => {
     } finally {
       await listener.close()
     }
-  })
+  }, 120_000)
 })

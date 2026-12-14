@@ -161,10 +161,10 @@ beforeAll(async () => {
       slices: fixtureSlices.map(({ unit }) => unit),
       helperBinaryPath,
       helperSha256,
-      sourceSha256: receipt.sourceSha256,
+      sourceSha256: receipt.sourceSha256 ?? receipt.binarySha256,
     },
   })
-}, 60_000)
+}, 120_000)
 
 afterAll(async () => {
   if (!root) return

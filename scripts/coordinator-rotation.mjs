@@ -66,6 +66,16 @@ function parseJournal(value, operationId) {
   }
   if (value.unitCheckpoint) check(value.unitCheckpoint.path === P.unit && value.unitCheckpoint.kind === 'file'
     && value.unitCheckpoint.mode === 0o644 && [value.previous.unit.entry.sha256, value.next.unitSha256].includes(value.unitCheckpoint.sha256), 'COORDINATOR_ROTATION_CHECKPOINT_INVALID')
+  if (value.previous?.addon !== undefined) {
+    const oldAddon = value.previous.addon
+    check(oldAddon?.entry?.path === P.addon && oldAddon.entry.kind === 'file' && typeof oldAddon.bytes === 'string'
+      && oldAddon.entry.mode === 0o755 && oldAddon.entry.size <= 8 * 1024 * 1024
+      && hash(bytesOf(oldAddon)) === oldAddon.entry.sha256, 'COORDINATOR_ROTATION_PREIMAGE_INVALID')
+  }
+  if (value.addonCheckpoint) {
+    check(value.addonCheckpoint.path === P.addon && value.addonCheckpoint.kind === 'file'
+      && value.addonCheckpoint.mode === 0o755 && value.addonCheckpoint.size <= 8 * 1024 * 1024, 'COORDINATOR_ROTATION_CHECKPOINT_INVALID')
+  }
   return { value, oldReceipt }
 }
 
@@ -206,7 +216,42 @@ async function select(scope, selection) {
   if (unit.entry.sha256 !== hash(unitBytes)) unit = await replaceManagedFile(P.unit, unitBytes, 0o644, unit.entry, assertQuiescent)
   await persist(scope, { unitCheckpoint: unit.entry })
 
-  const preservedFiles = scope.oldReceipt.files.filter(file => [P.privateKey, P.publicKey, P.addon].includes(file.path))
+  const oldAddonEntry = scope.oldReceipt.files.find(file => file.path === P.addon)
+  let addonEntry = oldAddonEntry
+  const targetAddonBytes = selection === 'next'
+    ? scope.nextAddonFile?.bytes ?? null
+    : scope.intent.previous?.addon ? bytesOf(scope.intent.previous.addon) : null
+  const targetAddonSha256 = selection === 'next'
+    ? scope.nextAddonFile?.sha256 ?? null
+    : scope.intent.previous?.addon?.entry.sha256 ?? null
+  if (targetAddonBytes && targetAddonSha256) {
+    let addon = await captureManagedFile(P.addon, 8 * 1024 * 1024)
+    const allowedCurrent = new Set([
+      oldAddonEntry.sha256,
+      ...(scope.intent.previous?.addon ? [scope.intent.previous.addon.entry.sha256] : []),
+      ...(scope.nextAddonFile ? [scope.nextAddonFile.sha256] : []),
+    ])
+    check(addon.entry.mode === 0o755 && allowedCurrent.has(addon.entry.sha256), 'COORDINATOR_ROTATION_FOREIGN_ADDON')
+    if (addon.entry.sha256 !== targetAddonSha256) {
+      addon = await replaceManagedFile(P.addon, targetAddonBytes, 0o755, addon.entry, assertQuiescent)
+    }
+    const addonShaPath = P.addon + '.sha256'
+    const expectedShaBytes = Buffer.from(`${targetAddonSha256}\n`, 'utf8')
+    if (await managedPathAbsent(addonShaPath)) {
+      await replaceManagedFile(addonShaPath, expectedShaBytes, 0o644, null, assertQuiescent)
+    } else {
+      const currentShaFile = await captureManagedFile(addonShaPath, 256)
+      if (currentShaFile.entry.sha256 !== hash(expectedShaBytes)) {
+        await replaceManagedFile(addonShaPath, expectedShaBytes, 0o644, currentShaFile.entry, assertQuiescent)
+      }
+    }
+    await persist(scope, { addonCheckpoint: addon.entry })
+    addonEntry = addon.entry
+  }
+  const preservedFiles = [
+    ...scope.oldReceipt.files.filter(file => [P.privateKey, P.publicKey].includes(file.path)),
+    addonEntry,
+  ]
   let nextFiles
   if (targetIsSocketActivated) {
     const socketBytes = Buffer.from(renderCoordinatorSocketUnit())
@@ -309,7 +354,15 @@ export async function rotatePreparedCoordinator(input, prepared) {
       const installed = await readInstallationReceipt(), head = await readTrustedFile(ROOT + '/HEAD', { exactMode: 0o600, maxBytes: 16384 }), parsedHead = JSON.parse(head.bytes)
       check(installed.receipt.status === 'active' && parsedHead.issuerId === origin.issuerId && ['idle', 'retired'].includes(parsedHead.phase)
         && await managedPathAbsent(ROOT + '/writer-barrier.json'), 'COORDINATOR_ROTATION_LIFECYCLE_PENDING')
-      const scope = { path, intent, journal, oldReceipt, next, assertAuthority: null }
+      const nextAddonSourcePath = next.releaseRoot + '/helpers/peer-identity/bin/xpanel-peer-identity.node'
+      const nextAddonFile = await managedPathAbsent(nextAddonSourcePath)
+        ? null
+        : await readTrustedFile(nextAddonSourcePath, { maxBytes: 8 * 1024 * 1024 })
+      if (nextAddonFile) {
+        check(nextAddonFile.bytes.length >= 4 && nextAddonFile.bytes[0] === 0x7f && nextAddonFile.bytes[1] === 0x45
+          && nextAddonFile.bytes[2] === 0x4c && nextAddonFile.bytes[3] === 0x46, 'COORDINATOR_ROTATION_ADDON_INVALID')
+      }
+      const scope = { path, intent, journal, oldReceipt, next, nextAddonFile, assertAuthority: null }
       scope.assertAuthority = async () => {
         requireLinuxRoot(); await assertPreparedReleaseCurrent(prepared); await assertPreparedReleaseCurrent(oldPrepared)
         await assertDatabaseAuthority()
@@ -319,6 +372,17 @@ export async function rotatePreparedCoordinator(input, prepared) {
           if (file.path === P.unit) continue
           if (['selecting', 'selected', 'starting', 'verified', 'complete', 'rolled_back'].includes(scope.intent?.phase ?? '')
             && [LEGACY_ENABLED, P.socketUnit, P.enabled].includes(file.path)) continue
+          if (file.path === P.addon && ['selecting', 'selected', 'starting', 'verified', 'complete', 'rolled_back'].includes(scope.intent?.phase ?? '')
+            && scope.intent?.previous?.addon) {
+            const currentAddon = await captureManagedFile(P.addon, 8 * 1024 * 1024)
+            const allowedAddonHashes = new Set([
+              scope.intent.previous.addon.entry.sha256,
+              ...(scope.nextAddonFile ? [scope.nextAddonFile.sha256] : []),
+              ...(scope.intent.addonCheckpoint ? [scope.intent.addonCheckpoint.sha256] : []),
+            ])
+            check(currentAddon.entry.mode === 0o755 && allowedAddonHashes.has(currentAddon.entry.sha256), 'COORDINATOR_ROTATION_FOREIGN_ADDON')
+            continue
+          }
           await assertOwnedFile(file)
         }
         for (const file of installed.receipt.files) await assertOwnedFile(file)
@@ -334,7 +398,12 @@ export async function rotatePreparedCoordinator(input, prepared) {
           check(current.helper.archiveSha256 === oldReceipt.helper.archiveSha256
             && (await captureManagedFile(P.receipt)).entry.sha256 === current.receiptSha256, 'COORDINATOR_ROTATION_OWNERSHIP_CHANGED')
         })
-        const previous = { unit: remember(await captureManagedFile(P.unit)), receipt: remember(await captureManagedFile(P.receipt)), registration: remember(await captureManagedFile(REGISTER)) }
+        const previous = {
+          unit: remember(await captureManagedFile(P.unit)),
+          receipt: remember(await captureManagedFile(P.receipt)),
+          registration: remember(await captureManagedFile(REGISTER)),
+          addon: remember(await captureManagedFile(P.addon, 8 * 1024 * 1024)),
+        }
         scope.intent = { schemaVersion: 1, kind: 'xpanel-coordinator-rotation', operationId: request.operationId, phase: 'prepared', selection: 'next',
           origin, rootPrincipalId: rootId, installedReceiptSha256: installed.sha256, headSha256: head.sha256, previous,
           next: { helper: coordinatorHelperFromPrepared(next, next.artifactPath), runtime: next.runtime, unitSha256: hash(renderCoordinatorUnit(next.runtime.nodePath, next.releaseRoot)) },

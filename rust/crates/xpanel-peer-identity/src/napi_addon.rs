@@ -10,8 +10,9 @@ use std::os::fd::{IntoRawFd, RawFd};
 use std::path::PathBuf;
 use std::ptr;
 
+use napi::JsValue;
 use napi::bindgen_prelude::{
-    Env, Error, FromNapiValue, NapiRaw, Result as NapiResult, Status, Unknown, ValueType,
+    Env, Error, FromNapiValue, Result as NapiResult, Status, Unknown, ValueType,
 };
 use napi::sys::{
     Status as SysStatus, napi_call_function, napi_close_handle_scope, napi_create_external,

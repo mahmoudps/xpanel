@@ -452,7 +452,7 @@ describe('sealed mailbox vacation responder configuration HTTP security acceptan
     expect((await f.view(session))).toMatchObject({ vacation: later.vacation, revision: later.revision })
   })
 
-  it('rejects bodies that are not exactly the seven editable fields plus expectedRevision', async () => {
+  it('rejects bodies that are not exactly the seven editable fields plus expectedRevision', { tags: ['slow'] }, async () => {
     const session = await f.open()
     await f.saveValid(session)
     const current = (await f.view(session)).revision
@@ -493,7 +493,7 @@ describe('sealed mailbox vacation responder configuration HTTP security acceptan
     expect((await f.view(session)).revision).toBe(current.revision)
   })
 
-  it('rejects a stale revision without overwriting the saved configuration', async () => {
+  it('rejects a stale revision without overwriting the saved configuration', { tags: ['slow'] }, async () => {
     const session = await f.open()
     const absence = await f.view(session)
     const first = await f.saveValid(session)
