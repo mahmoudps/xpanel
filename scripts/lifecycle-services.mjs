@@ -511,8 +511,12 @@ export function parsePreparedInstallUnitFile(unit, receipt, text) {
   const heapVectors = role === 'agent'
     ? ['--max-old-space-size=48 --max-semi-space-size=1', '--max-old-space-size=64']
     : ['--max-old-space-size=80 --max-semi-space-size=1', '--max-old-space-size=96 --max-semi-space-size=1', '--max-old-space-size=160 --max-semi-space-size=2', '--max-old-space-size=96']
+  const rustExecStart = `${working}/rust/bin/xpanel-${role}`
   const execStarts = rows.get('Service.ExecStart') ?? []
-  check(execStarts.length === 1 && heapVectors.some(heap => execStarts[0] === `${receipt.runtime.nodePath} ${heap} ${working}/apps/${role}/src/main.ts`), 'INSTALL_START_UNIT_SOURCE_INVALID')
+  check(execStarts.length === 1 && (
+    execStarts[0] === rustExecStart
+    || heapVectors.some(heap => execStarts[0] === `${receipt.runtime.nodePath} ${heap} ${working}/apps/${role}/src/main.ts`)
+  ), 'INSTALL_START_UNIT_SOURCE_INVALID')
   equal('Service.Restart',['always']); equal('Service.RestartSec',['2']); equal('Service.UMask',['0007'])
   const environmentFiles = role === 'agent' ? ['/etc/xpanel/runtime.env'] : ['/etc/xpanel/runtime.env','/etc/xpanel/api.env']
   equal('Service.EnvironmentFile',environmentFiles)

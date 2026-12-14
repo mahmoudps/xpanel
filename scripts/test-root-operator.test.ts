@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { currentRootOperatorBinding, parseRootOperatorRequest, rootOperatorAttentionLine } from './root-operator.mjs'
+import { runRootOperatorEntry } from './root-operator-entry.mjs'
 
 const request = () => ({ operationId: '12345678-1234-1234-1234-123456789abc', kind: 'upgrade', expectedArchiveSha256: 'a'.repeat(64) })
 describe('distinct root operator request syntax; no peer or native acceptance claim', () => {
@@ -27,5 +29,43 @@ describe('distinct root operator request syntax; no peer or native acceptance cl
     expect(() => parseRootOperatorRequest(value)).toThrow('ROOT_OPERATOR_REQUEST_INVALID')
     expect(touched).toBe(false)
     expect(await currentRootOperatorBinding()).toBeNull()
+  })
+
+  it('invokes release retention only after coordinator ownership closes on succeeded upgrade', async () => {
+    const rootOperatorSource = readFileSync(new URL('./root-operator.mjs', import.meta.url), 'utf8')
+    expect(rootOperatorSource).not.toContain('pruneReleasesAfterUpgrade')
+
+    const events: string[] = []
+    const deps = (phase: 'succeeded' | 'attention', pruneError?: Error) => ({
+      withVerifiedCoordinatorOwnership: async <T>(cb: (ownership: unknown) => Promise<T>) => {
+        events.push('ownership.enter')
+        try { return await cb({}) } finally { events.push('ownership.exit') }
+      },
+      coordinatorOwnershipInfo: () => ({
+        nodePath: '/usr/bin/node',
+        helper: { releaseRoot: '/opt/xpanel/releases/0.1.76', archiveSha256: 'a'.repeat(64) },
+      }),
+      assertCoordinatorOwnershipCurrent: async () => { events.push('ownership.current') },
+      dispatchPreparedRootOperation: async () => { events.push('dispatch'); return { operationId: request().operationId, phase, exitCode: phase === 'succeeded' ? 0 : 6, resultDigest: 'b'.repeat(64), retryAllowed: false as const } },
+      pruneReleasesAfterUpgrade: async () => { events.push('prune'); if (pruneError) throw pruneError },
+      realpath: async (path: string) => path,
+      readlink: async () => '/usr/bin/node',
+      entryPath: '/opt/xpanel/releases/0.1.76/scripts/root-operator-entry.mjs',
+      argvPath: '/opt/xpanel/releases/0.1.76/scripts/root-operator-entry.mjs',
+    })
+
+    const succeeded = await runRootOperatorEntry(request(), deps('succeeded', new Error('non-fatal retention failure')))
+    expect(succeeded.phase).toBe('succeeded')
+    expect(events).toEqual(['ownership.enter', 'ownership.current', 'dispatch', 'ownership.exit', 'prune'])
+
+    events.length = 0
+    const attention = await runRootOperatorEntry(request(), deps('attention'))
+    expect(attention.phase).toBe('attention')
+    expect(events).toEqual(['ownership.enter', 'ownership.current', 'dispatch', 'ownership.exit'])
+
+    events.length = 0
+    const recover = await runRootOperatorEntry({ ...request(), kind: 'recover' }, deps('succeeded'))
+    expect(recover.phase).toBe('succeeded')
+    expect(events).toEqual(['ownership.enter', 'ownership.current', 'dispatch', 'ownership.exit'])
   })
 })

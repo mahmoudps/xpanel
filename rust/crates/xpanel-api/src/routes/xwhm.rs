@@ -227,6 +227,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/firewall/import", post(firewall_import))
         .route("/api/firewall/staged", get(firewall_staged_get))
         .route("/api/firewall/staged/apply", post(firewall_staged_apply))
+        .route(
+            "/api/firewall/prefix-lists/{name}",
+            get(firewall_prefix_list_get)
+                .put(firewall_prefix_list_put)
+                .delete(firewall_prefix_list_delete),
+        )
         .route("/api/security/workspace", get(security_workspace_get))
         .route("/api/security/ssh", get(security_ssh_get))
         .route(
@@ -241,7 +247,11 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/certificate-workspace/{*rest}",
-            get(certificate_workspace_sub_get).post(certificate_workspace_sub_post),
+            get(certificate_workspace_sub_get)
+                .post(certificate_workspace_sub_post)
+                .put(certificate_workspace_sub_post)
+                .patch(certificate_workspace_sub_post)
+                .delete(certificate_workspace_sub_delete),
         )
         .route("/api/server/ssl", get(server_ssl_list))
         .route("/api/server/ssl/autossl/run", post(server_autossl_run))
@@ -297,11 +307,19 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/mail-maintenance/jobs",
-            get(server_mail_maintenance_jobs),
+            get(server_mail_maintenance_jobs).post(server_mail_maintenance_jobs_post),
         )
         .route(
             "/api/server/mail-maintenance/repair",
             post(server_mail_maintenance_repair),
+        )
+        .route(
+            "/api/server/mail-reports/repair",
+            post(server_mail_maintenance_repair),
+        )
+        .route(
+            "/api/server/mail-reports/mail-trace",
+            post(server_mail_trace),
         )
         .route(
             "/api/server/mail-reports/relayers",
@@ -373,9 +391,11 @@ pub fn router() -> Router<AppState> {
             get(backups_workspace_sub_get)
                 .post(backups_workspace_sub_post)
                 .put(backups_workspace_sub_put)
+                .patch(backups_workspace_sub_patch)
                 .delete(backups_workspace_sub_delete),
         )
         .route("/api/backups/files", get(backups_files_root))
+        .route("/api/backups/files/{username}", get(backups_files_user_get))
         .route(
             "/api/backups/files/{username}/{action}",
             get(backups_files_action_get).post(backups_files_action_post),
@@ -461,7 +481,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/upgrade/start", post(server_upgrade_start))
         .route(
             "/api/server/updates/{action}",
-            post(server_updates_action),
+            get(server_updates_action_get).post(server_updates_action),
         )
         // Branding, Panel Settings, Languages, API Tokens, WHMCS, Developer, Tools & Remaining /api/server/*
         .route(
@@ -481,16 +501,23 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/panel/branding",
-            get(panel_branding_get).put(panel_branding_put),
+            get(panel_branding_get)
+                .put(panel_branding_put)
+                .delete(panel_branding_delete),
         )
         .route(
             "/api/server/panel/branding/{asset}",
-            get(panel_branding_asset_get).put(panel_branding_asset_put),
+            get(panel_branding_asset_get)
+                .put(panel_branding_asset_put)
+                .delete(panel_branding_asset_delete),
         )
-        .route("/api/server/panel/languages", get(panel_languages_list))
+        .route(
+            "/api/server/panel/languages",
+            get(panel_languages_list).put(panel_languages_put),
+        )
         .route(
             "/api/server/panel/languages/{tag}/catalog",
-            put(panel_languages_catalog_put),
+            put(panel_languages_catalog_put).delete(panel_languages_catalog_delete),
         )
         .route(
             "/api/server/panel/languages/copies",
@@ -806,7 +833,13 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/announcements/{id}",
-            patch(server_announcements_patch).delete(server_announcements_delete),
+            put(server_announcements_patch)
+                .patch(server_announcements_patch)
+                .delete(server_announcements_delete),
+        )
+        .route(
+            "/api/server/announcements/{id}/archive",
+            post(server_announcements_archive),
         )
         .route(
             "/api/server/account-templates",
@@ -4119,6 +4152,97 @@ async fn firewall_staged_apply(
     Ok(json_response(res))
 }
 
+fn validate_prefix_list_name(name: &str) -> Result<(), ApiError> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "prefix list name is invalid",
+        ));
+    }
+    Ok(())
+}
+
+async fn firewall_prefix_list_get(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    validate_prefix_list_name(&name)?;
+    let _caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/firewall/prefix-lists/{name}"),
+        "firewall.read",
+    )
+    .await?;
+    let res = state
+        .store_read("firewall.prefix_lists.get", json!({ "name": name }))
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn firewall_prefix_list_put(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    validate_prefix_list_name(&name)?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        &format!("/api/firewall/prefix-lists/{name}"),
+        "firewall.write",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "firewall.prefix_lists.put",
+            json!({ "name": name, "body": parsed }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn firewall_prefix_list_delete(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    validate_prefix_list_name(&name)?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/firewall/prefix-lists/{name}"),
+        "firewall.write",
+    )
+    .await?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "firewall.prefix_lists.delete",
+            json!({ "name": name }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn security_workspace_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4288,6 +4412,23 @@ async fn certificate_workspace_sub_post(
             &caller,
             "certificate_workspace.sub",
             json!({ "caller": caller, "path": rest, "body": parsed }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn certificate_workspace_sub_delete(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "certificate_workspace.delete",
+            json!({ "caller": caller, "id": rest, "path": rest }),
         )
         .await?;
     Ok(json_response(res))
@@ -4858,6 +4999,32 @@ async fn server_mail_maintenance_jobs(
         )
         .await?;
     Ok(json_response(res))
+}
+
+async fn server_mail_maintenance_jobs_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/mail-maintenance/jobs",
+        "mail.maintenance.run",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.mail_maintenance.jobs.create",
+            json!({ "caller": caller, "body": parsed }),
+        )
+        .await?;
+    Ok(json_status(res, StatusCode::CREATED))
 }
 
 async fn server_mail_maintenance_repair(
@@ -5558,6 +5725,33 @@ async fn backups_workspace_sub_put(
     Ok(json_response(res))
 }
 
+async fn backups_workspace_sub_patch(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PATCH,
+        "/api/backups/workspace/{rest}",
+        "backups.workspace.write",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "backups.workspace.dispatch",
+            json!({ "caller": caller, "method": "PATCH", "path": rest, "body": parsed }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn backups_workspace_sub_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
@@ -5583,6 +5777,28 @@ async fn backups_files_root(
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
         .store_read("backups.files.list", json!({ "caller": caller }))
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn backups_files_user_get(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    if !is_valid_username(&username) {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+    }
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let account = state
+        .assert_can_access_account(&caller, &username, "backups.files.read", false)
+        .await?;
+    let res = state
+        .store_read(
+            "backups.files.list",
+            json!({ "caller": caller, "accountId": account.id, "username": account.username }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -6401,6 +6617,46 @@ async fn server_upgrade_start(
     Ok(json_response(res))
 }
 
+async fn server_updates_action_get(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    if action != "plan" {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "update action not found"));
+    }
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/server/updates/{action}"),
+        "server.updates",
+    )
+    .await?;
+    let _ = ensure_allowed_single_query(
+        q.as_deref(),
+        &["excludeKernel"],
+        "system update plan accepts only excludeKernel",
+    )?;
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/updates/plan{suffix}"),
+            None,
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn server_updates_action(
     State(state): State<AppState>,
     Path(action): Path<String>,
@@ -6607,6 +6863,36 @@ async fn panel_branding_put(
     Ok(json_response(res))
 }
 
+async fn panel_branding_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        "/api/server/panel/branding",
+        "panel.branding.write",
+    )
+    .await?;
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["expectedRevision"],
+        "branding delete accepts only expectedRevision",
+    )?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "panel.branding.delete",
+            json!({ "expectedRevision": query.get("expectedRevision") }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn panel_branding_asset_get(
     State(state): State<AppState>,
     Path(asset): Path<String>,
@@ -6658,6 +6944,43 @@ async fn panel_branding_asset_put(
         .await
 }
 
+async fn panel_branding_asset_delete(
+    State(state): State<AppState>,
+    Path(asset): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    if !matches!(asset.as_str(), "logo" | "favicon") {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "branding asset not found",
+        ));
+    }
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/server/panel/branding/{asset}"),
+        "panel.branding.write",
+    )
+    .await?;
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["expectedRevision"],
+        "branding asset delete accepts only expectedRevision",
+    )?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "panel.branding.asset_delete",
+            json!({ "asset": asset, "expectedRevision": query.get("expectedRevision") }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn panel_languages_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6672,6 +6995,28 @@ async fn panel_languages_list(
     )
     .await?;
     let res = state.store_read("panel.languages.list", json!({})).await?;
+    Ok(json_response(res))
+}
+
+async fn panel_languages_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        "/api/server/panel/languages",
+        "panel.languages.write",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(&caller, "panel.languages.update", Value::Object(parsed))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -6693,6 +7038,27 @@ async fn panel_languages_catalog_put(
     state
         .handle_hook_op("panel-language-catalog-put", &headers, "", body, Some(&tag))
         .await
+}
+
+async fn panel_languages_catalog_delete(
+    State(state): State<AppState>,
+    Path(tag): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/server/panel/languages/{tag}/catalog"),
+        "panel.languages.write",
+    )
+    .await?;
+    let res = state
+        .store_mutate(&caller, "panel.languages.catalog_delete", json!({ "tag": tag }))
+        .await?;
+    Ok(json_response(res))
 }
 
 async fn panel_languages_copy_create(
@@ -9672,6 +10038,40 @@ async fn server_announcements_delete(
     .await?;
     let res = state
         .store_mutate(&caller, "server.announcements.delete", json!({ "id": id }))
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn server_announcements_archive(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if !is_canonical_uuid(&id) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "announcement not found",
+        ));
+    }
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/server/announcements/{id}/archive"),
+        "announcements.manage",
+    )
+    .await?;
+    let mut parsed = parse_json_object(&body)?;
+    parsed.insert("status".to_owned(), Value::String("archived".to_owned()));
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.announcements.update",
+            json!({ "id": id, "body": parsed }),
+        )
         .await?;
     Ok(json_response(res))
 }

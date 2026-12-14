@@ -29,7 +29,7 @@ use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use xpanel_core::{AuditOutcome, EntryPoint, ErrorCode};
@@ -96,7 +96,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/webmail/disk-usage", get(webmail_disk_usage))
         .route(
             "/api/webmail/disk-usage/preview",
-            post(webmail_disk_usage_preview),
+            get(webmail_disk_usage_preview_get).post(webmail_disk_usage_preview),
         )
         .route(
             "/api/webmail/disk-usage/cleanup",
@@ -145,7 +145,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/webmail/mailing-lists/{id}/subscription",
-            get(webmail_mailing_list_subscription).post(webmail_mailing_list_subscription),
+            get(webmail_mailing_list_subscription)
+                .post(webmail_mailing_list_subscription)
+                .put(webmail_mailing_list_subscription),
         )
         .route(
             "/api/webmail/boxtrapper",
@@ -156,6 +158,7 @@ pub fn router() -> Router<AppState> {
             get(webmail_boxtrapper_queue).post(webmail_boxtrapper_queue),
         )
         // Mailbox security, preferences, identities, vacation/autoresponder & filters
+        .route("/api/webmail/security", get(webmail_security_get))
         .route(
             "/api/webmail/security/password",
             post(webmail_security_password),
@@ -231,11 +234,19 @@ pub fn router() -> Router<AppState> {
             post(webmail_contact_item_share).delete(webmail_contact_item_share),
         )
         .route(
+            "/api/webmail/contacts/{id}/groups",
+            put(webmail_contact_item_groups_put),
+        )
+        .route(
             "/api/webmail/contact-groups",
             get(webmail_contact_groups)
                 .post(webmail_contact_groups)
                 .put(webmail_contact_groups)
                 .delete(webmail_contact_groups),
+        )
+        .route(
+            "/api/webmail/contact-groups/{name}",
+            axum::routing::patch(webmail_contact_group_item).delete(webmail_contact_group_item),
         )
         .route(
             "/api/webmail/calendars",
@@ -1256,7 +1267,7 @@ async fn webmail_search_index(
     } else {
         "webmail.search_index.status"
     };
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -1511,6 +1522,36 @@ async fn webmail_disk_usage(
             json!({
                 "mailbox": ctx.mailbox,
                 "accountId": ctx.account_id,
+            }),
+        )
+        .await?;
+    Ok(json_response(result))
+}
+
+async fn webmail_disk_usage_preview_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, ApiError> {
+    let (caller, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/webmail/disk-usage/preview",
+        &["email", "email_accounts", "email.disk_usage"],
+    )
+    .await?;
+    let query = query_map_json(uri.query());
+    let result = state
+        .mailbox_op(
+            Some(&caller),
+            "webmail.disk_usage.preview",
+            json!({
+                "mailbox": ctx.mailbox,
+                "accountId": ctx.account_id,
+                "query": Value::Object(query),
             }),
         )
         .await?;
@@ -1967,7 +2008,7 @@ async fn webmail_mailing_lists_admin(
         &["email", "email_accounts", "mailing_lists"],
     )
     .await?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -2005,7 +2046,7 @@ async fn webmail_mailing_lists_moderation(
         &["email", "email_accounts", "mailing_lists"],
     )
     .await?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -2046,7 +2087,7 @@ async fn webmail_mailing_list_subscription(
     )
     .await?;
     validate_resource_id(&id, "mailing list")?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -2126,7 +2167,7 @@ async fn webmail_boxtrapper_queue(
         &["email", "email_accounts", "boxtrapper"],
     )
     .await?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -2150,6 +2191,36 @@ async fn webmail_boxtrapper_queue(
 // ============================================================================
 // Security, Preferences, Settings, Identities, Vacation & Filters
 // ============================================================================
+
+async fn webmail_security_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, ApiError> {
+    let (caller, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/webmail/security",
+        &[],
+    )
+    .await?;
+    ensure_no_query(uri.query(), "webmail security accepts no query parameters")?;
+    let result = state
+        .mailbox_op(
+            Some(&caller),
+            "webmail.security.read",
+            json!({
+                "mailbox": ctx.mailbox,
+                "accountId": ctx.account_id,
+                "serviceUserId": ctx.service_user_id,
+            }),
+        )
+        .await?;
+    Ok(json_response(result))
+}
 
 async fn webmail_security_password(
     State(state): State<AppState>,
@@ -2609,7 +2680,7 @@ async fn webmail_filters(
     )
     .await?;
     ensure_no_query(uri.query(), "webmail filters accepts no query parameters")?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -2959,7 +3030,7 @@ async fn webmail_contact_item_share(
     .await?;
     validate_resource_id(&id, "contact")?;
     ensure_no_query(uri.query(), "contact share accepts no query parameters")?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null
@@ -3024,6 +3095,88 @@ async fn webmail_contact_groups(
     } else {
         json_response(result)
     })
+}
+
+async fn webmail_contact_item_groups_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    Path(id): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/webmail/contacts/{id}/groups");
+    let (caller, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        &path,
+        &["email", "email_accounts", "email.calendars_contacts"],
+    )
+    .await?;
+    validate_resource_id(&id, "contact")?;
+    ensure_no_query(uri.query(), "contact groups update accepts no query parameters")?;
+    let parsed = parse_json_value(&body)?;
+    let result = state
+        .mailbox_op(
+            Some(&caller),
+            "webmail.contacts.groups.update",
+            json!({
+                "mailbox": ctx.mailbox,
+                "accountId": ctx.account_id,
+                "id": id,
+                "body": parsed,
+            }),
+        )
+        .await?;
+    Ok(json_response(result))
+}
+
+async fn webmail_contact_group_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    method: Method,
+    Path(name): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/webmail/contact-groups/{name}");
+    let (caller, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        &path,
+        &["email", "email_accounts", "email.calendars_contacts"],
+    )
+    .await?;
+    validate_resource_id(&name, "contact group")?;
+    ensure_no_query(uri.query(), "contact group mutation accepts no query parameters")?;
+    let parsed = if method == Method::PATCH && !body.is_empty() {
+        parse_json_value(&body)?
+    } else {
+        Value::Null
+    };
+    let op = if method == Method::DELETE {
+        "webmail.contact_groups.delete"
+    } else {
+        "webmail.contact_groups.rename"
+    };
+    let result = state
+        .mailbox_op(
+            Some(&caller),
+            op,
+            json!({
+                "mailbox": ctx.mailbox,
+                "accountId": ctx.account_id,
+                "name": name,
+                "body": parsed,
+            }),
+        )
+        .await?;
+    Ok(json_response(result))
 }
 
 async fn webmail_calendars(
@@ -3141,7 +3294,7 @@ async fn webmail_calendar_share(
     .await?;
     validate_resource_id(&id, "calendar")?;
     ensure_no_query(uri.query(), "calendar share accepts no query parameters")?;
-    let parsed = if method == Method::POST {
+    let parsed = if matches!(method, Method::POST | Method::PUT) {
         parse_json_value(&body)?
     } else {
         Value::Null

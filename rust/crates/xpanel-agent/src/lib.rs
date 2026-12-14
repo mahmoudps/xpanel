@@ -42,10 +42,9 @@ use crate::host_info::{BandwidthMeterService, HostMetricsService};
 use crate::lifecycle_client::{
     LifecycleClient, DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR,
 };
-use crate::listener::serve_unix_listener;
+use crate::listener::{resolve_socket_gid, serve_unix_listener};
 use crate::peer_auth::{
-    assert_agent_credential, load_agent_credential_file, resolve_group_gid_by_name,
-    resolve_provisioned_peer_uids,
+    assert_agent_credential, load_agent_credential_file, resolve_provisioned_peer_uids,
 };
 use crate::ports::AgentDbPort;
 use crate::reconciler::HostReconciler;
@@ -59,6 +58,7 @@ pub const DEFAULT_AGENT_SOCKET_PATH: &str = "/run/xpanel/agent.sock";
 pub const DEFAULT_LIFECYCLE_UPGRADE_SOCK: &str = "/run/xpanel-lifecycle/upgrade.sock";
 pub const DEFAULT_LIFECYCLE_OPERATOR_SOCK: &str = "/run/xpanel-lifecycle/operator.sock";
 pub const DEFAULT_AGENT_TOKEN_PATH: &str = "/etc/xpanel/agent.token";
+pub const DEFAULT_CONTROL_DB_PATH: &str = "/var/lib/xpanel/control.db";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -73,7 +73,7 @@ impl Default for AgentConfig {
         Self {
             socket_path: PathBuf::from(DEFAULT_AGENT_SOCKET_PATH),
             state_root: PathBuf::from(xpanel_state::DEFAULT_STATE_ROOT),
-            db_path: PathBuf::from("/var/lib/xpanel/xpanel.db"),
+            db_path: PathBuf::from(DEFAULT_CONTROL_DB_PATH),
             allowed_peer_uids: Vec::new(),
         }
     }
@@ -95,8 +95,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let socket_group = std::env::var("XPANEL_AGENT_SOCKET_GROUP")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "xpanel".to_string());
-    let allowed_peer_uids = resolve_allowed_uids(&config.allowed_peer_uids, &socket_group)?;
+        .unwrap_or_else(|| "xpanel-agent".to_string());
+    let socket_gid = resolve_socket_gid(&socket_group)?;
+    let allowed_peer_uids = resolve_allowed_uids(&config.allowed_peer_uids, socket_gid)?;
 
     if let Some(parent) = config.db_path.parent() {
         if !parent.exists() {
@@ -114,9 +115,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));
     let executor = Arc::new(LinuxHostExecutor::default());
 
-    let quota_fs = std::env::var("XPANEL_QUOTA_FILESYSTEM")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let quota_fs = first_env_str(&["XPANEL_QUOTA_FS", "XPANEL_QUOTA_FILESYSTEM"])
+        .filter(|s| s != "none");
     let reconciler = Arc::new(HostReconciler::new(
         store.clone(),
         db.clone(),
@@ -127,16 +127,14 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let metrics = Arc::new(HostMetricsService::new(executor.clone(), db.clone()));
     let bandwidth = Arc::new(BandwidthMeterService::new(store.clone()));
 
-    let helper_bin = std::env::var("XPANEL_FILE_HELPER_PATH")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_FILE_HELPER_BINARY));
-    let incident_dir = std::env::var("XPANEL_FILE_INCIDENT_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_FILE_WORKER_INCIDENT_DIR));
+    let helper_bin = first_env_path(
+        &["XPANEL_FILE_HELPER_BINARY", "XPANEL_FILE_HELPER_PATH"],
+        DEFAULT_FILE_HELPER_BINARY,
+    );
+    let incident_dir = first_env_path(
+        &["XPANEL_FILE_WORKER_INCIDENT_DIR", "XPANEL_FILE_INCIDENT_DIR"],
+        DEFAULT_FILE_WORKER_INCIDENT_DIR,
+    );
     let file_runner = match AccountFileRunner::initialize(&helper_bin, &incident_dir) {
         Ok(Some(runner)) => Some(Arc::new(runner)),
         Ok(None) => {
@@ -156,11 +154,10 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }
     };
 
-    let terminal_bin = std::env::var("XPANEL_TERMINAL_HELPER_PATH")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_TERMINAL_PTY_HELPER));
+    let terminal_bin = first_env_path(
+        &["XPANEL_TERMINAL_PTY_BINARY", "XPANEL_TERMINAL_HELPER_PATH"],
+        DEFAULT_TERMINAL_PTY_HELPER,
+    );
     let terminal = Arc::new(TerminalSessionManager::initialize(terminal_bin));
 
     let backup_root = default_backup_root();
@@ -278,7 +275,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let router = build_router(state);
     let serve_res = serve_unix_listener(
         &config.socket_path,
-        &socket_group,
+        socket_gid,
         allowed_peer_uids,
         router,
         shutdown_rx,
@@ -316,28 +313,28 @@ fn detect_supported_os() -> Result<SupportedOs> {
 }
 
 fn load_service_token() -> Result<String> {
+    if let Ok(file) = std::env::var("XPANEL_AGENT_TOKEN_FILE") {
+        let trimmed = file.trim();
+        if !trimmed.is_empty() {
+            return load_agent_credential_file(Path::new(trimmed));
+        }
+    }
     if let Ok(token) = std::env::var("XPANEL_AGENT_TOKEN") {
         if !token.trim().is_empty() {
             return assert_agent_credential(token.trim());
         }
     }
-    let path = env_path("XPANEL_AGENT_TOKEN_FILE", DEFAULT_AGENT_TOKEN_PATH);
-    if Path::new(&path).exists() {
-        return load_agent_credential_file(&path);
+    let default_path = Path::new(DEFAULT_AGENT_TOKEN_PATH);
+    if default_path.exists() {
+        return load_agent_credential_file(default_path);
     }
     Err(XpanelError::new(
         ErrorCode::PreconditionFailed,
-        "XPANEL_AGENT_TOKEN or root-owned agent token file is required",
+        "XPANEL_AGENT_TOKEN_FILE or XPANEL_AGENT_TOKEN is required",
     ))
 }
 
-fn resolve_allowed_uids(explicit: &[u32], socket_group: &str) -> Result<BTreeSet<u32>> {
-    let socket_gid = std::env::var("XPANEL_AGENT_SOCKET_GID")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .or_else(|| resolve_group_gid_by_name(socket_group))
-        .unwrap_or_else(|| unsafe { libc::getegid() });
-
+fn resolve_allowed_uids(explicit: &[u32], socket_gid: u32) -> Result<BTreeSet<u32>> {
     let mut extra_uids: Vec<u32> = explicit.to_vec();
     if let Ok(raw) = std::env::var("XPANEL_AGENT_PEER_UIDS") {
         for part in raw.split(',') {
@@ -350,12 +347,26 @@ fn resolve_allowed_uids(explicit: &[u32], socket_group: &str) -> Result<BTreeSet
     resolve_provisioned_peer_uids(socket_gid, &extra_uids, allow_root)
 }
 
-fn env_path(var_name: &str, default_path: &str) -> PathBuf {
-    std::env::var(var_name)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
+fn first_env_str(names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Ok(val) = std::env::var(name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn first_env_path(names: &[&str], default_path: &str) -> PathBuf {
+    first_env_str(names)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(default_path))
+}
+
+fn env_path(var_name: &str, default_path: &str) -> PathBuf {
+    first_env_path(&[var_name], default_path)
 }
 
 async fn wait_for_shutdown_signal() {

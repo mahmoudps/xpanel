@@ -244,7 +244,7 @@ async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePoli
     Ok(Some(policy))
 }
 
-async fn sec_panel_access_admits(state: &AppState, client_ip: Option<&str>) -> bool {
+pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<&str>) -> bool {
     let Ok(Some(val)) = state.read_state_json("sec/panel-access.json").await else {
         return true;
     };
@@ -430,7 +430,7 @@ pub async fn evaluate_ingress_gate_outcome(
         return Ok((IngressGateOutcome::Allow, None));
     }
 
-    let secure = state.config.secure_cookies || state.is_verified_https(headers);
+    let secure = state.use_secure_cookies(headers, false, false);
     let cookie_hdr = headers.get("cookie").and_then(|v| v.to_str().ok());
     let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
     let now_sec = crate::session::now_ms() / 1000;
@@ -445,14 +445,19 @@ pub async fn evaluate_ingress_gate_outcome(
 
     let has_valid_session = || async {
         let mut fake = HeaderMap::new();
-        if let Some(c) = cookie_hdr {
-            if let Ok(v) = HeaderValue::from_str(c) {
-                fake.insert(header::COOKIE, v);
-            }
-        }
-        if let Some(a) = auth_hdr {
-            if let Ok(v) = HeaderValue::from_str(a) {
-                fake.insert(header::AUTHORIZATION, v);
+        for name in [
+            "cookie",
+            "authorization",
+            "x-xpanel-ingress-secret",
+            "x-forwarded-proto",
+            "x-forwarded-for",
+            "x-real-ip",
+            "host",
+        ] {
+            if let Some(val) = headers.get(name) {
+                if let Ok(hn) = axum::http::HeaderName::from_bytes(name.as_bytes()) {
+                    fake.insert(hn, val.clone());
+                }
             }
         }
         state
@@ -523,6 +528,15 @@ async fn handle_ingress_gate(
         && !has_valid_ingress_secret(headers, state.ingress_secret())
     {
         return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
+    }
+    if state.entry_point.is_some()
+        && state.config.require_secure_cookies
+        && !state.is_verified_https(headers)
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "verified HTTPS ingress is required for this entry point",
+        ));
     }
     let (_outcome, resp) = evaluate_ingress_gate_outcome(state, headers).await?;
     Ok(resp.unwrap_or_else(|| plain_status(StatusCode::OK, &[])))

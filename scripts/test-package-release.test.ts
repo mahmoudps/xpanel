@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import {
   DEV_ONLY_PACKAGES,
   DESIGN_REFERENCE_INPUTS,
+  REQUIRED_DAEMON_BINARIES,
   REQUIRED_HELPER_BINARIES,
   REQUIRED_RELEASE_ENTRYPOINTS,
   REQUIRED_ROOT_FILES,
@@ -108,6 +109,9 @@ const makeSourceFixture = (root = makeTempDir()): string => {
     writeSourceFile(root, path, isolatedNativeControlFixtures.has(path) ? 'export {}\n' : readFixtureInput(workspace, path))
   }
   for (const path of REQUIRED_HELPER_BINARIES) {
+    writeSourceFile(root, path, Buffer.from('\x7fELF\x02\x01\x01\x00xpanel-fixture-elf'))
+  }
+  for (const path of REQUIRED_DAEMON_BINARIES) {
     writeSourceFile(root, path, Buffer.from('\x7fELF\x02\x01\x01\x00xpanel-fixture-elf'))
   }
   for (const path of REQUIRED_RELEASE_ENTRYPOINTS) writeSourceFile(root, path, 'export {}\n')
@@ -286,7 +290,7 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
     expect(built.sbom.provenance.excludedDesignReferences).toEqual(DESIGN_REFERENCE_INPUTS)
     expect(built.manifest.sourcePolicy.sourceClosure.checkedSources).toBeGreaterThan(0)
     expect(built.manifest.sourcePolicy.sourceClosure.checkedImports).toBeGreaterThan(0)
-    for (const path of ['Cargo.toml', 'Cargo.lock', 'helpers/account-files/build.mjs', 'rust/crates/xpanel-account-files/src/main.rs', ...REQUIRED_HELPER_BINARIES, 'apps/agent/src/peer-identity.ts']) {
+    for (const path of ['Cargo.toml', 'Cargo.lock', 'helpers/account-files/build.mjs', 'rust/crates/xpanel-account-files/src/main.rs', 'rust/crates/xpanel-agent/src/main.rs', 'rust/crates/xpanel-api/src/main.rs', ...REQUIRED_HELPER_BINARIES, ...REQUIRED_DAEMON_BINARIES, 'apps/agent/src/peer-identity.ts']) {
       expect(filePaths.has(path), path).toBe(true)
       expect(archivePaths.has(path), path).toBe(true)
     }

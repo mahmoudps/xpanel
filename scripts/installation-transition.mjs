@@ -71,6 +71,33 @@ async function verifyPreviousSource(state) {
   check(tree.treeSha256 === dependency.tree.treeSha256, 'INSTALLATION_TRANSITION_PREVIOUS_TREE_CHANGED')
 }
 
+function unitFilesIndicateRust(apiUnit, agentUnit) {
+  const apiRust = /(?:^|\n)ExecStart=.*\/rust\/bin\/xpanel-api(?:\s|$)/.test(apiUnit)
+  const agentRust = /(?:^|\n)ExecStart=.*\/rust\/bin\/xpanel-agent(?:\s|$)/.test(agentUnit)
+  check(apiRust === agentRust, 'INSTALLATION_TRANSITION_TARGET_UNITS_INCONSISTENT')
+  return apiRust && agentRust
+}
+
+function selectTargetManagedUnits(unitOptions, targetUsesRust) {
+  if (targetUsesRust) {
+    const rust = renderInstalledManagedUnitImages(unitOptions).find(image =>
+      image['xpanel-api.service']?.includes('/rust/bin/xpanel-api')
+      && image['xpanel-agent.service']?.includes('/rust/bin/xpanel-agent'))
+    check(rust, 'INSTALLATION_TRANSITION_TARGET_UNITS_UNAVAILABLE')
+    return rust
+  }
+  const primary = renderManagedUnits(unitOptions)
+  if (primary['xpanel-api.service']?.includes('/apps/api/src/main.ts')
+    && primary['xpanel-agent.service']?.includes('/apps/agent/src/main.ts')) {
+    return primary
+  }
+  const node = renderInstalledManagedUnitImages(unitOptions).find(image =>
+    image['xpanel-api.service']?.includes('/apps/api/src/main.ts')
+    && image['xpanel-agent.service']?.includes('/apps/agent/src/main.ts'))
+  check(node, 'INSTALLATION_TRANSITION_TARGET_UNITS_UNAVAILABLE')
+  return node
+}
+
 /** Actual preimages, same-scope quiescence and prepared target pins are required before first write. */
 export async function prepareInstallationTransition(capability, prepared) {
   const info = await authority(capability)
@@ -96,7 +123,12 @@ export async function prepareInstallationTransition(capability, prepared) {
   check(targetDependency.kind === 'xpanel-installed-dependencies' && targetDependency.root === target.releaseRoot
     && targetDependency.archiveSha256 === target.archiveSha256 && targetDependency.manifestSha256 === target.manifestSha256
     && targetDependency.tree?.treeSha256 === target.treeSha256, 'INSTALLATION_TRANSITION_TARGET_DEPENDENCY_INVALID')
-  const rendered = renderManagedUnits({ nodePath: original.runtime.nodePath, programRoot: target.releaseRoot, lifecycleParticipants: true })
+  const targetUsesRust = await withVisiblePreparedRelease(prepared, async () => {
+    const apiUnit = (await readTrustedFile(target.releaseRoot + '/deploy/systemd/xpanel-api.service', { maxBytes: 64 * 1024 })).bytes.toString('utf8')
+    const agentUnit = (await readTrustedFile(target.releaseRoot + '/deploy/systemd/xpanel-agent.service', { maxBytes: 64 * 1024 })).bytes.toString('utf8')
+    return unitFilesIndicateRust(apiUnit, agentUnit)
+  })
+  const rendered = selectTargetManagedUnits({ nodePath: original.runtime.nodePath, programRoot: target.releaseRoot, lifecycleParticipants: true }, targetUsesRust)
   const units = []
   for (const name of UNITS) {
     const path = '/etc/systemd/system/' + name, old = await captureManagedFile(path), next = Buffer.from(rendered[name])

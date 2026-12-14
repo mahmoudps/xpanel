@@ -12,9 +12,12 @@ use crate::ports::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 use xpanel_core::{Account, AuditOutcome, ErrorCode, GENESIS_AUDIT_HASH, Result};
@@ -85,6 +88,15 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
             format!("unable to create parent dir {}: {e}", parent.display()),
         )
     })?;
+    let target_owner = if unsafe { libc::geteuid() } == 0 {
+        fs::symlink_metadata(path)
+            .ok()
+            .or_else(|| fs::symlink_metadata(parent).ok())
+            .filter(|m| m.uid() != 0 || m.gid() != 0)
+            .map(|m| (m.uid(), m.gid()))
+    } else {
+        None
+    };
     let tmp = parent.join(format!(".tmp-{}.part", uuid::Uuid::new_v4()));
     {
         let mut opts = OpenOptions::new();
@@ -106,6 +118,13 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
                 ErrorCode::PreconditionFailed,
                 format!("failed writing temp file {}: {e}", tmp.display()),
             ));
+        }
+    }
+    if let Some((uid, gid)) = target_owner {
+        if let Ok(ctmp) = CString::new(tmp.as_os_str().as_bytes()) {
+            unsafe {
+                libc::lchown(ctmp.as_ptr(), uid, gid);
+            }
         }
     }
     if let Err(e) = fs::rename(&tmp, path) {
@@ -169,7 +188,7 @@ impl FileDesiredStateStore {
                 format!("failed creating state root: {e}"),
             )
         })?;
-        let lock_path = self.root.join(".lock");
+        let lock_path = self.root.join(".writer-mutex.flock");
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -182,6 +201,19 @@ impl FileDesiredStateStore {
                     format!("unable to open writer lock: {e}"),
                 )
             })?;
+        if unsafe { libc::geteuid() } == 0 {
+            if let Ok(pmeta) = fs::symlink_metadata(&self.root) {
+                if pmeta.uid() != 0 || pmeta.gid() != 0 {
+                    if let Ok(cpath) = CString::new(lock_path.as_os_str().as_bytes()) {
+                        unsafe {
+                            libc::lchown(cpath.as_ptr(), pmeta.uid(), pmeta.gid());
+                        }
+                    }
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o660));
+                }
+            }
+        }
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
         if rc != 0 {
             return Err(xpanel_err(

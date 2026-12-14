@@ -29,12 +29,12 @@ pub const DEFAULT_SOCKET_MODE: u32 = 0o660;
 
 pub async fn serve_unix_listener(
     socket_path: &Path,
-    socket_group: &str,
+    socket_gid: u32,
     allowed_peer_uids: BTreeSet<u32>,
     router: Router,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
-    prepare_socket_parent(socket_path)?;
+    prepare_socket_parent(socket_path, socket_gid)?;
     remove_existing_socket(socket_path)?;
 
     let listener = UnixListener::bind(socket_path).map_err(|e| {
@@ -44,15 +44,14 @@ pub async fn serve_unix_listener(
         )
     })?;
 
-    let gid = resolve_socket_gid(socket_group)?;
-    chown_root_group(socket_path, gid)?;
+    chown_root_group(socket_path, socket_gid)?;
     chmod_path(socket_path, DEFAULT_SOCKET_MODE)?;
-    verify_socket_metadata(socket_path, gid, DEFAULT_SOCKET_MODE)?;
+    verify_socket_metadata(socket_path, socket_gid, DEFAULT_SOCKET_MODE)?;
 
     let conn_semaphore = Arc::new(Semaphore::new(MAX_AGENT_SOCKET_CONNECTIONS));
     tracing::info!(
         socket = %socket_path.display(),
-        gid = gid,
+        gid = socket_gid,
         mode = format_args!("{DEFAULT_SOCKET_MODE:o}"),
         "xpanel-agent listening on AF_UNIX socket"
     );
@@ -130,7 +129,7 @@ pub async fn serve_unix_listener(
     Ok(())
 }
 
-fn prepare_socket_parent(socket_path: &Path) -> Result<()> {
+fn prepare_socket_parent(socket_path: &Path, socket_gid: u32) -> Result<()> {
     let parent = socket_path.parent().ok_or_else(|| {
         xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -144,7 +143,10 @@ fn prepare_socket_parent(socket_path: &Path) -> Result<()> {
                 format!("Failed creating socket directory {}: {e}", parent.display()),
             )
         })?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o750));
+        if unsafe { libc::geteuid() } == 0 && socket_gid > 0 {
+            let _ = chown_root_group(parent, socket_gid);
+        }
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o711));
     }
     let meta = fs::symlink_metadata(parent).map_err(|e| {
         xpanel_err(
@@ -191,14 +193,27 @@ fn remove_existing_socket(socket_path: &Path) -> Result<()> {
     }
 }
 
-fn resolve_socket_gid(group_name: &str) -> Result<u32> {
-    if let Ok(raw) = std::env::var("XPANEL_AGENT_SOCKET_GID") {
-        if let Ok(gid) = raw.trim().parse::<u32>() {
-            return Ok(gid);
+pub(crate) fn resolve_socket_gid(group_name: &str) -> Result<u32> {
+    for var in ["XPANEL_AGENT_GID", "XPANEL_AGENT_SOCKET_GID"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let gid = trimmed.parse::<u32>().ok().filter(|&v| v > 0).ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("{var} must be a positive dedicated group ID"),
+                    )
+                })?;
+                return Ok(gid);
+            }
         }
     }
-    if let Some(gid) = resolve_group_gid_by_name(group_name) {
-        return Ok(gid);
+    for candidate in [group_name, "xpanel-agent", "xpanel"] {
+        if let Some(gid) = resolve_group_gid_by_name(candidate) {
+            if gid > 0 {
+                return Ok(gid);
+            }
+        }
     }
     let euid = unsafe { libc::geteuid() };
     if euid == 0 {

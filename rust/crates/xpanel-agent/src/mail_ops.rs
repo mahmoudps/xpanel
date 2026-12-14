@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use uuid::Uuid;
+use xpanel_core::authz::{resolve_mfa_runtime_policy, MfaRuntimeMode};
 use xpanel_core::{AccountStatus, ErrorCode, Result};
 
 use crate::crypto_util::sha256_hex;
@@ -238,7 +240,10 @@ pub async fn dispatch_mailbox_op(
         "webmail.contacts.list"
         | "webmail.contacts.create"
         | "webmail.contacts.import"
-        | "webmail.contact_groups" => handle_contacts(&ctx, op, payload),
+        | "webmail.contact_groups"
+        | "webmail.contacts.groups.update"
+        | "webmail.contact_groups.rename"
+        | "webmail.contact_groups.delete" => handle_contacts(&ctx, op, payload),
         "webmail.calendars.list"
         | "webmail.calendars.create"
         | "webmail.calendars.import"
@@ -261,7 +266,8 @@ pub async fn dispatch_mailbox_op(
         }
         "webmail.track_delivery" => handle_track_delivery(executor, &ctx, payload).await,
         "webmail.attachments.list" | "webmail.attachment_workspace" => handle_attachments(&ctx, payload),
-        "webmail.security.password"
+        "webmail.security.read"
+        | "webmail.security.password"
         | "webmail.security.2fa.setup"
         | "webmail.security.2fa.enable"
         | "webmail.security.2fa.disable" => handle_security(&ctx, op, payload),
@@ -1196,51 +1202,681 @@ fn handle_filters(
     Ok(serde_json::json!({ "matched": false, "evaluated": true }))
 }
 
+const CONTACTS_PER_MAILBOX_MAX: usize = 10_000;
+const CONTACT_GROUPS_PER_MAILBOX_MAX: usize = 256;
+const CONTACT_GROUPS_PER_CONTACT_MAX: usize = 32;
+
+fn is_forbidden_group_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+}
+
+fn normalize_contact_group_name(raw: &str) -> Result<String> {
+    if raw.chars().any(is_forbidden_group_char) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "group name must be safe text",
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "group name must contain 1 through 64 characters",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn contact_groups_of(contact: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = contact.get("groups").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let t = s.trim();
+                if !t.is_empty() && !out.iter().any(|existing| existing == t) {
+                    out.push(t.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(single) = contact.get("group").and_then(|v| v.as_str()) {
+            let t = single.trim();
+            if !t.is_empty() {
+                out.push(t.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn set_contact_groups_field(contact: &mut serde_json::Value, groups: &[String]) {
+    if let Some(obj) = contact.as_object_mut() {
+        obj.insert("groups".into(), serde_json::json!(groups));
+        if obj.contains_key("group") {
+            obj.insert(
+                "group".into(),
+                groups
+                    .first()
+                    .map(|s| serde_json::Value::String(s.clone()))
+                    .unwrap_or(serde_json::Value::Null),
+            );
+        }
+    }
+}
+
+fn contact_revision_hex(contact: &serde_json::Value) -> String {
+    let id = contact.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let full_name = contact
+        .get("fullName")
+        .or_else(|| contact.get("displayName"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let email = contact.get("email").and_then(|v| v.as_str()).unwrap_or("");
+    let phone = contact.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+    let org = contact
+        .get("organization")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let title = contact.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let groups = contact_groups_of(contact);
+    let created_at = contact
+        .get("createdAt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let canonical = serde_json::json!([
+        id, full_name, email, phone, org, title, groups, created_at
+    ]);
+    sha256_hex(canonical.to_string().as_bytes())
+}
+
+fn project_contact_record(mailbox: &str, contact: &serde_json::Value) -> serde_json::Value {
+    let id = contact.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let full_name = contact
+        .get("fullName")
+        .or_else(|| contact.get("displayName"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let email = contact.get("email").and_then(|v| v.as_str()).unwrap_or("");
+    let phone = contact.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+    let org = contact
+        .get("organization")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let title = contact.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let groups = contact_groups_of(contact);
+    let created_at = contact
+        .get("createdAt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let owner = contact
+        .get("owner")
+        .and_then(|v| v.as_str())
+        .unwrap_or(mailbox);
+    let shares = contact
+        .get("shares")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let vcard = contact
+        .get("vcard")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let mut lines = vec![
+                "BEGIN:VCARD".to_string(),
+                "VERSION:3.0".to_string(),
+                format!("FN:{full_name}"),
+            ];
+            if !email.is_empty() {
+                lines.push(format!("EMAIL;TYPE=INTERNET:{email}"));
+            }
+            if !phone.is_empty() {
+                lines.push(format!("TEL;TYPE=CELL:{phone}"));
+            }
+            if !groups.is_empty() {
+                lines.push(format!("CATEGORIES:{}", groups.join(",")));
+            }
+            lines.push("END:VCARD".to_string());
+            lines.join("\r\n")
+        });
+    serde_json::json!({
+        "id": id,
+        "owner": owner,
+        "fullName": full_name,
+        "displayName": full_name,
+        "email": email,
+        "phone": phone,
+        "organization": org,
+        "title": title,
+        "groups": groups,
+        "shares": shares,
+        "vcard": vcard,
+        "createdAt": created_at,
+        "revision": contact_revision_hex(contact),
+    })
+}
+
+fn project_contact_groups_snapshot(
+    mailbox: &str,
+    groups_doc: &[serde_json::Value],
+    contacts: &[serde_json::Value],
+) -> serde_json::Value {
+    let mut catalog: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    for entry in groups_doc {
+        if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                let id = entry
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| sha256_hex(trimmed.as_bytes()));
+                let created_at = entry
+                    .get("createdAt")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                catalog
+                    .entry(trimmed.to_string())
+                    .or_insert((id, created_at));
+            }
+        }
+    }
+    let mut memberships: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for contact in contacts {
+        let cid = contact
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        for gname in contact_groups_of(contact) {
+            catalog
+                .entry(gname.clone())
+                .or_insert_with(|| (sha256_hex(gname.as_bytes()), None));
+            if !cid.is_empty() {
+                memberships.entry(gname).or_default().push(cid.clone());
+            }
+        }
+    }
+    let mut contact_revs: BTreeMap<String, String> = BTreeMap::new();
+    let mut projected_contacts = Vec::with_capacity(contacts.len());
+    for contact in contacts {
+        let cid = contact.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let rev = contact_revision_hex(contact);
+        if !cid.is_empty() {
+            contact_revs.insert(cid.to_string(), rev.clone());
+        }
+        let proj = project_contact_record(mailbox, contact);
+        projected_contacts.push(proj);
+    }
+
+    let mut projected_groups = Vec::with_capacity(catalog.len());
+    for (name, (id, created_at)) in &catalog {
+        let mut cids = memberships.remove(name).unwrap_or_default();
+        cids.sort();
+        cids.dedup();
+        let member_revs: Vec<serde_json::Value> = cids
+            .iter()
+            .map(|cid| {
+                serde_json::json!([
+                    cid,
+                    contact_revs.get(cid).map(String::as_str).unwrap_or("")
+                ])
+            })
+            .collect();
+        let rev = sha256_hex(
+            serde_json::json!([mailbox, name, created_at, member_revs])
+                .to_string()
+                .as_bytes(),
+        );
+        projected_groups.push(serde_json::json!({
+            "id": id,
+            "name": name,
+            "contactIds": cids,
+            "revision": rev,
+        }));
+    }
+    let collection_rev = sha256_hex(
+        serde_json::json!([mailbox, projected_groups, contact_revs])
+            .to_string()
+            .as_bytes(),
+    );
+    serde_json::json!({
+        "context": { "mailbox": mailbox },
+        "contacts": projected_contacts,
+        "groups": projected_groups,
+        "revision": collection_rev,
+        "capacity": {
+            "ownedContacts": contacts.len(),
+            "maxContacts": CONTACTS_PER_MAILBOX_MAX,
+            "groups": catalog.len(),
+            "maxGroups": CONTACT_GROUPS_PER_MAILBOX_MAX,
+            "maxGroupsPerContact": CONTACT_GROUPS_PER_CONTACT_MAX,
+        },
+    })
+}
+
+fn parse_unique_contact_ids(
+    value: Option<&serde_json::Value>,
+    contacts: &[serde_json::Value],
+) -> Result<Vec<String>> {
+    let Some(raw) = value else {
+        return Ok(Vec::new());
+    };
+    let arr = raw.as_array().ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::Validation,
+            "contactIds must be a bounded array of contact IDs",
+        )
+    })?;
+    if arr.len() > CONTACTS_PER_MAILBOX_MAX.max(contacts.len()) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "contactIds exceeds mailbox contact limit",
+        ));
+    }
+    let mut ids = Vec::with_capacity(arr.len());
+    let mut seen = BTreeSet::new();
+    for item in arr {
+        let s = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "contactIds must be a bounded array of contact IDs",
+                )
+            })?;
+        if !seen.insert(s.to_string()) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "contactIds must be unique",
+            ));
+        }
+        if !contacts
+            .iter()
+            .any(|c| c.get("id").and_then(|v| v.as_str()) == Some(s))
+        {
+            return Err(xpanel_err(ErrorCode::NotFound, "contact not found"));
+        }
+        ids.push(s.to_string());
+    }
+    Ok(ids)
+}
+
 fn handle_contacts(
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
     let path = ctx.state_dir.join("contacts.json");
+    let gp = ctx.state_dir.join("contact-groups.json");
     let mut contacts: Vec<serde_json::Value> = read_json_if_exists(&path)?.unwrap_or_default();
     let body = payload.get("body").unwrap_or(payload);
     match op {
         "webmail.contacts.list" => Ok(serde_json::json!({ "contacts": contacts })),
         "webmail.contacts.create" => {
+            let full_name = body
+                .get("fullName")
+                .or_else(|| body.get("displayName"))
+                .or_else(|| body.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let group_single = body.get("group").and_then(|v| v.as_str());
+            let mut groups: Vec<String> = Vec::new();
+            if let Some(arr) = body.get("groups").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        groups.push(normalize_contact_group_name(s)?);
+                    }
+                }
+            } else if let Some(g) = group_single.filter(|s| !s.trim().is_empty()) {
+                groups.push(normalize_contact_group_name(g)?);
+            }
             let entry = serde_json::json!({
                 "id": Uuid::new_v4().to_string(),
-                "displayName": body.get("displayName").or_else(|| body.get("name")).and_then(|v| v.as_str()).unwrap_or(""),
+                "owner": ctx.email,
+                "fullName": full_name,
+                "displayName": full_name,
                 "email": body.get("email").and_then(|v| v.as_str()).unwrap_or(""),
                 "phone": body.get("phone").and_then(|v| v.as_str()).unwrap_or(""),
-                "group": body.get("group").and_then(|v| v.as_str()),
+                "organization": body.get("organization").and_then(|v| v.as_str()).unwrap_or(""),
+                "title": body.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                "group": group_single,
+                "groups": groups,
                 "createdAt": now_iso_utc(),
             });
             contacts.push(entry.clone());
             atomic_write_json(&path, &contacts, 0o640)?;
-            Ok(entry)
+            Ok(serde_json::json!({
+                "contact": project_contact_record(&ctx.email, &entry),
+                "id": entry["id"],
+                "displayName": entry["displayName"],
+                "email": entry["email"],
+                "phone": entry["phone"],
+                "group": entry["group"],
+                "createdAt": entry["createdAt"],
+            }))
         }
         "webmail.contacts.import" => {
-            let items = body.get("contacts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let items = body
+                .get("contacts")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
             let count = items.len();
             contacts.extend(items);
             atomic_write_json(&path, &contacts, 0o640)?;
             Ok(serde_json::json!({ "imported": count }))
         }
         "webmail.contact_groups" => {
-            let gp = ctx.state_dir.join("contact-groups.json");
-            if payload.get("method").and_then(|v| v.as_str()) == Some("POST") || body.get("name").is_some() {
-                let mut groups: Vec<serde_json::Value> = read_json_if_exists(&gp)?.unwrap_or_default();
+            let mut groups: Vec<serde_json::Value> = read_json_if_exists(&gp)?.unwrap_or_default();
+            let method = payload
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("GET");
+            if method.eq_ignore_ascii_case("POST")
+                || (method == "GET" && body.get("name").is_some() && !body.is_null())
+            {
+                let before = project_contact_groups_snapshot(&ctx.email, &groups, &contacts);
+                if let Some(expected) = body.get("expectedRevision").and_then(|v| v.as_str()) {
+                    if before["revision"].as_str() != Some(expected) {
+                        return Err(xpanel_err(
+                            ErrorCode::Conflict,
+                            "contacts or group changed; reload before saving",
+                        ));
+                    }
+                }
+                let name = normalize_contact_group_name(
+                    body.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                )?;
+                let existing_names: BTreeSet<String> = before["groups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|g| g.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                    .collect();
+                if existing_names.contains(&name) {
+                    return Err(xpanel_err(
+                        ErrorCode::Conflict,
+                        "contact group name already exists",
+                    ));
+                }
+                if existing_names.len() >= CONTACT_GROUPS_PER_MAILBOX_MAX {
+                    return Err(xpanel_err(
+                        ErrorCode::LimitExceeded,
+                        "mailbox contact group capacity reached",
+                    ));
+                }
+                let contact_ids = parse_unique_contact_ids(body.get("contactIds"), &contacts)?;
+                let selected: BTreeSet<String> = contact_ids.iter().cloned().collect();
+                for c in &mut contacts {
+                    let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if selected.contains(cid) {
+                        let mut cgroups = contact_groups_of(c);
+                        if !cgroups.iter().any(|g| g == &name) {
+                            if cgroups.len() >= CONTACT_GROUPS_PER_CONTACT_MAX {
+                                return Err(xpanel_err(
+                                    ErrorCode::LimitExceeded,
+                                    "contact group capacity reached",
+                                ));
+                            }
+                            cgroups.push(name.clone());
+                            set_contact_groups_field(c, &cgroups);
+                        }
+                    }
+                }
                 let entry = serde_json::json!({
                     "id": Uuid::new_v4().to_string(),
-                    "name": body.get("name").and_then(|v| v.as_str()).unwrap_or("Group"),
+                    "name": name,
+                    "createdAt": now_iso_utc(),
                 });
                 groups.push(entry.clone());
+                if !selected.is_empty() {
+                    atomic_write_json(&path, &contacts, 0o640)?;
+                }
                 atomic_write_json(&gp, &groups, 0o640)?;
-                Ok(serde_json::json!({ "groups": groups, "created": entry }))
+                let mut snap = project_contact_groups_snapshot(&ctx.email, &groups, &contacts);
+                if let Some(obj) = snap.as_object_mut() {
+                    obj.insert("created".into(), entry);
+                }
+                Ok(snap)
             } else {
-                let groups: Vec<serde_json::Value> = read_json_if_exists(&gp)?.unwrap_or_default();
-                Ok(serde_json::json!({ "groups": groups }))
+                Ok(project_contact_groups_snapshot(&ctx.email, &groups, &contacts))
             }
+        }
+        "webmail.contacts.groups.update" => {
+            let contact_id = payload
+                .get("id")
+                .or_else(|| body.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "contact id is required"))?;
+            let groups_doc: Vec<serde_json::Value> = read_json_if_exists(&gp)?.unwrap_or_default();
+            let before = project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts);
+            let known_groups: BTreeSet<String> = before["groups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                .collect();
+
+            let idx = contacts
+                .iter()
+                .position(|c| {
+                    c.get("id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|cid| cid.eq_ignore_ascii_case(contact_id))
+                })
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "contact not found"))?;
+            let current_rev = contact_revision_hex(&contacts[idx]);
+            if let Some(expected) = body.get("expectedRevision").and_then(|v| v.as_str()) {
+                if expected != current_rev {
+                    return Err(xpanel_err(
+                        ErrorCode::Conflict,
+                        "contacts or group changed; reload before saving",
+                    ));
+                }
+            }
+            let raw_groups = body
+                .get("groups")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "groups array is required"))?;
+            let prev_len = contact_groups_of(&contacts[idx]).len();
+            if raw_groups.len() > CONTACT_GROUPS_PER_CONTACT_MAX.max(prev_len) {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    "contact group capacity may not grow beyond the mailbox limit",
+                ));
+            }
+            let mut next_groups = Vec::with_capacity(raw_groups.len());
+            let mut seen = BTreeSet::new();
+            for item in raw_groups {
+                let name = normalize_contact_group_name(
+                    item.as_str().ok_or_else(|| {
+                        xpanel_err(ErrorCode::Validation, "group name must be safe text")
+                    })?,
+                )?;
+                if !seen.insert(name.clone()) {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        "contact group names must be unique",
+                    ));
+                }
+                if !known_groups.contains(&name) {
+                    return Err(xpanel_err(ErrorCode::NotFound, "contact group not found"));
+                }
+                next_groups.push(name);
+            }
+            set_contact_groups_field(&mut contacts[idx], &next_groups);
+            atomic_write_json(&path, &contacts, 0o640)?;
+            Ok(serde_json::json!({
+                "contact": project_contact_record(&ctx.email, &contacts[idx]),
+            }))
+        }
+        "webmail.contact_groups.rename" => {
+            let current_name = normalize_contact_group_name(
+                payload.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            )?;
+            let mut groups_doc: Vec<serde_json::Value> =
+                read_json_if_exists(&gp)?.unwrap_or_default();
+            let before = project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts);
+            let current_group = before["groups"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|g| g.get("name").and_then(|v| v.as_str()) == Some(current_name.as_str()))
+                })
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "contact group not found"))?;
+            if let Some(expected) = body.get("expectedRevision").and_then(|v| v.as_str()) {
+                if current_group.get("revision").and_then(|v| v.as_str()) != Some(expected)
+                    && before.get("revision").and_then(|v| v.as_str()) != Some(expected)
+                {
+                    return Err(xpanel_err(
+                        ErrorCode::Conflict,
+                        "contacts or group changed; reload before saving",
+                    ));
+                }
+            }
+            let next_name = match body.get("name").and_then(|v| v.as_str()) {
+                Some(raw) => normalize_contact_group_name(raw)?,
+                None => current_name.clone(),
+            };
+            if next_name != current_name
+                && before["groups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|g| g.get("name").and_then(|v| v.as_str()) == Some(next_name.as_str()))
+            {
+                return Err(xpanel_err(
+                    ErrorCode::Conflict,
+                    "contact group name already exists",
+                ));
+            }
+            if body.get("contactIds").is_some() {
+                let ids = parse_unique_contact_ids(body.get("contactIds"), &contacts)?;
+                let selected: BTreeSet<String> = ids.into_iter().collect();
+                for c in &mut contacts {
+                    let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let prev = contact_groups_of(c);
+                    let mut next: Vec<String> = prev
+                        .iter()
+                        .filter(|g| *g != &current_name && *g != &next_name)
+                        .cloned()
+                        .collect();
+                    if selected.contains(&cid) {
+                        next.push(next_name.clone());
+                    }
+                    if next.len() > CONTACT_GROUPS_PER_CONTACT_MAX.max(prev.len()) {
+                        return Err(xpanel_err(
+                            ErrorCode::LimitExceeded,
+                            "contact group capacity reached",
+                        ));
+                    }
+                    if next != prev {
+                        set_contact_groups_field(c, &next);
+                    }
+                }
+            } else if next_name != current_name {
+                for c in &mut contacts {
+                    let prev = contact_groups_of(c);
+                    if prev.iter().any(|g| g == &current_name) {
+                        let mut next = Vec::with_capacity(prev.len());
+                        for g in prev {
+                            let target = if g == current_name {
+                                next_name.clone()
+                            } else {
+                                g
+                            };
+                            if !next.contains(&target) {
+                                next.push(target);
+                            }
+                        }
+                        set_contact_groups_field(c, &next);
+                    }
+                }
+            }
+            if let Some(entry) = groups_doc
+                .iter_mut()
+                .find(|g| g.get("name").and_then(|v| v.as_str()) == Some(current_name.as_str()))
+            {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert("name".into(), serde_json::json!(next_name));
+                    obj.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
+                }
+            } else {
+                groups_doc.push(serde_json::json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "name": next_name,
+                    "createdAt": now_iso_utc(),
+                }));
+            }
+            atomic_write_json(&path, &contacts, 0o640)?;
+            atomic_write_json(&gp, &groups_doc, 0o640)?;
+            Ok(project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts))
+        }
+        "webmail.contact_groups.delete" => {
+            let group_name = normalize_contact_group_name(
+                payload.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            )?;
+            let mut groups_doc: Vec<serde_json::Value> =
+                read_json_if_exists(&gp)?.unwrap_or_default();
+            let before = project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts);
+            let current_group = before["groups"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|g| g.get("name").and_then(|v| v.as_str()) == Some(group_name.as_str()))
+                })
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "contact group not found"))?;
+            if let Some(expected) = body.get("expectedRevision").and_then(|v| v.as_str()) {
+                if current_group.get("revision").and_then(|v| v.as_str()) != Some(expected)
+                    && before.get("revision").and_then(|v| v.as_str()) != Some(expected)
+                {
+                    return Err(xpanel_err(
+                        ErrorCode::Conflict,
+                        "contacts or group changed; reload before saving",
+                    ));
+                }
+            }
+            groups_doc.retain(|g| {
+                g.get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|n| n != group_name)
+                    .unwrap_or(true)
+            });
+            let mut contacts_changed = false;
+            for c in &mut contacts {
+                let prev = contact_groups_of(c);
+                let next: Vec<String> = prev
+                    .iter()
+                    .filter(|g| *g != &group_name)
+                    .cloned()
+                    .collect();
+                if next.len() != prev.len() {
+                    set_contact_groups_field(c, &next);
+                    contacts_changed = true;
+                }
+            }
+            if contacts_changed {
+                atomic_write_json(&path, &contacts, 0o640)?;
+            }
+            atomic_write_json(&gp, &groups_doc, 0o640)?;
+            Ok(serde_json::json!({
+                "deletedGroup": group_name,
+                "deleted": true,
+            }))
         }
         _ => unreachable!(),
     }
@@ -1442,15 +2078,308 @@ pub fn handle_account_email_disk_usage(
     }))
 }
 
+const MAILBOX_MEASURE_MAX: usize = 50_000;
+const MAILBOX_ACTION_MAX: usize = 5_000;
+
+#[derive(Debug, Clone, Default)]
+struct DiskCleanupCriteria {
+    older_than_days: Option<u64>,
+    larger_than_mb: Option<u64>,
+    seen: Option<bool>,
+}
+
+fn parse_bounded_u64_field(
+    obj: &serde_json::Value,
+    key: &str,
+    min: u64,
+    max: u64,
+    err_msg: &str,
+) -> Result<Option<u64>> {
+    let Some(val) = obj.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let parsed = if let Some(n) = val.as_u64() {
+        Some(n)
+    } else if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        trimmed.parse::<u64>().ok()
+    } else {
+        None
+    };
+    match parsed {
+        Some(n) if n >= min && n <= max => Ok(Some(n)),
+        _ => Err(xpanel_err(ErrorCode::Validation, err_msg)),
+    }
+}
+
+fn parse_cleanup_criteria(
+    src: &serde_json::Value,
+    require_non_empty: bool,
+) -> Result<DiskCleanupCriteria> {
+    let criteria_obj = src.get("criteria").unwrap_or(src);
+    let older_than_days = parse_bounded_u64_field(
+        criteria_obj,
+        "olderThanDays",
+        1,
+        36_500,
+        "age must be from 1 through 36500 days",
+    )?;
+    let larger_than_mb = parse_bounded_u64_field(
+        criteria_obj,
+        "largerThanMb",
+        1,
+        10_240,
+        "size must be from 1 through 10240 MB",
+    )?;
+    let seen = match criteria_obj.get("seen") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Bool(true)) => Some(true),
+        Some(serde_json::Value::String(s)) if s.trim() == "true" => Some(true),
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "the read-state criterion is true or absent",
+            ));
+        }
+    };
+    if require_non_empty
+        && older_than_days.is_none()
+        && larger_than_mb.is_none()
+        && seen.is_none()
+    {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "choose at least one cleanup criterion; an empty cleanup is refused",
+        ));
+    }
+    Ok(DiskCleanupCriteria {
+        older_than_days,
+        larger_than_mb,
+        seen,
+    })
+}
+
+fn folder_uid_validity(dir: &Path) -> u32 {
+    if let Ok(raw) = fs::read_to_string(dir.join("dovecot-uidlist")) {
+        if let Some(first) = raw.lines().next() {
+            for part in first.split_whitespace() {
+                if let Some(val) = part.strip_prefix('V') {
+                    if let Ok(v) = val.parse::<u32>() {
+                        if v > 0 {
+                            return v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(meta) = fs::metadata(dir) {
+        let v = (meta.ino() as u32).max(1);
+        return v;
+    }
+    1
+}
+
+fn resolve_mailbox_folder_name(maildir: &Path, raw: &str) -> Result<String> {
+    let candidate = validate_folder_name(raw)?;
+    let folders = list_maildir_folders(maildir);
+    if candidate.eq_ignore_ascii_case("INBOX") {
+        return Ok("INBOX".to_string());
+    }
+    folders
+        .into_iter()
+        .find(|f| f == &candidate)
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "that mail folder is not available"))
+}
+
+fn message_matches_criteria(msg: &MaildirMsg, criteria: &DiskCleanupCriteria, now_secs: u64) -> bool {
+    if let Some(days) = criteria.older_than_days {
+        let cutoff = now_secs.saturating_sub(days.saturating_mul(86_400));
+        if msg.mtime_secs >= cutoff {
+            return false;
+        }
+    }
+    if let Some(mb) = criteria.larger_than_mb {
+        let min_bytes = mb.saturating_mul(1024 * 1024);
+        if msg.size_bytes <= min_bytes {
+            return false;
+        }
+    }
+    if criteria.seen == Some(true) && msg.unread {
+        return false;
+    }
+    true
+}
+
 fn handle_disk_usage(
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
+    let folders_available = list_maildir_folders(&ctx.maildir);
+    let trash_folder = folders_available
+        .iter()
+        .find(|f| f.eq_ignore_ascii_case("Trash"))
+        .cloned()
+        .or_else(|| Some("Trash".to_string()));
+
+    if op == "webmail.disk_usage.preview" {
+        let query = payload.get("query").filter(|v| v.is_object());
+        let body = payload.get("body").filter(|v| v.is_object());
+        let src = query.or(body).unwrap_or(payload);
+        let raw_folder = src
+            .get("folder")
+            .or_else(|| payload.get("folder"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let folder = resolve_mailbox_folder_name(&ctx.maildir, raw_folder)?;
+        let criteria = parse_cleanup_criteria(src, true)?;
+        let dir = folder_dir(&ctx.maildir, &folder);
+        let msgs = scan_folder_messages(&dir);
+        if msgs.len() > MAILBOX_MEASURE_MAX {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "this folder holds more than 50000 messages, so its cleanup cannot be measured",
+            ));
+        }
+        let now_secs = now_unix_secs();
+        let matched: Vec<&MaildirMsg> = msgs
+            .iter()
+            .filter(|m| message_matches_criteria(m, &criteria, now_secs))
+            .collect();
+        let matched_bytes: u64 = matched.iter().map(|m| m.size_bytes).sum();
+        let batch_len = matched.len().min(MAILBOX_ACTION_MAX);
+        let batch_msgs = &matched[..batch_len];
+        let batch_uids: Vec<u32> = (1..=batch_len as u32).collect();
+        let batch_bytes: u64 = batch_msgs.iter().map(|m| m.size_bytes).sum();
+        let uid_validity = folder_uid_validity(&dir);
+        let is_trash = trash_folder
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case(&folder));
+        let mut criteria_json = serde_json::Map::new();
+        if let Some(d) = criteria.older_than_days {
+            criteria_json.insert("olderThanDays".into(), serde_json::json!(d));
+        }
+        if let Some(m) = criteria.larger_than_mb {
+            criteria_json.insert("largerThanMb".into(), serde_json::json!(m));
+        }
+        if criteria.seen == Some(true) {
+            criteria_json.insert("seen".into(), serde_json::json!(true));
+        }
+        return Ok(serde_json::json!({
+            "mailbox": ctx.email,
+            "observedAt": now_iso_millis_utc(),
+            "folder": folder,
+            "name": folder,
+            "uidValidity": uid_validity,
+            "criteria": serde_json::Value::Object(criteria_json),
+            "matched": matched.len(),
+            "matchedBytes": matched_bytes,
+            "batch": {
+                "uids": batch_uids,
+                "count": batch_len,
+                "bytes": batch_bytes,
+            },
+            "actionLimit": MAILBOX_ACTION_MAX,
+            "trash": trash_folder,
+            "isTrash": is_trash,
+            "capabilities": { "move": true, "uidPlus": true },
+        }));
+    }
+
     let body = payload.get("body").unwrap_or(payload);
-    let days = body.get("olderThanDays").and_then(|v| v.as_u64()).unwrap_or(30);
-    let cutoff = now_unix_secs().saturating_sub(days.saturating_mul(86400));
     if op == "webmail.disk_usage.cleanup" || op == "webmail.disk_usage.purge" {
+        let purge = op == "webmail.disk_usage.purge";
+        let now_secs = now_unix_secs();
+        if let Some(raw_folder) = body.get("folder").and_then(|v| v.as_str()) {
+            let folder = resolve_mailbox_folder_name(&ctx.maildir, raw_folder)?;
+            let is_trash = trash_folder
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case(&folder));
+            if purge != is_trash {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    if purge {
+                        "permanent deletion is available only in Trash"
+                    } else {
+                        "messages in Trash are removed with permanent deletion"
+                    },
+                ));
+            }
+            let criteria = parse_cleanup_criteria(body, true)?;
+            let dir = folder_dir(&ctx.maildir, &folder);
+            let msgs = scan_folder_messages(&dir);
+            let matched: Vec<MaildirMsg> = msgs
+                .into_iter()
+                .filter(|m| message_matches_criteria(m, &criteria, now_secs))
+                .collect();
+            let requested_limit = body
+                .get("uids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(matched.len())
+                .min(MAILBOX_ACTION_MAX);
+            if purge {
+                if let Some(confirm) = body.get("confirm").and_then(|v| v.as_object()) {
+                    let cf = confirm.get("folder").and_then(|v| v.as_str());
+                    let cc = confirm.get("count").and_then(|v| v.as_u64());
+                    if cf != Some(folder.as_str()) || cc != Some(requested_limit as u64) {
+                        return Err(xpanel_err(
+                            ErrorCode::Validation,
+                            "permanent deletion requires a confirmation naming the folder and the message count",
+                        ));
+                    }
+                }
+            }
+            let mut completed = 0usize;
+            let mut reclaimed_bytes = 0u64;
+            let mut requested_bytes = 0u64;
+            let target_trash_cur = folder_dir(&ctx.maildir, "Trash").join("cur");
+            if !purge {
+                for sub in ["cur", "new", "tmp"] {
+                    let _ = fs::create_dir_all(folder_dir(&ctx.maildir, "Trash").join(sub));
+                }
+            }
+            for m in matched.into_iter().take(requested_limit) {
+                requested_bytes = requested_bytes.saturating_add(m.size_bytes);
+                let ok = if purge {
+                    fs::remove_file(&m.path).is_ok()
+                } else if let Some(fname) = m.path.file_name() {
+                    fs::rename(&m.path, target_trash_cur.join(fname)).is_ok()
+                } else {
+                    false
+                };
+                if ok {
+                    completed += 1;
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(m.size_bytes);
+                }
+            }
+            return Ok(serde_json::json!({
+                "operation": if purge { "delete-permanently" } else { "move-to-trash" },
+                "folder": folder,
+                "trash": trash_folder,
+                "requested": requested_limit,
+                "requestedBytes": requested_bytes,
+                "completed": completed,
+                "remaining": Vec::<u32>::new(),
+                "outcome": "confirmed",
+                "stateChanged": completed > 0,
+                "cleaned": true,
+                "removedMessages": completed,
+                "reclaimedBytes": reclaimed_bytes,
+            }));
+        }
+        let days = body
+            .get("olderThanDays")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(30);
+        let cutoff = now_secs.saturating_sub(days.saturating_mul(86_400));
         let mut removed = 0usize;
         let mut reclaimed = 0u64;
         for folder in ["Trash", "Junk"] {
@@ -1462,24 +2391,58 @@ fn handle_disk_usage(
             }
         }
         return Ok(serde_json::json!({
+            "operation": if purge { "delete-permanently" } else { "move-to-trash" },
             "cleaned": true,
+            "outcome": "confirmed",
+            "requested": removed,
+            "completed": removed,
             "removedMessages": removed,
             "reclaimedBytes": reclaimed,
         }));
     }
+
     let summary = compute_maildir_usage(&ctx.maildir);
     let folders: Vec<serde_json::Value> = summary
         .folders
         .into_iter()
         .map(|(name, (bytes, count))| {
-            serde_json::json!({ "name": name, "bytes": bytes, "messages": count })
+            let (_total, unseen) = count_folder_messages(&folder_dir(&ctx.maildir, &name));
+            let special = match name.as_str() {
+                "Sent" => Some("\\Sent"),
+                "Drafts" => Some("\\Drafts"),
+                "Trash" => Some("\\Trash"),
+                "Junk" | "Spam" => Some("\\Junk"),
+                _ => None,
+            };
+            serde_json::json!({
+                "folder": name,
+                "name": name,
+                "specialUse": special,
+                "bytes": bytes,
+                "messages": count,
+                "unseen": unseen,
+                "size": {
+                    "state": "measured",
+                    "bytes": bytes,
+                    "method": "message-sizes",
+                },
+            })
         })
         .collect();
     Ok(serde_json::json!({
         "mailbox": ctx.email,
+        "observedAt": now_iso_millis_utc(),
+        "capabilities": { "statusSize": false, "quota": false, "move": true, "uidPlus": true },
+        "quota": { "state": "not-advertised" },
         "totalBytes": summary.total_bytes,
         "totalMessages": summary.total_messages,
         "folders": folders,
+        "omittedFolders": 0,
+        "trash": trash_folder,
+        "limits": {
+            "measureMessages": MAILBOX_MEASURE_MAX,
+            "actionMessages": MAILBOX_ACTION_MAX,
+        },
     }))
 }
 
@@ -1571,7 +2534,35 @@ fn handle_security(
     let sec_path = ctx.state_dir.join("security.json");
     let mut sec: serde_json::Value = read_json_if_exists(&sec_path)?
         .unwrap_or_else(|| serde_json::json!({ "totpEnabled": false }));
+    let node_env = std::env::var("NODE_ENV").ok();
+    let policy = resolve_mfa_runtime_policy(node_env.as_deref());
+    let mfa_mode = match policy.mode {
+        MfaRuntimeMode::Disabled => "disabled",
+        MfaRuntimeMode::Optional => "optional",
+    };
     match op {
+        "webmail.security.read" => {
+            let enrolled = sec
+                .get("totpEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let totp_enabled = mfa_mode != "disabled" && enrolled;
+            Ok(serde_json::json!({
+                "mailbox": ctx.email,
+                "mfaMode": mfa_mode,
+                "totpEnabled": totp_enabled,
+                "enrolled": enrolled,
+                "secondFactor": {
+                    "protects": "xmail-sign-in",
+                    "mailProtocols": "password",
+                    "appPasswords": false,
+                },
+                "passwordChangedAt": sec
+                    .get("passwordChangedAt")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            }))
+        }
         "webmail.security.password" => {
             let body = payload.get("body").unwrap_or(payload);
             let next = body

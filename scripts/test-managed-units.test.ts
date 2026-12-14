@@ -55,6 +55,10 @@ describe('managed unit rendering; no host, ownership or activation proof', () =>
       expect(after[`xpanel-${role}.service`]).toContain('WorkingDirectory=/opt/xpanel/releases/0.1.1\n')
       expect(after[`xpanel-${role}.service`]).toContain(`/opt/xpanel/releases/0.1.1/apps/${role}/src/main.ts`)
     }
+    const rustUnits = renderManagedUnits({ ...options('/opt/xpanel/releases/0.1.1'), runtime: 'rust' } as never)
+    for (const role of ['agent', 'api'] as const) {
+      expect(rustUnits[`xpanel-${role}.service`]).toContain(`ExecStart=/opt/xpanel/releases/0.1.1/rust/bin/xpanel-${role}\n`)
+    }
     expect(after['xpanel-management-tls.service']).toContain('ExecStart=/usr/bin/node /opt/xpanel/releases/0.1.1/scripts/management-tls.mjs renew\n')
     expect(after['xpanel-api.service']).toContain('ReadWritePaths=/var/lib/xpanel /var/log/xpanel /run/xpanel/lifecycle-api\n')
     expect(after['xpanel-agent.service']).toContain('Group=xpanel-agent\nSupplementaryGroups=xpanel\n')
@@ -115,6 +119,7 @@ describe('unit images installed releases wrote', () => {
     // A new release parses the completed transition journal and observes the writers an installed release left behind.
     const images = renderInstalledManagedUnitImages(options()).map(units => sha(units['xpanel-api.service']))
     expect(images[0]).toBe(sha(renderManagedUnits(options())['xpanel-api.service']))
+    expect(images).toContain(sha(renderManagedUnits({ ...options(), runtime: 'rust' } as never)['xpanel-api.service']))
     // 0.1.24 through 0.1.47 (frozen from 99d20c99). Dropping it refuses acquisition from those releases.
     expect(images, 'Changing the API unit needs its previous heap arguments kept in API_HEAP_ARGUMENTS, or installed releases cannot acquire the new one (INSTALLATION_TRANSITION_UNIT_IMAGE_INVALID).')
       .toContain('097d9b88aff40319b594a38fb6af92ab7c5208a3c22c8c788f3d76490535ee93')
@@ -123,6 +128,7 @@ describe('unit images installed releases wrote', () => {
   it('accepts writer argv from the current and each installed API and agent unit', () => {
     const entry = '/opt/xpanel/releases/0.1.1/apps/api/src/main.ts'
     expect(managedWriterArguments('api', '/usr/bin/node', entry)).toEqual([
+      ['/opt/xpanel/releases/0.1.1/rust/bin/xpanel-api'],
       ['/usr/bin/node', '--max-old-space-size=80', '--max-semi-space-size=1', entry],
       ['/usr/bin/node', '--max-old-space-size=96', '--max-semi-space-size=1', entry],
       ['/usr/bin/node', '--max-old-space-size=160', '--max-semi-space-size=2', entry],

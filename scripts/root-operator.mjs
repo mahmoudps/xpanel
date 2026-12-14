@@ -99,7 +99,6 @@ export async function runNativeRootOperatorCommand(input, dispatch) {
       } finally { scope.live = false; if (visibleOperator === scope) visibleOperator = null }
     }, dispatch)
   })
-  // The native admission has closed, so retention takes the writer lock itself. Only a settled upgrade prunes.
-  if (outcome.kind === 'upgrade' && outcome.phase === 'succeeded') await (await import('./release-retention.mjs')).pruneReleasesAfterUpgrade()
+  // Release retention runs in root-operator-entry.mjs after all prepared-release tree pins have closed.
   return outcome
 }

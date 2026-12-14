@@ -13,6 +13,7 @@ coverage/
 deploy/.data/
 apps/web/dist/
 helpers/*/bin/
+rust/bin/
 .vite/
 playwright-report/
 test-results/

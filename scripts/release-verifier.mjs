@@ -26,6 +26,7 @@ export const RELEASE_VERIFICATION_LIMITS = Object.freeze({
 })
 export const REQUIRED_RELEASE_ENTRYPOINTS = Object.freeze(['apps/api/src/main.ts', 'apps/agent/src/main.ts', 'apps/api/src/cli.ts'])
 export const REQUIRED_SYSTEMD_UNITS = Object.freeze(['deploy/systemd/xpanel-agent.service', 'deploy/systemd/xpanel-api.service'])
+export const REQUIRED_DAEMON_BINARIES = Object.freeze(['rust/bin/xpanel-agent', 'rust/bin/xpanel-api'])
 export const REQUIRED_ROOT_FILES = Object.freeze(['.node-version', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CLA.md', 'Cargo.toml', 'Cargo.lock', 'scripts/install.sh', 'scripts/management-tls.mjs', 'scripts/release-verifier.mjs', 'scripts/release-verifier.d.mts', 'helpers/account-files/build.mjs', 'helpers/account-files/bin/xpanel-account-files', 'helpers/terminal-pty/build.mjs', 'helpers/terminal-pty/bin/xpanel-terminal-pty', 'helpers/peer-identity/build.mjs', 'helpers/peer-identity/bin/xpanel-peer-identity.node', 'bin/xuapi', 'bin/xwhmapi', 'apps/ui/dist/index.html', 'apps/ui/dist/fonts/plex/LICENSE', 'apps/ui/dist/fonts/plex/NOTICE', 'apps/ui/dist/fonts/plex/IBMPlexSans-Regular.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSans-Medium.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSans-SemiBold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSans-Bold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Regular.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Medium.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-SemiBold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Bold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexMono-Regular.woff2', 'apps/ui/dist/fonts/plex/IBMPlexMono-Medium.woff2', 'apps/ui/dist/fonts/plex/IBMPlexMono-SemiBold.woff2'])
 // Source-artifact authentication does not admit or qualify lifecycle controls.
 export const REQUIRED_LIFECYCLE_CONTROL_FILES = Object.freeze(['scripts/xpanel-ctl.mjs', 'bin/xpanel-ctl', 'scripts/update.sh', 'scripts/upgrade.sh', 'scripts/uninstall.sh', 'scripts/lifecycle-runtime.mjs', 'scripts/lifecycle-ownership.mjs', 'scripts/lifecycle-admission.mjs', 'scripts/lifecycle-admission.d.mts', 'scripts/lifecycle-services.mjs', 'scripts/lifecycle-root-safety.mjs', 'scripts/lifecycle-root-safety.d.mts', 'scripts/release-verifier.mjs'])
@@ -171,7 +172,7 @@ const authenticateManifest = (bytes, trust) => {
   }
   if (total !== manifest.totalUnpackedBytes) refuse('MANIFEST_INVALID', 'Unpacked byte total does not match the file inventory')
   if ([...files.keys()].filter(path => /\.(?:ts|js|mjs|cjs)$/.test(path)).length !== manifest.sourcePolicy.sourceClosure.checkedSources) refuse('MANIFEST_INVALID', 'Source closure count does not match the inventory')
-  for (const path of [...REQUIRED_ROOT_FILES, ...REQUIRED_RELEASE_ENTRYPOINTS, ...REQUIRED_SYSTEMD_UNITS, 'VERSION', 'sbom-provenance.json']) if (!files.has(path)) refuse('MANIFEST_INVALID', 'Required release file is missing')
+  for (const path of [...REQUIRED_ROOT_FILES, ...REQUIRED_RELEASE_ENTRYPOINTS, ...REQUIRED_SYSTEMD_UNITS, ...REQUIRED_DAEMON_BINARIES, 'VERSION', 'sbom-provenance.json']) if (!files.has(path)) refuse('MANIFEST_INVALID', 'Required release file is missing')
   if (files.get('pnpm-lock.yaml').sha256 !== digest(manifest.lockfileSha256, 'Lockfile digest') || files.get('sbom-provenance.json').sha256 !== digest(manifest.sbomSha256, 'SBOM digest')) refuse('MANIFEST_INVALID', 'Manifest control-file digests do not match its inventory')
   if (!Array.isArray(manifest.migrations) || manifest.migrations.length !== manifest.controlDbSchemaVersion || manifest.migrations.length > bounds.members) refuse('MANIFEST_INVALID', 'Migration schema range does not match')
   const migrationPaths = [...files.keys()].filter(path => /^packages\/db\/src\/migrations\/\d{4}_[a-z0-9_]+\.sql$/.test(path))
@@ -217,7 +218,10 @@ const verifyMetadata = (manifest, metadata, bounds) => {
     }
     for (const [index, directive] of directives.entries()) if ((values.get(directive) ?? null) !== unit[fields[index]]) refuse('MANIFEST_INVALID', 'Service metadata differs from actual unit')
     const agent = unit.name === 'xpanel-agent.service'
-    if (unit.user !== (agent ? 'root' : 'xpanel') || unit.group !== (agent ? 'xpanel-agent' : 'xpanel') || unit.supplementaryGroups !== (agent ? 'xpanel' : 'xpanel-agent') || unit.umask !== '0007' || typeof unit.execStart !== 'string' || !['/opt/xpanel', '/opt/xpanel/current'].some(root => unit.execStart.endsWith(` ${root}/apps/${agent ? 'agent' : 'api'}/src/main.ts`))
+    const role = agent ? 'agent' : 'api'
+    const validExecStart = typeof unit.execStart === 'string' && ['/opt/xpanel', '/opt/xpanel/current'].some(root =>
+      unit.execStart === `${root}/rust/bin/xpanel-${role}` || unit.execStart.endsWith(` ${root}/apps/${role}/src/main.ts`))
+    if (unit.user !== (agent ? 'root' : 'xpanel') || unit.group !== (agent ? 'xpanel-agent' : 'xpanel') || unit.supplementaryGroups !== (agent ? 'xpanel' : 'xpanel-agent') || unit.umask !== '0007' || !validExecStart
       || (agent ? unit.runtimeDirectory !== 'xpanel' || unit.runtimeDirectoryMode !== '0750' || unit.runtimeDirectoryPreserve !== 'no' : unit.noNewPrivileges !== 'yes')) refuse('MANIFEST_INVALID', 'Unsupported service security contract')
   }
 }
@@ -343,7 +347,7 @@ const parseTar = async (stream, trust, destination) => {
     if (tarString(header, 265, 32) !== 'root' || tarString(header, 297, 32) !== 'root') refuse('UNSAFE_OWNER', 'Tar owner names must match numeric root ownership')
     if (type === 'directory' && size !== 0) refuse('CORRUPT_ARCHIVE', 'Directory has a body')
     count(size, Math.min(bounds.fileBytes, path === 'release-manifest.json' ? bounds.manifestBytes : metadataPaths.has(path) ? bounds.metadataBytes : bounds.fileBytes), 'Member bytes')
-    const sha = createHash('sha256'), parts = []
+    const sha = createHash('sha256'), parts = [], isDaemon = REQUIRED_DAEMON_BINARIES.includes(path), daemonHead = []
     let output
     if (destination) {
       const target = join(destination, path)
@@ -356,6 +360,7 @@ const parseTar = async (stream, trust, destination) => {
     try {
       await reader.consume(size, async part => {
         sha.update(part); if (metadataPaths.has(path)) parts.push(Buffer.from(part))
+        if (isDaemon && daemonHead.length < 4) for (const b of part.subarray(0, 4 - daemonHead.length)) daemonHead.push(b)
         if (output) for (let offset = 0; offset < part.length;) {
           const result = await output.write(part, offset, part.length - offset)
           if (!Number.isSafeInteger(result.bytesWritten) || result.bytesWritten < 1) refuse('WRITE_UNCERTAIN', 'Staged file write did not advance')
@@ -370,6 +375,10 @@ const parseTar = async (stream, trust, destination) => {
       }
     } finally { if (output) await closeOwned(output) }
     await reader.consume((512 - size % 512) % 512, part => { if (part.some(byte => byte !== 0)) refuse('CORRUPT_ARCHIVE', 'Nonzero tar member padding') })
+    if (isDaemon) {
+      if (mode !== 0o755) refuse('UNSAFE_MODE', 'Daemon binary mode must be 0755')
+      if (daemonHead.length !== 4 || daemonHead[0] !== 0x7f || daemonHead[1] !== 0x45 || daemonHead[2] !== 0x4c || daemonHead[3] !== 0x46) refuse('MANIFEST_INVALID', 'Required daemon binary is not a valid ELF executable')
+    }
     if (metadataPaths.has(path)) metadata.set(path, Buffer.concat(parts, size))
     entries.push({ path, type, sha256: sha.digest('hex'), bytes: size, mode, uid, gid }); seen.set(alias, type)
   }
@@ -648,12 +657,14 @@ export const verifyAuthenticatedReleaseTree = async (root, options) => {
               const file = await open(actualPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
               try {
                 if (!stable(before, await file.stat({ bigint: true }))) refuse('FILE_CHANGED', 'File changed while opening')
-                const sha = createHash('sha256'), chunks = []; let bytes = 0
+                const sha = createHash('sha256'), chunks = [], isDaemon = REQUIRED_DAEMON_BINARIES.includes(path), daemonHead = []; let bytes = 0
                 for await (const chunk of file.createReadStream({ autoClose: false, start: 0, highWaterMark: 64 * 1024 })) {
                   bytes += chunk.length; total += chunk.length
                   if (bytes > entry.bytes || bytes > trust.bounds.fileBytes || total > trust.bounds.tarBytes) refuse('LIMIT', 'Tree byte ceiling exceeded')
                   sha.update(chunk); if (path === 'release-manifest.json') chunks.push(Buffer.from(chunk))
+                  if (isDaemon && daemonHead.length < 4) for (const b of chunk.subarray(0, 4 - daemonHead.length)) daemonHead.push(b)
                 }
+                if (isDaemon && (entry.mode !== 0o755 || daemonHead.length !== 4 || daemonHead[0] !== 0x7f || daemonHead[1] !== 0x45 || daemonHead[2] !== 0x4c || daemonHead[3] !== 0x46)) refuse('MANIFEST_INVALID', 'Installed daemon binary is not a valid 0755 ELF executable')
                 if (bytes !== entry.bytes || sha.digest('hex') !== entry.sha256 || !stable(before, await file.stat({ bigint: true })) || !stable(before, await lstat(actualPath, { bigint: true }))) refuse('FILE_CHANGED', 'Tree file changed or differs from authenticated archive')
                 if (path === 'release-manifest.json') {
                   const bytes = Buffer.concat(chunks); manifest = authenticateManifest(bytes, trust)

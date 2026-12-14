@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, createHmac, createPrivateKey, timingSafeEqual } from 'node:crypto'
 import {
   closeSync,
@@ -15,8 +16,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { basename, dirname, join, posix, relative, resolve } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
 import { isBuiltin, stripTypeScriptTypes } from 'node:module'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { init, parse as parseModules } from 'es-module-lexer'
@@ -119,6 +120,11 @@ export const REQUIRED_HELPER_BINARIES = Object.freeze([
   'helpers/account-files/bin/xpanel-account-files',
   'helpers/terminal-pty/bin/xpanel-terminal-pty',
   'helpers/peer-identity/bin/xpanel-peer-identity.node',
+])
+
+export const REQUIRED_DAEMON_BINARIES = Object.freeze([
+  'rust/bin/xpanel-agent',
+  'rust/bin/xpanel-api',
 ])
 
 // Visual references never enter a production release archive.
@@ -241,6 +247,9 @@ export const parseSystemdUnitContract = (unitName, content) => {
   }
 
   if (unitName === 'xpanel-agent.service') {
+    const validExecStart =
+      ['/opt/xpanel/rust/bin/xpanel-agent', '/opt/xpanel/current/rust/bin/xpanel-agent'].includes(execStart) ||
+      ['/opt/xpanel/apps/agent/src/main.ts', '/opt/xpanel/current/apps/agent/src/main.ts'].some(path => execStart.endsWith(` ${path}`))
     if (
       user !== 'root' ||
       group !== 'xpanel-agent' ||
@@ -249,7 +258,7 @@ export const parseSystemdUnitContract = (unitName, content) => {
       runtimeDirectoryMode !== '0750' ||
       runtimeDirectoryPreserve !== 'no' ||
       umask !== '0007' ||
-      !['/opt/xpanel/apps/agent/src/main.ts', '/opt/xpanel/current/apps/agent/src/main.ts'].some(path => execStart.endsWith(` ${path}`))
+      !validExecStart
     ) {
       failRelease('INVALID_SYSTEMD_UNIT', `xpanel-agent.service violates the verified S03/H01 unit contract`, {
         unitName,
@@ -264,13 +273,16 @@ export const parseSystemdUnitContract = (unitName, content) => {
       })
     }
   } else if (unitName === 'xpanel-api.service') {
+    const validExecStart =
+      ['/opt/xpanel/rust/bin/xpanel-api', '/opt/xpanel/current/rust/bin/xpanel-api'].includes(execStart) ||
+      ['/opt/xpanel/apps/api/src/main.ts', '/opt/xpanel/current/apps/api/src/main.ts'].some(path => execStart.endsWith(` ${path}`))
     if (
       user !== 'xpanel' ||
       group !== 'xpanel' ||
       supplementaryGroups !== 'xpanel-agent' ||
       umask !== '0007' ||
       noNewPrivileges !== 'yes' ||
-      !['/opt/xpanel/apps/api/src/main.ts', '/opt/xpanel/current/apps/api/src/main.ts'].some(path => execStart.endsWith(` ${path}`))
+      !validExecStart
     ) {
       failRelease('INVALID_SYSTEMD_UNIT', `xpanel-api.service violates the verified S03/H01 unit contract`, {
         unitName,
@@ -302,9 +314,10 @@ const isIncludedRuntimeSource = (relPath) => {
   if (isDesignReference(relPath)) return false
   if (REQUIRED_ROOT_FILES.includes(relPath)) return true
   if (REQUIRED_HELPER_BINARIES.includes(relPath)) return true
+  if (REQUIRED_DAEMON_BINARIES.includes(relPath)) return true
   if (REQUIRED_LIFECYCLE_CONTROL_FILES.includes(relPath)) return true
   if (relPath === 'rust-toolchain.toml') return true
-  if (/^rust\/crates\/(?:xpanel-core|xpanel-account-files|xpanel-terminal-pty|xpanel-peer-identity)\/(?:Cargo\.toml|build\.rs|src\/.+\.(?:rs|json))$/.test(relPath)) return true
+  if (/^rust\/crates\/(?:xpanel-core|xpanel-state|xpanel-db|xpanel-os|xpanel-agent|xpanel-api|xpanel-account-files|xpanel-terminal-pty|xpanel-peer-identity)\/(?:Cargo\.toml|build\.rs|src\/.+\.(?:rs|json|sql))$/.test(relPath)) return true
   // Root lifecycle helpers ship when present; legacy release verification and
   // recovery admission keep their existing required-root contract.
   if ([
@@ -940,7 +953,7 @@ export const buildReleaseArtifact = async (options) => {
         failRelease('SECRET_LEAK_DETECTED', `Web source file contains forbidden credential pattern: ${relPath}`, { path: relPath })
       }
     }
-    const mode = relPath.endsWith('.sh') || REQUIRED_HELPER_BINARIES.includes(relPath) || ['bin/xpanel-ctl', 'bin/xuapi', 'bin/xwhmapi'].includes(relPath) ? 0o755 : 0o644
+    const mode = relPath.endsWith('.sh') || REQUIRED_HELPER_BINARIES.includes(relPath) || REQUIRED_DAEMON_BINARIES.includes(relPath) || ['bin/xpanel-ctl', 'bin/xuapi', 'bin/xwhmapi'].includes(relPath) ? 0o755 : 0o644
     stagedFiles.set(relPath, {
       bytes: normalized,
       sha256: sha256Hex(normalized),
@@ -982,6 +995,62 @@ export const buildReleaseArtifact = async (options) => {
       }
     } finally {
       if (tempHelperDir) rmSync(tempHelperDir, { recursive: true, force: true })
+    }
+  }
+
+  const missingDaemonBinaries = REQUIRED_DAEMON_BINARIES.filter((relPath) => options.rebuildHelpers === true || !stagedFiles.has(relPath))
+  if (missingDaemonBinaries.length > 0) {
+    const targetDir = join(sourceRoot, 'target')
+    const daemonSpec = new Map([
+      ['rust/bin/xpanel-agent', { crate: 'xpanel-agent', artifact: join(targetDir, 'release', 'xpanel-agent') }],
+      ['rust/bin/xpanel-api', { crate: 'xpanel-api', artifact: join(targetDir, 'release', 'xpanel-api') }],
+    ])
+    const isElf = (bytes) => bytes.length >= 4 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46
+    const cratesToBuild = []
+    for (const relPath of missingDaemonBinaries) {
+      const spec = daemonSpec.get(relPath)
+      let bytes = null
+      if (options.rebuildHelpers !== true && existsSync(spec.artifact)) {
+        const candidate = readFileSync(spec.artifact)
+        if (isElf(candidate)) bytes = candidate
+      }
+      if (bytes) {
+        stagedFiles.set(relPath, { bytes, sha256: sha256Hex(bytes), mode: 0o755 })
+      } else {
+        cratesToBuild.push(relPath)
+      }
+    }
+    if (cratesToBuild.length > 0) {
+      const cargoCandidates = [
+        process.env.CARGO,
+        ...(process.env.PATH ? process.env.PATH.split(delimiter).map(dir => join(dir, 'cargo')) : []),
+        join(homedir(), '.cargo', 'bin', 'cargo'),
+        '/usr/bin/cargo',
+        '/usr/local/bin/cargo',
+      ].filter(Boolean)
+      const cargoBin = cargoCandidates.find(candidate => existsSync(candidate))
+      if (!cargoBin) {
+        failRelease('DAEMON_BINARY_MISSING', `Missing compiled Rust daemon binaries and cargo is unavailable: ${cratesToBuild.join(', ')}`, {
+          missing: cratesToBuild,
+        })
+      }
+      const cargoArgs = ['build', '--release', '--target-dir', targetDir]
+      for (const relPath of cratesToBuild) {
+        cargoArgs.push('-p', daemonSpec.get(relPath).crate)
+      }
+      execFileSync(cargoBin, cargoArgs, {
+        cwd: sourceRoot,
+        env: { ...process.env, CARGO_BUILD_JOBS: '2' },
+        stdio: 'pipe',
+      })
+      for (const relPath of cratesToBuild) {
+        const spec = daemonSpec.get(relPath)
+        const bytes = readFileSync(spec.artifact)
+        if (!isElf(bytes)) {
+          failRelease('DAEMON_BINARY_INVALID', `Compiled Rust daemon binary is not a valid ELF executable: ${relPath}`, { path: relPath })
+        }
+        stagedFiles.set(relPath, { bytes, sha256: sha256Hex(bytes), mode: 0o755 })
+      }
     }
   }
 
@@ -1313,6 +1382,14 @@ export const verifyReleaseArchive = async (archivePath, options = {}) => {
         actualSha256: actual.sha256,
       })
     }
+    if (REQUIRED_DAEMON_BINARIES.includes(fPath)) {
+      if (actual.mode !== 0o755) {
+        failRelease('UNSAFE_FILE_PERMISSIONS', `Daemon binary must have 0755 permissions: ${fPath}`, { path: fPath, mode: actual.mode })
+      }
+      if (actual.content.byteLength < 4 || actual.content[0] !== 0x7f || actual.content[1] !== 0x45 || actual.content[2] !== 0x4c || actual.content[3] !== 0x46) {
+        failRelease('DAEMON_BINARY_INVALID', `Daemon binary is not a valid ELF executable: ${fPath}`, { path: fPath })
+      }
+    }
   }
 
   for (const entryPath of entries.keys()) {
@@ -1374,7 +1451,7 @@ const verifyManifestObject = (manifest, options = {}) => {
       failRelease('MISSING_ENTRYPOINT', `Release manifest is missing required systemd unit: ${unit}`, { unit })
     }
   }
-  for (const rootFile of [...REQUIRED_ROOT_FILES, ...REQUIRED_HELPER_BINARIES]) {
+  for (const rootFile of [...REQUIRED_ROOT_FILES, ...REQUIRED_HELPER_BINARIES, ...REQUIRED_DAEMON_BINARIES]) {
     if (!filePaths.has(rootFile)) {
       failRelease('MISSING_ENTRYPOINT', `Release manifest is missing required root file: ${rootFile}`, { file: rootFile })
     }

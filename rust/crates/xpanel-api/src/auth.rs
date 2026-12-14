@@ -1503,7 +1503,7 @@ async fn handle_auth_login(
         let cookie = format_session_cookie(
             &raw_token,
             ep,
-            state.config.secure_cookies || state.is_verified_https(headers),
+            state.use_secure_cookies(headers, false, false),
             max_age_sec,
         );
         let _ = state
@@ -1727,7 +1727,7 @@ async fn handle_auth_login(
     let cookie = format_session_cookie(
         &raw_token,
         ep,
-        state.config.secure_cookies || state.is_verified_https(headers),
+        state.use_secure_cookies(headers, false, false),
         max_age_sec,
     );
     let _ = state
@@ -1933,7 +1933,7 @@ async fn handle_team_login(
     let cookie = format_session_cookie(
         &raw_token,
         ep,
-        state.config.secure_cookies || state.is_verified_https(headers),
+        state.use_secure_cookies(headers, false, false),
         max_age_sec,
     );
     let _ = state
@@ -2182,7 +2182,7 @@ async fn handle_auth_logout(
     }
     let cookie = clear_session_cookie(
         ep,
-        state.config.secure_cookies || state.is_verified_https(headers),
+        state.use_secure_cookies(headers, false, false),
     );
     Ok(build_auth_response_with_cookie(
         StatusCode::OK,
@@ -3007,7 +3007,7 @@ async fn redeem_oidc_login_token(
     let cookie = format_session_cookie(
         &raw_token,
         ep,
-        state.config.secure_cookies || state.is_verified_https(headers),
+        state.use_secure_cookies(headers, false, false),
         max_age_sec,
     );
     Ok(build_auth_response_with_cookie(

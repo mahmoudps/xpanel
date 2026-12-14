@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { posix } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { controlPlaneUnitSettled, parseCgroupProcesses, parseControlPlaneUnitInventory, parseSystemctlJobs, parseSystemctlProperties, parseFileWorkerUnit, parseFileWorkerIncident, projectOwnedControlPlaneObservation, quiescentControlPlaneFailures, rejectUnknownUnits, stopAndDrainOwnedControlPlaneUnits } from './lifecycle-services.mjs'
+import { controlPlaneUnitSettled, parseCgroupProcesses, parseControlPlaneUnitInventory, parsePreparedInstallUnitFile, parseSystemctlJobs, parseSystemctlProperties, parseFileWorkerUnit, parseFileWorkerIncident, projectOwnedControlPlaneObservation, quiescentControlPlaneFailures, rejectUnknownUnits, stopAndDrainOwnedControlPlaneUnits } from './lifecycle-services.mjs'
+import { managedWriterArguments } from './managed-units.mjs'
 
 const properties = (unit = 'xpanel-api.service') => ({
   Id: unit, LoadState: 'loaded', ActiveState: 'active', SubState: 'running',
@@ -140,5 +143,50 @@ describe('unit inventory gate', () => {
     const accounts = Array.from({ length: 1000 }, (_, index) => `xpanel-caldav-u${index}.socket loaded active listening`)
     expect(inventory(...controlPlane, ...accounts)).toHaveLength(1004)
     expect(() => inventory(...Array.from({ length: 4097 }, (_, index) => `xpanel-${1000 + index}.slice loaded active active`))).toThrow('SERVICE_INVENTORY_INVALID')
+  })
+})
+
+describe('M8 Rust and historical Node daemon ExecStart and writer process contracts', () => {
+  const receipt = { source: { root: '/opt/xpanel', version: '0.1.76' }, runtime: { nodePath: '/usr/bin/node' } }
+  const renderUnit = (role: 'agent' | 'api', execStart: string, working = '/opt/xpanel/releases/0.1.76') => (role === 'agent'
+    ? `[Unit]\nDescription=Agent\nAfter=network-online.target systemd-sysctl.service systemd-tmpfiles-setup.service\nWants=network-online.target\n[Service]\nType=simple\nUser=root\nGroup=xpanel-agent\nSupplementaryGroups=xpanel\nRuntimeDirectory=xpanel\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=no\nWorkingDirectory=${working}\nEnvironment=NODE_ENV=production\nEnvironmentFile=/etc/xpanel/runtime.env\nEnvironment=XPANEL_GENERATIONS_DIR=/var/lib/xpanel/generations\nEnvironment=XPANEL_LOG_DIR=/var/log/xpanel\nEnvironment=XPANEL_RUN_DIR=/run/xpanel\nExecStartPre=/usr/bin/test -f /var/lib/xpanel/control.db\nExecStartPre=/usr/bin/install -d -o root -g root -m 0700 /run/xpanel/lifecycle-agent\nExecStartPre=/usr/bin/install -d -o xpanel -g xpanel -m 0700 /run/xpanel/lifecycle-api\nExecStart=${execStart}\nRestart=always\nRestartSec=2\nUMask=0007\n[Install]\nWantedBy=multi-user.target\n`
+    : `[Unit]\nDescription=API\nAfter=network-online.target xpanel-agent.service\nRequires=xpanel-agent.service\n[Service]\nType=simple\nUser=xpanel\nGroup=xpanel\nSupplementaryGroups=xpanel-agent\nWorkingDirectory=${working}\nEnvironment=NODE_ENV=production\nEnvironmentFile=/etc/xpanel/runtime.env\nEnvironmentFile=/etc/xpanel/api.env\nExecStart=${execStart}\nRuntimeDirectory=xpanel-api\nRuntimeDirectoryMode=0755\nRestart=always\nRestartSec=2\nUMask=0007\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nProtectSystem=strict\nReadWritePaths=/var/lib/xpanel /var/log/xpanel /run/xpanel/lifecycle-api\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nCapabilityBoundingSet=\nAmbientCapabilities=\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n[Install]\nWantedBy=multi-user.target\n`)
+
+  it('accepts Rust binary ExecStart and historical Node ExecStart in prepared install units', () => {
+    for (const role of ['agent', 'api'] as const) {
+      const unit = `xpanel-${role}.service`
+      expect(parsePreparedInstallUnitFile(unit, receipt, renderUnit(role, `/opt/xpanel/releases/0.1.76/rust/bin/xpanel-${role}`)).unit).toBe(unit)
+      const heap = role === 'agent' ? '--max-old-space-size=48 --max-semi-space-size=1' : '--max-old-space-size=80 --max-semi-space-size=1'
+      expect(parsePreparedInstallUnitFile(unit, receipt, renderUnit(role, `/usr/bin/node ${heap} /opt/xpanel/releases/0.1.76/apps/${role}/src/main.ts`)).unit).toBe(unit)
+      expect(() => parsePreparedInstallUnitFile(unit, receipt, renderUnit(role, `/opt/xpanel/releases/0.1.76/rust/bin/xpanel-${role === 'agent' ? 'api' : 'agent'}`))).toThrow('INSTALL_START_UNIT_SOURCE_INVALID')
+      expect(() => parsePreparedInstallUnitFile(unit, receipt, renderUnit(role, '/bin/sh -c id'))).toThrow('INSTALL_START_UNIT_SOURCE_INVALID')
+    }
+  })
+
+  it('matches compiled Rust writers and historical Node writers in observeLifecycleWriterService', () => {
+    const src = readFileSync(new URL('./lifecycle-root-safety.mjs', import.meta.url), 'utf8')
+    const start = src.indexOf('function matchLifecycleWriterProcess(')
+    const end = src.indexOf('\n\n/** Actual kernel/service identity', start)
+    const matcher = new Function('join', 'managedWriterArguments', src.slice(start, end) + '\nreturn matchLifecycleWriterProcess')(posix.join, managedWriterArguments) as (input: Record<string, unknown>) => boolean
+
+    const rustSource = '/opt/xpanel/releases/0.1.76'
+    for (const role of ['api', 'agent'] as const) {
+      const bin = `${rustSource}/rust/bin/xpanel-${role}`
+      expect(matcher({ role, executable: bin, args: [bin], cwd: rustSource, source: rustSource, version: '0.1.76', nodeExecutable: '/usr/bin/node', nodePath: '/usr/bin/node' })).toBe(true)
+      expect(matcher({ role, executable: bin, args: ['/bin/sh'], cwd: rustSource, source: rustSource, version: '0.1.76', nodeExecutable: '/usr/bin/node', nodePath: '/usr/bin/node' })).toBe(false)
+      expect(matcher({ role, executable: bin, args: [bin], cwd: '/opt/xpanel/releases/0.1.75', source: rustSource, version: '0.1.76', nodeExecutable: '/usr/bin/node', nodePath: '/usr/bin/node' })).toBe(false)
+    }
+
+    const oldSource = '/opt/xpanel/releases/0.1.75'
+    expect(matcher({
+      role: 'api',
+      executable: '/usr/bin/node',
+      args: ['/usr/bin/node', '--max-old-space-size=80', '--max-semi-space-size=1', `${oldSource}/apps/api/src/main.ts`],
+      cwd: oldSource,
+      source: oldSource,
+      version: '0.1.75',
+      nodeExecutable: '/usr/bin/node',
+      nodePath: '/usr/bin/node',
+    })).toBe(true)
   })
 })

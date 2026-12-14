@@ -16,6 +16,7 @@ export interface ReleaseVerificationBounds {
 export const RELEASE_VERIFICATION_LIMITS: Readonly<ReleaseVerificationBounds>
 export const REQUIRED_RELEASE_ENTRYPOINTS: readonly string[]
 export const REQUIRED_SYSTEMD_UNITS: readonly string[]
+export const REQUIRED_DAEMON_BINARIES: readonly string[]
 export const REQUIRED_ROOT_FILES: readonly string[]
 export const REQUIRED_LIFECYCLE_CONTROL_FILES: readonly string[]
 export const DESIGN_REFERENCE_INPUTS: Readonly<{ directories: readonly string[]; files: readonly string[] }>

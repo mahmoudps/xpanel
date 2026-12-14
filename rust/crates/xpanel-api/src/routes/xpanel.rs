@@ -132,7 +132,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/domains/{domain_id}/htaccess",
-            get(domain_htaccess_get).post(domain_htaccess_post),
+            get(domain_htaccess_get)
+                .post(domain_htaccess_post)
+                .put(domain_htaccess_post),
         )
         .route(
             "/api/domains/{domain_id}/htaccess/{action}",
@@ -736,6 +738,243 @@ async fn assert_active_owner(
         ));
     }
     Ok((caller, account))
+}
+
+async fn assert_domain_access(
+    state: &AppState,
+    caller: &CallerContext,
+    domain_id: &str,
+    action: &str,
+    tool_ids: &[&str],
+) -> Result<(Account, Value), ApiError> {
+    forbid_mailbox_principal(caller, "hosting account access is required")?;
+    let all_domains = state.store_read("domains.list", json!({})).await?;
+    let dom = all_domains
+        .get("domains")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|d| d.get("id").and_then(Value::as_str) == Some(domain_id)))
+        .cloned()
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "domain not found"))?;
+    let account_id = dom
+        .get("accountId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "domain owner not found"))?;
+    let account = state
+        .assert_can_access_account(caller, account_id, action, true)
+        .await?;
+    if caller.is_user() {
+        if account.status != AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account access is required",
+            ));
+        }
+        if !tool_ids.is_empty() {
+            state
+                .assert_account_features(caller, &account, tool_ids)
+                .await?;
+        }
+    }
+    Ok((account, dom))
+}
+
+async fn resolve_scoped_account_for_body(
+    state: &AppState,
+    caller: &CallerContext,
+    requested_account_id: Option<&str>,
+    action: &str,
+    tool_ids: &[&str],
+) -> Result<Account, ApiError> {
+    forbid_mailbox_principal(caller, "hosting account access is required")?;
+    let target_id = if caller.is_user() {
+        let own = caller.account_id().ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Forbidden, "hosting account access is required")
+        })?;
+        if let Some(req) = requested_account_id.filter(|s| !s.is_empty()) {
+            if req != own {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Forbidden,
+                    "cross-account mutation is forbidden",
+                ));
+            }
+        }
+        own.to_owned()
+    } else {
+        requested_account_id
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "accountId is required"))?
+            .to_owned()
+    };
+    let account = state
+        .assert_can_access_account(caller, &target_id, action, true)
+        .await?;
+    if caller.is_user() {
+        if account.status != AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account access is required",
+            ));
+        }
+        if !tool_ids.is_empty() {
+            state
+                .assert_account_features(caller, &account, tool_ids)
+                .await?;
+        }
+    }
+    Ok(account)
+}
+
+async fn assert_database_item_access(
+    state: &AppState,
+    caller: &CallerContext,
+    list_key: &str,
+    item_id: &str,
+    not_found_msg: &str,
+    action: &str,
+    tool_ids: &[&str],
+) -> Result<Account, ApiError> {
+    forbid_mailbox_principal(caller, "hosting account access is required")?;
+    if caller.is_user() {
+        let own = caller.account_id().ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Forbidden, "hosting account access is required")
+        })?;
+        let acct = state
+            .assert_can_access_account(caller, own, action, true)
+            .await?;
+        if acct.status != AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account access is required",
+            ));
+        }
+        if !tool_ids.is_empty() {
+            state.assert_account_features(caller, &acct, tool_ids).await?;
+        }
+        let db_state = state
+            .store_read(
+                "account.databases",
+                json!({ "accountId": acct.id, "includeTrashed": true }),
+            )
+            .await?;
+        let found = db_state
+            .get(list_key)
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|item| item.get("id").and_then(Value::as_str) == Some(item_id))
+            });
+        if !found {
+            return Err(ApiError::unchanged(ErrorCode::NotFound, not_found_msg));
+        }
+        return Ok(acct);
+    }
+
+    let accts_val = state.store_read("accounts.list_scoped", json!({})).await?;
+    let candidates: Vec<String> = accts_val
+        .get("accounts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|a| {
+                    caller.is_root()
+                        || a.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id())
+                })
+                .filter_map(|a| a.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for aid in candidates {
+        let db_state = state
+            .store_read(
+                "account.databases",
+                json!({ "accountId": aid, "includeTrashed": true }),
+            )
+            .await?;
+        let found = db_state
+            .get(list_key)
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|item| item.get("id").and_then(Value::as_str) == Some(item_id))
+            });
+        if found {
+            return state
+                .assert_can_access_account(caller, &aid, action, false)
+                .await;
+        }
+    }
+    Err(ApiError::unchanged(ErrorCode::NotFound, not_found_msg))
+}
+
+async fn assert_service_user_access(
+    state: &AppState,
+    caller: &CallerContext,
+    su_id: &str,
+    action: &str,
+    tool_ids: &[&str],
+) -> Result<Account, ApiError> {
+    forbid_mailbox_principal(caller, "hosting account access is required")?;
+    let all = state.store_read("service_users.list", json!({})).await?;
+    let su = all
+        .get("serviceUsers")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|u| u.get("id").and_then(Value::as_str) == Some(su_id)))
+        .cloned()
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "service user not found"))?;
+    let aid = su
+        .get("accountId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "service user not found"))?;
+    let acct = state
+        .assert_can_access_account(caller, aid, action, true)
+        .await?;
+    if caller.is_user() {
+        if acct.status != AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account access is required",
+            ));
+        }
+        if !tool_ids.is_empty() {
+            state.assert_account_features(caller, &acct, tool_ids).await?;
+        }
+    }
+    Ok(acct)
+}
+
+async fn assert_mail_panel_caller(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    tool_ids: &[&str],
+) -> Result<(), ApiError> {
+    forbid_mailbox_principal(caller, "hosting account access is required")?;
+    if caller.is_user() {
+        let own = caller.account_id().ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Forbidden, "hosting account access is required")
+        })?;
+        let acct = state
+            .assert_can_access_account(caller, own, action, true)
+            .await?;
+        if acct.status != AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account access is required",
+            ));
+        }
+        if !tool_ids.is_empty() {
+            state.assert_account_features(caller, &acct, tool_ids).await?;
+        }
+        return Ok(());
+    }
+    if !caller.is_root() && !caller.is_reseller() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "hosting account access is required",
+        ));
+    }
+    Ok(())
 }
 
 async fn account_home(
@@ -1776,7 +2015,17 @@ async fn domains_create(
     if caller.is_user() {
         ensure_no_query(q.as_deref(), "domain creation accepts no query selectors")?;
     }
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let acct = resolve_scoped_account_for_body(
+        &state,
+        &caller,
+        req_aid.as_deref(),
+        "domains.create",
+        &["domains"],
+    )
+    .await?;
+    parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let name_raw = parsed
         .get("name")
         .and_then(Value::as_str)
@@ -1803,7 +2052,21 @@ async fn domains_force_https(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "hosting account access is required")?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    if let Some(did) = parsed.get("domainId").and_then(Value::as_str).map(str::to_owned) {
+        let _ = assert_domain_access(&state, &caller, &did, "domains.force_https", &["domains"]).await?;
+    } else {
+        let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+        let acct = resolve_scoped_account_for_body(
+            &state,
+            &caller,
+            req_aid.as_deref(),
+            "domains.force_https",
+            &["domains"],
+        )
+        .await?;
+        parsed.insert("accountId".to_owned(), Value::String(acct.id));
+    }
     let res = state
         .store_mutate(
             &caller,
@@ -1829,6 +2092,7 @@ async fn domains_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.update", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -1867,6 +2131,7 @@ async fn domains_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.delete", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -1897,6 +2162,7 @@ async fn domain_custom_config_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.custom_config.read", &["domains"]).await?;
     let res = state
         .store_read(
             "domains.custom_config.get",
@@ -1920,6 +2186,7 @@ async fn domain_custom_config_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.custom_config.write", &["domains"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -1944,6 +2211,7 @@ async fn domain_custom_config_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.custom_config.write", &["domains"]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -1983,6 +2251,7 @@ async fn domain_site_settings_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.site_settings.read", &["domains"]).await?;
     let mut res = state
         .store_read(
             "domains.site_settings.get",
@@ -2027,6 +2296,7 @@ async fn domain_site_settings_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.site_settings.write", &["domains"]).await?;
     let parsed = parse_json_object(&body)?;
     let mut res = state
         .store_mutate(
@@ -2069,6 +2339,7 @@ async fn domain_reverse_proxy_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.reverse_proxy.read", &["domains"]).await?;
     let res = state
         .store_read(
             "domains.reverse_proxy.get",
@@ -2089,6 +2360,7 @@ async fn domain_reverse_proxy_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.reverse_proxy.write", &["domains"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2213,6 +2485,7 @@ async fn domain_htaccess_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.htaccess.read", &["domains"]).await?;
     let res = state
         .store_read(
             "domains.htaccess.get",
@@ -2224,6 +2497,7 @@ async fn domain_htaccess_get(
 
 async fn domain_htaccess_post(
     State(state): State<AppState>,
+    method: Method,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
@@ -2235,11 +2509,17 @@ async fn domain_htaccess_post(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.htaccess.write", &["domains"]).await?;
     let parsed = parse_json_object(&body)?;
+    let op = if method == Method::PUT {
+        "domains.htaccess.put"
+    } else {
+        "domains.htaccess.post"
+    };
     let res = state
         .store_mutate(
             &caller,
-            "domains.htaccess.post",
+            op,
             json!({ "caller": caller, "domainId": domain_id, "body": parsed }),
         )
         .await?;
@@ -2265,6 +2545,7 @@ async fn domain_htaccess_action(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.htaccess.write", &["domains"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2295,6 +2576,7 @@ async fn domain_web_directives_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.web_directives.read", &["domains"]).await?;
     let res = state
         .store_read(
             "domains.web_directives.get",
@@ -2324,6 +2606,7 @@ async fn domain_web_directives_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.web_directives.write", &["domains"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -3932,7 +4215,17 @@ async fn databases_create(
             "database creation does not accept owner selectors",
         )?;
     }
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let acct = resolve_scoped_account_for_body(
+        &state,
+        &caller,
+        req_aid.as_deref(),
+        "databases.create",
+        &["mysql-databases"],
+    )
+    .await?;
+    parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let res = state
         .store_mutate(
             &caller,
@@ -3956,6 +4249,7 @@ async fn databases_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.delete", &["mysql-databases"]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -3981,6 +4275,7 @@ async fn databases_trash(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.trash", &["mysql-databases"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4013,6 +4308,7 @@ async fn databases_restore(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.restore", &["mysql-databases"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4040,6 +4336,7 @@ async fn databases_dump(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.dump", &["mysql-databases"]).await?;
     state
         .forward_agent_raw(
             Some(&caller),
@@ -4062,6 +4359,7 @@ async fn databases_import(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.import", &["mysql-databases"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4084,6 +4382,7 @@ async fn databases_rename(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.rename", &["mysql-databases"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4241,7 +4540,14 @@ async fn databases_repair(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    if let Some(db_id) = parsed.get("databaseId").and_then(Value::as_str).map(str::to_owned) {
+        let _ = assert_database_item_access(&state, &caller, "databases", &db_id, "database not found", "databases.repair", &["mysql-databases"]).await?;
+    } else {
+        let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+        let acct = resolve_scoped_account_for_body(&state, &caller, req_aid.as_deref(), "databases.repair", &["mysql-databases"]).await?;
+        parsed.insert("accountId".to_owned(), Value::String(acct.id));
+    }
     let res = state
         .store_mutate(
             &caller,
@@ -4262,6 +4568,12 @@ async fn database_users_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    forbid_mailbox_principal(&caller, "hosting account access is required")?;
+    if caller.is_user() {
+        let _ = resolve_scoped_account_for_body(&state, &caller, caller.account_id(), "databases.users.read", &["mysql-databases"]).await?;
+    } else if !caller.is_root() && !caller.is_reseller() {
+        return Err(ApiError::unchanged(ErrorCode::Forbidden, "hosting account access is required"));
+    }
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4299,7 +4611,17 @@ async fn database_users_create(
             "database user creation does not accept owner selectors",
         )?;
     }
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let acct = resolve_scoped_account_for_body(
+        &state,
+        &caller,
+        req_aid.as_deref(),
+        "databases.users.create",
+        &["mysql-databases"],
+    )
+    .await?;
+    parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let res = state
         .store_mutate(
             &caller,
@@ -4326,6 +4648,7 @@ async fn database_users_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databaseUsers", &id, "database user not found", "databases.users.delete", &["mysql-databases"]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -4354,6 +4677,7 @@ async fn database_users_grants(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databaseUsers", &id, "database user not found", "databases.users.grants", &["mysql-databases"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4394,6 +4718,7 @@ async fn database_users_password(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_database_item_access(&state, &caller, "databaseUsers", &id, "database user not found", "databases.users.password", &["mysql-databases"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4922,10 +5247,21 @@ async fn service_users_list(
         &["accountId"],
         "service-users accepts only accountId",
     )?;
+    let scoped_aid = if caller.is_user() {
+        let acct = resolve_scoped_account_for_body(&state, &caller, query.get("accountId").map(String::as_str), "service_users.read", &[]).await?;
+        Some(acct.id)
+    } else if let Some(aid) = query.get("accountId") {
+        let acct = state.assert_can_access_account(&caller, aid, "service_users.read", false).await?;
+        Some(acct.id)
+    } else if caller.is_root() {
+        None
+    } else {
+        return Err(ApiError::unchanged(ErrorCode::Validation, "accountId is required"));
+    };
     let res = state
         .store_read(
             "service_users.list_scoped",
-            json!({ "caller": caller, "accountId": query.get("accountId") }),
+            json!({ "caller": caller, "accountId": scoped_aid }),
         )
         .await?;
     Ok(json_response(res))
@@ -4942,7 +5278,17 @@ async fn service_users_create(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "hosting account access is required")?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let acct = resolve_scoped_account_for_body(
+        &state,
+        &caller,
+        req_aid.as_deref(),
+        "service_users.create",
+        &[],
+    )
+    .await?;
+    parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let res = state
         .store_mutate(
             &caller,
@@ -4970,6 +5316,7 @@ async fn service_users_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_service_user_access(&state, &caller, &id, "service_users.update", &[]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4997,6 +5344,7 @@ async fn service_users_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_service_user_access(&state, &caller, &id, "service_users.delete", &[]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5398,6 +5746,7 @@ async fn mail_domain_forwarders_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.read", &["domain-forwarders"]).await?;
     let res = state
         .store_read("mail.domain_forwarders.list", json!({ "caller": caller }))
         .await?;
@@ -5414,6 +5763,7 @@ async fn mail_domain_forwarders_create(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.write", &["domain-forwarders"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5436,6 +5786,7 @@ async fn mail_domain_forwarders_delete_query(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.write", &["domain-forwarders"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5457,6 +5808,7 @@ async fn mail_domain_forwarders_delete_path(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.write", &["domain-forwarders"]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5476,6 +5828,7 @@ async fn mail_forwarders_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.forwarders.read", &["forwarders"]).await?;
     let res = state
         .store_read("mail.forwarders.list", json!({ "caller": caller }))
         .await?;
@@ -5492,6 +5845,7 @@ async fn mail_forwarders_create(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.forwarders.write", &["forwarders"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5514,6 +5868,7 @@ async fn mail_forwarders_delete_query(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.forwarders.write", &["forwarders"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5535,6 +5890,7 @@ async fn mail_forwarders_delete_path(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.forwarders.write", &["forwarders"]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5555,6 +5911,7 @@ async fn mail_default_addresses_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.default_addresses.read", &["email-accounts"]).await?;
     let res = state
         .store_read(
             "mail.default_addresses.get",
@@ -5575,6 +5932,7 @@ async fn mail_default_addresses_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.default_addresses.write", &["email-accounts"]).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["domain", "kind", "destination"], "default address")?;
     let res = state
@@ -5596,6 +5954,7 @@ async fn mail_mailing_lists_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.read", &["mailing-lists"]).await?;
     let res = state
         .store_read("mail.mailing_lists.list", json!({ "caller": caller }))
         .await?;
@@ -5612,6 +5971,7 @@ async fn mail_mailing_lists_create(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
     let parsed = parse_json_object(&body)?;
     if parsed.contains_key("memberAuthorities") {
         return Err(ApiError::unchanged(
@@ -5640,6 +6000,7 @@ async fn mail_mailing_lists_delete_query(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5661,6 +6022,7 @@ async fn mail_mailing_lists_delete_path(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5688,6 +6050,7 @@ async fn mail_mailing_lists_password(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5709,6 +6072,7 @@ async fn mail_mailing_lists_moderation_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.read", &["mailing-lists"]).await?;
     let res = state
         .store_read(
             "mail.mailing_lists.moderation.get",
@@ -5729,6 +6093,7 @@ async fn mail_mailing_lists_moderation_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(
         &parsed,
@@ -5756,6 +6121,7 @@ async fn mail_mailing_lists_moderation_queue(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["op", "args"], "mailing list queue")?;
     let res = state
@@ -5777,6 +6143,7 @@ async fn mail_filters_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.filters.read", &["email-filters"]).await?;
     let res = state
         .store_read(
             "mail.filters.list",
@@ -5795,6 +6162,7 @@ async fn mail_filters_create(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.filters.write", &["email-filters"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5815,6 +6183,7 @@ async fn mail_filters_reorder(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.filters.write", &["email-filters"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5835,6 +6204,7 @@ async fn mail_filters_test(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.filters.read", &["email-filters"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_read(
@@ -5855,6 +6225,17 @@ async fn mail_filters_patch(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.filters.write", &["email-filters"]).await?;
+    if caller.is_user() {
+        let filters_val = state.store_read("mail.filters.list", json!({ "caller": caller })).await?;
+        let owned = filters_val
+            .get("filters")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|f| f.get("id").and_then(Value::as_str) == Some(id.as_str())));
+        if !owned {
+            return Err(ApiError::unchanged(ErrorCode::NotFound, "email filter not found"));
+        }
+    }
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5875,6 +6256,17 @@ async fn mail_filters_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.filters.write", &["email-filters"]).await?;
+    if caller.is_user() {
+        let filters_val = state.store_read("mail.filters.list", json!({ "caller": caller })).await?;
+        let owned = filters_val
+            .get("filters")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|f| f.get("id").and_then(Value::as_str) == Some(id.as_str())));
+        if !owned {
+            return Err(ApiError::unchanged(ErrorCode::NotFound, "email filter not found"));
+        }
+    }
     let res = state
         .store_mutate(
             &caller,
@@ -5895,6 +6287,7 @@ async fn mail_autoresponders_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.autoresponders.read", &["autoresponders"]).await?;
     let res = state
         .store_read(
             "mail.autoresponders.get",
@@ -5915,6 +6308,7 @@ async fn mail_autoresponders_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.autoresponders.write", &["autoresponders"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5937,6 +6331,7 @@ async fn mail_autoresponders_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.autoresponders.write", &["autoresponders"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5958,6 +6353,7 @@ async fn mail_spam_settings_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.spam_settings.read", &["spam-filters"]).await?;
     let res = state
         .store_read(
             "mail.spam_settings.get",
@@ -5978,6 +6374,7 @@ async fn mail_spam_settings_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.spam_settings.write", &["spam-filters"]).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(
         &parsed,
@@ -6015,6 +6412,7 @@ async fn mail_import_csv(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.import.write", &["email-accounts"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6036,6 +6434,7 @@ async fn mail_quarantine_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.quarantine.read", &["spam-quarantine"]).await?;
     let res = state
         .store_read(
             "mail.quarantine.list",
@@ -6055,6 +6454,7 @@ async fn mail_quarantine_release(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.quarantine.write", &["spam-quarantine"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6076,6 +6476,7 @@ async fn mail_quarantine_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.quarantine.write", &["spam-quarantine"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6097,6 +6498,7 @@ async fn mail_quarantine_expire(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.quarantine.write", &["spam-quarantine"]).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6117,6 +6519,7 @@ async fn mail_boxtrapper_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.read", &["sender-verification"]).await?;
     let res = state
         .store_read("mail.boxtrapper.list", json!({ "caller": caller }))
         .await?;
@@ -6133,6 +6536,7 @@ async fn mail_boxtrapper_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.read", &["sender-verification"]).await?;
     let res = state
         .store_read(
             "mail.boxtrapper.get",
@@ -6153,6 +6557,7 @@ async fn mail_boxtrapper_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.write", &["sender-verification"]).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["config", "expectedRevision"], "boxtrapper")?;
     let res = state
@@ -6176,6 +6581,7 @@ async fn mail_boxtrapper_queue(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.write", &["sender-verification"]).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["op", "args"], "boxtrapper queue")?;
     let res = state
@@ -7346,6 +7752,7 @@ async fn analytics_io_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    forbid_mailbox_principal(&caller, "hosting account access is required")?;
     let snap = state
         .forward_agent_json(Some(&caller), Method::GET, "/analytics/io", None)
         .await?;
@@ -7372,6 +7779,7 @@ async fn analytics_websites_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    let _ = assert_domain_access(&state, &caller, &domain_id, "analytics.websites", &[]).await?;
     let query = ensure_allowed_single_query(
         q.as_deref(),
         &["window"],

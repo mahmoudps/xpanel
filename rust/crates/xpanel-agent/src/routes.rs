@@ -66,7 +66,6 @@ use crate::ports::{
 use crate::reconciler::HostReconciler;
 use crate::state_store::FileDesiredStateStore;
 use crate::terminal::{TerminalSessionManager, TerminalTarget};
-use crate::HostMetricsCollector;
 
 pub const MAX_AGENT_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_AGENT_INFLIGHT_REQUESTS: usize = 32;
@@ -1391,20 +1390,22 @@ async fn host_monitoring_io_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if uri.query().is_some_and(|q| !q.is_empty()) {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Validation,
+                "metering reads accept no selectors or body",
+            ),
+            &uri,
+        ));
+    }
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let sample = state
+        let out = state
             .metrics
-            .sample_host()
+            .collect_monitoring_io(&state.store)
+            .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        let latency = state.metrics.latest_disk_latency().await;
-        Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({
-                "observedAt": now_iso_millis_utc(),
-                "sample": sample,
-                "diskLatency": latency,
-            }),
-        ))
+        Ok(json_no_store(StatusCode::OK, &out))
     })
     .await
 }
@@ -1427,12 +1428,71 @@ async fn host_monitoring_metrics_handler(
 }
 
 async fn analytics_io_handler(
-    state: State<Arc<AgentAppState>>,
+    State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
 ) -> RouteResult<Response> {
-    host_monitoring_io_handler(state, peer, headers, uri).await
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    if !matches!(
+        caller.role,
+        CallerRole::Root | CallerRole::Reseller | CallerRole::User
+    ) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Forbidden, "hosting account access is required"),
+            &uri,
+        ));
+    }
+    if uri.query().is_some_and(|q| !q.is_empty()) {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Validation,
+                "resource reads do not accept caller-selected accounts, UIDs or paths",
+            ),
+            &uri,
+        ));
+    }
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let mut out = state
+            .metrics
+            .collect_analytics_io(&state.store)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        match caller.role {
+            CallerRole::Root => {}
+            CallerRole::Reseller => {
+                let owned_ids: BTreeSet<String> = state
+                    .store
+                    .list_account_records()
+                    .map_err(|e| RouteError::from_err(e, &uri))?
+                    .into_iter()
+                    .filter(|a| {
+                        caller.reseller_id.is_some()
+                            && a.account.owner_id.as_deref() == caller.reseller_id.as_deref()
+                    })
+                    .map(|a| a.account.id)
+                    .collect();
+                if let Some(arr) = out.get_mut("accounts").and_then(|v| v.as_array_mut()) {
+                    arr.retain(|row| {
+                        row.get("accountId")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|id| owned_ids.contains(id))
+                    });
+                }
+            }
+            CallerRole::User => {
+                if let Some(arr) = out.get_mut("accounts").and_then(|v| v.as_array_mut()) {
+                    arr.retain(|row| {
+                        row.get("accountId").and_then(|v| v.as_str())
+                            == caller.account_id.as_deref()
+                    });
+                }
+            }
+        }
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
 }
 
 async fn host_monitoring_log_rotation_handler(

@@ -84,7 +84,9 @@ describe('completed source observations are distinct from historical finalizatio
 
   it('parses a journal an installed release wrote with its own unit images, and refuses a foreign one', () => {
     const journal = JSON.parse(fixture().journalBytes)
-    const [, installed] = renderInstalledManagedUnitImages({ nodePath: '/usr/bin/node', programRoot: journal.target.releaseRoot, lifecycleParticipants: true })
+    const images = renderInstalledManagedUnitImages({ nodePath: '/usr/bin/node', programRoot: journal.target.releaseRoot, lifecycleParticipants: true })
+    const installed = images.find(image => image['xpanel-api.service'].includes('--max-old-space-size=96'))!
+    assert.ok(installed)
     const withApi = (bytes: string) => ({ ...journal, units: [{ ...journal.units[0], selected: { ...journal.units[0].selected, bytes: encoded(bytes), sha256: hash(bytes) } }, ...journal.units.slice(1)] })
     assert.equal(parseInstallationTransitionJournal(withApi(installed['xpanel-api.service']), id(10)).phase, 'published')
     assert.throws(() => parseInstallationTransitionJournal(withApi(installed['xpanel-api.service'].replace('=96', '=512')), id(10)), /INSTALLATION_TRANSITION_UNIT_IMAGE_INVALID/)
@@ -224,5 +226,34 @@ describe('no-source-change history retires each DB/audit scope before descending
     }
     latest.detail.lifecycleIntent = originalBinding
     assert.equal(leafCalls, 1); assert.equal(mutations, 0)
+  })
+
+  it('selects rust or node unit images from the target release unit files and rejects mismatched pairs', () => {
+    const source = readFileSync(new URL('./installation-transition.mjs', import.meta.url), 'utf8')
+    const start = source.indexOf('function unitFilesIndicateRust('), end = source.indexOf('/** Actual preimages,')
+    assert.ok(start > 0 && end > start)
+    const check = (ok: unknown, code: string) => { if (!ok) throw new Error(code) }
+    const { unitFilesIndicateRust, selectTargetManagedUnits } = new Function(
+      'check', 'renderManagedUnits', 'renderInstalledManagedUnitImages',
+      `${source.slice(start, end)}\nreturn { unitFilesIndicateRust, selectTargetManagedUnits }`,
+    )(check, renderManagedUnits, renderInstalledManagedUnitImages) as {
+      unitFilesIndicateRust: (api: string, agent: string) => boolean
+      selectTargetManagedUnits: (options: { nodePath: string; programRoot: string; lifecycleParticipants: boolean }, targetUsesRust: boolean) => Record<string, string>
+    }
+
+    const opts = { nodePath: '/usr/bin/node', programRoot: '/opt/xpanel/releases/0.1.77', lifecycleParticipants: true }
+    const rustImages = renderInstalledManagedUnitImages(opts).find(image => image['xpanel-api.service'].includes('/rust/bin/xpanel-api'))!
+    const nodeImages = renderManagedUnits({ ...opts, programRoot: '/opt/xpanel/releases/0.1.76' })
+    assert.equal(unitFilesIndicateRust(rustImages['xpanel-api.service'], rustImages['xpanel-agent.service']), true)
+    assert.equal(unitFilesIndicateRust(nodeImages['xpanel-api.service'], nodeImages['xpanel-agent.service']), false)
+    assert.throws(() => unitFilesIndicateRust(rustImages['xpanel-api.service'], nodeImages['xpanel-agent.service']), /INSTALLATION_TRANSITION_TARGET_UNITS_INCONSISTENT/)
+
+    const selectedRust = selectTargetManagedUnits(opts, true)
+    assert.match(selectedRust['xpanel-api.service'], /\/opt\/xpanel\/releases\/0\.1\.77\/rust\/bin\/xpanel-api/)
+    assert.match(selectedRust['xpanel-agent.service'], /\/opt\/xpanel\/releases\/0\.1\.77\/rust\/bin\/xpanel-agent/)
+
+    const selectedNode = selectTargetManagedUnits({ ...opts, programRoot: '/opt/xpanel/releases/0.1.76' }, false)
+    assert.match(selectedNode['xpanel-api.service'], /\/opt\/xpanel\/releases\/0\.1\.76\/apps\/api\/src\/main\.ts/)
+    assert.match(selectedNode['xpanel-agent.service'], /\/opt\/xpanel\/releases\/0\.1\.76\/apps\/agent\/src\/main\.ts/)
   })
 })

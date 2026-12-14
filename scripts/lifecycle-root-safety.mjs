@@ -1051,6 +1051,17 @@ export function getLifecycleRootSafetyInfo(capability) {
     recoveryOf: scope.recovery?.capture.operationId ?? null, recoveryJournalSha256: scope.recovery?.capture.journalEntry.sha256 ?? null })
 }
 
+/** Pure writer process check: accepts the target Rust daemon or historical Node writer. */
+function matchLifecycleWriterProcess({ role, executable, args, cwd, source, version, nodeExecutable, nodePath }) {
+  if (!['api', 'agent'].includes(role) || cwd !== source || source !== '/opt/xpanel/releases/' + version) return false
+  const rustBinary = join(source, 'rust', 'bin', `xpanel-${role}`)
+  if (executable === rustBinary) return Array.isArray(args) && args.length >= 1 && args[0] === rustBinary
+  const expectedEntry = join(source, `apps/${role}/src/main.ts`)
+  return executable === nodeExecutable
+    && Array.isArray(args)
+    && managedWriterArguments(role, nodePath, expectedEntry).some(expected => JSON.stringify(args) === JSON.stringify(expected))
+}
+
 /** Actual kernel/service identity, independently observed before and after the private socket handshake. */
 export async function observeLifecycleWriterService(capability, role, expected) {
   await assertLifecycleRootSafetyHeld(capability, { effect: 'service.observe' })
@@ -1062,13 +1073,14 @@ export async function observeLifecycleWriterService(capability, role, expected) 
   const pid = Number(properties.MainPID)
   const [status, stat, executable, cgroup, command] = await Promise.all([readFile(`/proc/${pid}/status`, 'utf8'), readFile(`/proc/${pid}/stat`, 'utf8'), readlink(`/proc/${pid}/exe`), readFile(`/proc/${pid}/cgroup`, 'utf8'), readFile(`/proc/${pid}/cmdline`, 'utf8')])
   const uid = Number(/^Uid:\s+([0-9]+)\s+\1\s+\1\s+\1\s*$/m.exec(status)?.[1]), start = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19]
-  if (!Number.isSafeInteger(uid) || (role === 'api' ? uid <= 0 : uid !== 0) || !/^[0-9]+$/.test(start ?? '') || executable !== scope.process.executable || cgroup.trim() !== `0::/system.slice/${unit}`) fail('LIFECYCLE_WRITER_PROCESS_CHANGED')
+  if (!Number.isSafeInteger(uid) || (role === 'api' ? uid <= 0 : uid !== 0) || !/^[0-9]+$/.test(start ?? '') || cgroup.trim() !== `0::/system.slice/${unit}`) fail('LIFECYCLE_WRITER_PROCESS_CHANGED')
   const source = await realpath('/opt/xpanel/current')
-  const expectedEntry = join(source, `apps/${role}/src/main.ts`)
+  const rustBinary = join(source, 'rust', 'bin', `xpanel-${role}`)
+  if (executable !== rustBinary && executable !== scope.process.executable) fail('LIFECYCLE_WRITER_PROCESS_CHANGED')
   const args = command.split('\0').filter(Boolean)
-  // Before the switch and after a rollback the writer still runs under the installed release's unit.
-  if (!managedWriterArguments(role, scope.receipt.runtime.nodePath, expectedEntry).some(expected => JSON.stringify(args) === JSON.stringify(expected))
-    || await realpath(`/proc/${pid}/cwd`) !== source || source !== '/opt/xpanel/releases/' + scope.receipt.source.version) fail('LIFECYCLE_WRITER_SOURCE_MISMATCH')
+  const cwd = await realpath(`/proc/${pid}/cwd`)
+  // Before the switch and after a rollback an installed release may still run Node; post-switch runs the compiled Rust daemon.
+  if (!matchLifecycleWriterProcess({ role, executable, args, cwd, source, version: scope.receipt.source.version, nodeExecutable: scope.process.executable, nodePath: scope.receipt.runtime.nodePath })) fail('LIFECYCLE_WRITER_SOURCE_MISMATCH')
   const actual = Object.freeze({ pid, uid, start, executable, source })
   if (expected && JSON.stringify(actual) !== JSON.stringify(expected)) fail('LIFECYCLE_WRITER_PROCESS_CHANGED')
   return actual

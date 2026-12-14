@@ -1,6 +1,10 @@
 //! Operational database adapter bridging `AgentDbPort` onto `xpanel_db::Db`.
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use xpanel_core::{Account, ErrorCode, Limit, Result, ShellAccess};
@@ -9,6 +13,7 @@ use xpanel_db::repos::audit::{append_audit, verify_audit_log_status, AuditWriteO
 use xpanel_db::repos::generations;
 use xpanel_db::repos::jobs;
 use xpanel_db::repos::metrics;
+use xpanel_db::repos::official_references;
 use xpanel_db::repos::principals;
 use xpanel_db::repos::reindex::{
     self, IndexedPlanRow, IndexedResellerRow, ReindexDatabaseInput, ReindexDomainInput,
@@ -27,22 +32,66 @@ use crate::ports::{
 #[derive(Clone)]
 pub struct SqliteAgentDb {
     db: Db,
+    db_path: PathBuf,
+    sidecar_owner: Option<(u32, u32)>,
     audit_log_path: Option<PathBuf>,
 }
 
 impl SqliteAgentDb {
-    pub fn open(db_path: &Path, state_root: &Path) -> Result<Self> {
+    pub fn open(db_path: &Path, _state_root: &Path) -> Result<Self> {
+        let sidecar_owner = resolve_existing_or_parent_owner(db_path);
         let db = Db::open_path(db_path)?;
         let _ = db.migrate()?;
-        let audit_path = state_root.join("audit.ndjson");
+        let _ = official_references::initialize_operational_metadata(&db)?;
+        sync_sqlite_sidecar_permissions(db_path, sidecar_owner);
+        let audit_log_path = std::env::var("XPANEL_AUDIT_LOG_PATH")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
         Ok(Self {
             db,
-            audit_log_path: Some(audit_path),
+            db_path: db_path.to_path_buf(),
+            sidecar_owner,
+            audit_log_path,
         })
     }
 
     pub fn from_db(db: Db, audit_log_path: Option<PathBuf>) -> Self {
-        Self { db, audit_log_path }
+        let db_path = PathBuf::from(db.canonical_path());
+        let sidecar_owner = resolve_existing_or_parent_owner(&db_path);
+        Self {
+            db,
+            db_path,
+            sidecar_owner,
+            audit_log_path,
+        }
+    }
+
+    pub fn sync_sidecars(&self) {
+        sync_sqlite_sidecar_permissions(&self.db_path, self.sidecar_owner);
+    }
+
+    fn run_write<F, T>(&self, f: F) -> BoxFuture<'static, Result<T>>
+    where
+        F: FnOnce() -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db_path = self.db_path.clone();
+        let owner = self.sidecar_owner;
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let res = f();
+                sync_sqlite_sidecar_permissions(&db_path, owner);
+                res
+            })
+            .await
+            .map_err(|e| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("db worker panicked: {e}"),
+                )
+            })?
+        })
     }
 
     pub fn db(&self) -> &Db {
@@ -55,6 +104,62 @@ impl SqliteAgentDb {
             require_durable_file: false,
             fail_closed: false,
             allow_spool_on_index_failure: true,
+        }
+    }
+}
+
+fn resolve_existing_or_parent_owner(db_path: &Path) -> Option<(u32, u32)> {
+    if db_path.as_os_str() == ":memory:" {
+        return None;
+    }
+    if let Ok(meta) = fs::symlink_metadata(db_path) {
+        return Some((meta.uid(), meta.gid()));
+    }
+    let parent = db_path.parent()?;
+    let meta = fs::symlink_metadata(parent).ok()?;
+    if meta.uid() != 0 || meta.gid() != 0 {
+        Some((meta.uid(), meta.gid()))
+    } else {
+        None
+    }
+}
+
+fn sync_sqlite_sidecar_permissions(db_path: &Path, owner: Option<(u32, u32)>) {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let Some((uid, gid)) = owner else {
+        return;
+    };
+    if db_path.as_os_str() == ":memory:" || (uid == 0 && gid == 0) {
+        return;
+    }
+    let raw = db_path.to_string_lossy();
+    let candidates = [
+        db_path.to_path_buf(),
+        PathBuf::from(format!("{raw}-wal")),
+        PathBuf::from(format!("{raw}-shm")),
+    ];
+    for (idx, path) in candidates.iter().enumerate() {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if meta.uid() != uid || meta.gid() != gid {
+            if let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) {
+                unsafe {
+                    libc::lchown(cpath.as_ptr(), uid, gid);
+                }
+            }
+        }
+        // Keep -wal/-shm (and newly root-created db) group-rw 0660 so xpanel:xpanel and root share cleanly.
+        let mode = meta.permissions().mode() & 0o777;
+        if idx > 0 && (mode & 0o660) != 0o660 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
+        } else if idx == 0 && (mode & 0o660) != 0o660 && (mode & 0o640) != 0o640 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
         }
     }
 }
@@ -202,32 +307,32 @@ impl AgentDbPort for SqliteAgentDb {
         let db = self.db.clone();
         let checksum = checksum.to_string();
         let actor = actor.to_string();
-        run_blocking(move || Ok(map_gen(generations::create_generation(&db, &checksum, Some(&actor))?)))
+        self.run_write(move || Ok(map_gen(generations::create_generation(&db, &checksum, Some(&actor))?)))
     }
 
     fn mark_tested(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
         let db = self.db.clone();
         let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
-        run_blocking(move || Ok(map_gen(generations::mark_tested(&db, gen_id)?)))
+        self.run_write(move || Ok(map_gen(generations::mark_tested(&db, gen_id)?)))
     }
 
     fn activate_generation(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
         let db = self.db.clone();
         let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
-        run_blocking(move || Ok(map_gen(generations::activate_generation(&db, gen_id)?)))
+        self.run_write(move || Ok(map_gen(generations::activate_generation(&db, gen_id)?)))
     }
 
     fn mark_failed(&self, id: u64, error: &str) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
         let db = self.db.clone();
         let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
         let error = error.to_string();
-        run_blocking(move || Ok(map_gen(generations::mark_failed(&db, gen_id, &error)?)))
+        self.run_write(move || Ok(map_gen(generations::mark_failed(&db, gen_id, &error)?)))
     }
 
     fn mark_rolled_back(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
         let db = self.db.clone();
         let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
-        run_blocking(move || {
+        self.run_write(move || {
             let outcome = generations::rollback_to_generation(&db, gen_id, "reconciler rollback")?;
             Ok(map_gen(outcome))
         })
@@ -236,7 +341,7 @@ impl AgentDbPort for SqliteAgentDb {
     fn append_audit(&self, entry: NewAuditEntry) -> BoxFuture<'_, Result<AuditFileRecord>> {
         let db = self.db.clone();
         let opts = self.audit_opts();
-        run_blocking(move || {
+        self.run_write(move || {
             let durable = append_audit(&db, &entry, &opts)?;
             let event_uid = durable.event_uid.unwrap_or_else(|| durable.id.clone());
             Ok(AuditFileRecord {
@@ -328,7 +433,7 @@ impl AgentDbPort for SqliteAgentDb {
             cpu_percent: observation.cpu_percent,
             processes: observation.processes,
         };
-        run_blocking(move || {
+        self.run_write(move || {
             let _ = metrics::record_host_metrics_sample(&db, Some(&at), &obs)?;
             Ok(())
         })
@@ -337,7 +442,7 @@ impl AgentDbPort for SqliteAgentDb {
     fn prune_metrics_history(&self, older_than_iso: &str) -> BoxFuture<'_, Result<()>> {
         let db = self.db.clone();
         let cutoff = older_than_iso.to_string();
-        run_blocking(move || {
+        self.run_write(move || {
             let _ = metrics::prune_metrics_history(&db, &cutoff, None)?;
             Ok(())
         })
@@ -363,7 +468,7 @@ impl AgentDbPort for SqliteAgentDb {
             processes: sample.get("processes").and_then(|v| v.as_i64()).unwrap_or(0),
             load1: sample.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0),
         };
-        run_blocking(move || {
+        self.run_write(move || {
             let _ = metrics::record_metrics_sample(&db, &input)?;
             Ok(())
         })
@@ -418,7 +523,7 @@ impl AgentDbPort for SqliteAgentDb {
         job: DurableJobRecord,
     ) -> BoxFuture<'_, Result<(DurableJobRecord, bool)>> {
         let db = self.db.clone();
-        run_blocking(move || {
+        self.run_write(move || {
             let detail_map: BTreeMap<String, serde_json::Value> = job
                 .detail
                 .as_object()
@@ -444,7 +549,7 @@ impl AgentDbPort for SqliteAgentDb {
 
     fn update_durable_job(&self, job: DurableJobRecord) -> BoxFuture<'_, Result<DurableJobRecord>> {
         let db = self.db.clone();
-        run_blocking(move || {
+        self.run_write(move || {
             let status: jobs::JobStatus =
                 serde_json::from_value(serde_json::Value::String(job.status.clone()))
                     .unwrap_or(jobs::JobStatus::Failed);
@@ -481,7 +586,7 @@ impl AgentDbPort for SqliteAgentDb {
     fn reindex_from_state(&self, snapshot: &StateSnapshot) -> BoxFuture<'_, Result<()>> {
         let db = self.db.clone();
         let snap = snapshot.clone();
-        run_blocking(move || {
+        self.run_write(move || {
             let resellers = snap
                 .resellers
                 .iter()

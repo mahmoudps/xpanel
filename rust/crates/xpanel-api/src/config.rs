@@ -169,6 +169,8 @@ impl ApiConfig {
         let mut ports = HashSet::new();
         let mut origin_hosts = HashSet::new();
 
+        let is_production =
+            std::env::var("NODE_ENV").ok().as_deref() == Some("production");
         for (ep, port_env, default_port, origin_env) in specs {
             let port = match std::env::var(port_env) {
                 Ok(raw) => {
@@ -208,6 +210,12 @@ impl ApiConfig {
                     }
                     Some(raw)
                 }
+                _ if is_production => {
+                    return Err(XpanelError::new(
+                        ErrorCode::PreconditionFailed,
+                        format!("{origin_env} must be an exact HTTPS origin with an explicit port"),
+                    ));
+                }
                 _ => None,
             };
 
@@ -239,6 +247,16 @@ impl ApiConfig {
                 cfg.cli_socket_dir = PathBuf::from(val);
             }
         }
+        if let Ok(val) = std::env::var("XPANEL_HOME_BASE_DIR") {
+            if !val.trim().is_empty() {
+                cfg.home_base_dir = PathBuf::from(val);
+            }
+        }
+        if let Ok(val) = std::env::var("XPANEL_AUDIT_LOG_PATH") {
+            if !val.trim().is_empty() {
+                cfg.audit_log_path = Some(PathBuf::from(val));
+            }
+        }
         if let Ok(val) = std::env::var("XPANEL_SERVER_SECRET_FILE") {
             if !val.trim().is_empty() {
                 cfg.server_secret_file = PathBuf::from(val);
@@ -252,6 +270,33 @@ impl ApiConfig {
         if let Ok(val) = std::env::var("XPANEL_INGRESS_SECRET_FILE") {
             if !val.trim().is_empty() {
                 cfg.ingress_secret_file = PathBuf::from(val);
+            }
+        }
+        if let Ok(val) = std::env::var("XPANEL_TRUSTED_PROXIES") {
+            cfg.trusted_proxy_addresses = val
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        cfg.require_ingress_secret = match std::env::var("XPANEL_REQUIRE_INGRESS_SECRET") {
+            Ok(v) if !v.trim().is_empty() => v == "1" || v.eq_ignore_ascii_case("true"),
+            _ => is_production,
+        };
+        if let Ok(v) = std::env::var("XPANEL_SECURE_COOKIES") {
+            if !v.trim().is_empty() {
+                cfg.secure_cookies = v == "1" || v.eq_ignore_ascii_case("true");
+            }
+        }
+        if let Ok(v) = std::env::var("XPANEL_REQUIRE_SECURE_COOKIES") {
+            if !v.trim().is_empty() {
+                cfg.require_secure_cookies = v == "1" || v.eq_ignore_ascii_case("true");
+            }
+        }
+        if let Ok(v) = std::env::var("XPANEL_REQUIRE_ORIGIN_HEADER") {
+            if !v.trim().is_empty() {
+                cfg.require_origin_header = v == "1" || v.eq_ignore_ascii_case("true");
             }
         }
         cfg.offline_mode = std::env::var("XPANEL_OFFLINE_MODE")

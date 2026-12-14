@@ -1312,15 +1312,40 @@ impl HostReconciler {
 
 impl Reconciler for HostReconciler {
     fn reconcile(&self, force: bool) -> Result<serde_json::Value> {
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "Reconciler::reconcile requires an active tokio runtime",
-            )
-        })?;
-        let outcome = tokio::task::block_in_place(|| {
-            handle.block_on(self.reconcile_async(force, "agent", LiveEventScope::default()))
-        })?;
+        let fut = self.reconcile_async(force, "agent", LiveEventScope::default());
+        let outcome = if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| {
+                let handle = scope.spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| {
+                            xpanel_err(
+                                ErrorCode::ServiceUnavailable,
+                                format!("tokio runtime error: {e}"),
+                            )
+                        })?;
+                    rt.block_on(fut)
+                });
+                handle.join().map_err(|_| {
+                    xpanel_err(
+                        ErrorCode::ServiceUnavailable,
+                        "reconciler worker thread panicked",
+                    )
+                })?
+            })?
+        } else {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| {
+                    xpanel_err(
+                        ErrorCode::ServiceUnavailable,
+                        format!("tokio runtime error: {e}"),
+                    )
+                })?;
+            rt.block_on(fut)?
+        };
         serde_json::to_value(outcome)
             .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, format!("serialize error: {e}")))
     }

@@ -21,7 +21,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -40,7 +40,7 @@ use xpanel_db::repos::{
     },
     audit::{AuditQuery, AuditWriteOptions, append_audit, list_audit, verify_audit_log_status},
     generations::{latest_active_generation, list_generations, previous_generation},
-    jobs::{JobStatus, get_job, list_jobs},
+    jobs::{EnqueueDurableJobInput, JobStatus, create_job, get_job, list_jobs},
     mailbox_sessions::get_mailbox_session,
     metrics::{MetricsScope, list_metrics_history},
     principals::{
@@ -61,7 +61,7 @@ use xpanel_db::{Db, NewAuditEntry};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
     AccountLimits, AccountPatch, BackupDestination, BackupSchedule, BackupSnapshotRecord,
-    ClusterNodeRecord, DatabaseGrant, DefaultSitePolicy, DnsRecordType, DnsTemplate,
+    BrandingAssetKind, ClusterNodeRecord, DatabaseGrant, DefaultSitePolicy, DnsRecordType, DnsTemplate,
     DnsTemplateRecord, DnsZoneState, DomainForwarder, DomainPatch, EmailFilter, EmailFilterRule,
     EmailForwarder, FeatureList, FeatureListPatch, FirewallAction, FirewallProtocol, FirewallRule,
     FirewallRuleKind, FpmSettings, InstalledAppRecord, IpOwnerKind, IpRole, Ipv6Range,
@@ -98,7 +98,7 @@ use routes::{ApiError, AuditScope, CallerContext, ImpersonatorInfo, MailboxConte
 use session::{
     AuthCheckOptions, CookieIpMode, RequestMeta, SESSION_ABSOLUTE_TIMEOUT_MS,
     SESSION_IDLE_TIMEOUT_MS, SessionLimits, assert_team_request_allowed, build_mailbox_context,
-    extract_session_token_from_headers, force_password_change_blocks_route,
+    extract_session_token_from_headers_with_secure, force_password_change_blocks_route,
     impersonation_forbids_route, is_client_ip_allowed, is_mailbox_route_allowed,
     mfa_gate_blocks_route, parse_iso_ms, principal_from_parts, session_address_admitted,
     session_expired, session_token_hash, team_roles_allow_tool, unseal_mailbox_password,
@@ -297,17 +297,7 @@ impl AppState {
     }
 
     pub fn is_verified_https(&self, headers: &HeaderMap) -> bool {
-        let trusted = self.is_valid_ingress_secret(headers) || self.config.trusted_local_only;
-        is_verified_https_raw(
-            headers,
-            self.ingress_secret(),
-            trusted,
-            None,
-            &self.trusted_proxies_set,
-            false,
-            false,
-        )
-        .unwrap_or(false)
+        self.is_verified_https_for_request(headers, None, false, false)
     }
 
     pub fn is_verified_https_with_meta(
@@ -316,12 +306,22 @@ impl AppState {
         is_tls: bool,
         is_cli_peer: bool,
     ) -> bool {
+        self.is_verified_https_for_request(headers, None, is_tls, is_cli_peer)
+    }
+
+    pub fn is_verified_https_for_request(
+        &self,
+        headers: &HeaderMap,
+        remote_addr: Option<IpAddr>,
+        is_tls: bool,
+        is_cli_peer: bool,
+    ) -> bool {
         let trusted = self.is_valid_ingress_secret(headers) || self.config.trusted_local_only;
         is_verified_https_raw(
             headers,
             self.ingress_secret(),
             trusted,
-            None,
+            remote_addr,
             &self.trusted_proxies_set,
             is_tls,
             is_cli_peer,
@@ -335,7 +335,9 @@ impl AppState {
         is_tls: bool,
         is_cli_peer: bool,
     ) -> bool {
-        self.config.secure_cookies || self.is_verified_https_with_meta(headers, is_tls, is_cli_peer)
+        self.config.secure_cookies
+            || self.config.require_secure_cookies
+            || self.is_verified_https_with_meta(headers, is_tls, is_cli_peer)
     }
 
     pub fn extract_client_ip(&self, headers: &HeaderMap) -> Option<String> {
@@ -638,8 +640,13 @@ impl AppState {
         }
 
         // 3. Session cookie authentication (Principal session, Mailbox session, or Team session).
-        let session_token = extract_session_token_from_headers(headers, self.entry_point)
-            .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "authentication required"))?;
+        let secure_cookies = self.use_secure_cookies(headers, meta.is_tls, meta.cli_peer.is_some());
+        let session_token = extract_session_token_from_headers_with_secure(
+            headers,
+            self.entry_point,
+            secure_cookies,
+        )
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "authentication required"))?;
         let token_hash = session_token_hash(&session_token, self.entry_point);
         let limits = self.session_limits_sync();
 
@@ -919,21 +926,104 @@ impl AppState {
         &self,
         peer: &cli_socket::CliPeer,
     ) -> std::result::Result<CallerContext, ApiError> {
-        if peer.uid == 0 {
-            if let Some(ref act_as) = peer.act_as {
-                let db = self.require_db()?;
-                let name = act_as.name.clone();
-                let rec = tokio::task::spawn_blocking(move || find_principal_by_username(&db, &name))
+        let ep = self.entry_point.ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "the command-line API is unavailable on this entry point",
+            )
+        })?;
+        if !matches!(ep, EntryPoint::Xpanel | EntryPoint::Xwhm) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "the command-line API is unavailable on this entry point",
+            ));
+        }
+
+        let db = self.require_db()?;
+        let as_root = peer.uid == 0;
+        let rec = match ep {
+            EntryPoint::Xpanel => {
+                let store = self.store.clone();
+                let accounts = tokio::task::spawn_blocking(move || store.list_stored_accounts(None))
                     .await
-                    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed"))?
-                    .map_err(ApiError::from_xpanel)?
-                    .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "act-as principal not found"))?;
-                return Ok(CallerContext {
+                    .map_err(|_| {
+                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "store read failed")
+                    })?
+                    .map_err(ApiError::from_xpanel)?;
+
+                let account = if as_root {
+                    let Some(ref act_as) = peer.act_as else {
+                        return Err(ApiError::unchanged(
+                            ErrorCode::Forbidden,
+                            "root must name the account with --user",
+                        ));
+                    };
+                    if act_as.kind != cli_socket::CliActAsKind::User {
+                        return Err(ApiError::unchanged(
+                            ErrorCode::Forbidden,
+                            "root must name the account with --user",
+                        ));
+                    }
+                    accounts
+                        .into_iter()
+                        .find(|a| a.username == act_as.name)
+                        .ok_or_else(|| {
+                            ApiError::unchanged(ErrorCode::NotFound, "account not found")
+                        })?
+                } else {
+                    let matched = accounts
+                        .into_iter()
+                        .find(|a| a.uid == peer.uid)
+                        .ok_or_else(|| {
+                            ApiError::unchanged(
+                                ErrorCode::Unauthenticated,
+                                "this system user is not a hosting account",
+                            )
+                        })?;
+                    if let Some(ref act_as) = peer.act_as {
+                        if act_as.kind != cli_socket::CliActAsKind::User
+                            || act_as.name != matched.username
+                        {
+                            return Err(ApiError::unchanged(
+                                ErrorCode::Forbidden,
+                                "--user and --reseller are available only to root",
+                            ));
+                        }
+                    }
+                    matched
+                };
+
+                let db_u = db.clone();
+                let uname = account.username.clone();
+                let user_rec = tokio::task::spawn_blocking(move || {
+                    find_principal_by_username(&db_u, &uname)
+                })
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed")
+                })?
+                .map_err(ApiError::from_xpanel)?
+                .filter(|p| !p.disabled && p.kind == PrincipalKind::User)
+                .ok_or_else(|| {
+                    ApiError::unchanged(
+                        ErrorCode::Unauthenticated,
+                        "the requested identity is unavailable",
+                    )
+                })?;
+
+                if user_rec.account_id.as_deref() != Some(account.id.as_str()) {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Unauthenticated,
+                        "the requested identity is unavailable",
+                    ));
+                }
+
+                let check_ctx = CallerContext {
                     principal: principal_from_parts(
-                        rec.kind.as_str(),
-                        &rec.id,
-                        &rec.username,
-                        rec.account_id.as_deref(),
+                        user_rec.kind.as_str(),
+                        &user_rec.id,
+                        &user_rec.username,
+                        user_rec.account_id.as_deref(),
                     )?,
                     team: None,
                     session_id: None,
@@ -941,65 +1031,105 @@ impl AppState {
                     scopes: vec!["*".to_owned()],
                     mfa_verified: true,
                     force_password_change: false,
-                    totp_enabled: rec.totp_enabled,
+                    totp_enabled: user_rec.totp_enabled,
                     is_mailbox: false,
                     mailbox: None,
                     impersonator: None,
                     cli_peer: true,
-                });
+                };
+                let core_account = Account::from(&account);
+                self.assert_account_features(&check_ctx, &core_account, &["command-line-api"])
+                    .await?;
+                user_rec
             }
-            return Ok(CallerContext {
-                principal: Principal::Root {
-                    id: "00000000-0000-0000-0000-000000000000".to_owned(),
-                    username: "root".to_owned(),
-                },
-                team: None,
-                session_id: None,
-                api_token_id: None,
-                scopes: vec!["*".to_owned()],
-                mfa_verified: true,
-                force_password_change: false,
-                totp_enabled: false,
-                is_mailbox: false,
-                mailbox: None,
-                impersonator: None,
-                cli_peer: true,
-            });
+            EntryPoint::Xwhm => {
+                if !as_root {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Forbidden,
+                        "xwhmapi is available only to root",
+                    ));
+                }
+                if let Some(ref act_as) = peer.act_as {
+                    if act_as.kind != cli_socket::CliActAsKind::Reseller {
+                        return Err(ApiError::unchanged(
+                            ErrorCode::Forbidden,
+                            "xwhmapi acts as root or as a reseller named with --reseller",
+                        ));
+                    }
+                    let db_r = db.clone();
+                    let rname = act_as.name.clone();
+                    tokio::task::spawn_blocking(move || find_principal_by_username(&db_r, &rname))
+                        .await
+                        .map_err(|_| {
+                            ApiError::unchanged(
+                                ErrorCode::ServiceUnavailable,
+                                "principal read failed",
+                            )
+                        })?
+                        .map_err(ApiError::from_xpanel)?
+                        .filter(|p| !p.disabled && p.kind == PrincipalKind::Reseller)
+                        .ok_or_else(|| {
+                            ApiError::unchanged(
+                                ErrorCode::Unauthenticated,
+                                "the requested identity is unavailable",
+                            )
+                        })?
+                } else {
+                    let db_r = db.clone();
+                    tokio::task::spawn_blocking(move || find_principal_by_username(&db_r, "root"))
+                        .await
+                        .map_err(|_| {
+                            ApiError::unchanged(
+                                ErrorCode::ServiceUnavailable,
+                                "principal read failed",
+                            )
+                        })?
+                        .map_err(ApiError::from_xpanel)?
+                        .filter(|p| !p.disabled && p.kind == PrincipalKind::Root)
+                        .ok_or_else(|| {
+                            ApiError::unchanged(
+                                ErrorCode::Unauthenticated,
+                                "the requested identity is unavailable",
+                            )
+                        })?
+                }
+            }
+            EntryPoint::Xmail => unreachable!(),
+        };
+
+        if !entry_point_admits_principal(ep, rec.kind.as_str(), &rec.username) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "this identity cannot use this command",
+            ));
         }
 
-        // Non-root OS user calling xuapi.sock: must match owning hosting account UID or act-as owned account.
-        let store = self.store.clone();
-        let peer_uid = peer.uid;
-        let accounts = tokio::task::spawn_blocking(move || store.list_stored_accounts(None))
+        let impersonator = if as_root && rec.kind != PrincipalKind::Root {
+            let db_root = db.clone();
+            let root_rec = tokio::task::spawn_blocking(move || {
+                find_principal_by_username(&db_root, "root")
+            })
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "store read failed"))?
-            .map_err(ApiError::from_xpanel)?;
-
-        let matched = accounts
-            .into_iter()
-            .find(|a| a.uid == peer_uid)
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed")
+            })?
+            .map_err(ApiError::from_xpanel)?
+            .filter(|p| !p.disabled && p.kind == PrincipalKind::Root)
             .ok_or_else(|| {
                 ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "local Unix peer does not map to a hosting account",
+                    ErrorCode::Unauthenticated,
+                    "the requested identity is unavailable",
                 )
             })?;
-
-        if let Some(ref act_as) = peer.act_as {
-            if act_as.name != matched.username {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "peer cannot act as another user",
-                ));
-            }
-        }
-        let db = self.require_db()?;
-        let uname = matched.username.clone();
-        let rec = tokio::task::spawn_blocking(move || find_principal_by_username(&db, &uname))
-            .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
-            .map_err(ApiError::from_xpanel)?
-            .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "principal missing"))?;
+            let _root_id = root_rec.id;
+            let cmd = config::cli_command_for(ep).unwrap_or("xuapi");
+            Some(ImpersonatorInfo {
+                login: format!("root via {cmd}"),
+                target: Some(rec.username.clone()),
+            })
+        } else {
+            None
+        };
 
         Ok(CallerContext {
             principal: principal_from_parts(
@@ -1017,7 +1147,7 @@ impl AppState {
             totp_enabled: rec.totp_enabled,
             is_mailbox: false,
             mailbox: None,
-            impersonator: None,
+            impersonator,
             cli_peer: true,
         })
     }
@@ -1362,6 +1492,117 @@ impl AppState {
         op: &str,
         params: Value,
     ) -> std::result::Result<Value, ApiError> {
+        if op == "server.mail_maintenance.jobs.create" {
+            let body = params.get("body").unwrap_or(&params);
+            let operation = req_str_param(body, "operation", "operation is required")
+                .map_err(ApiError::from_xpanel)?;
+            if !matches!(operation, "quota-recalc" | "resync" | "index") {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "operation must be quota-recalc, resync, or index",
+                ));
+            }
+            let raw_mailboxes = body
+                .get("mailboxes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ApiError::unchanged(
+                        ErrorCode::Validation,
+                        "1..=32 distinct mailbox logins are required",
+                    )
+                })?;
+            if raw_mailboxes.is_empty() || raw_mailboxes.len() > 32 {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "1..=32 distinct mailbox logins are required",
+                ));
+            }
+            let mut mailboxes = Vec::with_capacity(raw_mailboxes.len());
+            let mut seen = HashSet::new();
+            for item in raw_mailboxes {
+                let mbx = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 254
+                            && s.contains('@')
+                            && !s.chars().any(char::is_control)
+                    })
+                    .ok_or_else(|| {
+                        ApiError::unchanged(ErrorCode::Validation, "invalid mailbox login")
+                    })?;
+                if !seen.insert(mbx.to_ascii_lowercase()) {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Validation,
+                        "duplicate mailbox logins are not permitted",
+                    ));
+                }
+                mailboxes.push(mbx.to_owned());
+            }
+
+            let db = self.require_db()?;
+            let kind = format!("mail.maintenance.{operation}");
+            let mut detail_map = BTreeMap::new();
+            detail_map.insert("operation".to_owned(), Value::String(operation.to_owned()));
+            detail_map.insert(
+                "mailboxes".to_owned(),
+                Value::Array(mailboxes.iter().cloned().map(Value::String).collect()),
+            );
+            let input = EnqueueDurableJobInput {
+                id: None,
+                kind,
+                account_id: None,
+                actor: caller.username().to_owned(),
+                summary: Some(format!(
+                    "Mail maintenance {operation} ({} mailbox(es))",
+                    mailboxes.len()
+                )),
+                detail: detail_map,
+                log_path: None,
+                idempotency_key: None,
+                request_fingerprint: None,
+                target_revision: None,
+                max_attempts: Some(1),
+            };
+            let created = tokio::task::spawn_blocking(move || create_job(&db, &input))
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "job worker failed")
+                })?
+                .map_err(ApiError::from_xpanel)?;
+
+            let _ = self
+                .emit_audit(
+                    NewAuditEntry {
+                        actor: caller.username().to_owned(),
+                        action: format!("server.mail_maintenance.{}", operation.replace('-', "_")),
+                        target: if mailboxes.len() == 1 {
+                            format!("mailbox:{}", mailboxes[0])
+                        } else {
+                            format!("mailboxes:{}", mailboxes.len())
+                        },
+                        detail: BTreeMap::from([
+                            ("jobId".to_owned(), Value::String(created.id.clone())),
+                            ("mailboxes".to_owned(), Value::from(mailboxes.len() as u64)),
+                        ]),
+                        outcome: xpanel_core::AuditOutcome::Ok,
+                        principal_id: Some(caller.principal_id().to_owned()),
+                        ip: None,
+                    },
+                    None,
+                )
+                .await;
+
+            return Ok(json!({
+                "job": {
+                    "id": created.id,
+                    "kind": created.kind,
+                    "status": created.status,
+                }
+            }));
+        }
+
         let prepared = self
             .prepare_store_mutation_with_auth(caller, op, params)
             .await?;
@@ -3016,6 +3257,23 @@ fn dispatch_store_read(
         "transfers.source.inventory" => store.extended().read_or_default("transfers/inventory.json", json!({ "accounts": [] }))?,
         "firewall.get" | "firewall.export" => serde_json::to_value(store.get_firewall_state()?).unwrap_or(Value::Null),
         "firewall.staged.get" => store.extended().read_or_default("firewall/staged.json", json!({ "staged": false, "rules": [] }))?,
+        "firewall.prefix_lists.get" => {
+            let name = req_str_param(params, "name", "prefix list name is required")?;
+            let fw = store.get_firewall_state()?;
+            let list = fw
+                .prefix_lists
+                .into_iter()
+                .find(|l| l.name == name)
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "prefix list not found"))?;
+            json!({
+                "name": list.name,
+                "entries": list.entries,
+                "prefixList": {
+                    "name": list.name,
+                    "entries": list.entries,
+                },
+            })
+        }
         "ips.list" | "ips.usage" | "server.ips.overview" => json!({ "ips": store.get_ip_pool()? }),
         "ips.ranges.get" => json!({ "ranges": store.get_ipv6_ranges()? }),
         "mail.ips.get" => serde_json::to_value(store.get_mail_ip_config()?).unwrap_or(Value::Null),
@@ -3221,7 +3479,46 @@ fn dispatch_store_read(
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             json!({ "accountId": aid, "available": true, "sso": true })
         }
-        "account.site_health" | "account.optimize" | "analytics.io_filter" | "analytics.websites" | "dav.connection_info" => {
+        "analytics.io_filter" => {
+            let mut snap = params.get("snapshot").cloned().unwrap_or_else(|| json!({}));
+            match caller.as_ref().map(|c| c.kind_str()) {
+                Some("root") => snap,
+                Some("reseller") => {
+                    let rid = caller.as_ref().map(|c| c.principal_id()).unwrap_or("");
+                    let owned_ids: HashSet<String> = store
+                        .list_stored_accounts(None)?
+                        .into_iter()
+                        .filter(|a| a.owner_id.as_deref() == Some(rid))
+                        .map(|a| a.id)
+                        .collect();
+                    if let Some(arr) = snap.get_mut("accounts").and_then(Value::as_array_mut) {
+                        arr.retain(|item| {
+                            item.get("accountId")
+                                .and_then(Value::as_str)
+                                .map(|id| owned_ids.contains(id))
+                                .unwrap_or(false)
+                        });
+                    }
+                    snap
+                }
+                Some("user") => {
+                    let aid = caller.as_ref().and_then(|c| c.account_id()).unwrap_or("");
+                    if let Some(arr) = snap.get_mut("accounts").and_then(Value::as_array_mut) {
+                        arr.retain(|item| {
+                            item.get("accountId").and_then(Value::as_str) == Some(aid)
+                        });
+                    }
+                    snap
+                }
+                _ => {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "hosting account access is required",
+                    ));
+                }
+            }
+        }
+        "account.site_health" | "account.optimize" | "analytics.websites" | "dav.connection_info" => {
             let aid = aid_param.unwrap_or("global");
             let domains = if aid != "global" { store.list_domains(Some(aid))? } else { Vec::new() };
             let svc_users = if aid != "global" { store.list_service_users(Some(aid))? } else { Vec::new() };
@@ -4307,6 +4604,36 @@ fn dispatch_store_mutate(
             store.extended().write_json(&format!("tls/workspace-{}.json", sub.replace('/', "-")), body)?;
             Ok(json!({ "ok": true, "data": body }))
         }
+        "certificate_workspace.delete" => {
+            let id = req_str_param(params, "id", "certificate id or path is required")?;
+            let certs = store.list_certificates(None)?;
+            if let Some(cert) = certs.into_iter().find(|c| c.id.eq_ignore_ascii_case(id)) {
+                if let Principal::Reseller { id: rid, .. } = &caller.principal {
+                    let owned = match cert.account_id.as_deref() {
+                        Some(aid) => store
+                            .get_account_by_id(aid)?
+                            .and_then(|a| a.owner_id)
+                            .as_deref()
+                            == Some(rid.as_str()),
+                        None => false,
+                    };
+                    if !owned {
+                        return Err(XpanelError::new(
+                            ErrorCode::Forbidden,
+                            "certificate is outside reseller scope",
+                        ));
+                    }
+                }
+                store.delete_certificate(&cert.id, &opts)?;
+                return Ok(json!({ "ok": true, "removedCertificateId": cert.id }));
+            }
+            let rel = format!("tls/workspace-{}.json", id.replace('/', "-"));
+            if store.extended().read_value_if_exists(&rel)?.is_some() {
+                store.extended().remove(&rel)?;
+                return Ok(json!({ "ok": true, "deleted": id }));
+            }
+            return Err(XpanelError::new(ErrorCode::NotFound, "certificate not found"));
+        }
         "cron.create" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let schedule = req_str_param(body, "schedule", "cron schedule is required")?;
@@ -4492,6 +4819,80 @@ fn dispatch_store_mutate(
         "firewall.confirm" | "firewall.staged.apply" => {
             store.extended().write_json("firewall/staged.json", &json!({ "staged": false, "confirmedAt": now_iso_utc() }))?;
             Ok(json!({ "confirmed": true }))
+        }
+        "firewall.prefix_lists.put" => {
+            let name = req_str_param(params, "name", "prefix list name is required")?;
+            let entries: Vec<String> = match body.get("entries") {
+                Some(Value::String(raw)) => raw
+                    .lines()
+                    .map(|l| l.split('#').next().unwrap_or("").trim())
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                Some(Value::Array(arr)) => {
+                    let mut out = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let s = item.as_str().map(str::trim).ok_or_else(|| {
+                            XpanelError::new(
+                                ErrorCode::Validation,
+                                "prefix list entries must be strings",
+                            )
+                        })?;
+                        if !s.is_empty() {
+                            out.push(s.to_owned());
+                        }
+                    }
+                    out
+                }
+                _ => {
+                    return Err(XpanelError::new(
+                        ErrorCode::Validation,
+                        "prefix list entries are required",
+                    ));
+                }
+            };
+            let mut fw = store.upsert_prefix_list(name, &entries, &opts)?;
+            if let Some(action_val) = body.get("action") {
+                let action: FirewallAction =
+                    serde_json::from_value(action_val.clone()).map_err(|_| {
+                        XpanelError::new(ErrorCode::Validation, "invalid firewall rule action")
+                    })?;
+                let has_rule = fw
+                    .rules
+                    .iter()
+                    .any(|r| r.kind == FirewallRuleKind::PrefixList && r.list.as_deref() == Some(name));
+                if !has_rule {
+                    let ports = opt_str_param(body, "ports")
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty());
+                    let rule = FirewallRule {
+                        id: format!("list-{name}"),
+                        kind: FirewallRuleKind::PrefixList,
+                        action,
+                        protocol: ports.as_ref().map(|_| FirewallProtocol::Both),
+                        port: ports,
+                        source: None,
+                        forward_to: None,
+                        list: Some(name.to_owned()),
+                        comment: format!("prefix list {name}"),
+                        enabled: true,
+                    };
+                    fw.rules.insert(0, rule);
+                    fw = store.save_firewall_state(&fw, &opts)?;
+                }
+            }
+            Ok(serde_json::to_value(fw).unwrap_or(Value::Null))
+        }
+        "firewall.prefix_lists.delete" => {
+            let name = req_str_param(params, "name", "prefix list name is required")?;
+            let mut fw = store.get_firewall_state()?;
+            if !fw.prefix_lists.iter().any(|l| l.name == name) {
+                return Err(XpanelError::new(ErrorCode::NotFound, "prefix list not found"));
+            }
+            fw.prefix_lists.retain(|l| l.name != name);
+            fw.rules.retain(|r| r.list.as_deref() != Some(name));
+            let saved = store.save_firewall_state(&fw, &opts)?;
+            Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
         }
         "ips.save" => {
             let entry = ServerIpEntry {
@@ -4819,7 +5220,79 @@ fn dispatch_store_mutate(
             let cur = store.get_panel_branding()?;
             check_cas_hex(params, &cur.revision, "branding changed; reload before saving")?;
             let fields: PanelBrandingFields = serde_json::from_value(body.clone()).unwrap_or_default();
-            let saved = store.save_panel_branding(&fields, None, None)?;
+            let existing_logo = cur.branding.as_ref().and_then(|b| b.logo.clone());
+            let existing_favicon = cur.branding.as_ref().and_then(|b| b.favicon.clone());
+            let saved = store.save_panel_branding(&fields, existing_logo, existing_favicon)?;
+            Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
+        }
+        "panel.branding.delete" => {
+            let cur = store.get_panel_branding()?;
+            check_cas_hex(params, &cur.revision, "branding changed; reload before saving")?;
+            if let Some(ref b) = cur.branding {
+                if let Some(ref logo) = b.logo {
+                    let ext = match logo.content_type.as_str() {
+                        "image/jpeg" => "jpg",
+                        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+                        _ => "png",
+                    };
+                    let _ = store.remove_branding_asset(BrandingAssetKind::Logo, &logo.sha256, ext);
+                }
+                if let Some(ref fav) = b.favicon {
+                    let ext = match fav.content_type.as_str() {
+                        "image/jpeg" => "jpg",
+                        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+                        _ => "png",
+                    };
+                    let _ = store.remove_branding_asset(BrandingAssetKind::Favicon, &fav.sha256, ext);
+                }
+            }
+            store.extended().remove("panel/branding.json")?;
+            let view = store.get_panel_branding()?;
+            Ok(serde_json::to_value(view).unwrap_or(Value::Null))
+        }
+        "panel.branding.asset_delete" => {
+            let cur = store.get_panel_branding()?;
+            check_cas_hex(params, &cur.revision, "branding changed; reload before saving")?;
+            let asset_kind = req_str_param(params, "asset", "branding asset kind is required")?;
+            let existing = cur.branding.ok_or_else(|| {
+                XpanelError::new(ErrorCode::Validation, format!("no {asset_kind} is saved"))
+            })?;
+            let (kind_enum, old_asset, next_logo, next_favicon) = match asset_kind {
+                "logo" => {
+                    let old = existing.logo.clone().ok_or_else(|| {
+                        XpanelError::new(ErrorCode::Validation, "no logo is saved")
+                    })?;
+                    (BrandingAssetKind::Logo, old, None, existing.favicon.clone())
+                }
+                "favicon" => {
+                    let old = existing.favicon.clone().ok_or_else(|| {
+                        XpanelError::new(ErrorCode::Validation, "no favicon is saved")
+                    })?;
+                    (BrandingAssetKind::Favicon, old, existing.logo.clone(), None)
+                }
+                _ => {
+                    return Err(XpanelError::new(ErrorCode::NotFound, "branding asset not found"));
+                }
+            };
+            let fields = PanelBrandingFields {
+                company_name: existing.company_name,
+                product_name: existing.product_name,
+                footer_text: existing.footer_text,
+                hide_powered_by: existing.hide_powered_by,
+                primary_color: existing.primary_color,
+                accent_color: existing.accent_color,
+                support_url: existing.support_url,
+                support_email: existing.support_email,
+                default_theme: existing.default_theme,
+                default_density: existing.default_density,
+            };
+            let saved = store.save_panel_branding(&fields, next_logo, next_favicon)?;
+            let ext = match old_asset.content_type.as_str() {
+                "image/jpeg" => "jpg",
+                "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+                _ => "png",
+            };
+            let _ = store.remove_branding_asset(kind_enum, &old_asset.sha256, ext);
             Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
         }
         "panel.settings.put" => {
@@ -4832,6 +5305,90 @@ fn dispatch_store_mutate(
         "panel.integrations.post" => {
             store.extended().write_json("panel/integrations.json", body)?;
             Ok(body.clone())
+        }
+        "panel.languages.update" => {
+            let mut cur = store.extended().read_or_default(
+                "panel/languages.json",
+                json!({ "locales": ["en", "ar"], "offered": ["en", "ar"], "defaultLocale": "en", "copies": [] }),
+            )?;
+            if let Some(expected) = cur.get("revision").and_then(Value::as_str) {
+                check_cas_hex(params, expected, "language settings changed; reload before saving")?;
+            }
+            let obj = cur.as_object_mut().ok_or_else(|| {
+                XpanelError::new(ErrorCode::ServiceUnavailable, "invalid language policy state")
+            })?;
+            if let Some(offered) = body.get("offered").and_then(Value::as_array) {
+                let mut clean = Vec::new();
+                for v in offered {
+                    let tag = v
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                        .ok_or_else(|| {
+                            XpanelError::new(ErrorCode::Validation, "invalid language tag in offered")
+                        })?;
+                    if !clean.iter().any(|existing: &String| existing == tag) {
+                        clean.push(tag.to_owned());
+                    }
+                }
+                if clean.is_empty() {
+                    return Err(XpanelError::new(
+                        ErrorCode::Validation,
+                        "offered must include at least one locale",
+                    ));
+                }
+                let arr: Vec<Value> = clean.into_iter().map(Value::String).collect();
+                obj.insert("offered".to_owned(), Value::Array(arr.clone()));
+                obj.insert("locales".to_owned(), Value::Array(arr));
+            }
+            if let Some(def_loc) = opt_str_param(body, "defaultLocale") {
+                let offered_list: Vec<String> = obj
+                    .get("offered")
+                    .or_else(|| obj.get("locales"))
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec!["en".to_owned(), "ar".to_owned()]);
+                if !offered_list.iter().any(|l| l == &def_loc) {
+                    return Err(XpanelError::new(
+                        ErrorCode::Validation,
+                        "defaultLocale must be one of the offered locales",
+                    ));
+                }
+                obj.insert("defaultLocale".to_owned(), Value::String(def_loc));
+            }
+            obj.insert("updatedAt".to_owned(), Value::String(now_iso_utc()));
+            obj.insert(
+                "updatedBy".to_owned(),
+                Value::String(caller.username().to_owned()),
+            );
+            store.extended().write_json("panel/languages.json", &cur)?;
+            Ok(cur)
+        }
+        "panel.languages.catalog_delete" => {
+            let tag = req_str_param(params, "tag", "language tag is required")?;
+            if !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return Err(XpanelError::new(ErrorCode::Validation, "invalid language tag"));
+            }
+            if tag == "en" {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    "the source locale has no uploaded catalog",
+                ));
+            }
+            let rel = format!("panel/languages/{tag}.json");
+            if store.extended().read_value_if_exists(&rel)?.is_none() {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    "this locale has no uploaded catalog",
+                ));
+            }
+            store.extended().remove(&rel)?;
+            Ok(json!({ "ok": true, "tag": tag }))
         }
         "panel.languages.copy_create" | "panel.languages.copy_delete" => {
             store.extended().write_json("panel/languages.json", body)?;
@@ -5704,37 +6261,7 @@ fn dispatch_db_op(
 
 // ---- Router, Security Headers & Multi-Listener Runner --------------------
 
-async fn inject_meta_and_security_headers(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let remote = req
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip());
-    let method_str = req.method().as_str().to_owned();
-    let path_str = req.uri().path().to_owned();
-    if let Some(existing) = req.extensions_mut().get_mut::<RequestMeta>() {
-        if existing.method.is_none() {
-            existing.method = Some(method_str);
-        }
-        if existing.path.is_none() {
-            existing.path = Some(path_str);
-        }
-    } else {
-        let trusted_ingress = state.is_valid_ingress_secret(req.headers());
-        let is_tls = state.is_verified_https_with_meta(req.headers(), false, false);
-        req.extensions_mut().insert(RequestMeta {
-            remote_addr: remote,
-            trusted_ingress,
-            is_tls,
-            cli_peer: None,
-            method: Some(method_str),
-            path: Some(path_str),
-        });
-    }
-    let mut resp = next.run(req).await;
+fn apply_security_headers(resp: &mut Response) {
     let headers = resp.headers_mut();
     if !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -5747,6 +6274,104 @@ async fn inject_meta_and_security_headers(
     if !headers.contains_key(header::REFERRER_POLICY) {
         headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     }
+}
+
+async fn inject_meta_and_security_headers(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let remote = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let method_str = req.method().as_str().to_owned();
+    let path_str = req.uri().path().to_owned();
+    let is_cli_peer = req
+        .extensions()
+        .get::<RequestMeta>()
+        .and_then(|m| m.cli_peer.as_ref())
+        .is_some();
+
+    if !is_cli_peer {
+        if let Err(err) = is_trusted_proxy_source(
+            req.headers(),
+            state.ingress_secret(),
+            state.config.trusted_local_only,
+            remote,
+            &state.trusted_proxies_set,
+        ) {
+            let mut resp = ApiError::from_xpanel(err).into_response();
+            apply_security_headers(&mut resp);
+            return resp;
+        }
+    }
+
+    let is_tls = if is_cli_peer {
+        true
+    } else {
+        state.is_verified_https_for_request(req.headers(), remote, false, false)
+    };
+    let client_ip = state.extract_client_ip_with_meta(req.headers(), remote);
+
+    if let Some(existing) = req.extensions_mut().get_mut::<RequestMeta>() {
+        if existing.method.is_none() {
+            existing.method = Some(method_str.clone());
+        }
+        if existing.path.is_none() {
+            existing.path = Some(path_str.clone());
+        }
+    } else {
+        let trusted_ingress = state.is_valid_ingress_secret(req.headers());
+        req.extensions_mut().insert(RequestMeta {
+            remote_addr: remote,
+            trusted_ingress,
+            is_tls,
+            cli_peer: None,
+            method: Some(method_str.clone()),
+            path: Some(path_str.clone()),
+        });
+    }
+
+    if let Some(ep) = state.entry_point {
+        if path_str != "/api/health" && path_str != "/api/internal/ingress-gate" {
+            if path_str.starts_with("/api/")
+                && !entry_point_allows_api_route(ep, &path_str, &method_str)
+            {
+                let mut resp = ApiError::unchanged(
+                    ErrorCode::NotFound,
+                    "route is unavailable on this entry point",
+                )
+                .into_response();
+                apply_security_headers(&mut resp);
+                return resp;
+            }
+            if state.config.require_secure_cookies && !is_tls && !is_cli_peer {
+                let mut resp = ApiError::unchanged(
+                    ErrorCode::Forbidden,
+                    "verified HTTPS ingress is required for this entry point",
+                )
+                .into_response();
+                apply_security_headers(&mut resp);
+                return resp;
+            }
+            if !is_cli_peer
+                && !crate::ingress_gate::sec_panel_access_admits(&state, client_ip.as_deref())
+                    .await
+            {
+                let mut resp = ApiError::unchanged(
+                    ErrorCode::Forbidden,
+                    "this address is not allowed on this entry point",
+                )
+                .into_response();
+                apply_security_headers(&mut resp);
+                return resp;
+            }
+        }
+    }
+
+    let mut resp = next.run(req).await;
+    apply_security_headers(&mut resp);
     let _ = HeaderName::from_static("x-xpanel-ingress-secret");
     resp
 }
@@ -5772,7 +6397,10 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         &config.agent_token_file,
         "agent token",
     )?;
-    let ingress_secret = if config.ingress_secret.is_some() || config.ingress_secret_file.exists() {
+    let ingress_secret = if config.require_ingress_secret
+        || config.ingress_secret.is_some()
+        || config.ingress_secret_file.exists()
+    {
         Some(load_secret_from_opt_or_file(
             config.ingress_secret.as_deref(),
             &config.ingress_secret_file,
@@ -5783,6 +6411,9 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     };
 
     let db = Arc::new(Db::open_path(&config.db_path)?);
+    db.migrate()?;
+    xpanel_db::repos::official_references::initialize_operational_metadata(&db)?;
+    db.mark_migrations_completed();
     let store = Arc::new(StateStore::new(StateStoreConfig {
         root: config.state_root.clone(),
         state_gid: None,

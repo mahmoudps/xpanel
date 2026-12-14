@@ -1,25 +1,31 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+fn first_non_empty_env(names: &[&str]) -> Option<PathBuf> {
+    for name in names {
+        if let Ok(val) = std::env::var(name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    None
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt::init();
 
     let mut config = xpanel_agent::AgentConfig::default();
-    if let Ok(sock) = std::env::var("XPANEL_AGENT_SOCKET_PATH") {
-        if !sock.trim().is_empty() {
-            config.socket_path = PathBuf::from(sock.trim());
-        }
+    if let Some(sock) = first_non_empty_env(&["XPANEL_AGENT_SOCKET", "XPANEL_AGENT_SOCKET_PATH"]) {
+        config.socket_path = sock;
     }
-    if let Ok(state_root) = std::env::var("XPANEL_STATE_ROOT") {
-        if !state_root.trim().is_empty() {
-            config.state_root = PathBuf::from(state_root.trim());
-        }
+    if let Some(state_root) = first_non_empty_env(&["XPANEL_STATE_DIR", "XPANEL_STATE_ROOT"]) {
+        config.state_root = state_root;
     }
-    if let Ok(db_path) = std::env::var("XPANEL_DB_PATH") {
-        if !db_path.trim().is_empty() {
-            config.db_path = PathBuf::from(db_path.trim());
-        }
+    if let Some(db_path) = first_non_empty_env(&["XPANEL_DB_PATH"]) {
+        config.db_path = db_path;
     }
 
     match xpanel_agent::run(config).await {

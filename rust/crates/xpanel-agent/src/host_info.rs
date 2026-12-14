@@ -331,6 +331,7 @@ pub struct HostMetricsService {
 struct MetricsCollectorState {
     prev_cpu: Option<CpuTicks>,
     prev_disks: Option<(Instant, BTreeMap<String, DiskCounters>)>,
+    prev_account_io: BTreeMap<u32, (Instant, u64, u64)>,
     latest_disk_latency: DiskLatency,
     last_pruned: Option<Instant>,
 }
@@ -343,6 +344,7 @@ impl HostMetricsService {
             state: Mutex::new(MetricsCollectorState {
                 prev_cpu: None,
                 prev_disks: None,
+                prev_account_io: BTreeMap::new(),
                 latest_disk_latency: DiskLatency::default(),
                 last_pruned: None,
             }),
@@ -351,6 +353,182 @@ impl HostMetricsService {
 
     pub async fn latest_disk_latency(&self) -> DiskLatency {
         self.state.lock().await.latest_disk_latency.clone()
+    }
+
+    pub async fn collect_monitoring_io(
+        &self,
+        store: &FileDesiredStateStore,
+    ) -> Result<serde_json::Value> {
+        let obs = self.collect_once().await?;
+        let latency = self.latest_disk_latency().await;
+        let psi = read_io_psi(&self.executor).await;
+        let observed_at = now_iso_millis_utc();
+        let (accounts, unmeasured) = self.collect_account_io_ranks(store).await;
+        let mem_used = obs
+            .memory_total_bytes
+            .zip(obs.memory_available_bytes)
+            .map(|(t, a)| t.saturating_sub(a));
+        let host = serde_json::json!({
+            "cpuPercent": obs.cpu_percent,
+            "memoryUsedBytes": mem_used,
+            "memoryTotalBytes": obs.memory_total_bytes,
+            "loadAvg1m": obs.load1,
+            "psiSomeAvg10": psi.0,
+            "psiFullAvg10": psi.1,
+            "awaitMs": latency.await_ms,
+        });
+        let state_label = if unmeasured > 0 || obs.cpu_percent.is_none() || mem_used.is_none() {
+            "partial"
+        } else {
+            "read"
+        };
+        Ok(serde_json::json!({
+            "state": state_label,
+            "reason": serde_json::Value::Null,
+            "observedAt": observed_at,
+            "host": host,
+            "sample": obs,
+            "diskLatency": latency,
+            "disk": latency,
+            "accounts": accounts,
+            "unmeasuredAccounts": unmeasured,
+        }))
+    }
+
+    pub async fn collect_analytics_io(
+        &self,
+        store: &FileDesiredStateStore,
+    ) -> Result<serde_json::Value> {
+        let obs = self.collect_once().await?;
+        let latency = self.latest_disk_latency().await;
+        let psi = read_io_psi(&self.executor).await;
+        let at = now_iso_millis_utc();
+        let (accounts, unmeasured) = self.collect_account_io_ranks(store).await;
+        let sum_u64 = |key: &str| -> u64 {
+            accounts
+                .iter()
+                .filter_map(|row| row.get(key).and_then(|v| v.as_u64()))
+                .sum()
+        };
+        let mem_used = obs
+            .memory_total_bytes
+            .zip(obs.memory_available_bytes)
+            .map(|(t, a)| t.saturating_sub(a))
+            .unwrap_or(0);
+        let mem_total = obs.memory_total_bytes.unwrap_or(0);
+        let current = serde_json::json!({
+            "at": at,
+            "readBytesPerSec": sum_u64("readBytesPerSec"),
+            "writeBytesPerSec": sum_u64("writeBytesPerSec"),
+            "readIops": 0,
+            "writeIops": 0,
+            "cpuPercent": obs.cpu_percent.unwrap_or(0.0),
+            "memoryUsedBytes": mem_used,
+            "memoryTotalBytes": mem_total,
+            "loadAvg1m": obs.load1.unwrap_or(0.0),
+            "psiSomeAvg10": psi.0.unwrap_or(0.0),
+            "psiFullAvg10": psi.1.unwrap_or(0.0),
+            "awaitMs": latency.await_ms.unwrap_or(0.0),
+        });
+        Ok(serde_json::json!({
+            "available": true,
+            "at": at,
+            "observedAt": at,
+            "current": current,
+            "history": [current],
+            "accounts": accounts,
+            "unmeasuredAccounts": unmeasured,
+            "sample": obs,
+            "diskLatency": latency,
+        }))
+    }
+
+    async fn collect_account_io_ranks(
+        &self,
+        store: &FileDesiredStateStore,
+    ) -> (Vec<serde_json::Value>, usize) {
+        let Ok(snap) = store.read_snapshot() else {
+            return (Vec::new(), 0);
+        };
+        let plans: BTreeMap<String, PlanRecord> = snap
+            .plans
+            .iter()
+            .map(|p| (p.id.clone(), p.clone()))
+            .collect();
+        let now_inst = Instant::now();
+        let mut rows = Vec::new();
+        let mut unmeasured = 0usize;
+        let mut prev_map = self.state.lock().await;
+
+        for acc in snap
+            .accounts
+            .iter()
+            .filter(|a| a.account.status == AccountStatus::Active)
+        {
+            let Ok(Some(slice)) = self.executor.read_slice_metrics(acc.account.uid).await else {
+                unmeasured += 1;
+                continue;
+            };
+            let (read_bps, write_bps) = match prev_map.prev_account_io.get(&acc.account.uid) {
+                Some(&(prev_inst, prev_r, prev_w)) => {
+                    let dt = now_inst.duration_since(prev_inst).as_secs_f64();
+                    if dt > 0.05 && slice.io_read_bytes >= prev_r && slice.io_write_bytes >= prev_w
+                    {
+                        (
+                            ((slice.io_read_bytes - prev_r) as f64 / dt).round() as u64,
+                            ((slice.io_write_bytes - prev_w) as f64 / dt).round() as u64,
+                        )
+                    } else {
+                        (0, 0)
+                    }
+                }
+                None => (0, 0),
+            };
+            prev_map.prev_account_io.insert(
+                acc.account.uid,
+                (now_inst, slice.io_read_bytes, slice.io_write_bytes),
+            );
+            let eff = plans
+                .get(&acc.account.plan_id)
+                .map(|p| acc.effective_resources(p));
+            let memory_limit_mb = eff
+                .as_ref()
+                .map(|r| serde_json::to_value(r.memory_mb).unwrap_or(serde_json::json!("unlimited")))
+                .unwrap_or_else(|| serde_json::json!("unlimited"));
+            let pids_limit = eff
+                .as_ref()
+                .map(|r| {
+                    serde_json::to_value(r.max_processes).unwrap_or(serde_json::json!("unlimited"))
+                })
+                .unwrap_or_else(|| serde_json::json!("unlimited"));
+
+            rows.push(serde_json::json!({
+                "accountId": acc.account.id,
+                "username": acc.account.username,
+                "uid": acc.account.uid,
+                "readBytesPerSec": read_bps,
+                "writeBytesPerSec": write_bps,
+                "readBytesTotal": slice.io_read_bytes,
+                "writeBytesTotal": slice.io_write_bytes,
+                "readIops": 0,
+                "writeIops": 0,
+                "cpuPercent": 0.0,
+                "cpuUsageUsec": slice.cpu_usage_usec,
+                "memoryCurrentBytes": slice.memory_current_bytes,
+                "memoryLimitMb": memory_limit_mb,
+                "pidsCurrent": slice.pids_current,
+                "pidsLimit": pids_limit,
+                "statusLevel": "ok",
+            }));
+        }
+        rows.sort_by(|a, b| {
+            let ta = a["readBytesPerSec"].as_u64().unwrap_or(0)
+                + a["writeBytesPerSec"].as_u64().unwrap_or(0);
+            let tb = b["readBytesPerSec"].as_u64().unwrap_or(0)
+                + b["writeBytesPerSec"].as_u64().unwrap_or(0);
+            tb.cmp(&ta)
+        });
+        (rows, unmeasured)
     }
 
     pub async fn collect_once(&self) -> Result<HostMetricsObservation> {
@@ -526,16 +704,72 @@ impl HostMetricsService {
 
 impl HostMetricsCollector for HostMetricsService {
     fn sample_host(&self) -> Result<serde_json::Value> {
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "HostMetricsCollector::sample_host requires an active tokio runtime",
-            )
-        })?;
-        let obs = tokio::task::block_in_place(|| handle.block_on(self.collect_once()))?;
+        let fut = self.collect_once();
+        let obs = if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| {
+                let handle = scope.spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| {
+                            xpanel_err(
+                                ErrorCode::ServiceUnavailable,
+                                format!("tokio runtime error: {e}"),
+                            )
+                        })?;
+                    rt.block_on(fut)
+                });
+                handle.join().map_err(|_| {
+                    xpanel_err(
+                        ErrorCode::ServiceUnavailable,
+                        "metrics worker thread panicked",
+                    )
+                })?
+            })?
+        } else {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| {
+                    xpanel_err(
+                        ErrorCode::ServiceUnavailable,
+                        format!("tokio runtime error: {e}"),
+                    )
+                })?;
+            rt.block_on(fut)?
+        };
         serde_json::to_value(obs)
             .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, format!("serialize error: {e}")))
     }
+}
+
+fn parse_psi_avg10(line: &str) -> Option<f64> {
+    for part in line.split_whitespace() {
+        if let Some(raw) = part.strip_prefix("avg10=") {
+            if let Ok(v) = raw.parse::<f64>() {
+                if v.is_finite() && v >= 0.0 {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn read_io_psi(executor: &LinuxHostExecutor) -> (Option<f64>, Option<f64>) {
+    let Ok(Some(raw)) = executor.read_file("/proc/pressure/io").await else {
+        return (None, None);
+    };
+    let mut some_v = None;
+    let mut full_v = None;
+    for line in raw.lines() {
+        if line.starts_with("some ") {
+            some_v = parse_psi_avg10(line);
+        } else if line.starts_with("full ") {
+            full_v = parse_psi_avg10(line);
+        }
+    }
+    (some_v, full_v)
 }
 
 pub async fn build_host_info(

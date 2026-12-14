@@ -207,19 +207,36 @@ pub fn session_token_hash(raw_token: &str, entry_point: Option<EntryPoint>) -> S
     }
 }
 
-pub fn extract_session_token_from_headers(
+pub fn extract_session_token_from_headers_with_secure(
     headers: &HeaderMap,
     entry_point: Option<EntryPoint>,
+    secure: bool,
 ) -> Option<String> {
     let cookie_header = headers.get("cookie").and_then(|v| v.to_str().ok());
     let cookies = parse_cookies(cookie_header);
     match entry_point {
-        Some(ep) => cookies.get(&session_cookie_name(Some(ep), true)).cloned(),
+        Some(ep) => {
+            if secure {
+                cookies.get(&session_cookie_name(Some(ep), true)).cloned()
+            } else {
+                cookies
+                    .get(&session_cookie_name(Some(ep), true))
+                    .or_else(|| cookies.get(&session_cookie_name(Some(ep), false)))
+                    .cloned()
+            }
+        }
         None => cookies
             .get(HOST_SESSION_COOKIE_NAME)
             .or_else(|| cookies.get(SESSION_COOKIE_NAME))
             .cloned(),
     }
+}
+
+pub fn extract_session_token_from_headers(
+    headers: &HeaderMap,
+    entry_point: Option<EntryPoint>,
+) -> Option<String> {
+    extract_session_token_from_headers_with_secure(headers, entry_point, true)
 }
 
 fn aes_gcm_key(purpose_prefix: &str, server_secret: &str) -> Result<[u8; 32], ApiError> {

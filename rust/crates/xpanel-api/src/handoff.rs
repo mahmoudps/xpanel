@@ -748,7 +748,7 @@ pub async fn consume_panel_handoff_login(
     let cookie = format_session_cookie(
         &raw_token,
         ep,
-        state.config.secure_cookies || state.is_verified_https(headers),
+        state.use_secure_cookies(headers, false, false),
         (HANDOFF_SESSION_TTL_MS / 1000) as u64,
     );
     let loc = handoff_landing_path(audience, record.landing);
@@ -1074,7 +1074,7 @@ pub async fn handle_temporary_login(
         )
         .await;
 
-    let secure = state.config.secure_cookies || state.is_verified_https(headers);
+    let secure = state.use_secure_cookies(headers, false, false);
     let max_age_sec = parse_iso_ms(&link.expires_at)
         .map(|exp| ((exp - now).max(1000) / 1000) as u64)
         .unwrap_or(1800);
