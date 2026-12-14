@@ -6,7 +6,7 @@ import { renderWebApp, serveWebUi, type WebAppRenderState } from './app.ts'
 import { isLocale, translator } from './i18n.ts'
 import { LOGIN_CLIENT_SCRIPT } from './login-client.ts'
 import { renderAccountSecurityCard } from './surfaces/account-security.ts'
-import { classicTheme } from './themes/classic/index.ts'
+import { v2Theme } from './themes/v2/theme.ts'
 import * as themeRegistry from './themes/registry.ts'
 import { renderV2AccountSecurityCard, renderV2AccountSecuritySlot, V2_SECURITY_SLOT } from './themes/v2/surfaces/slots.ts'
 import { parseMarkup } from './themes/markup.ts'
@@ -44,13 +44,13 @@ describe('core account security body dispatch', () => {
     const accountSecurity = vi.fn(renderV2AccountSecuritySlot)
     const securityBody = () => `<main><h1>Security</h1>${V2_SECURITY_SLOT}</main>`
     vi.spyOn(themeRegistry, 'resolveUiTheme').mockReturnValue({
-      ...classicTheme,
+      ...v2Theme,
       id: 'v2',
       renderUnavailable: securityBody,
       renderWhm: securityBody,
       renderPanel: securityBody,
       renderMail: securityBody,
-      slots: { ...classicTheme.slots, accountSecurity },
+      slots: { ...v2Theme.slots, accountSecurity },
     })
     return accountSecurity
   }

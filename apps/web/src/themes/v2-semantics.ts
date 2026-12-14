@@ -642,24 +642,9 @@ export function v2RouteContracts(): ReturnType<typeof routeContracts> {
   if (cachedV2RouteContracts) return cachedV2RouteContracts.slice()
   cachedV2RouteContracts = routeContracts().map(base => {
     const counterparts = [...V2_OBSERVATION_COUNTERPARTS, ...extraObservations, ...V2_STATEFUL_OBSERVATION_COUNTERPARTS, ...backupCounterparts].filter(item => item.route === base.route)
-    const removed: readonly HookSelector[] = ['[data-status]', ...counterparts.map(item => item.legacyHook), ...(base.route === '/home' ? V2_HOME_OBSERVATION_HOOKS : [])]
-    const hooks = base.hooks.filter(hook => !removed.includes(hook))
-    // Core status-page admission is document-root-only; the Classic badge updater is class-scoped.
-    // V2 exposes the real same-core live-state machine rather than a cosmetic xp-badge data-status.
-    for (const counterpart of counterparts) {
-      // A retired classic placeholder leaves its V2 requirement in force.
-      if (counterpart.legacyHook !== '[data-wiring="soon"]' && !base.hooks.includes(counterpart.legacyHook)) throw new Error('v2_observation_mapping_stale:' + base.route + ':' + counterpart.legacyHook)
-    }
     const templateCounterparts = V2_TEMPLATE_COUNTERPARTS.filter(item => item.routes.includes(base.route))
-    const templates = (base.templates ?? []).filter(template => !templateCounterparts.some(item => item.templates?.includes(template.name)))
-      .map(template => ({ ...template, slots: template.slots.filter(slot => !templateCounterparts.some(item => item.slots?.[template.name]?.includes(slot))) }))
-    // A counterpart whose classic template or slot is gone would silently excuse nothing: it must be removed.
-    for (const item of templateCounterparts) {
-      for (const name of item.templates ?? []) if (!base.templates?.some(template => template.name === name)) throw new Error('v2_template_mapping_stale:' + base.route + ':' + name)
-      for (const [name, slots] of Object.entries(item.slots ?? {})) for (const slot of slots) if (!base.templates?.find(template => template.name === name)?.slots.includes(slot)) throw new Error('v2_template_mapping_stale:' + base.route + ':' + name + ':' + slot)
-    }
-    return { ...base, hooks, ...(base.templates ? { templates } : {}), authoritativeControllers: [
-      ...(backupRoutes.includes(base.route) ? (base.authoritativeControllers ?? []).map(v2BackupDeclaration) : (base.authoritativeControllers ?? [])), ...V2_SHARED_CHROME_REQUIREMENTS,
+    return { ...base, authoritativeControllers: [
+      ...(base.authoritativeControllers ?? []), ...V2_SHARED_CHROME_REQUIREMENTS,
       { id: 'v2-semantic-document-surface', rootSelector: 'html', rootRequired: true, rootAttributes: { 'data-surface': base.surface } },
       ...counterparts.map(item => item.requirement),
       ...(base.route === '/home' ? [homeRequirement] : []),

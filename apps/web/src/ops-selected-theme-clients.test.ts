@@ -2,7 +2,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { builtinEnvironments, type EnvironmentReturn } from 'vitest/runtime'
 import { translator } from './i18n.ts'
-import { classicOpsClientTemplates } from './themes/classic/ops-client-templates.ts'
 import { v2OpsClientTemplates } from './themes/v2/ops-client-templates.ts'
 import { renderOpsFileSharingWorkspace } from './board-port/ops-file-sharing-workspace.ts'
 import { renderOpsNodesWorkspace } from './board-port/ops-nodes-workspace.ts'
@@ -26,18 +25,16 @@ const fixtures = {
     response: { endpoints: [{ id: 'whk_' + 'a'.repeat(16), url: 'https://hooks.example.test/events', events: ['account.created'], active: true, secretPresent: true }], events: ['account.created'], signatureScheme: 'hmac-sha256-t-v1', secretsLocation: 'server', savedRevision: revision, activeRevision: revision, invalid: false, egress: { state: 'available', reason: null }, deliveries: [{ id: 'internal-delivery-identity', endpointId: 'whk_' + 'a'.repeat(16), event: 'account.created', createdAt: '2026-10-29T12:00:00Z', state: 'delivered', attempts: 1, lastStatus: 200 }] }, expected: 'https://hooks.example.test/events' },
 } as const
 
-describe.each(['classic', 'v2'] as const)('ops selected-theme %s serialized controllers', theme => {
+describe('ops selected-theme v2 serialized controllers', () => {
   for (const family of ['shares', 'nodes', 'integrations'] as const) {
     const fixture = fixtures[family]
     function mount(canRead = true, canManage = true) {
       document.body.innerHTML = fixture.renderer({ locale: 'en', canRead, canManage })
-      if (theme === 'v2') {
-        document.querySelectorAll('template[data-xp-template]').forEach(template => template.remove())
-        document.body.insertAdjacentHTML('beforeend', '<div data-selected-template-source>' + v2OpsClientTemplates(family) + '</div>')
-        const workspace = document.querySelector<HTMLElement>('[data-ops-' + (family === 'integrations' ? 'integrations' : family) + '-workspace]')!
-        const source = document.querySelector('[data-selected-template-source]')!
-        workspace.append(...source.childNodes); source.remove()
-      }
+      document.querySelectorAll('template[data-xp-template]').forEach(template => template.remove())
+      document.body.insertAdjacentHTML('beforeend', '<div data-selected-template-source>' + v2OpsClientTemplates(family) + '</div>')
+      const workspace = document.querySelector<HTMLElement>('[data-ops-' + (family === 'integrations' ? 'integrations' : family) + '-workspace]')!
+      const source = document.querySelector('[data-selected-template-source]')!
+      workspace.append(...source.childNodes); source.remove()
       const send = vi.fn(async () => fixture.response)
       Object.assign(window, { xpT: translator('en'), xpanelSessionRequest: send })
       return { send, boot: () => window.eval(fixture.binding)(async () => true), read: () => document.querySelector<HTMLButtonElement>('[data-ops-' + fixture.prefix + '-action="read"]')! }
@@ -55,7 +52,7 @@ describe.each(['classic', 'v2'] as const)('ops selected-theme %s serialized cont
         expect(log.textContent).toContain('Not issued')
         expect(log.textContent).not.toContain('internal-delivery-identity')
       }
-      if (theme === 'v2') expect(rows.querySelector('[class*="xp-"]')).toBeNull()
+      expect(rows.querySelector('[class*="xp-"]')).toBeNull()
     })
     it(family + ' rejects missing and duplicate selected templates before any request', async () => {
       for (const duplicate of [false, true]) {
@@ -76,9 +73,9 @@ describe.each(['classic', 'v2'] as const)('ops selected-theme %s serialized cont
   }
 })
 
-it('both template sets retain inert initial operations controls', () => {
-  for (const templates of [classicOpsClientTemplates, v2OpsClientTemplates]) for (const family of ['shares', 'nodes', 'integrations'] as const) {
-    document.body.innerHTML = templates(family)
+it('retains inert initial operations controls', () => {
+  for (const family of ['shares', 'nodes', 'integrations'] as const) {
+    document.body.innerHTML = v2OpsClientTemplates(family)
     document.querySelectorAll<HTMLTemplateElement>('template').forEach(template => {
       template.content.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button').forEach(control => expect(control.disabled).toBe(true))
     })

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,11 +47,34 @@ describe('design-qa-gates static compliance & scale checks', () => {
   it('enforces zero Not read, Not observed, and inline styles across themes/v2/pages and browser G1-G16 coverage', () => {
     const source = readFileSync(resolve(SCRIPTS_DIR, 'design-qa-gates.mjs'), 'utf8')
     expect(source).toContain("apps/web/src/themes/v2/pages/")
+    expect(source).toContain("apps/ui/src")
+    expect(source).toContain('CSS.getPlatformFontsForNode')
+    expect(source).toContain('Expected 200 canonical pages')
+    expect(source).toContain('Expected 18 registered document aliases')
     for (const gate of ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16']) {
       expect(source).toContain(`${gate}:`)
     }
     expect(source).toContain('wcag22aa')
     expect(source).toContain('layout-shift')
+  })
+
+  it('rejects forbidden prelaunch naming (classic, signature, smart, v2) inside strict design-system/ui zones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'xpanel-qa-naming-'))
+    try {
+      for (const rel of ['apps/ui/src/tokens', 'apps/web/src/design-system']) {
+        mkdirSync(resolve(dir, rel), { recursive: true })
+      }
+      writeFileSync(
+        resolve(dir, 'apps/ui/src/tokens/tokens.json'),
+        readFileSync(resolve(SCRIPTS_DIR, '../apps/web/src/design-system/tokens.json'), 'utf8'),
+      )
+      writeFileSync(resolve(dir, 'apps/ui/src/classic-card.ts'), 'export const x = 1\n')
+      const res = scanStaticDesignCompliance({ root: dir, scope: 'design-system' })
+      expect(res.passed).toBe(false)
+      expect(res.metrics.namingViolations).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('flags off-scale spacing values cleanly', () => {

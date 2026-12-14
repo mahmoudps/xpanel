@@ -20,7 +20,7 @@ const HEX_COLOR_RE = /(?<!&)#[0-9a-fA-F]{3,8}\b/g
 const FORBIDDEN_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot (?:read|observed)\b/gi
 const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot read\b/gi
 const NOT_OBSERVED_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot observed\b/gi
-const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|v[0-9]+)(?:$|[_-])/i
+const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|classic|signature|v[0-9]+)(?:$|[_-])/i
 
 function stripComments(source) {
   return source.replace(
@@ -44,7 +44,10 @@ function walkFiles(dir, predicate) {
 export function scanStaticDesignCompliance(options = {}) {
   const root = options.root ? resolve(options.root) : ROOT
   const scope = options.scope ?? 'ratchet'
-  const tokens = JSON.parse(readFileSync(resolve(root, 'apps/web/src/design-system/tokens.json'), 'utf8'))
+  const uiTokensPath = resolve(root, 'apps/ui/src/tokens/tokens.json')
+  const legacyTokensPath = resolve(root, 'apps/web/src/design-system/tokens.json')
+  const tokensPath = existsSync(uiTokensPath) ? uiTokensPath : legacyTokensPath
+  const tokens = JSON.parse(readFileSync(tokensPath, 'utf8'))
 
   const findings = {
     scope,
@@ -66,11 +69,15 @@ export function scanStaticDesignCompliance(options = {}) {
     resolve(root, 'apps/web/src/design-system'),
     resolve(root, 'apps/web/src/data'),
     resolve(root, 'apps/web/src/features'),
+    ...(existsSync(resolve(root, 'apps/ui/src')) ? [resolve(root, 'apps/ui/src')] : []),
   ]
   const webSrcRoot = resolve(root, 'apps/web/src')
   const inspectFiles = scope === 'design-system'
-    ? strictRoots.flatMap(dir => walkFiles(dir, (_p, name) => /\.(?:ts|css)$/.test(name) && !name.endsWith('.test.ts')))
-    : walkFiles(webSrcRoot, (_p, name) => /\.(?:ts|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('-fixture.ts'))
+    ? strictRoots.flatMap(dir => walkFiles(dir, (_p, name) => /\.(?:ts|tsx|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx')))
+    : [
+        ...walkFiles(webSrcRoot, (_p, name) => /\.(?:ts|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('-fixture.ts')),
+        ...(existsSync(resolve(root, 'apps/ui/src')) ? walkFiles(resolve(root, 'apps/ui/src'), (_p, name) => /\.(?:ts|tsx|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx')) : []),
+      ]
 
   for (const file of inspectFiles) {
     const rel = relative(root, file).replaceAll('\\', '/')
@@ -78,10 +85,11 @@ export function scanStaticDesignCompliance(options = {}) {
     const inStrictZone = rel.startsWith('apps/web/src/design-system/')
       || rel.startsWith('apps/web/src/data/')
       || rel.startsWith('apps/web/src/features/')
+      || rel.startsWith('apps/ui/src/')
     const inV2SurfaceZone = rel.startsWith('apps/web/src/themes/v2/pages/')
       || rel === 'apps/web/src/themes/v2/tool-card-view.ts'
 
-    const base = rel.split('/').pop().replace(/\.(?:ts|css|json)$/, '')
+    const base = rel.split('/').pop().replace(/\.(?:tsx|ts|css|json)$/, '')
     if (inStrictZone && FORBIDDEN_NAMING_RE.test(base)) {
       findings.metrics.namingViolations++
       findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden identifier/filename: ${base}` })
@@ -121,7 +129,7 @@ export function scanStaticDesignCompliance(options = {}) {
       if (inStyle > 0) {
         findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${inStyle} inline style= attribute(s)` })
       }
-      if (rel !== 'apps/web/src/design-system/styles/tokens.css' && rel !== 'apps/web/src/design-system/tokens.ts') {
+      if (rel !== 'apps/web/src/design-system/styles/tokens.css' && rel !== 'apps/web/src/design-system/tokens.ts' && !rel.startsWith('apps/ui/src/tokens/')) {
         const hexMatches = text.match(HEX_COLOR_RE) ?? []
         if (hexMatches.length > 0) {
           findings.metrics.rawHexCount += hexMatches.length
@@ -186,21 +194,34 @@ export function scanStaticDesignCompliance(options = {}) {
     if (JSON.stringify(actualOrder) !== JSON.stringify(expectedOrder)) {
       findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `xWHM section order/count mismatch: ${actualOrder.join(',')}` })
     }
+    let canonicalPageCount = 0
     for (const surface of parsedNav) {
       for (const sec of surface.sections) {
         if (sec.pages.length > 12) {
           findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `${surface.surface}:${sec.id} exceeds 12 pages (${sec.pages.length})` })
         }
         for (const page of sec.pages) {
+          canonicalPageCount++
           if (page.id.endsWith('-more') || page.route.endsWith('/more') || page.route.endsWith('/restore-more')) {
             findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `Folded -more page still canonical: ${page.route}` })
           }
         }
       }
     }
+    if (canonicalPageCount !== 200) {
+      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `Expected 200 canonical pages, found ${canonicalPageCount}` })
+    }
     const navApiSrc = readFileSync(navApiPath, 'utf8')
     if (!navApiSrc.includes('CATALOG_PAGE_DISPOSITIONS')) {
       findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/navigation.ts', detail: 'Missing CATALOG_PAGE_DISPOSITIONS registry' })
+    }
+    const aliasesMatch = /registeredDocumentAliases\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\)/.exec(navApiSrc)
+    const aliasLitCount = aliasesMatch ? (aliasesMatch[1].match(/['"]\/[^'"]+['"]/g) ?? []).length : 0
+    const aliasParenCount = aliasesMatch ? (aliasesMatch[1].match(/parentRoute\s*:/g) ?? []).length : 0
+    // Count routes mapped in registeredDocumentAliases: 7 store + 3 whm store + 4 mail + 4 Object.freeze rows = 18
+    const aliasCount = aliasLitCount - aliasParenCount
+    if (aliasCount !== 18) {
+      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/navigation.ts', detail: `Expected 18 registered document aliases, found ${aliasCount}` })
     }
   }
 
@@ -454,7 +475,21 @@ export async function runBrowserGates({
 
           await injectTestScript(page, axeSource)
           await page.keyboard.press('Tab').catch(() => {})
-          const domAudit = await page.evaluate(async (modeArg) => {
+          let cdpFonts = []
+          try {
+            const cdp = await context.newCDPSession(page)
+            await cdp.send('DOM.enable')
+            await cdp.send('CSS.enable')
+            const doc = await cdp.send('DOM.getDocument', { depth: 1 })
+            const bodyNode = await cdp.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: 'body' })
+            if (bodyNode.nodeId) {
+              const info = await cdp.send('CSS.getPlatformFontsForNode', { nodeId: bodyNode.nodeId })
+              cdpFonts = (info.fonts ?? []).map(f => f.familyName)
+            }
+            await cdp.detach()
+          } catch {}
+
+          const domAudit = await page.evaluate(async ({ modeArg, cdpFontFamilies }) => {
             const bodyText = document.body.innerText ?? ''
             const hasNotRead = /\bNot (?:read|observed)\b|غير مقروء/i.test(bodyText)
             const hasNonAsciiDigits = /[\u0660-\u0669\u06F0-\u06F9]/.test(bodyText)
@@ -475,19 +510,49 @@ export async function runBrowserGates({
               .map(el => el.textContent?.trim() ?? '')
 
             const isDesktop = window.innerWidth >= 1200
+            const topbarHeight = document.querySelector('header[data-topbar], .ds-topbar, .v2-topbar')?.getBoundingClientRect().height ?? 0
             const theadTop = document.querySelector('table thead')?.getBoundingClientRect().top ?? 0
             const firstRowTop = document.querySelector('table tbody tr:not([hidden])')?.getBoundingClientRect().top ?? 0
             const primaryTop = document.querySelector('[data-ds-wizard], .v2-kpi-row')?.getBoundingClientRect().top ?? 0
+            const emptyBulkBarVisible = Array.from(document.querySelectorAll('[data-bulk-bar]'))
+              .some(bar => {
+                const s = getComputedStyle(bar)
+                const r = bar.getBoundingClientRect()
+                const selected = document.querySelectorAll('input[type="checkbox"][data-row-select]:checked').length
+                return selected === 0 && !bar.hasAttribute('hidden') && s.display !== 'none' && s.visibility !== 'hidden' && r.height > 0
+              })
             const yBudgetViolation = isDesktop && (
-              primaryTop > 0
+              (topbarHeight > 68)
+              || (primaryTop > 0
                 ? primaryTop > 260
-                : ((theadTop > 0 && theadTop > 290) || (firstRowTop > 0 && firstRowTop > 340))
+                : ((theadTop > 0 && theadTop > 290) || (firstRowTop > 0 && firstRowTop > 340)))
             )
 
             const inlineStylesOutsideCharts = Array.from(document.querySelectorAll('main [style]'))
-              .filter(el => !el.closest('.v2-chart, .ds-chart'))
+              .filter(el => !el.closest('.v2-chart, .ds-chart, [data-chart-bar]'))
               .length
-            const arabicFontOk = modeArg.locale !== 'ar' || (html.dir === 'rtl' && /IBM Plex Sans Arabic/i.test(getComputedStyle(document.body).fontFamily))
+            const externalFontOrigins = performance.getEntriesByType('resource')
+              .filter(e => e.initiatorType === 'css' || /\.(?:woff2?|ttf|otf)(?:\?|$)/i.test(e.name))
+              .map(e => {
+                try { return new URL(e.name, location.href).origin } catch { return '' }
+              })
+              .filter(origin => origin && origin !== location.origin)
+            const computedBodyFont = getComputedStyle(document.body).fontFamily
+            const arabicFontOk = modeArg.locale !== 'ar' || (
+              html.dir === 'rtl'
+              && /IBM Plex Sans Arabic/i.test(computedBodyFont)
+              && (!cdpFontFamilies.length || cdpFontFamilies.some(f => /IBM Plex Sans Arabic/i.test(f)))
+              && externalFontOrigins.length === 0
+            )
+            const sameOriginFontOk = externalFontOrigins.length === 0
+            const allowedSpacePx = new Set([0, 4, 8, 12, 16, 24, 32, 48, 64])
+            const spacingOffScale = Array.from(document.querySelectorAll('.ds-card, .ds-form, .ds-field'))
+              .flatMap(el => {
+                const s = getComputedStyle(el)
+                return [s.paddingTop, s.paddingBottom, s.rowGap, s.columnGap]
+                  .map(v => Number.parseFloat(v))
+                  .filter(n => Number.isFinite(n) && n > 0 && !allowedSpacePx.has(Math.round(n)))
+              })
             const badTimestampCount = Array.from(document.querySelectorAll('[data-ds-ts]'))
               .filter(el => {
                 const txt = el.textContent?.trim() ?? ''
@@ -566,8 +631,11 @@ export async function runBrowserGates({
               hasRawIsoTimestamp,
               rawRouteHeader,
               yBudgetViolation,
+              emptyBulkBarVisible,
               inlineStylesOutsideCharts,
               arabicFontOk,
+              sameOriginFontOk,
+              spacingOffScaleCount: spacingOffScale.length,
               badTimestampCount,
               contradictoryStateCount,
               hasFocusTarget,
@@ -584,19 +652,19 @@ export async function runBrowserGates({
               oversizedTable,
               axeViolations: axeSerious.map(v => `${v.id}:${v.nodes.length}`),
             }
-          }, mode)
+          }, { modeArg: mode, cdpFontFamilies: cdpFonts })
 
           const gates = {
             G1: domAudit.h1s.length === 1 && domAudit.modeMatch,
             G2: domAudit.h1s.length === 1
               && (!domAudit.activeNav.length || domAudit.activeNav.includes(domAudit.h1s[0]))
               && (!domAudit.crumbs.length || domAudit.crumbs.includes(domAudit.h1s[0])),
-            G3: domAudit.h1s.length === 1 && !domAudit.rawRouteHeader && !domAudit.yBudgetViolation,
+            G3: domAudit.h1s.length === 1 && !domAudit.rawRouteHeader && !domAudit.yBudgetViolation && !domAudit.emptyBulkBarVisible,
             G4: !domAudit.hasNotRead,
             G5: !domAudit.hasNonAsciiDigits && !domAudit.hasRawSeconds && !domAudit.hasRawIsoTimestamp,
-            G6: domAudit.inlineStylesOutsideCharts === 0,
+            G6: domAudit.inlineStylesOutsideCharts === 0 && domAudit.spacingOffScaleCount === 0,
             G7: !domAudit.oversizedTable && !domAudit.tooTall,
-            G8: domAudit.arabicFontOk && domAudit.modeMatch,
+            G8: domAudit.arabicFontOk && domAudit.sameOriginFontOk && domAudit.modeMatch,
             G9: domAudit.badTimestampCount === 0,
             G10: domAudit.contradictoryStateCount === 0,
             G11: !domAudit.overflowX && domAudit.smallTargets.length === 0,

@@ -44,7 +44,7 @@ SQLite memory belongs to the processes that use it and must be included in their
 - Use the exact versions in [.node-version](../.node-version), [package.json](../package.json) and [pnpm-lock.yaml](../pnpm-lock.yaml). Follow the [runtime policy](decisions/runtime.md).
 - TypeScript runs through Node native type stripping. Use explicit `.ts` imports and `import type`; avoid unsupported emit-dependent syntax.
 - Use English identifiers, comments, technical documentation and source strings. Translate user-facing text through shared catalogs.
-- Name files, modules, exports, classes, functions and attributes after their domain role using standard engineering terms. Never introduce versioned identifiers (`v0`, `v1`, `v2`, `v3`) during prelaunch or subjective marketing adjectives (`smart`, `hero`, `legacy`, `super`, `magic`). Avoid patch-on-patch shims; fix root causes cleanly inside the canonical layer.
+- Name files, modules, exports, classes, functions and attributes after their domain role using standard engineering terms. Never introduce versioned identifiers (`v0`-`v9`), legacy theme layer names (`classic`, `signature`), or subjective marketing adjectives (`smart`, `hero`, `legacy`, `super`, `magic`) during prelaunch. Avoid patch-on-patch shims; fix root causes cleanly inside the canonical layer.
 - Keep errors stable and typed. Preserve denial and failure distinctions without exposing internal paths, commands, secrets or raw backend errors.
 - Prefer small functions and existing platform features. Explain non-obvious constraints and tradeoffs in comments.
 - Ship complete behavior and remove dead or replaced paths. Do not substitute placeholder data, fake success or swallowed errors for a missing implementation.
@@ -91,36 +91,23 @@ See [TESTING.md](TESTING.md) for executable commands.
 
 ## UI and internationalization
 
-- Translate through the shared catalogs, not inline language pairs. Supported languages come from one registry (`packages/core/src/i18n/locales.ts`: BCP 47 tag, endonym, direction, ISO 15924 script). UI copy is written once as English source text in ICU MessageFormat (`{name}`, `plural`, `select`) and translated in gettext PO catalogs (`apps/web/src/locales/<tag>.po`; catalog names in `packages/catalog/src/locales/<tag>.po`), with `msgctxt` where one source text needs different translations. Server code uses `translator(locale)`; browser bindings use the page translator `xpT`; stored messages are marked with `msgid`/`msgctxt`. Direction, script-specific typography and language switchers derive from the registry, never from a comparison with a language code. A page's language is `?lang=` when it names a supported locale, then the saved preference, then `Accept-Language` (RFC 4647 lookup), then English. Adding a language means a registry entry and its PO files; `node scripts/i18n-catalog.mjs pot` writes the template and `check` reports missing or unused messages.
+[DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) is the sole design reference for `xPanel` (`:2083`), `xWHM` (`:2087`), and `xMail` (`:2096`).
+
+- Translate through the shared catalogs, not inline language pairs. Supported languages come from one registry (`packages/core/src/i18n/locales.ts`: BCP 47 tag, endonym, direction, ISO 15924 script). UI copy is written once as English source text in ICU MessageFormat (`{name}`, `plural`, `select`) and translated in shared gettext PO catalogs (with catalog names in `packages/catalog/src/locales/<tag>.po`), using `msgctxt` where one source text needs different translations. Direction, script-specific typography and language switchers derive from the registry, never from a comparison with a language code. A page's language is `?lang=` when it names a supported locale, then the saved preference, then `Accept-Language` (RFC 4647 lookup), then English. Adding a language means a registry entry and its PO files; `node scripts/i18n-catalog.mjs pot` writes the template and `check` reports missing or unused messages.
 - Support English and Arabic as maintained locales with appropriate direction and logical layout. Keep all displayed digits ASCII `0-9`, including dates, references, percentages and interpolated values.
 - Align values directly beneath their labels on the same field edge. Isolate LTR values inside Arabic fields without moving them to the opposite edge. Measure actual browser geometry on desktop and mobile; extend the same contract to print and exported documents.
 - Use meaningful labels, accessible names, visible focus, keyboard navigation, contrast and touch targets of at least 44 px where required by the interface contract.
 - Dialogs and modal navigation must manage focus, Escape, Tab/Shift+Tab loops, background interaction and focus return. Test native disclosure controls and collapsed content. Reduced-motion styles must make a modal visible before focus entry; disable transitions and animations rather than leaving a tiny visibility-transition window.
 - Show loading, empty, unavailable, error and no-permission states truthfully. Confirm consequential actions and display server-reported outcomes. Keep dedicated login screens compact, with the essential form visible on small screens and a server-selected surface identity.
 - Preserve selected language, theme, density and authorized account context through document navigation, Back/Forward and reload. Test focus return across the `959/960px` shell breakpoint, keyboard shortcuts, long-form scroll and reduced-motion behavior. Laboratory timing samples do not establish production INP or capacity.
-- Page search lists all currently available authorized destinations, with localized filtering, a clear no-match state, Arrow Up/Down selection and Enter navigation. It does not execute arbitrary commands, invent actions or add unavailable capabilities. Keep its list scroll bounded and retain native editing inside inputs and textareas.
+- Page search (`Ctrl+K`) lists all currently available authorized destinations and actions, with localized filtering, a clear no-match state, Arrow Up/Down selection and Enter navigation. It never invents unauthorized actions or unavailable capabilities. Keep its list scroll bounded and retain native editing inside inputs and textareas.
 - Mail rendering must distinguish observations from usable operations. Keep Send disabled and non-submitting until the production delivery contract is connected and qualified; an inbox layout alone does not establish mailbox authentication, SMTP or IMAP.
 - Never invent account context, generation numbers, references or successful service outcomes in the browser. User-facing public references must come from their authoritative persisted allocator.
-- Product pages load fonts and assets from the panel's own origin only: no font CDN, preconnect or other external origin. The IBM Plex files ship unmodified under `apps/web/src/vendor/plex/` with their license. Observe loaded font faces and network failures during acceptance.
+- Product pages load fonts and assets from the panel's own origin only: no font CDN, preconnect or other external origin. The IBM Plex `.woff2` files ship unmodified with their license. Observe loaded font faces and network failures during acceptance.
 
 ### Typography and spacing roles
 
-Use IBM Plex Sans for English interface text and IBM Plex Sans Arabic for Arabic interface text. Noto Sans Arabic remains an allowed fallback face, not the Arabic UI face. Keep ordinary navigation, labels, buttons, headings and values in the interface family. The sign-in xPanel, xWHM and xMail wordmarks and the reference mail header wordmark use IBM Plex Mono. This explicit wordmark exception does not extend to ordinary interface text or headings. Otherwise reserve IBM Plex Mono for code, commands, file paths and technical identifiers; tabular numbers do not by themselves require a monospace family.
-
-| Role | Font size | Latin line height | Arabic line height |
-|---|---|---|---|
-| Caption | 13px | 20px | 22px |
-| Label | 14px | 22px | 24px |
-| Body and ordinary controls | 16px | 24px | 26px |
-| Card heading | 18px | 28px | 30px |
-| Page heading | 26px | 34px | 36px |
-| Mobile input | 16px | 24px | 24px |
-
-Arabic uses additional vertical room for its glyphs; Latin and Arabic line heights are not identical. The dedicated wordmarks retain their product typography; their Mono exception does not change the proportional font or line-height requirements for ordinary interface text and headings.
-
-The primary layout rhythm uses 8px between a label and its value, 16px between fields, 24px between groups or within desktop cards, and 32px between larger sections. Phone cards use 16px padding. Utility icon spacing is separate from form/group rhythm. Generic controls retain at least 44px height; login inputs use 48px.
-
-Keep the 44px minimum interaction target independently of the text line height. Use shared field/card/section spacing roles and consistent alignment; do not compensate for inconsistent typography with isolated offsets or unrelated gaps. Verify computed font family, loaded font faces, role sizes, line heights, logical edges and clipping in the actual browser. Defined roles are a contract, not a claim that every screen has passed visual acceptance.
+Use IBM Plex Sans for English interface text, IBM Plex Sans Arabic for Arabic interface text, and IBM Plex Mono for code, commands, file paths, technical identifiers, and dedicated wordmarks (ending in `sans-serif` fallback so embedded Arabic text stays connected). See [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) for the exact 7-step type scale (`12..32px`), Latin vs Arabic line-heights, spacing rhythm (`8px` label-to-value, `16px` sibling fields / phone card padding, `24px` groups / desktop card padding, `32px` sections), `44px` minimum interaction targets, and `48px` login inputs.
 
 ### First-screen content density and above-the-fold budget
 

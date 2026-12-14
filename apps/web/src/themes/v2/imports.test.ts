@@ -50,9 +50,9 @@ describe('v2 theme import boundary', () => {
     expect(problems).toEqual([])
   })
 
-  it('flags classic files, other themes and unlisted modules', () => {
+  it('flags foreign themes and unlisted modules', () => {
     const file = join(THEME, 'components', 'card.ts')
-    for (const specifier of ['../../../tokens.ts', '../../../chrome.ts', '../../../shell.ts', '../../../surfaces/xwhm.ts', '../../../board-port/x.ts', '../../classic/index.ts', 'some-package']) {
+    for (const specifier of ['../../../tokens.ts', '../../../chrome.ts', '../../../shell.ts', '../../../surfaces/xwhm.ts', '../../../board-port/x.ts', '../../other/index.ts', 'some-package']) {
       expect(violation(file, specifier), specifier).toBeDefined()
     }
     expect(violation(file, '../../../i18n.ts')).toBeUndefined()

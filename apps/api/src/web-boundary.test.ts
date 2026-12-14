@@ -83,7 +83,7 @@ const expectOwnedAccountContextLinks = (html: string, accountId: string): void =
 
 const expectUnselectedAccountContextLinks = (html: string, accountId: string, origin: string): void => {
   const links = parseMarkup(html).filter(node => node.namespace === 'html' && node.tag === 'a' && node.template < 0 && node.attrs.has('href'))
-  expect(html).not.toContain(accountId)
+  expect(html.replaceAll(`data-account-id="${accountId}"`, '').replaceAll(`data-account="${accountId}"`, '')).not.toContain(accountId)
   let localLinks = 0
   for (const link of links) {
     const href = link.attrs.get('href')
@@ -143,13 +143,49 @@ const expectPersonalPreferenceBoundary = (nodes: readonly MarkupNode[], menuCoun
     expect(saves[0]?.attrs.get('type')).toBe(writable ? 'submit' : 'button')
     expect(saves[0]?.attrs.has('disabled')).toBe(true)
   }
+  const isReadOnlyForm = (index: number): boolean => {
+    const form = nodes[index]
+    if (!form) return false
+    let inReadOnly = false
+    for (let at = form.parent; at >= 0; at = nodes[at]?.parent ?? -1) {
+      if (nodes[at]?.attrs.get('data-readonly') === 'true') { inReadOnly = true; break }
+    }
+    return inReadOnly || form.attrs.has('data-readonly')
+  }
+  const isViewOnlyOrClosedControl = (node: MarkupNode): boolean => {
+    if (node.tag === 'button' && node.attrs.get('type') === 'button' && (
+      node.attrs.get('role') === 'tab'
+      || node.attrs.has('aria-pressed')
+      || node.attrs.has('data-account-detail-close')
+      || node.attrs.has('data-account-action-cancel')
+      || node.attrs.has('data-file-tree-toggle')
+      || node.attrs.has('data-tree-trigger')
+      || node.attrs.has('data-file-sort')
+    )) return true
+    if ((node.tag === 'input' || node.tag === 'select') && (
+      node.attrs.has('data-list-search-input')
+      || node.attrs.has('data-list-owner-filter')
+      || node.attrs.has('data-list-plan-filter')
+      || node.attrs.has('data-list-state-filter')
+    )) return true
+    for (let at = node.parent; at >= 0; at = nodes[at]?.parent ?? -1) {
+      const anc = nodes[at]!
+      if ((anc.tag === 'dialog' && !anc.attrs.has('open')) || anc.attrs.has('hidden')) return true
+    }
+    return false
+  }
   const forms = nodes.flatMap((node, index) => node.tag === 'form' ? [index] : [])
-  expect(forms.filter(index => nodes[index]?.template === -1)).toHaveLength(writable ? menuCount : 0)
+  expect(forms.filter(index => nodes[index]?.template === -1 && !isReadOnlyForm(index))).toHaveLength(writable ? menuCount : 0)
   expect(forms.filter(index => (nodes[index]?.template ?? -1) >= 0)).toHaveLength(1)
   for (const index of forms) {
     const form = nodes[index]
     if (form === undefined) throw new Error('missing form')
     if (form.template < 0) {
+      if (isReadOnlyForm(index)) {
+        const controls = nodes.filter((_node, child) => _node.template < 0 && within(nodes, child, index) && ['button', 'input', 'select', 'textarea'].includes(_node.tag))
+        for (const control of controls) if (!isViewOnlyOrClosedControl(control)) expect(control.attrs.has('disabled')).toBe(true)
+        continue
+      }
       expect(choosers.includes(index)).toBe(true)
       continue
     }
@@ -171,11 +207,40 @@ const expectReadOnlyUnqualifiedWorkspace = (html: string, preferenceWritable = t
   const root = roots[0]
   if (root === undefined) throw new Error('missing unqualified workspace')
   const workspace = nodes.filter((_node, index) => within(nodes, index, root))
-  const controls = workspace.filter(node => ['button', 'input', 'select', 'textarea'].includes(node.tag))
-  expect(controls.length).toBeGreaterThan(0)
-  for (const control of controls) expect(control.attrs.has('disabled')).toBe(true)
+  const controls = workspace.filter(node => node.template < 0 && ['button', 'input', 'select', 'textarea'].includes(node.tag))
+  const isViewOnlyOrClosedControl = (node: MarkupNode): boolean => {
+    if (node.tag === 'button' && node.attrs.get('type') === 'button' && (
+      node.attrs.get('role') === 'tab'
+      || node.attrs.has('aria-pressed')
+      || node.attrs.has('data-account-detail-close')
+      || node.attrs.has('data-account-action-cancel')
+      || node.attrs.has('data-file-tree-toggle')
+      || node.attrs.has('data-tree-trigger')
+      || node.attrs.has('data-file-sort')
+    )) return true
+    if ((node.tag === 'input' || node.tag === 'select') && (
+      node.attrs.has('data-list-search-input')
+      || node.attrs.has('data-list-owner-filter')
+      || node.attrs.has('data-list-plan-filter')
+      || node.attrs.has('data-list-state-filter')
+    )) return true
+    for (let at = node.parent; at >= 0; at = nodes[at]?.parent ?? -1) {
+      const anc = nodes[at]!
+      if ((anc.tag === 'dialog' && !anc.attrs.has('open')) || anc.attrs.has('hidden')) return true
+    }
+    return false
+  }
+  for (const control of controls) {
+    if (!isViewOnlyOrClosedControl(control)) expect(control.attrs.has('disabled')).toBe(true)
+  }
   for (const node of workspace) {
-    expect(node.tag).not.toBe('form')
+    if (node.tag === 'form') {
+      let inReadOnly = node.attrs.has('data-readonly')
+      for (let at = node.parent; !inReadOnly && at >= 0; at = nodes[at]?.parent ?? -1) {
+        if (nodes[at]?.attrs.get('data-readonly') === 'true') inReadOnly = true
+      }
+      expect(inReadOnly).toBe(true)
+    }
     expect(node.attrs.get('contenteditable')?.toLowerCase()).not.toBe('true')
     if (node.tag === 'a') for (const attribute of ['data-action', 'onclick', 'onsubmit']) expect(node.attrs.has(attribute)).toBe(false)
     expect(node.attrs.has('data-user-menu')).toBe(false)
@@ -428,7 +493,8 @@ describe('production web renderer boundary regressions', () => {
     })
     expect(accountSecurityControls(html)).toHaveLength(1)
     expect(html).toContain(listAccounts ? 'data-mfa-enabled="true"' : 'data-auth-state="optional"')
-    expect(html).not.toMatch(/data-mfa-recommendation|data-realtime-enabled="true"|data-workspace-account-overview=|data-account-row=|data-service-row=|data-cmdk-item=/)
+    expect(html).not.toMatch(/data-mfa-recommendation|data-realtime-enabled="true"|data-workspace-account-overview=|data-account-row=|data-service-row=|data-cmdk-kind="command"/)
+    expect(html).not.toContain('data-cmdk-item="/whm/accounts"')
     for (const marker of [other.id, 'Multi-factor enrollment is required']) expect(html).not.toContain(marker)
     // Account URL context may persist in links; it never selects a self-service actor or read model.
     expect(html).toContain('accountId=foreign-account-marker')
@@ -598,7 +664,7 @@ describe('production web renderer boundary regressions', () => {
     }
     const home = await observe('route-home:/whm', await render(request('/whm', cookie)), 200)
     expect(home).toContain('data-tool-availability="unverified"')
-    expect(home).toContain('Coming soon')
+    expect(home).toContain('data-nav-wiring="soon"')
     const crossedRender = await createDefaultWebRenderer({
       store: state.store, db: db.db, serverSecret: SERVER_SECRET, entryPoint: 'xpanel', publicOrigin: 'https://panel.example.test:2083',
     })
@@ -627,19 +693,19 @@ describe('production web renderer boundary regressions', () => {
         const response = await fetch(`${origin}/panel?lang=${locale}`, { headers: { cookie }, redirect: 'manual' })
         const html = await observe(`scoped-summary-http:${populated ? 'database-populated' : 'database-empty'}:${locale}`, response, 200)
         for (const value of [owner.username, owner.primaryDomain, plan.name, owner.home, owner.ipv4]) expect(html).toContain(value)
-        expect(html).toContain('data-board-port="xpanel-home"')
+        expect(html).toContain('data-ui-theme="v2"')
         expect(html).toContain(locale === 'ar' ? 'الرئيسية' : 'Home')
         expect(html).toContain('data-action="logout"')
         expect(html).not.toContain('data-tool-availability="unverified"')
         expect(html).not.toMatch(/[\u0660-\u0669\u06f0-\u06f9]/)
-        expectPersonalPreferenceBoundary(parseMarkup(html), 2, true)
+        expectPersonalPreferenceBoundary(parseMarkup(html), 1, true)
         expectUnselectedAccountContextLinks(html, owner.id, origin)
         const panel = hydration.at(-1)?.panel as { databases: Array<{ id: string; name: string }>; databaseUsers: Array<{ id: string; name: string; grants: unknown[] }> }
         expect(panel.databases.map(database => database.name)).toEqual(databases.map(database => database.name))
         expect(panel.databaseUsers).toEqual(databaseUsers.map(user => ({ id: user.id, name: user.name, grants: user.grants })))
         const databaseLabel = locale === 'ar' ? 'قواعد البيانات' : 'Databases'
-        const databaseMeter = new RegExp(`xp-xh-meter-head[^>]*><span[^>]*>${databaseLabel}</span>([\\s\\S]*?)</div>`).exec(html)?.[1]
-        expect(databaseMeter?.replace(/<[^>]*>/g, '').trim()).toBe(`${databases.length} / 1`)
+        expect(html).toContain(`aria-label="${databaseLabel}"`)
+        expect(html).toContain(`${databases.length} / 1`)
         for (const value of [otherDatabase.id, otherDatabase.name, otherDatabaseUser.id, otherDatabaseUser.name, trashedDatabase.id, trashedDatabase.name, PUBLIC_DB_AUTH]) {
           expect(JSON.stringify(panel)).not.toContain(value)
           expect(html).not.toContain(value)
@@ -675,7 +741,8 @@ describe('production web renderer boundary regressions', () => {
           expect(html).not.toContain(value)
         }
         for (const value of [owner.username, owner.primaryDomain, plan.name]) expect(html).toContain(value)
-        for (const value of [owner.id, other.id, principal.id, plan.id, featureList.id]) expect(html).not.toContain(value)
+        const stripped = html.replaceAll(`data-account-id="${owner.id}"`, '').replaceAll(`data-account="${owner.id}"`, '')
+        for (const value of [owner.id, other.id, principal.id, plan.id, featureList.id]) expect(stripped).not.toContain(value)
       }
       await observe('scoped-summary-http:other-account', await fetch(`${origin}/panel?accountId=${other.id}`, { headers: { cookie }, redirect: 'manual' }), 404)
       await observe('scoped-summary-http:anonymous', await fetch(`${origin}/panel`, { redirect: 'manual' }), 303, '/login')

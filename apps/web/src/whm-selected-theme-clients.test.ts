@@ -2,20 +2,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { builtinEnvironments, type EnvironmentReturn } from 'vitest/runtime'
 import { translator } from './i18n.ts'
-import { renderWhmSurface } from './surfaces/xwhm.ts'
-import { renderWhmJobsWorkspace } from './board-port/whm-jobs-workspace.ts'
-import { renderWhmMailQueueWorkspace } from './board-port/whm-mail-queue-workspace.ts'
 import { renderV2WhmJobs } from './themes/v2/pages/xwhm/activity/jobs.ts'
 import { renderV2WhmPanelData } from './themes/v2/pages/xwhm/panel/data.ts'
 import { renderV2WhmMailPage } from './themes/v2/pages/xwhm/mail/index.ts'
-import { classicWhmClientTemplates } from './themes/classic/whm-client-templates.ts'
 import { v2WhmClientTemplates } from './themes/v2/whm-client-templates.ts'
 import { WHM_CLIENT_TEMPLATE_BINDING } from './whm-client-templates.ts'
 import { WHM_PANEL_DATA_CLIENT_BINDING } from './whm-panel-data-client.ts'
 import { WHM_JOBS_CLIENT_BINDING } from './whm-jobs-client.ts'
 import { WHM_MAIL_QUEUE_CLIENT_BINDING } from './whm-mail-queue-client.ts'
 
-type Theme = 'classic' | 'v2'
 type Send = (method: string, path: string, body?: unknown) => Promise<unknown>
 type TestDom = { window: Window & typeof globalThis }
 let testDom: EnvironmentReturn | undefined
@@ -54,11 +49,11 @@ const job = { id, referenceCode: 'XP-JOB-2026-000123', kind: 'system.packages.up
   createdAt: at, startedAt: at, finishedAt: null, steps: [{ id: 'refresh', title: 'Refresh package lists', state: 'succeeded', exitCode: 0 }],
   error: null, failureClass: null, cancelRequested: false, verification: null, logBytes: 4 }
 
-describe.each(['classic', 'v2'] as const)('selected WHM %s controller templates', theme => {
+describe('selected WHM v2 controller templates', () => {
   it('updates named generation slots and the visible current label through a verified rollback', async () => {
     const principal = { kind: 'root' as const, id: 'fixture-root', username: 'operator' }
     const props = { locale: 'en' as const, activeRoute: '/whm/panel/data', generationId: 9, principal }
-    const html = theme === 'classic' ? renderWhmSurface(props) : renderV2WhmPanelData(translator('en'), props, { canRead: true, canManage: true })
+    const html = renderV2WhmPanelData(translator('en'), props, { canRead: true, canManage: true })
     const active = { id: 9, createdAt: at, status: 'active', checksum: 'a'.repeat(64) }, target = { id: 7, createdAt: at, status: 'superseded', checksum: 'b'.repeat(64) }
     const restored = { id: 10, createdAt: at, status: 'active', checksum: target.checksum }
     let wrote = false
@@ -76,13 +71,12 @@ describe.each(['classic', 'v2'] as const)('selected WHM %s controller templates'
     expect(send.mock.calls.map(call => call.slice(0, 2))).toEqual([['GET', '/api/generations'], ['GET', '/api/generations'], ['POST', '/api/generations/7/rollback'], ['GET', '/api/generations']])
     expect(node(dom, '[data-generations-current-label]').textContent).toBe('Generation 10')
     expect(node(dom, '[data-generations-status]').getAttribute('data-state')).toBe('restored')
-    if (theme === 'v2') expect(node(dom, '[data-generation-row="10"]').querySelector('[class*="xp-"]')).toBeNull()
+    expect(node(dom, '[data-generation-row="10"]').querySelector('[class*="xp-"]')).toBeNull()
   })
 
   it('keeps job list, selected details and log readable without cancellation authority', async () => {
     for (const missing of [false, true]) {
-      const html = theme === 'classic' ? renderWhmJobsWorkspace({ locale: 'en', canRead: true, canManage: false })
-        : renderV2WhmJobs({ locale: 'en', observationAuthority: { canRead: true, canManage: false } })
+      const html = renderV2WhmJobs({ locale: 'en', observationAuthority: { canRead: true, canManage: false } })
       const send = vi.fn<Send>(async (_method, path) => path.startsWith('/api/jobs?') ? { jobs: [job] } : path.includes('/log')
         ? { id, available: true, offset: 0, nextOffset: 4, total: 4, truncated: false, text: 'read' } : { job })
       const ask = vi.fn(async () => true)
@@ -98,13 +92,13 @@ describe.each(['classic', 'v2'] as const)('selected WHM %s controller templates'
       expect(ask).not.toHaveBeenCalled()
       expect(send.mock.calls.some(([method]) => method === 'POST')).toBe(false)
       expect(node(dom, '#whm-jobs-detail')).toBeTruthy()
-      if (theme === 'v2') expect(node(dom, '[data-whm-jobs-field="status"]').querySelector('[class*="xp-"]')).toBeNull()
+      expect(node(dom, '[data-whm-jobs-field="status"]').querySelector('[class*="xp-"]')).toBeNull()
     }
   })
 
   it('clears a stale server-rendered generation label when a fresh read has no active generation', async () => {
     const props = { locale: 'en' as const, activeRoute: '/whm/panel/data', generationId: 9, principal: { kind: 'root' as const, id: 'fixture-root', username: 'operator' } }
-    const html = theme === 'classic' ? renderWhmSurface(props) : renderV2WhmPanelData(translator('en'), props, { canRead: true, canManage: true })
+    const html = renderV2WhmPanelData(translator('en'), props, { canRead: true, canManage: true })
     const send = vi.fn<Send>(async () => ({ generations: [], currentGeneration: null, desiredState: null, canRollback: false, rollbackEligibleGenerationIds: [] }))
     const dom = boot(html, WHM_PANEL_DATA_CLIENT_BINDING, send); await tick()
     expect(node(dom, '[data-generations-current-label]').textContent).toBe('No configuration generation is active')
@@ -114,8 +108,7 @@ describe.each(['classic', 'v2'] as const)('selected WHM %s controller templates'
   })
 
   it('clones queue cells and action controls without altering fresh revision guards', async () => {
-    const html = theme === 'classic' ? `<section data-capability-state="authorized">${renderWhmMailQueueWorkspace({ locale: 'en', canRead: true, canManage: false })}</section>`
-      : renderV2WhmMailPage({ locale: 'en', activeRoute: '/whm/email/queue', mailAuthority: { canRead: true, canManage: false } })!
+    const html = renderV2WhmMailPage({ locale: 'en', activeRoute: '/whm/email/queue', mailAuthority: { canRead: true, canManage: false } })!
     const message = { queueId: '4F2A1B3C9D', queue: 'deferred', arrivalTime: at, sizeBytes: 2048, sender: 'sender@example.test', recipients: [{ address: 'recipient@example.test', delayReason: 'Not connected' }], recipientCount: 1, forcedExpire: false }
     const send = vi.fn<Send>(async () => ({ state: 'read', observedAt: at, revision: 'c'.repeat(64), truncated: false, counts: { maildrop: 0, incoming: 0, active: 0, deferred: 1, hold: 0 }, messages: [message] }))
     const dom = boot(html, WHM_MAIL_QUEUE_CLIENT_BINDING, send); await tick()
@@ -127,12 +120,11 @@ describe.each(['classic', 'v2'] as const)('selected WHM %s controller templates'
     expect(buttons).toHaveLength(4)
     expect([...buttons].every(button => button.disabled)).toBe(true)
     expect(send.mock.calls).toEqual([['GET', '/api/server/mail-queue']])
-    if (theme === 'v2') expect(row.querySelector('[class*="xp-"]')).toBeNull()
+    expect(row.querySelector('[class*="xp-"]')).toBeNull()
   })
 
-  it('rejects missing or ambiguous workspace templates rather than using another theme', () => {
-    const renderTemplates = theme === 'classic' ? classicWhmClientTemplates : v2WhmClientTemplates
-    const dom = mount(`<div id="owner">${renderTemplates('mail-server')}</div><div id="other">${renderTemplates('mail-server')}</div>`)
+  it('rejects missing or ambiguous workspace templates', () => {
+    const dom = mount(`<div id="owner">${v2WhmClientTemplates('mail-server')}</div><div id="other">${v2WhmClientTemplates('mail-server')}</div>`)
     const clone = dom.window.eval(`(()=>{${WHM_CLIENT_TEMPLATE_BINDING}return root=>whmClientNode(root,'whm-mail-route-select','select');})()`)
     const owner = node(dom, '#owner'), other = node(dom, '#other')
     expect(clone(owner).tagName).toBe('SELECT')

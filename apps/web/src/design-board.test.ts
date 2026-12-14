@@ -122,10 +122,10 @@ describe('design board routes', () => {
     expect(nav).not.toContain('/design/system')
     expect(nav).not.toContain('/design/components')
     expect(nav).not.toContain('/design/navigation')
-    const shell = renderWebApp({ uiTheme: 'classic', surface: 'xpanel', activeRoute: '/home', locale: 'en' })
+    const shell = renderWebApp({ surface: 'xpanel', activeRoute: '/home', locale: 'en' })
     expect(shell).not.toContain('data-nav-route="/design/system"')
     expect(resolveWebDocumentRoute('/design/system')).toBeNull()
-    const opened = withDesignPages(() => renderWebApp({ uiTheme: 'classic', surface: 'xpanel', activeRoute: '/design/system', locale: 'en' }))
+    const opened = withDesignPages(() => renderDesignMain('/design/system', 'en'))
     expect(opened).toContain('data-design-page="/design/system"')
     // Rendering a development specimen does not register it as an authorized product destination.
     expect(opened).not.toContain('data-nav-route="/design/system"')
@@ -138,19 +138,16 @@ describe('design board routes', () => {
       const visibility = surface === 'xwhm'
         ? { principal: { kind: 'root' as const, id: 'fixture-root', username: 'root' } }
         : { principal: { kind: 'user' as const, id: 'fixture-owner', username: 'owner', accountId: 'fixture-account' }, disabledFeatures: new Set<string>() }
-      const html = renderWebApp({ uiTheme: 'classic', surface, activeRoute: route, locale: 'en', visibility })
-      const marker = route === '/software/php' || route === '/advanced/cron' || route === '/files/backup'
-        ? `data-approved-xpanel-workspace="${route}"`
-        : `data-whm-detail-route="${route}"`
-      expect(html).toContain(marker)
-      expect(html).toContain(surface === 'xpanel' ? 'data-workspace-mode="read-only"' : 'data-capability-state="unavailable"')
+      const html = renderWebApp({ surface, activeRoute: route, locale: 'en', visibility, ...(surface === 'xwhm' ? { whm: {} } : { panel: {} }) })
+      expect(html).toContain('data-readonly="true"')
+      expect(html).toContain('data-qualified="false"')
       expect(html).toContain('data-nav-wiring="soon"')
       const nodes = parseMarkup(html)
       const forms = nodes.flatMap((node, index) => node.tag === 'form' ? [{ node, index }] : [])
       const prototypes = forms.filter(({ node }) => node.template >= 0)
       expect(prototypes.map(({ node }) => nodes[node.template]!.attrs.get('data-xp-template'))).toEqual(['prompt-dialog'])
       expect(prototypes[0]!.node.attrs.get('method')).toBe('dialog')
-      const live = forms.filter(({ node }) => node.template < 0)
+      const live = forms.filter(({ node }) => node.template < 0 && !node.attrs.has('data-readonly'))
       expect(live).toHaveLength(1)
       const choices = nodes.flatMap((node, index) => node.template < 0 && node.attrs.has('data-ui-theme-form') ? [{ node, index }] : [])
       expect(choices).toHaveLength(1)

@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fail } from '@xpanel/core'
+import { THEME_PACKAGE_LIMITS, builtInUiTheme, cloneThemePackage, fail, installThemePackage, parseThemePackage, registeredUiThemeIds, removeUiThemePackage } from '@xpanel/core'
+import type { UiThemePackage } from '@xpanel/core'
 import { atomicRemove, atomicWriteJson, readJsonIfExists } from '@xpanel/state'
 import type { StateStore } from '@xpanel/state'
 import type { ExtendedRouteHelpers } from './extended-routes.ts'
 import { exactKeys, panelJson, readLimitedBody } from './panel-config-file.ts'
-import { THEME_PACKAGE_LIMITS, builtInUiTheme, cloneThemePackage, installThemePackage, parseThemePackage, registeredUiThemeIds, removeUiThemePackage } from '../../web/src/index.ts'
-import type { UiThemePackage } from '../../web/src/index.ts'
 
 /**
  * WHM Theme Manager: root installs, clones, downloads and deletes uploaded theme packages. Each package is one file,

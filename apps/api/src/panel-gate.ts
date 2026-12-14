@@ -97,3 +97,63 @@ export async function panelGate(input: PanelGateInput): Promise<Response | null>
   }
   return null
 }
+
+export interface IngressGateInput extends Omit<PanelGateInput, 'request' | 'pathname' | 'search' | 'method' | 'hasSession'> {
+  originalUri: string | null
+  originalMethod: string | null
+  cookieHeader: string | null
+  authorizationHeader: string | null
+  secPanelAccess: () => Promise<boolean>
+  hasSession: (gateRequest: Request) => Promise<boolean>
+}
+
+/**
+ * Evaluates pre-authentication gates (`secPanelAccessGate` + `panelGate`) for NGINX `auth_request`.
+ * Returns `200` on pass, `401` (`WWW-Authenticate: Basic`) for Basic Auth challenge, or `403` with
+ * `X-XPanel-Gate-Action: proxy` so NGINX delegates redirects, cookies, `503` stop-switches, and custom
+ * unauthenticated responses (`302`/`403`/`404`/`200`) back to `xpanel-api`.
+ */
+export async function evaluateIngressGate(input: IngressGateInput): Promise<Response> {
+  const rawUri = input.originalUri?.trim() ?? ''
+  if (!rawUri.startsWith('/') || rawUri.startsWith('//') || /[\u0000-\u001f\u007f]/.test(rawUri)) {
+    return plain(403)
+  }
+  const method = (input.originalMethod?.trim() || 'GET').toUpperCase()
+  if (!/^[A-Z]{3,10}$/.test(method)) {
+    return plain(403)
+  }
+  let origUrl: URL
+  try {
+    origUrl = new URL(rawUri, 'https://localhost')
+  } catch {
+    return plain(403)
+  }
+  if (origUrl.pathname !== '/api/health' && !await input.secPanelAccess()) {
+    return plain(403, { 'x-xpanel-gate-action': 'proxy' })
+  }
+  const headers = new Headers()
+  if (input.cookieHeader !== null) headers.set('cookie', input.cookieHeader)
+  if (input.authorizationHeader !== null) headers.set('authorization', input.authorizationHeader)
+  const gateRequest = new Request(`https://localhost${origUrl.pathname}${origUrl.search}`, {
+    method,
+    headers,
+  })
+  const gated = await panelGate({
+    rootDir: input.rootDir,
+    listener: input.listener,
+    request: gateRequest,
+    pathname: origUrl.pathname,
+    search: origUrl.search,
+    method,
+    secret: input.secret,
+    secure: input.secure,
+    client: input.client,
+    hasSession: () => input.hasSession(gateRequest),
+    ...(input.now ? { now: input.now } : {}),
+  })
+  if (!gated) return plain(200)
+  if (gated.status === 401) {
+    return plain(401, { 'www-authenticate': 'Basic realm="Restricted", charset="UTF-8"' })
+  }
+  return plain(403, { 'x-xpanel-gate-action': 'proxy' })
+}

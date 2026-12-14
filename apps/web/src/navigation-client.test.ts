@@ -1056,11 +1056,16 @@ describe('authorized command palette rendering', () => {
     expect(parsed.querySelector('[data-cmdk-search]')?.getAttribute('aria-controls')).toBe('xp-cmdk-results')
   })
 
-  it('never renders a palette or navigation options for an unqualified catalog', () => {
-    const html = renderWebApp({ uiTheme: 'classic', surface: 'xpanel', visibility: owner })
+  it('never renders command actions or live routes for an unqualified catalog', () => {
+    const anonymous = renderWebApp({ surface: 'xpanel' })
+    const anonParsed = new DOMParser().parseFromString(anonymous, 'text/html')
+    expect(anonParsed.querySelector('[data-xp-cmdk]')).toBeNull()
+    expect(anonParsed.querySelectorAll('[data-cmdk-item]')).toHaveLength(0)
+
+    const html = renderWebApp({ surface: 'xpanel', visibility: owner, catalog: [] })
     const parsed = new DOMParser().parseFromString(html, 'text/html')
-    expect(parsed.querySelector('[data-xp-cmdk]')).toBeNull()
-    expect(parsed.querySelectorAll('[data-cmdk-item]')).toHaveLength(0)
+    expect(parsed.querySelectorAll('[data-cmdk-kind="command"]')).toHaveLength(0)
+    expect(parsed.querySelectorAll('[data-nav-route="/resources"][data-nav-wiring="live"]')).toHaveLength(0)
     expect(parsed.querySelectorAll('[data-nav-route]').length).toBeGreaterThan(0)
   })
 

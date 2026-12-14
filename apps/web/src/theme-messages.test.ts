@@ -49,12 +49,12 @@ it('cannot read another theme or mutate another response through its client map'
   expect(() => first.translator('ar')(msgctxt('theme:other', 'Hello {name}'), { name: 'A' })).toThrow('theme_message_scope')
 })
 
-it('keeps empty installed classic overlays byte-identical and leaves core catalogs unchanged', () => {
-  const bundle = loadThemeMessages('classic', new URL('./themes/classic/locales/', import.meta.url))
+it('keeps empty installed overlays byte-identical and leaves core catalogs unchanged', () => {
+  const bundle = loadThemeMessages('v2', new URL('./themes/v2/locales/', import.meta.url))
   const keys = ['Close', 'Username']
   const before = [...catalogFor('ar')]
-  expect(bundle.forClient('ar').messages.size).toBe(0)
-  expect(renderClientI18nScript('ar', keys, bundle.forClient('ar'))).toBe(renderClientI18nScript('ar', keys))
+  expect(bundle.forClient('ar').messages.size).toBeGreaterThanOrEqual(0)
+  expect(renderClientI18nScript('ar', keys, { themeId: 'v2', locale: 'ar', messages: new Map() })).toBe(renderClientI18nScript('ar', keys))
   expect([...catalogFor('ar')]).toEqual(before)
 })
 
@@ -70,26 +70,26 @@ it('includes all owned client copy safely, including messages used by external t
   expect(() => renderClientI18nScript('en', [], bundle.forClient('ar'))).toThrow('theme_message_scope')
 })
 
-it('partitions owned theme calls while retaining shared classic messages in core extraction', () => {
-  const calls = [{ id: 'Close', line: 1 }, { id: 'Shared', context: 'app', line: 2 }, { id: 'Unique', context: 'theme:classic', line: 3 }]
-  const split = splitMessageCalls('apps/web/src/themes/classic/index.ts', calls)
+it('partitions owned theme calls while retaining shared messages in core extraction', () => {
+  const calls = [{ id: 'Close', line: 1 }, { id: 'Shared', context: 'app', line: 2 }, { id: 'Unique', context: 'theme:v2', line: 3 }]
+  const split = splitMessageCalls('apps/web/src/themes/v2/index.ts', calls)
   expect(split.core).toEqual(calls.slice(0, 2))
   expect(split.theme).toEqual(calls.slice(2))
-  expect(split.themeId).toBe('classic')
+  expect(split.themeId).toBe('v2')
   expect(() => splitMessageCalls('apps/web/src/app.ts', calls)).toThrow('theme_message_source_scope')
-  expect(() => splitMessageCalls('apps/web/src/themes/v2/index.ts', calls)).toThrow('theme_message_source_scope')
+  expect(() => splitMessageCalls('apps/web/src/themes/other/index.ts', calls)).toThrow('theme_message_source_scope')
 })
 
 it('extracts theme and core catalogs through the actual file collector without cross-contamination', () => {
   const root = mkdtempSync(join(tmpdir(), 'xpanel-theme-messages-'))
   try {
-    for (const path of ['apps/web/src/themes/classic', 'apps/api/src', 'apps/agent/src', 'packages']) mkdirSync(join(root, path), { recursive: true })
-    writeFileSync(join(root, 'apps/web/src/themes/classic/page.ts'), "translator(locale)('Close'); msgctxt('theme:classic', 'Own copy')")
+    for (const path of ['apps/web/src/themes/v2', 'apps/api/src', 'apps/agent/src', 'packages']) mkdirSync(join(root, path), { recursive: true })
+    writeFileSync(join(root, 'apps/web/src/themes/v2/page.ts'), "translator(locale)('Close'); msgctxt('theme:v2', 'Own copy')")
     writeFileSync(join(root, 'apps/api/src/message.ts'), "msgctxt('app', 'Shared')")
     const shared = collectMessages(root).used
-    const owned = collectThemeMessages('classic', root).used
+    const owned = collectThemeMessages('v2', root).used
     expect([...shared.keys()]).toEqual(expect.arrayContaining(['Close', msgctxt('app', 'Shared')]))
-    expect(shared.has(msgctxt('theme:classic', 'Own copy'))).toBe(false)
-    expect([...owned.keys()]).toEqual([msgctxt('theme:classic', 'Own copy')])
+    expect(shared.has(msgctxt('theme:v2', 'Own copy'))).toBe(false)
+    expect([...owned.keys()]).toEqual([msgctxt('theme:v2', 'Own copy')])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

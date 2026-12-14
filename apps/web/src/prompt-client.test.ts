@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clientTemplate, clientTemplateSlot, cloneClientTemplate } from './client-templates.ts'
 import { PROMPT_CLIENT_BINDING, type PromptOptions } from './prompt-client.ts'
-import { CLASSIC_PROMPT_TEMPLATE } from './themes/classic/prompt.ts'
 import { V2_PROMPT_TEMPLATE } from './themes/v2/components/prompt.ts'
 
 const mount = (markup: string, locale: 'en' | 'ar' = 'en') => {
@@ -45,7 +44,6 @@ afterEach(() => {
 })
 
 describe.each([
-  { theme: 'classic', markup: CLASSIC_PROMPT_TEMPLATE, dialogClass: 'xp-dialog' },
   { theme: 'v2', markup: V2_PROMPT_TEMPLATE, dialogClass: 'v2-prompt' },
 ])('serialized $theme prompt controller', ({ markup, dialogClass }) => {
   it.each(['en', 'ar'] as const)('keeps theme markup, validates names and returns focus in %s', async locale => {

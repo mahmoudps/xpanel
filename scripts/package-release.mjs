@@ -317,6 +317,11 @@ const isIncludedRuntimeSource = (relPath) => {
     'scripts/patches/picomatch@4.0.7.patch',
   ].includes(relPath)) return true
   if (REQUIRED_SYSTEMD_UNITS.includes(relPath)) return true
+  if (relPath.startsWith('apps/ui/')) {
+    if (relPath === 'apps/ui/package.json') return true
+    if (relPath.startsWith('apps/ui/dist/') && !relPath.split('/').some(segment => segment.startsWith('.'))) return true
+    return false
+  }
   if (/^(?:apps|packages)\/[^/]+\/package\.json$/.test(relPath)) return true
   if (/^packages\/db\/src\/migrations\/\d{4}_[a-z0-9_]+\.sql$/.test(relPath)) return true
   if (/^(?:apps|packages)\/[^/]+\/src\/.+\.(?:ts|js|mjs|css|html|json|po)$/.test(relPath)) {
@@ -406,7 +411,6 @@ export const scanReleasePrivacy = (sourceRoot) => {
       if (relPath === RELEASE_PRIVACY_CONFIG) continue
       const base = basename(relPath)
       if (base === 'SKILL.md') record('SKILL.md', relPath)
-      if (base === 'board-fidelity.mjs') record('board-fidelity.mjs', relPath)
       const extension = posix.extname(base)
       if (!PRIVACY_TEXT_EXTENSIONS.has(extension)) continue
       let text = ''
@@ -421,7 +425,6 @@ export const scanReleasePrivacy = (sourceRoot) => {
         record(base, relPath)
       }
       if (text.includes('data-token')) record('data-token', relPath)
-      if (base !== 'board-fidelity.mjs' && text.includes('board-fidelity')) record('board-fidelity.mjs', relPath)
     }
   }
 
@@ -444,9 +447,11 @@ const collectSourceFiles = (sourceRoot) => {
   const walk = (absDir) => {
     const entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (EXCLUDED_DIR_NAMES.has(entry.name) || entry.isDirectory() && entry.name.startsWith('.')) continue
+      if (entry.isDirectory() && entry.name.startsWith('.')) continue
       const absPath = join(absDir, entry.name)
       const relPath = toPosix(relative(sourceRoot, absPath))
+      const allowUiDist = entry.isDirectory() && entry.name === 'dist' && relPath === 'apps/ui/dist'
+      if (!allowUiDist && EXCLUDED_DIR_NAMES.has(entry.name)) continue
       if (isDesignReference(relPath)) continue
       // readdir already reports the entry type; lstat only where the filesystem leaves it unknown.
       const lstat = entry.isFile() || entry.isDirectory() || entry.isSymbolicLink() ? entry : lstatSync(absPath)
@@ -525,6 +530,7 @@ const verifySourceClosure = (files) => {
   for (const [path, file] of files) {
     if (!/\.(?:ts|js|mjs|cjs)$/.test(path)) continue
     checkedSources++
+    if (path.startsWith('apps/ui/dist/')) continue
     const text = file.bytes.toString('utf8')
     const source = path.endsWith('.ts') ? stripTypeScriptTypes(text, { mode: 'strip' }) : text
     const pkg = [...packages.values()].find((candidate) => path.startsWith(`${candidate.path}/`))
@@ -911,7 +917,7 @@ export const buildReleaseArtifact = async (options) => {
     const raw = sourceCapture.readInput(relPath)
     const normalized = normalizeArtifactBytes(relPath, raw)
     // Check web assets and source files for accidental embedded credentials
-    if (relPath.startsWith('apps/web/')) {
+    if (relPath.startsWith('apps/web/') || (relPath.startsWith('apps/ui/') && /\.(?:html|js|mjs|css|json|ts|tsx|svg|txt)$/.test(relPath))) {
       const text = normalized.toString('utf8')
       if (/XPANEL_SERVER_SECRET=|XPANEL_AGENT_TOKEN=|BEGIN PRIVATE KEY/.test(text)) {
         failRelease('SECRET_LEAK_DETECTED', `Web source file contains forbidden credential pattern: ${relPath}`, { path: relPath })

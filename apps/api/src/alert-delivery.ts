@@ -1,4 +1,3 @@
-import '../../web/src/i18n.ts'
 import { createHash } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { request as httpsRequest } from 'node:https'
@@ -8,7 +7,7 @@ import { isWebhookUrl, MAX_WEBHOOK_ATTEMPTS, WEBHOOK_BACKOFF_SEC, WEBHOOK_SIGNAT
 import type { WebhookSender } from '../../agent/src/ops-webhooks.ts'
 import type { ServerHealthCheckId } from '../../agent/src/server-health.ts'
 import { canonicalIp, isPublicAddress } from '../../../packages/os/src/network-tools-command.ts'
-import { MONITORING_ALERT_ROWS } from '../../web/src/board-port/whm-monitoring-alerts-workspace.ts'
+import { MONITORING_ALERT_ROWS } from '@xpanel/core'
 import { MimeCodecAndSanitizer } from './mail/mime.ts'
 import type { AlertEvaluation } from './monitoring-alerts.ts'
 

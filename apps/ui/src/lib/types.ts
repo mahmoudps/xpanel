@@ -1,0 +1,159 @@
+export type Surface = 'xpanel' | 'xwhm' | 'xmail'
+
+export type ThemeMode = 'light' | 'dark'
+
+export type DensityMode = 'comfortable' | 'compact'
+
+export type LocaleCode = 'en' | 'ar'
+
+export type PrincipalKind = 'root' | 'reseller' | 'user'
+
+export type NavRole = 'owner' | 'root' | 'reseller' | `reseller:${string}`
+
+export type PageTemplate =
+  | 'custom'
+  | 'list'
+  | 'settings'
+  | 'wizard'
+  | 'log'
+  | 'matrix'
+  | 'dashboard'
+  | 'editor'
+
+export type CapabilityState = 'verified' | 'host-gated' | 'unavailable'
+
+export interface OfferedLocale {
+  readonly tag: string
+  readonly name: string
+  readonly nativeName: string
+  readonly dir: 'ltr' | 'rtl'
+  readonly script: string
+}
+
+export interface ExternalAuthProvider {
+  readonly id: string
+  readonly label: string
+}
+
+export interface BrandingConfig {
+  readonly companyName: string
+  readonly productName: string
+  readonly footerText: string
+  readonly hidePoweredBy: boolean
+  readonly primaryColor: string
+  readonly accentColor: string
+  readonly defaultTheme: ThemeMode
+  readonly defaultDensity: DensityMode
+  readonly logoUrl: string | null
+  readonly faviconUrl: string | null
+}
+
+export interface AuthContextResponse {
+  readonly surface: Surface
+  readonly entryPoint: Surface
+  readonly mfaMode: 'disabled' | 'optional' | 'enforced' | string
+  readonly supportEmail: string | null
+  readonly supportUrl?: string | null
+  readonly publicOrigin: string | null
+  readonly defaultLocale?: string
+  readonly offeredLocales?: readonly OfferedLocale[]
+  readonly externalProviders: readonly ExternalAuthProvider[]
+  readonly branding: BrandingConfig
+  readonly offlineMode: boolean
+  readonly offlineMessage: string | null
+  readonly handoffFailed: boolean
+}
+
+export interface AuthPrincipal {
+  readonly kind: PrincipalKind
+  readonly id: string
+  readonly username: string
+  readonly accountId?: string
+  readonly login?: string
+  readonly roles?: readonly string[]
+  readonly resellerAcl?: readonly string[]
+}
+
+export interface PersonalPreferencesData {
+  readonly locale: string | null
+  readonly noticePosition: string
+  readonly notifications: {
+    readonly disk: boolean
+    readonly bandwidth: boolean
+    readonly announcements: boolean
+  }
+  readonly onboardingDismissed: boolean
+  readonly timeZone?: string | null
+  readonly revision?: string
+}
+
+export interface AdminPreferencesData {
+  readonly language: LocaleCode
+  readonly theme: ThemeMode
+  readonly density: DensityMode
+  readonly revision?: string
+}
+
+export interface AuthMeResponse {
+  readonly entryPoint?: Surface
+  readonly surface?: Surface
+  readonly home?: string
+  readonly principal: AuthPrincipal
+  readonly mailbox?: string
+  readonly totpEnabled: boolean
+  readonly mfaMode: string
+  readonly passwordChangeRequired: boolean
+  readonly mfaEnrollmentRequired: boolean
+  readonly csrfToken: string | null
+  readonly impersonation?: {
+    readonly target: string
+    readonly issuer: string
+    readonly teamMemberId?: string
+  } | null
+  readonly personalPreferences?: PersonalPreferencesData | null
+  readonly adminPreferences?: AdminPreferencesData | null
+  readonly qualificationMode?: boolean
+  readonly activeGeneration?: { readonly id: string; readonly activatedAt: string | null } | string | null
+}
+
+export interface LoginSuccessResponse {
+  readonly principal: AuthPrincipal
+  readonly mailbox?: string
+  readonly entryPoint?: Surface
+  readonly home?: string
+  readonly session: {
+    readonly id: string
+    readonly expiresAt: string
+    readonly mfaVerified: boolean
+  }
+  readonly csrfToken: string
+  readonly totpEnabled?: boolean
+  readonly mfaMode: string
+  readonly passwordChangeRequired: boolean
+  readonly mfaEnrollmentRequired: boolean
+}
+
+export interface RoutePageDef {
+  readonly id: string
+  readonly name: string
+  readonly route: string
+  readonly template: PageTemplate
+  readonly primaryAction: string | null
+  readonly roles: readonly NavRole[]
+  readonly disposition?: CapabilityState
+  readonly aliases?: readonly string[]
+  readonly summaryKey: string
+}
+
+export interface RouteSectionDef {
+  readonly id: string
+  readonly name: string
+  readonly icon: string
+  readonly pages: readonly RoutePageDef[]
+}
+
+export interface SurfaceRouteManifest {
+  readonly surface: Surface
+  readonly sections: readonly RouteSectionDef[]
+  readonly aliases: readonly { readonly route: string; readonly parentRoute: string }[]
+}

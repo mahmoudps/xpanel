@@ -1,6 +1,5 @@
-import type { Account, Id, Reseller } from '@xpanel/core'
+import type { Account, AccountUsageObservation, Id, Reseller, ResellerUsageObservation } from '@xpanel/core'
 import type { BandwidthReport } from '../../agent/src/metering.ts'
-import type { AccountUsageObservation, ResellerUsageObservation } from '../../web/src/models/reseller-usage.ts'
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/
 

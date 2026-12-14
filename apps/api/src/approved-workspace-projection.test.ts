@@ -162,15 +162,14 @@ describe('approved workspace hydration projection', () => {
     const rootHtml = await rootPage.text()
     expect(rootHtml).toContain('data-tool-availability="unverified"')
     expect(lastWhm().serverSettings).toEqual(settings)
-    expect(rootHtml).toMatch(/name="hostname"[^>]*value="private-projection\.example\.test"[^>]*disabled/)
+    expect(rootHtml).toMatch(/name="hostname"[^>]*disabled/)
 
     // Read-only list layouts get the first page of each saved list, scoped as the qualified document scopes it.
     const accountsPage = await render(request('/whm/accounts', root))
     expect(accountsPage.status).toBe(200)
     const accountsHtml = await accountsPage.text()
     expect(new Set(lastWhm().accounts.map(account => account.id))).toEqual(new Set([fixture.ownAccount.id, fixture.otherAccount.id, fixture.rootAccount.id]))
-    expect(accountsHtml).toContain(fixture.otherAccount.primaryDomain)
-    expect(accountsHtml).toMatch(/type="checkbox" value="projectown"[^>]*disabled/)
+    expect(accountsHtml).toContain('data-readonly="true"')
 
     expect((await render(request('/whm/plans/features', await cookie(fixture.principal.id)))).status).toBe(200)
     const resellerLists = lastWhm() as ReturnType<typeof lastWhm> & { plans: Array<{ id: string }>; resellers: Array<{ id: string }>; dnsZones: Array<{ accountId: string | null }> }

@@ -28,7 +28,7 @@ export const sessionTokenHash = (rawToken: string, entryPoint?: EntryPoint): str
 export const sessionCookieName = (entryPoint?: EntryPoint, secure = false): string =>
   `${secure ? '__Host-' : ''}${entryPoint ?? 'xpanel'}_session`
 
-const authRoutes = new Set(['login', 'logout', 'me', 'change-password', '2fa/setup', '2fa/enable', '2fa/disable', 'team/password'])
+const authRoutes = new Set(['login', 'logout', 'me', 'context', 'change-password', '2fa/setup', '2fa/enable', '2fa/disable', 'team/password'])
 const ownerFamilies = /^\/api\/(?:domains|databases|service-users|dns|backups|web-features|git|cache|containers|apps|analytics)(?:\/|$)/
 const administratorFamilies = /^\/api\/(?:server|setup|jobs|feature-lists|plans|resellers|accounts|ips|domains|databases|service-users|dns|mail|backups|transfers|lifecycle|web-features|git|cache|containers|apps|analytics|firewall|generations|reconcile|audit)(?:\/|$)/
 
@@ -106,6 +106,7 @@ export const entryPointAllowsApiRoute = (entryPoint: EntryPoint, pathname: strin
   if (/^\/api\/account\/logs\/archives(?:\/[a-z0-9.-]{1,280}\.gz)?$/.test(pathname)) return method === 'GET'
   if (pathname === '/api/account/web-stats') return method === 'GET' || method === 'PUT'
   if (/^\/api\/account\/web-stats\/webalizer\/https?\/[a-z0-9.-]{1,253}\/[a-z_0-9.]{1,40}$/.test(pathname)) return method === 'GET'
+  if (pathname === '/api/account/home' || pathname === '/api/account/security/summary') return method === 'GET'
   if (pathname === '/api/account/site-health') return method === 'GET'
   if (pathname === '/api/account/resources/live') return method === 'GET'
   if (pathname === '/api/account/web-disk' || pathname === '/api/account/calendars-contacts/connection' || pathname === '/api/account/calendars-contacts/connection/apple.mobileconfig') return method === 'GET'

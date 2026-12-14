@@ -1,0 +1,20 @@
+[package]
+name = "xpanel-terminal-pty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Framed-stdin pseudo-terminal bridge helper for xPanel agent terminal sessions."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xpanel-terminal-pty"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+nix.workspace = true
+xpanel-core.workspace = true

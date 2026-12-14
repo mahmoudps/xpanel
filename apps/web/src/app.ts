@@ -159,8 +159,8 @@ export const workspacePageHeading = (surface: WebSurfaceKind, locale: Locale, ac
   return getSurfacePageTitle(panel, resolveSurfaceSection(panel, activeRoute), locale, activeRoute)
 }
 
-export const installedThemePackages = (locale: Locale): readonly ThemePackageView[] => Object.freeze(registeredUiThemeIds().map(id => Object.freeze({
-  id, label: resolveUiTheme(id).label ?? (id === 'classic' ? translator(locale)('Classic') : 'V2'),
+export const installedThemePackages = (_locale: Locale): readonly ThemePackageView[] => Object.freeze(registeredUiThemeIds().map(id => Object.freeze({
+  id, label: resolveUiTheme(id).label ?? 'V2',
   surfaces: Object.freeze(['xpanel', 'xwhm', 'xmail'] as const), available: true,
 })))
 
@@ -435,7 +435,7 @@ export function renderWebApp(state: WebAppRenderState): string {
   })
 
   const htmlAttributes = `lang="${locale}" dir="${dir}" data-theme="${theme}" data-density="${density}" data-surface="${state.error ? statusSurface : state.surface}" data-mfa-mode="${state.mfaRuntimeMode === 'disabled' ? 'disabled' : 'optional'}" data-realtime-enabled="${hasVerifiedSurface && state.realtimeEnabled !== false}"`
-  const htmlAttributeSuffix = `${state.error && isStatusCode(state.error.status) ? ` data-status="${state.error.status}"` : ''}${(uiTheme.baseId ?? uiTheme.id) === 'classic' ? '' : ` data-ui-theme="${escapeHtml(uiTheme.baseId ?? uiTheme.id)}"`}${state.noticePosition ? ` data-notice-position="${escapeHtml(state.noticePosition)}"` : ''}${state.mailDateFormat === 'local' ? ' data-mail-date-format="local"' : ''}${state.mailReplyIdentity ? ` data-mail-reply-identity="${escapeHtml(state.mailReplyIdentity)}"` : ''}`
+  const htmlAttributeSuffix = `${state.error && isStatusCode(state.error.status) ? ` data-status="${state.error.status}"` : ''} data-ui-theme="${escapeHtml(uiTheme.baseId ?? uiTheme.id)}"${state.noticePosition ? ` data-notice-position="${escapeHtml(state.noticePosition)}"` : ''}${state.mailDateFormat === 'local' ? ' data-mail-date-format="local"' : ''}${state.mailReplyIdentity ? ` data-mail-reply-identity="${escapeHtml(state.mailReplyIdentity)}"` : ''}`
   return uiTheme.renderDocument({
     viewKind: statusError ? 'status' : state.surface === 'login' ? 'login' : !hasVerifiedSurface ? 'unavailable' : 'workspace',
     ...(state.error ? {} : { route: activeRoute, surface: state.surface }),

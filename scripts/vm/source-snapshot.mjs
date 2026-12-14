@@ -8,13 +8,16 @@ export { computeSourceDigest } from '../evidence/shared.mjs'
 
 // Explicit source roots prevent credentials, Git internals and local dependency
 // caches from being copied to a disposable qualification host.
-export const ALLOWED_SOURCE_DIRECTORIES = ['apps', 'packages', 'scripts', 'helpers', '.github']
+export const ALLOWED_SOURCE_DIRECTORIES = ['apps', 'packages', 'scripts', 'helpers', 'rust', '.github']
 export const ALLOWED_ROOT_FILES = [
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
   'tsconfig.base.json',
   'vitest.config.ts',
+  'Cargo.toml',
+  'Cargo.lock',
+  'rust-toolchain.toml',
   '.node-version',
   '.gitignore',
   'README.md',
@@ -28,6 +31,7 @@ export const EXCLUDED_NAMES = new Set([
   '.git',
   '.secrets',
   'dist',
+  'target',
   'coverage',
   '.vite',
   'test-results',

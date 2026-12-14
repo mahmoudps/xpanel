@@ -9,7 +9,7 @@ describe('Shell controls and closed-menu touch-target regressions', () => {
       surface: 'xwhm',
       locale: 'en',
       theme: 'light',
-      uiTheme: 'signature',
+      uiTheme: 'v2',
       activeRoute: '/whm/accounts',
       catalog: catalogTools,
       visibility: {

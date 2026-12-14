@@ -5,7 +5,43 @@ import { dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_FPM, defaultPlan, type Account, type Database, type Domain } from '@xpanel/core'
 import { tools } from '@xpanel/catalog'
-import { nonliteralSelectorSites } from '../../../scripts/theme-controller-audit.mjs'
+import { cookedJavaScriptTemplate, lexJavaScriptSource, sourceLiteral } from '../../../scripts/i18n-catalog.mjs'
+
+const SELECTOR_METHODS = new Set(['querySelector', 'querySelectorAll', 'closest', 'matches', 'getElementById'])
+function nonliteralSelectorSites(input: string): string[] {
+  const sites: string[] = []
+  const visit = (code: string) => {
+    const tokens = lexJavaScriptSource(code).tokens
+    for (let index = 0; index < tokens.length; index++) {
+      const token = tokens[index]!
+      if (token.type === 'tpl') {
+        const cooked = cookedJavaScriptTemplate(code, token)
+        if ([...SELECTOR_METHODS].some(method => cooked.includes(method))) visit(code.slice(token.start + 1, token.end - 1))
+        for (const expression of token.exprs ?? []) visit(code.slice(expression.start, expression.end))
+      }
+      if (token.type !== 'ident' || !SELECTOR_METHODS.has(token.text) || !['.', '?.'].includes(tokens[index - 1]?.text ?? '')) continue
+      let at = index + 1
+      if (tokens[at]?.text === '?.') at++
+      if (tokens[at]?.text === '<') {
+        let depth = 0
+        do { if (tokens[at]?.text === '<') depth++; else if (tokens[at]?.text === '>') depth--; at++ } while (at < tokens.length && depth > 0)
+      }
+      if (tokens[at]?.text !== '(') continue
+      const first = ++at
+      let depth = 0
+      for (; at < tokens.length; at++) {
+        const value = tokens[at]!.text
+        if (depth === 0 && (value === ')' || value === ',')) break
+        if (['(', '[', '{'].includes(value)) depth++; else if ([')', ']', '}'].includes(value)) depth--
+      }
+      const arg = tokens.slice(first, at)
+      if (!arg.length || (arg.length === 1 && sourceLiteral(arg[0]) !== undefined)) continue
+      sites.push(`${token.text}(${code.slice(arg[0]!.start, arg.at(-1)!.end)})`)
+    }
+  }
+  visit(input.replace(/\r\n/g, '\n'))
+  return sites
+}
 import { renderV2WhmPhp } from './themes/v2/pages/xwhm/host/php.ts'
 import { renderV2PanelPhpPage } from './themes/v2/pages/xpanel/software/php.ts'
 import { renderV2PanelResources } from './themes/v2/pages/xpanel/resources.ts'

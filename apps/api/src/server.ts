@@ -47,7 +47,7 @@ import { handleEmailAllUsersRoute } from './email-all-users.ts'
 import { handleWhmHomeRoute } from './whm-home-workspace.ts'
 import { handleWebTemplatesRoute } from './web-templates-workspace.ts'
 import { copySkeleton, handleSkeletonRoute, readSkeleton } from './skeleton-workspace.ts'
-import { auditActionLabel } from '../../web/src/audit-labels.ts'
+import { auditActionLabel } from '@xpanel/core'
 import { handleTransferCredentialsRoute, readTransferCredentialToken } from './acct-transfer-credentials.ts'
 import { handleTransferSourceInventoryRoute, handleTransferSourcePackageRoute } from './acct-transfer-source.ts'
 import { clearAccountMoved, readAccountEdgeState } from '../../agent/src/account-edge.ts'
@@ -89,15 +89,14 @@ import { handleSwOptimizeWorkspaceRoute } from './sw-optimize-workspace.ts'
 import { handleSwApplicationsWorkspaceRoute } from './sw-applications-workspace.ts'
 import { handleAccountRuntimeWorkspaceRoute } from './account-runtime-workspace.ts'
 import { handleAccountOwnerToolsRoute } from './account-owner-tools-workspace.ts'
-import { handleAdminPreferencesRoute } from './admin-preferences.ts'
+import { handleAdminPreferencesRoute, readAdminPreferenceValues } from './admin-preferences.ts'
 import { handleUiPreferencesRoute } from './ui-preferences.ts'
-import { handlePersonalPreferencesRoute } from './personal-preferences.ts'
+import { DEFAULT_PERSONAL_PREFERENCES, handlePersonalPreferencesRoute, readPersonalPreferenceValues } from './personal-preferences.ts'
 import { handleTeamAuditRoute } from './account-team-audit.ts'
 import type { UiPreferenceAuthority } from './ui-preferences.ts'
-import { localePolicy, registeredUiThemeIds, resolveUiTheme } from '../../web/src/index.ts'
-import { handlePanelBrandingRoute, panelBrandingFile } from './panel-branding.ts'
+import { handlePanelBrandingRoute, panelBrandingFile, brandingForDocuments, DEFAULT_PANEL_BRANDING, servePanelBrandingAsset } from './panel-branding.ts'
 import { handlePanelLanguagesRoute } from './panel-languages.ts'
-import { handlePanelSettingsRoute, panelOfflineAdmits, panelSettingsFile } from './panel-settings.ts'
+import { DEFAULT_PANEL_SETTINGS, handlePanelSettingsRoute, panelOfflineAdmits, panelSettingsFile } from './panel-settings.ts'
 import { handleReverseProxyRoute } from './reverse-proxy-workspace.ts'
 import { handleWhmcsRoute, readSavedWhmcs } from './whmcs-integration.ts'
 import { DNS_CLUSTER_PEER_PREFIX } from '../../agent/src/dns-cluster-model.ts'
@@ -155,7 +154,7 @@ import { handleSecurityToolsWorkspaceRoute } from './security-tools-workspace.ts
 import { handleSshWorkspaceRoute } from './ssh-workspace.ts'
 import { handleSecWorkspaceRoute, readSecRaw, writeSecRecord } from './sec-workspace.ts'
 import { readSecRecord, SEC_DEFAULTS, secRevision } from '../../agent/src/sec-policy.ts'
-import { createExternalAuth } from './external-auth.ts'
+import { createExternalAuth, enabledProvidersFor } from './external-auth.ts'
 import { checkSecurityQuestions, handleSecurityQuestionsRoute } from './security-questions.ts'
 import { handleRootIdentityWorkspaceRoute } from './root-identity-workspace.ts'
 import type { RootIdentityHelpers } from './root-identity-workspace.ts'
@@ -164,7 +163,7 @@ import { handleSecCloudflareRoute, publishSiteRecord } from './sec-cloudflare.ts
 import { handleMailCertRoutes, readMailCertExtra } from './mail-cert-scheduler.ts'
 import { handleUnsubscribeRoute, UNSUBSCRIBE_PATH } from './mail-marketing.ts'
 import { secPanelAccessGate } from './sec-panel-access.ts'
-import { panelGate } from './panel-gate.ts'
+import { evaluateIngressGate, panelGate } from './panel-gate.ts'
 import { handlePanelAccessRoute } from './panel-access-workspace.ts'
 import { admitTemporaryRequest, createTemporaryLoginRoutes, isTemporaryLogin } from './panel-temporary-login.ts'
 import { authorizeAccountOwner, handleAccountSshRoute } from './account-ssh-workspace.ts'
@@ -238,6 +237,15 @@ import {
   parseOwnerDatabaseGrantRequest,
   parseOwnerDatabaseStateRequest,
   projectDatabaseWorkspaceUser,
+  LOCALES,
+  documentSecurityHeaders,
+  localePolicy,
+  publicContactEmail,
+  registeredUiThemeIds,
+  requestLocale,
+  requestPrefersHtml,
+  resolveUiTheme,
+  translator,
 } from '@xpanel/core'
 import type {
   MfaRuntimePolicy,
@@ -340,7 +348,10 @@ import { handleSignInPolicyRoute, lockoutLimits, sessionLimits as signInSessionL
 import { handleSvcWorkspaceRoute } from './svc-workspace.ts'
 import { handleTweakSettingsRoute, tweakSettingsFile, tweakValue } from './tweak-settings-workspace.ts'
 import { assertDomainTweaks, zoneDefaultsFromTweaks } from '@xpanel/core'
-import { handleDomainBulkRoute, handleSiteSettingsRoute } from './site-settings-workspace.ts'
+import { handleDomainBulkRoute } from './site-settings-workspace.ts'
+import { handleAccountHomeRoutes, handleSiteSettingsWithCustomConfig } from './account-home-routes.ts'
+import { attachAccountUsage, handleWhmOverviewRoutes } from './whm-overview-routes.ts'
+import { handleMailContextRoutes } from './mail/context-routes.ts'
 import { observeDomainResolution } from './domain-resolution.ts'
 import { createExtendedApiRouter, ExtendedFeaturesStore } from './extended-routes.ts'
 import type { WebmailDavPorts, WebmailIdentity } from './extended-routes.ts'
@@ -381,9 +392,6 @@ import { assertAccountAuthorized, assertAccountFeatures, assertApiScope, assertR
 import { LiveEventHub, WS_AUTHORIZATION_UNAVAILABLE } from './ws.ts'
 import type { EventSubscriber, UpgradeAuthorization } from './ws.ts'
 import { renderWebApp } from '../../web/src/app.ts'
-import { documentSecurityHeaders } from '../../web/src/content-security-policy.ts'
-import { requestLocale, translator } from '../../web/src/i18n.ts'
-import { requestPrefersHtml } from '../../web/src/status-page.ts'
 import { ENTRY_POINTS, entryPointAdmitsPrincipal, entryPointAllowsApiRoute, isMailboxPrincipalUsername, sessionTokenHash } from './entry-points.ts'
 import { createDavAuthorizeRoute, DAV_AUTHORIZE_PATH } from './dav-authorize.ts'
 import { createMailboxLocks, openDavSession } from './mail/dav-store.ts'
@@ -399,7 +407,7 @@ import { flagMailboxFolder, listMailboxFolder, readMailboxFolder, moveMailboxFol
 import type { FolderWorkspaceAuthorization } from './mail/folder-workspace.ts'
 import { imapDialPlan, mailboxLiveEvent, watchMailboxIdle } from './mail/idle.ts'
 import type { MailboxTransport } from './mail/inbox.ts'
-import { deleteMailboxSession, listJobs, setPrincipalDisabled, setPrincipalForcePasswordChange } from '@xpanel/db'
+import { deleteMailboxSession, getMailboxSession, listJobs, setPrincipalDisabled, setPrincipalForcePasswordChange } from '@xpanel/db'
 
 // Public PHC fixture used only to equalize unknown-user password work; never an account credential.
 
@@ -581,7 +589,29 @@ export interface ApiServerDeps {
    * (xWHM: xPanel, xPanel: xMail) and the exact origin whose handoffs it consumes (xPanel: xWHM, xMail: xPanel).
    */
   handoff?: { targetOrigin?: string; issuerOrigin?: string }
+  /** Optional modular route registrars (e.g., Wave 1B read routes) mounted inside `routeRequest`. */
+  routeRegistrars?: readonly ApiRouteRegistrar[]
 }
+
+export type ApiRouteHandler = (req: Request, url: URL, method: string) => Promise<Response | null> | Response | null
+
+export interface ApiServerContext {
+  deps: ApiServerDeps
+  entryPoint: EntryPoint | undefined
+  serverSecret: string
+  publicOrigin: string | undefined
+  requireCaller: (req: Request, opts?: { allowUnverifiedMfa?: boolean; allowInvalidCsrf?: boolean }) => Promise<AuthenticatedCaller>
+  assertRoot: (caller: AuthenticatedCaller, action: string) => Promise<void>
+  assertCanAccessAccount: (caller: AuthenticatedCaller, account: Account, action: string, opts?: { allowUserSelf?: boolean }) => Promise<void>
+  readJsonBody: <T = Record<string, unknown>>(req: Request) => Promise<T>
+  jsonResponse: (body: unknown, status?: number, extraHeaders?: Record<string, string>) => Response
+  agentApp: AgentApp | undefined
+  agentToken: string | undefined
+  mailboxEnvironment: Readonly<NodeJS.ProcessEnv>
+  registerRoute: (handler: ApiRouteHandler) => void
+}
+
+export type ApiRouteRegistrar = (ctx: ApiServerContext) => void | ApiRouteHandler
 
 export interface ApiApp {
   fetch(req: Request, context?: TransportContext): Promise<Response>
@@ -1798,6 +1828,24 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
   const siteHealthDns = systemSiteHealthDns()
   const networkToolsGate = createNetworkToolsGate()
   const mailboxSendLimiter = createMailboxSendLimiter()
+  const AUTH_CONTEXT_WINDOW_MS = 60_000
+  const AUTH_CONTEXT_LIMIT = 120
+  const MAX_AUTH_CONTEXT_CLIENTS = 4096
+  const authContextHits = new Map<string, { count: number; resetAt: number }>()
+  const allowAuthContextRequest = (clientKey: string, now = Date.now()): boolean => {
+    const existing = authContextHits.get(clientKey)
+    if (!existing || existing.resetAt <= now) {
+      if (authContextHits.size >= MAX_AUTH_CONTEXT_CLIENTS) {
+        for (const [k, v] of authContextHits) if (v.resetAt <= now) authContextHits.delete(k)
+        if (authContextHits.size >= MAX_AUTH_CONTEXT_CLIENTS) authContextHits.delete(authContextHits.keys().next().value!)
+      }
+      authContextHits.set(clientKey, { count: 1, resetAt: now + AUTH_CONTEXT_WINDOW_MS })
+      return true
+    }
+    if (existing.count >= AUTH_CONTEXT_LIMIT) return false
+    existing.count++
+    return true
+  }
   // Trusted host admission for cron mutations: the agent qualifies the host scheduler primitive for this
   // account. Without it a saved schedule could be acknowledged while the host cannot execute it.
   const admitCronHostFromAgent = async (caller: AuthenticatedCaller, account: Account, _action: 'save' | 'run'): Promise<void> => {
@@ -2102,6 +2150,30 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
   }
   const whmcsHelpers: WhmcsRouteHelpers = { store: deps.store, requireCaller, assertRoot, emitAudit, clientIp: extractClientIp, ports: whmcsPorts }
 
+  const registeredRoutes: ApiRouteHandler[] = []
+  const registerRoute = (handler: ApiRouteHandler): void => {
+    registeredRoutes.push(handler)
+  }
+  const serverContext: ApiServerContext = {
+    deps,
+    entryPoint,
+    serverSecret,
+    publicOrigin,
+    requireCaller,
+    assertRoot,
+    assertCanAccessAccount,
+    readJsonBody,
+    jsonResponse,
+    agentApp: deps.agentApp,
+    agentToken: deps.agentToken,
+    mailboxEnvironment,
+    registerRoute,
+  }
+  for (const registrar of deps.routeRegistrars ?? []) {
+    const maybeHandler = registrar(serverContext)
+    if (maybeHandler) registerRoute(maybeHandler)
+  }
+
   const routeRequest = async (req: Request, context?: TransportContext): Promise<Response> => {
     const reportedBody = await keepErrorBody(req, errorReporter)
     if (context) {
@@ -2141,6 +2213,26 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
       }
       const cliPeer = transportPeers.get(req)?.cliPeer
       if (cliPeer && !cliApiAllowsRoute(pathname, method)) return transportProblem(404, 'NOT_FOUND', 'route is unavailable to the command-line API', pathname)
+      if (pathname === '/api/internal/ingress-gate') {
+        if (!hasValidIngressSecret(req)) return transportProblem(403, 'FORBIDDEN', 'valid ingress authentication credential is required', pathname)
+        if (method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET', 'cache-control': 'no-store' } })
+        if (entryPoint && deps.requireSecureCookies && !isVerifiedHttps(req)) return transportProblem(403, 'FORBIDDEN', 'verified HTTPS ingress is required for this entry point', pathname)
+        return evaluateIngressGate({
+          rootDir: deps.store.rootDir,
+          listener: statusSurface,
+          secret: serverSecret,
+          secure: useSecureCookies(req),
+          client: () => extractClientIp(req) ?? '127.0.0.1',
+          originalUri: req.headers.get('x-original-uri'),
+          originalMethod: req.headers.get('x-original-method'),
+          cookieHeader: req.headers.get('cookie'),
+          authorizationHeader: req.headers.get('authorization'),
+          secPanelAccess: () => secPanelAccessGate(deps.store.rootDir, statusSurface, () => extractClientIp(req)),
+          hasSession: async gateRequest => !!await authenticateTransport(deps.db, withTransportOf(req, gateRequest), {
+            serverSecret, clientIp: extractClientIp(req), touchSession: false, entryPoint, mfaRuntimePolicy, teamMember, handoffAuthority,
+          }).catch(() => null),
+        })
+      }
       if (entryPoint && pathname.startsWith('/api/') && !entryPointAllowsApiRoute(entryPoint, pathname, method)) return transportProblem(404, 'NOT_FOUND', 'route is unavailable on this entry point', pathname)
       if (entryPoint && pathname !== '/api/health' && deps.requireSecureCookies && !isVerifiedHttps(req)) return transportProblem(403, 'FORBIDDEN', 'verified HTTPS ingress is required for this entry point', pathname)
       // An unsubscribe link must work from any address: the recipient is not a panel user.
@@ -2194,9 +2286,21 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
       }
       // The edge's Web Disk and calendar verification; only the management ingress may name the account (dav-authorize.ts).
       if (pathname === DAV_AUTHORIZE_PATH) return entryPoint === 'xpanel' && method === 'GET' && isVerifiedHttps(req) ? davAuthorize(req, extractClientIp(req) ?? '') : transportProblem(404, 'NOT_FOUND', 'route is unavailable on this entry point', pathname)
-      // ---- Health --------------------------------------------------------------------
+      // ---- Health & Branding Assets --------------------------------------------------
       if (method === 'GET' && pathname === '/api/health') {
         return jsonResponse({ ok: true })
+      }
+      if (pathname === '/branding/logo' || pathname === '/branding/favicon') {
+        if (method !== 'GET' && method !== 'HEAD') {
+          return new Response(null, {
+            status: 405,
+            headers: { allow: 'GET, HEAD', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' },
+          })
+        }
+        const brandingAsset = await servePanelBrandingAsset(deps.store, pathname)
+        if (brandingAsset) {
+          return method === 'HEAD' ? new Response(null, { status: brandingAsset.status, headers: brandingAsset.headers }) : brandingAsset
+        }
       }
       // WHMCS authenticates with its scoped token and address allowlist, not a session.
       if (pathname === WHMCS_PROVISION_PATH) return (await handleWhmcsRoute(req, url, method, whmcsHelpers))!
@@ -2212,6 +2316,74 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
       if (identityResponse) return identityResponse
 
       // ---- Authentication & 2FA ------------------------------------------------------
+      if (pathname === '/api/auth/context') {
+        if (method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET', 'cache-control': 'no-store' } })
+        const clientKey = extractClientIp(req) ?? 'unknown'
+        if (!allowAuthContextRequest(clientKey)) {
+          return new Response(JSON.stringify({
+            type: 'about:blank',
+            title: 'LIMIT_EXCEEDED',
+            status: 429,
+            code: 'LIMIT_EXCEEDED',
+            detail: 'too many context requests; retry shortly',
+            instance: pathname,
+          }), {
+            status: 429,
+            headers: {
+              'content-type': 'application/problem+json; charset=utf-8',
+              'cache-control': 'private, no-store',
+              'retry-after': '60',
+              'x-content-type-options': 'nosniff',
+              'referrer-policy': 'same-origin',
+            },
+          })
+        }
+        const [brandingRead, settings, serverSettings, externalProviders] = await Promise.all([
+          panelBrandingFile(deps.store).read().catch(() => null),
+          panelSettingsFile(deps.store).current().catch(() => DEFAULT_PANEL_SETTINGS()),
+          deps.store.getServerSettings().catch(() => null),
+          publicOrigin ? enabledProvidersFor(deps.store.rootDir, entryPoint) : Promise.resolve([]),
+        ])
+        const brandingValue = brandingRead?.raw !== null && brandingRead?.value ? brandingRead.value : DEFAULT_PANEL_BRANDING()
+        const docBranding = brandingForDocuments(brandingValue)
+        const policy = localePolicy()
+        const offeredSet = new Set(policy.offered)
+        const offeredLocales = LOCALES.filter(info => offeredSet.has(info.tag)).map(info => ({
+          tag: info.tag,
+          name: info.name,
+          nativeName: info.nativeName,
+          dir: info.dir,
+          script: info.script,
+        }))
+        const supportEmail = publicContactEmail(brandingValue.supportEmail || serverSettings?.adminEmail) ?? null
+        return jsonResponse({
+          surface: statusSurface,
+          entryPoint: statusSurface,
+          mfaMode: mfaRuntimePolicy.mode,
+          supportEmail,
+          supportUrl: docBranding.supportUrl || null,
+          publicOrigin: publicOrigin ?? null,
+          defaultLocale: policy.defaultLocale,
+          offeredLocales,
+          externalProviders,
+          branding: {
+            companyName: docBranding.companyName,
+            productName: docBranding.productName,
+            footerText: docBranding.footerText,
+            hidePoweredBy: docBranding.hidePoweredBy,
+            primaryColor: docBranding.primaryColor,
+            accentColor: docBranding.accentColor,
+            defaultTheme: brandingValue.defaultTheme,
+            defaultDensity: brandingValue.defaultDensity,
+            logoUrl: docBranding.logoUrl,
+            faviconUrl: docBranding.faviconUrl,
+          },
+          offlineMode: settings.offlineMode,
+          offlineMessage: settings.offlineMessage ? settings.offlineMessage : null,
+          handoffFailed: url.searchParams.get('handoff') === 'failed',
+        })
+      }
+
       if (method === 'POST' && pathname === '/api/auth/login') {
         const loginOrigin = req.headers.get('origin')?.trim() ?? null
         const loginFetchSite = req.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? null
@@ -2518,14 +2690,48 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
 
       if (method === 'GET' && pathname === '/api/auth/me') {
         const caller = await requireCaller(req, { allowUnverifiedMfa: true })
+        const callerSurface: EntryPoint = entryPoint ?? (isMailboxPrincipalUsername(caller.principal.username) ? 'xmail' : caller.principal.kind === 'user' ? 'xpanel' : 'xwhm')
+        const mailboxSession = isMailboxPrincipalUsername(caller.principal.username) && caller.sessionId
+          ? await getMailboxSession(deps.db, caller.sessionId).catch(() => null)
+          : null
+        const impersonation = caller.impersonator
+          ? { target: mailboxSession?.mailbox ?? caller.principal.username, issuer: caller.impersonator.login }
+          : null
+        let personalPreferences: Awaited<ReturnType<typeof readPersonalPreferenceValues>> = null
+        if (caller.sessionId !== null && caller.apiTokenId === null && caller.mfaVerified && !caller.principalRecord.forcePasswordChange) {
+          try {
+            let authority: UiPreferenceAuthority = { caller, surface: callerSurface }
+            if (callerSurface === 'xmail') {
+              const record = await authorizeMailboxSessionBinding(deps.db, deps.store, caller)
+              const current = await captureMailboxMetadataAuthority(deps.store, record.mailbox)
+              if (current.accountId === record.accountId && current.serviceUserId === record.serviceUserId) {
+                authority = { ...authority, mailbox: { ...current, sessionId: record.sessionId } }
+              }
+            }
+            personalPreferences = await readPersonalPreferenceValues(deps.store.rootDir, authority) ?? DEFAULT_PERSONAL_PREFERENCES
+          } catch {
+            personalPreferences = null
+          }
+        }
+        const adminPreferences = caller.principal.kind === 'root' || caller.principal.kind === 'reseller'
+          ? await readAdminPreferenceValues(deps.store.rootDir, caller.principal).catch(() => null)
+          : null
+        const active = await latestActive(deps.db).catch(() => null)
         return jsonResponse({
           ...(entryPoint ? { entryPoint, home: ENTRY_POINTS[entryPoint].home } : {}),
+          surface: callerSurface,
           principal: caller.team ?? caller.principal,
+          ...(mailboxSession?.mailbox ? { mailbox: mailboxSession.mailbox } : {}),
           totpEnabled: caller.team ? false : caller.principalRecord.totpEnabled,
           mfaMode: mfaRuntimePolicy.mode,
           passwordChangeRequired: caller.team ? false : caller.principalRecord.forcePasswordChange,
           mfaEnrollmentRequired: false,
           csrfToken: caller.sessionToken ? deriveCsrfToken(caller.sessionToken, serverSecret, entryPoint) : null,
+          ...(impersonation ? { impersonation } : {}),
+          personalPreferences,
+          adminPreferences,
+          qualificationMode: qualificationMode(),
+          activeGeneration: active ? { id: String(active.id), activatedAt: active.activatedAt ?? null } : null,
         })
       }
 
@@ -4357,6 +4563,16 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
       // ---- Accounts CRUD & Lifecycle -------------------------------------------------
       if (method === 'GET' && pathname === '/api/accounts') {
         const caller = await requireCaller(req)
+        if (url.searchParams.has('includeUsage')) {
+          if (url.searchParams.get('includeUsage') !== '1' || url.searchParams.getAll('includeUsage').length !== 1) {
+            return fail('VALIDATION', 'includeUsage must be 1', { stateChanged: false })
+          }
+          if (caller.principal.kind !== 'root' || isMailboxPrincipal(caller)) {
+            return fail('FORBIDDEN', 'root role is required for account usage observations', { stateChanged: false })
+          }
+          const accounts = await readRecoveredAccountProjection(() => deps.store.listAccounts())
+          return jsonResponse(await attachAccountUsage(accounts, caller, { agentApp: deps.agentApp, agentToken: deps.agentToken }))
+        }
         if (caller.principal.kind === 'root') {
           return jsonResponse({ accounts: await readRecoveredAccountProjection(() => deps.store.listAccounts()) })
         }
@@ -4763,7 +4979,7 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
         mutate: (request, caller, account, expected, change) => mutateDomainWorkspace(request, caller, account, expected, 'domain.updated', change), setForceHttps: (accountId, ids, enabled, options) => deps.store.setDomainsForceHttps(accountId, ids, enabled, options) })
       if (forceHttpsResponse) return forceHttpsResponse
       const sitePorts = { store: deps.store, requireCaller, assertCanAccessAccount, assertFeatures: (caller: AuthenticatedCaller, account: Account, features: readonly string[]) => assertAccountFeatures(deps.store, caller, account, [...features]), readJsonBody: (request: Request) => readJsonBody<Record<string, unknown>>(request), readAgent: deps.agentApp && deps.agentToken ? readNativeWorkspace : null, mutateDomainWorkspace }
-      const siteSettingsResponse = await handleSiteSettingsRoute(req, url, method, sitePorts) ?? await handleDomainBulkRoute(req, url, method, sitePorts)
+      const siteSettingsResponse = await handleSiteSettingsWithCustomConfig(req, url, method, { ...sitePorts, ...(entryPoint ? { entryPoint } : {}) }) ?? await handleDomainBulkRoute(req, url, method, sitePorts)
       if (siteSettingsResponse) return siteSettingsResponse
       if (method === 'GET' && pathname === '/api/domains') {
         const caller = await requireCaller(req)
@@ -5632,10 +5848,50 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
         return fail('PRECONDITION_FAILED', 'use the saved transfer workspace at /api/transfers/sessions; client-supplied lifecycle events cannot authorize execution', { stateChanged: false, nativeApplied: false })
       }
 
+      // ---- Wave 1B Surface Read Routes -----------------------------------------------
+      const accountHomeResponse = await handleAccountHomeRoutes(req, url, method, {
+        ...(entryPoint ? { entryPoint } : {}),
+        db: deps.db,
+        store: deps.store,
+        requireCaller,
+        assertCanAccessAccount,
+        ...(deps.agentApp && deps.agentToken ? { agentApp: deps.agentApp, agentToken: deps.agentToken } : {}),
+      })
+      if (accountHomeResponse) return accountHomeResponse
+
+      const whmOverviewResponse = await handleWhmOverviewRoutes(req, url, method, {
+        ...(entryPoint ? { entryPoint } : {}),
+        db: deps.db,
+        store: deps.store,
+        requireCaller,
+        assertRoot,
+        ...(deps.agentApp && deps.agentToken ? { agentApp: deps.agentApp, agentToken: deps.agentToken } : {}),
+      })
+      if (whmOverviewResponse) return whmOverviewResponse
+
+      const mailContextResponse = await handleMailContextRoutes(req, url, method, {
+        ...(entryPoint ? { entryPoint } : {}),
+        db: deps.db,
+        store: deps.store,
+        serverSecret,
+        requireCaller,
+        ...(deps.mailboxTransport ? { mailboxTransport: deps.mailboxTransport } : {}),
+        mailboxEnvironment,
+        ...(deps.agentApp && deps.agentToken ? { agentApp: deps.agentApp, agentToken: deps.agentToken } : {}),
+        resolveLocale: requestLocale,
+      })
+      if (mailContextResponse) return mailContextResponse
+
       // ---- Extended Capabilities Router ----------------------------------------------
       const extendedRes = await extendedRouter.handleExtendedRoute(req, url, method)
       if (extendedRes) {
         return extendedRes
+      }
+
+      // ---- Modular Registered Routes -------------------------------------------------
+      for (const handler of registeredRoutes) {
+        const res = await handler(req, url, method)
+        if (res) return res
       }
 
       // ---- Optional Web UI Renderer Fallback -----------------------------------------

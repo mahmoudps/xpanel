@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { posix } from 'node:path'
-import { readFileSync } from 'node:fs'
-import { catalogFromEntries, servedDocRoot, createTranslator, fail, isLocale, isUuid, isXpanelError, localeDirection, msgid, parsePo, SOURCE_LOCALE, validateDomainName, type Locale, type Translate } from '@xpanel/core'
+import { catalogFromEntries, servedDocRoot, createTranslator, fail, isLocale, isUuid, isXpanelError, localeDirection, msgid, parsePo, readShippedLocalePo, SOURCE_LOCALE, validateDomainName, type Locale, type Translate } from '@xpanel/core'
 import type { Account, Domain } from '@xpanel/core'
 import type { FileEntry, FileText, JailedFileManager } from './file-manager.ts'
 
@@ -47,7 +46,7 @@ const translators = new Map<Locale, Translate>()
 const pageTranslator = (locale: Locale): Translate => {
   let translate = translators.get(locale)
   if (!translate) {
-    translate = createTranslator(locale, locale === SOURCE_LOCALE ? new Map() : catalogFromEntries(parsePo(readFileSync(new URL(`../../web/src/locales/${locale}.po`, import.meta.url), 'utf8')).entries))
+    translate = createTranslator(locale, locale === SOURCE_LOCALE ? new Map() : catalogFromEntries(parsePo(readShippedLocalePo(locale)).entries))
     translators.set(locale, translate)
   }
   return translate

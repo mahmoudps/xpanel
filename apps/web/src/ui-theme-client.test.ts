@@ -9,31 +9,36 @@ import { renderV2Shell } from './themes/v2/shell/shell.ts'
 import { readUiThemePreferencesView, UI_THEME_CLIENT_BINDING, type UiThemePreferencesView } from './ui-theme-client.ts'
 
 type Requester = (method: string, path: string, body?: unknown) => Promise<unknown>
-type Theme = 'classic' | 'v2'
+type Theme = 'chrome' | 'v2'
 const REVISION = 'a'.repeat(64), SAVED_REVISION = 'b'.repeat(64), STAMP = '2026-10-29T20:00:00.000Z'
+const withExtraChoice = (html: string, id = 'acme', label = 'Acme'): string =>
+  html.replace(/(<select\b[^>]*data-ui-theme-choice[^>]*>)/g, `$1<option value="${id}">${label}</option>`)
 const initial = (overrides: Partial<UiThemePreferencesView> = {}): UiThemePreferencesView => ({
-  state: 'default', uiTheme: 'classic', choices: ['classic', 'v2'], revision: REVISION, updatedAt: null,
+  state: 'default', uiTheme: 'v2', choices: ['v2', 'acme'], revision: REVISION, updatedAt: null,
   application: 'next_navigation', ...overrides,
 })
 const saved = (overrides: Partial<UiThemePreferencesView> = {}): UiThemePreferencesView => initial({
-  state: 'saved', uiTheme: 'v2', revision: SAVED_REVISION, updatedAt: STAMP, ...overrides,
+  state: 'saved', uiTheme: 'acme', revision: SAVED_REVISION, updatedAt: STAMP, ...overrides,
 })
 const settle = async () => { for (let index = 0; index < 16; index++) await Promise.resolve() }
 const $ = <T extends Element = HTMLElement>(selector: string): T => document.querySelector<T>(selector)!
 const controller = (): ((reload?: () => void) => void) => new Function('return ' + UI_THEME_CLIENT_BINDING)()
-const menu = (theme: Theme, signedIn = true, locale: 'en' | 'ar' = 'en'): string => theme === 'classic'
-  ? renderUserMenu({ locale, theme: 'dark', density: 'compact', path: '/home', signedIn, username: 'alice', surface: 'xpanel' })
-  : renderV2Shell(translator(locale), { surface: 'xpanel', activeRoute: '/home', homeHref: '/home', realtimeEnabled: false,
-    languages: [], scheme: { current: 'dark', toggleHref: '/home?theme=light' }, account: { signedIn, username: 'alice' }, contentHtml: '<h1>Account</h1>' })
-const mount = (request?: Requester, theme: Theme = 'classic', reload: () => void = vi.fn(), locale: 'en' | 'ar' = 'en') => {
+const menu = (theme: Theme, signedIn = true, locale: 'en' | 'ar' = 'en', extraChoice = true): string => {
+  const html = theme === 'chrome'
+    ? renderUserMenu({ locale, theme: 'dark', density: 'compact', path: '/home', signedIn, username: 'alice', surface: 'xpanel' })
+    : renderV2Shell(translator(locale), { surface: 'xpanel', activeRoute: '/home', homeHref: '/home', realtimeEnabled: false,
+      languages: [], scheme: { current: 'dark', toggleHref: '/home?theme=light' }, account: { signedIn, username: 'alice' }, contentHtml: '<h1>Account</h1>' })
+  return extraChoice ? withExtraChoice(html) : html
+}
+const mount = (request?: Requester, theme: Theme = 'chrome', reload: () => void = vi.fn(), locale: 'en' | 'ar' = 'en', extraChoice = true) => {
   document.documentElement.lang = locale
   document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
-  document.body.innerHTML = menu(theme, true, locale)
+  document.body.innerHTML = menu(theme, true, locale, extraChoice)
   if (request) (window as Window & { xpanelSessionRequest?: Requester }).xpanelSessionRequest = request
   controller()(reload)
   return reload
 }
-const selectTheme = (value = 'v2') => {
+const selectTheme = (value = 'acme') => {
   const select = $<HTMLSelectElement>('[data-ui-theme-choice]')
   select.value = value
   select.dispatchEvent(new Event('change'))
@@ -52,8 +57,8 @@ describe('personal UI theme response', () => {
   })
   it('rejects unexpected identity fields, invalid registry choices and contradictory state', () => {
     for (const value of [
-      { ...initial(), owner: 'private' }, { ...initial(), choices: [] }, { ...initial(), choices: ['classic', 'classic'] },
-      { ...initial(), choices: ['CLASSIC'] }, { ...initial(), uiTheme: 'missing' }, { ...initial(), revision: 'bad' },
+      { ...initial(), owner: 'private' }, { ...initial(), choices: [] }, { ...initial(), choices: ['v2', 'v2'] },
+      { ...initial(), choices: ['V2'] }, { ...initial(), uiTheme: 'missing' }, { ...initial(), revision: 'bad' },
       { ...initial(), application: 'applied' }, { ...initial(), updatedAt: STAMP }, { ...saved(), updatedAt: 'today' },
       { ...initial(), state: 'invalid' }, { ...initial(), state: 'invalid', uiTheme: null, updatedAt: STAMP },
     ]) expect(() => readUiThemePreferencesView(value)).toThrow('invalid_ui_preferences')
@@ -68,7 +73,7 @@ describe('personal UI theme chooser', () => {
   ] as const)('keeps personal choices independent from unqualified %s operations', async (surface, route, principal) => {
     document.documentElement.lang = 'en'
     document.documentElement.dir = 'ltr'
-    document.body.innerHTML = renderWebApp({ uiTheme: 'classic', surface, activeRoute: route, locale: 'en', catalog: [], visibility: { principal } })
+    document.body.innerHTML = withExtraChoice(renderWebApp({ uiTheme: 'v2', surface, activeRoute: route, locale: 'en', catalog: [], visibility: { principal } }))
     const workspace = $('[data-tool-availability="unverified"]')
     const form = $<HTMLFormElement>('form[data-ui-theme-form]')
     expect(workspace).not.toBeNull()
@@ -85,7 +90,7 @@ describe('personal UI theme chooser', () => {
     selectTheme(); submit(); await settle()
     expect(request.mock.calls).toEqual([
       ['GET', '/api/auth/ui-preferences'],
-      ['PUT', '/api/auth/ui-preferences', { uiTheme: 'v2', expectedRevision: REVISION }],
+      ['PUT', '/api/auth/ui-preferences', { uiTheme: 'acme', expectedRevision: REVISION }],
       ['GET', '/api/auth/ui-preferences'],
     ])
     expect($('[data-ui-theme-status]').dataset.state).toBe('verified')
@@ -93,18 +98,18 @@ describe('personal UI theme chooser', () => {
   })
 
 
-  it.each<Theme>(['classic', 'v2'])('keeps the %s chooser hidden when only classic is actually registered', async theme => {
-    const request = vi.fn<Requester>(async () => initial({ choices: ['classic'] }))
-    const reload = mount(request, theme)
+  it.each<Theme>(['chrome', 'v2'])('keeps the %s chooser hidden when only v2 is actually registered', async theme => {
+    const request = vi.fn<Requester>(async () => initial({ uiTheme: 'v2', choices: ['v2'] }))
+    const reload = mount(request, theme, vi.fn(), 'en', false)
     await settle()
     expect($<HTMLElement>('[data-ui-theme-preferences]').hidden).toBe(true)
     expect($<HTMLSelectElement>('[data-ui-theme-choice]').options.length).toBe(1)
     expect($<HTMLSelectElement>('[data-ui-theme-choice]').disabled).toBe(true)
-    selectTheme(); submit(); await settle()
+    selectTheme('v2'); submit(); await settle()
     expect(request.mock.calls).toEqual([['GET', '/api/auth/ui-preferences']])
     expect(reload).not.toHaveBeenCalled()
   })
-  it.each<Theme>(['classic', 'v2'])('saves from the %s menu and reloads the unchanged navigation only after independent readback', async theme => {
+  it.each<Theme>(['chrome', 'v2'])('saves from the %s menu and reloads the unchanged navigation only after independent readback', async theme => {
     let reads = 0
     const request = vi.fn<Requester>(async method => method === 'PUT' || reads++ > 0 ? saved() : initial())
     const href = window.location.href, reload = mount(request, theme)
@@ -113,7 +118,7 @@ describe('personal UI theme chooser', () => {
     expect($<HTMLButtonElement>('[data-ui-theme-save]').disabled).toBe(true)
     selectTheme(); submit(); await settle()
     expect(request.mock.calls).toEqual([
-      ['GET', '/api/auth/ui-preferences'], ['PUT', '/api/auth/ui-preferences', { uiTheme: 'v2', expectedRevision: REVISION }],
+      ['GET', '/api/auth/ui-preferences'], ['PUT', '/api/auth/ui-preferences', { uiTheme: 'acme', expectedRevision: REVISION }],
       ['GET', '/api/auth/ui-preferences'],
     ])
     expect($('[data-ui-theme-status]').dataset.state).toBe('verified')
@@ -123,7 +128,7 @@ describe('personal UI theme chooser', () => {
   })
   it('does not read anonymous markup, missing transport, a denied chooser or malformed controls', async () => {
     const request = vi.fn<Requester>(async () => initial())
-    document.body.innerHTML = menu('classic', false)
+    document.body.innerHTML = menu('chrome', false)
     ;(window as Window & { xpanelSessionRequest?: Requester }).xpanelSessionRequest = request
     controller()(); await settle()
     expect(document.querySelector('[data-ui-theme-preferences]')).toBeNull()
@@ -131,11 +136,11 @@ describe('personal UI theme chooser', () => {
     delete (window as Window & { xpanelSessionRequest?: Requester }).xpanelSessionRequest
     mount(); await settle()
     expect($<HTMLSelectElement>('[data-ui-theme-choice]').disabled).toBe(true)
-    document.body.innerHTML = menu('classic')
+    document.body.innerHTML = menu('chrome')
     $('[data-ui-theme-preferences]').dataset.uiThemeCanRead = 'false'
     ;(window as Window & { xpanelSessionRequest?: Requester }).xpanelSessionRequest = request
     controller()(); await settle(); expect(request).not.toHaveBeenCalled()
-    document.body.innerHTML = menu('classic')
+    document.body.innerHTML = menu('chrome')
     $('[data-ui-theme-form]').append($('[data-ui-theme-choice]').cloneNode(true))
     controller()(); await settle(); expect(request).not.toHaveBeenCalled()
   })
@@ -160,7 +165,7 @@ describe('personal UI theme chooser', () => {
     expect(reload).not.toHaveBeenCalled()
   })
   it('does not invent presentation for a new server choice the theme cannot label', async () => {
-    const request = vi.fn<Requester>(async () => initial({ choices: ['classic', 'v2', 'unknown'] }))
+    const request = vi.fn<Requester>(async () => initial({ choices: ['v2', 'acme', 'unknown'] }))
     const reload = mount(request)
     await settle(); selectTheme(); submit(); await settle()
     expect($('[data-ui-theme-status]').dataset.state).toBe('failed')
@@ -170,7 +175,7 @@ describe('personal UI theme chooser', () => {
   })
   it('reads a handed-off session choice but never submits a permanent change', async () => {
     const request = vi.fn<Requester>(async () => initial())
-    document.body.innerHTML = '<aside data-impersonation></aside>' + menu('classic')
+    document.body.innerHTML = '<aside data-impersonation></aside>' + menu('chrome')
     ;(window as Window & { xpanelSessionRequest?: Requester }).xpanelSessionRequest = request
     const reload = vi.fn(); controller()(reload)
     await settle(); selectTheme(); submit(); await settle()
@@ -197,11 +202,11 @@ describe('personal UI theme chooser', () => {
   it.each(['ack', 'revision', 'theme', 'timestamp', 'choices'])('does not reload after mismatched %s evidence', async mismatch => {
     let reads = 0
     const request = vi.fn<Requester>(async method => {
-      if (method === 'PUT') return mismatch === 'ack' ? saved({ uiTheme: 'classic' }) : saved()
+      if (method === 'PUT') return mismatch === 'ack' ? saved({ uiTheme: 'v2' }) : saved()
       if (reads++ === 0) return initial()
       return saved({ ...(mismatch === 'revision' ? { revision: 'c'.repeat(64) } : {}),
-        ...(mismatch === 'theme' ? { uiTheme: 'classic' } : {}), ...(mismatch === 'timestamp' ? { updatedAt: '2026-10-29T20:01:00.000Z' } : {}),
-        ...(mismatch === 'choices' ? { choices: ['v2', 'classic'] } : {}) })
+        ...(mismatch === 'theme' ? { uiTheme: 'v2' } : {}), ...(mismatch === 'timestamp' ? { updatedAt: '2026-10-29T20:01:00.000Z' } : {}),
+        ...(mismatch === 'choices' ? { choices: ['acme', 'v2'] } : {}) })
     })
     const reload = mount(request)
     await settle(); selectTheme(); submit(); await settle()
@@ -235,7 +240,7 @@ describe('personal UI theme chooser', () => {
     let reads = 0
     const request = vi.fn<Requester>(async method => method === 'PUT' || reads++ > 0 ? saved() : initial())
     const reload = vi.fn(() => { throw new Error('navigation unavailable') })
-    mount(request, 'classic', reload)
+    mount(request, 'chrome', reload)
     await settle(); selectTheme(); submit(); await settle()
     expect($('[data-ui-theme-status]').dataset.state).toBe('verified')
     expect($('[data-ui-theme-status]').textContent).toContain('Reload this page to apply it.')
@@ -243,7 +248,7 @@ describe('personal UI theme chooser', () => {
   })
   it('keeps both theme labels and current document direction separate from color scheme preferences', async () => {
     const request = vi.fn<Requester>(async () => initial())
-    mount(request, 'classic', vi.fn(), 'ar')
+    mount(request, 'chrome', vi.fn(), 'ar')
     await settle()
     expect(document.documentElement.dir).toBe('rtl')
     expect($('[data-ui-theme-preferences]').textContent).not.toMatch(/[٠-٩۰-۹]/)
@@ -261,10 +266,10 @@ describe('responsive Home personal interface owners', () => {
     primaryDomain: 'home.example.test', planId: 'home-plan', ownerId: null, status: 'active', suspendReason: null,
     contactEmail: 'owner@home.example.test', ipv4: '192.0.2.10', ipv6: null, shell: 'none', createdAt: '2026-10-31T05:00:00.000Z',
   }
-  const home = (): string => renderPanelSurface({
+  const home = (): string => withExtraChoice(renderPanelSurface({
     account: homeAccount, activeRoute: '/home', locale: 'en', theme: 'dark', density: 'compact',
     visibility: { principal: { kind: 'user', id: 'home-interface-owner', username: homeAccount.username, accountId: homeAccount.id } },
-  })
+  }))
   const ownerControls = (instanceId: 'xp-home-desktop' | 'xp-home-phone') => {
     const select = document.getElementById(instanceId + '-ui-theme-choice')
     if (!(select instanceof HTMLSelectElement)) throw new Error('Missing owned Home interface choice')
@@ -290,17 +295,17 @@ describe('responsive Home personal interface owners', () => {
     const other = ownerControls(instanceId === 'xp-home-desktop' ? 'xp-home-phone' : 'xp-home-desktop')
     expect(selected.select.disabled).toBe(false)
     expect(other.select.disabled).toBe(false)
-    selected.select.value = 'v2'
+    selected.select.value = 'acme'
     selected.select.dispatchEvent(new Event('change'))
     selected.form.dispatchEvent(new Event('submit', { cancelable: true }))
     await settle()
     expect(request.mock.calls).toEqual([
       ['GET', '/api/auth/ui-preferences'], ['GET', '/api/auth/ui-preferences'],
-      ['PUT', '/api/auth/ui-preferences', { uiTheme: 'v2', expectedRevision: REVISION }],
+      ['PUT', '/api/auth/ui-preferences', { uiTheme: 'acme', expectedRevision: REVISION }],
       ['GET', '/api/auth/ui-preferences'],
     ])
     expect(selected.status.dataset.state).toBe('verified')
-    expect(other.select.value).toBe('classic')
+    expect(other.select.value).toBe('v2')
     expect(other.status.dataset.state).not.toBe('verified')
     expect(reload).toHaveBeenCalledOnce()
   })
@@ -314,7 +319,7 @@ describe('responsive Home personal interface owners', () => {
     for (const instanceId of ['xp-home-desktop', 'xp-home-phone'] as const) {
       const controls = ownerControls(instanceId)
       expect(controls.select.disabled).toBe(true)
-      controls.select.value = 'v2'
+      controls.select.value = 'acme'
       controls.select.dispatchEvent(new Event('change'))
       controls.form.dispatchEvent(new Event('submit', { cancelable: true }))
       expect(controls.status.dataset.state).toBe('readonly')

@@ -226,7 +226,7 @@ const read = async (application: ReturnType<typeof app>, surface: EntryPoint, au
   return await response.json() as UiPreferencesView
 }
 const save = (application: ReturnType<typeof app>, surface: EntryPoint, auth: { cookie: string; csrf: string }, view: UiPreferencesView) =>
-  request(application, surface, auth, { method: 'PUT', body: { uiTheme: 'classic', expectedRevision: view.revision } })
+  request(application, surface, auth, { method: 'PUT', body: { uiTheme: 'v2', expectedRevision: view.revision } })
 
 const checkedSameOriginHrefs = new Map<string, boolean>()
 function leakedAccountHrefs(nodes: ReturnType<typeof parseMarkup>, surface: EntryPoint): string[] {
@@ -263,7 +263,7 @@ function expectDocumentPolicy(response: Response, body: string, route: string, p
 
 /** One fixture, renderer, session and normally saved theme shared by a route matrix; afterAll closes it. */
 interface DocumentGroup extends Fixture { application: ReturnType<typeof app>; auth: Awaited<ReturnType<typeof session>> }
-async function openDocumentGroup(surface: EntryPoint, actor: PrincipalRecord, uiTheme: 'classic' | 'v2', options: Parameters<typeof session>[3] = {}): Promise<DocumentGroup> {
+async function openDocumentGroup(surface: EntryPoint, actor: PrincipalRecord, uiTheme: 'v2', options: Parameters<typeof session>[3] = {}): Promise<DocumentGroup> {
   const fixture = await openFixture()
   try {
     const renderer = await createDefaultWebRenderer({ db: fixture.db, store: fixture.state.store, serverSecret: SECRET, entryPoint: surface, publicOrigin: ORIGIN[surface] })
@@ -291,18 +291,16 @@ describe('personal UI preference request integration', () => {
     const application = app(db, state, 'xwhm'), auth = await session(db, root, 'xwhm')
     expect((await request(application, 'xwhm', null)).status).toBe(401)
     const view = await read(application, 'xwhm', auth)
-    expect(view).toMatchObject({ state: 'default', uiTheme: 'signature', choices: ['classic', 'v2', 'signature'] })
+    expect(view).toMatchObject({ state: 'default', uiTheme: 'v2', choices: ['v2'] })
     expect(view.choices).not.toContain('unregistered-test-theme')
-    const body = { uiTheme: 'classic', expectedRevision: view.revision }
+    const body = { uiTheme: 'v2', expectedRevision: view.revision }
     expect((await request(application, 'xwhm', auth, { method: 'PUT', body, csrf: 'wrong' })).status).toBe(403)
     expect((await request(application, 'xwhm', auth, { method: 'PUT', body, origin: 'https://foreign.example.test' })).status).toBe(403)
     expect((await request(application, 'xwhm', auth, { method: 'PUT', body: { ...body, uiTheme: 'unregistered-test-theme' } })).status).toBe(422)
     expect((await request(application, 'xwhm', auth, { path: ROUTE + '?surface=xpanel' })).status).toBe(422)
     expect((await save(application, 'xwhm', auth, view)).status).toBe(200)
-    const classic = await read(application, 'xwhm', auth)
-    expect(classic).toMatchObject({ state: 'saved', uiTheme: 'classic' })
-    expect((await request(application, 'xwhm', auth, { method: 'PUT', body: { uiTheme: 'v2', expectedRevision: classic.revision } })).status).toBe(200)
-    expect(await read(application, 'xwhm', auth)).toMatchObject({ state: 'saved', uiTheme: 'v2', choices: ['classic', 'v2', 'signature'] })
+    const savedView = await read(application, 'xwhm', auth)
+    expect(savedView).toMatchObject({ state: 'saved', uiTheme: 'v2', choices: ['v2'] })
   }))
 
   it('preserves optional MFA, forced-password and bearer restrictions', () => withFixture(async ({ db, state }) => {
@@ -375,12 +373,12 @@ describe('personal UI preference request integration', () => {
 })
 
 describe('personal UI preference document integration', () => {
-  it.each(['classic', 'v2'] as const)('injects the saved %s choice through common rendering for preferences, security and status documents', uiTheme => withFixture(async ({ db, state }) => {
+  it.each(['v2'] as const)('injects the saved %s choice through common rendering for preferences, security and status documents', uiTheme => withFixture(async ({ db, state }) => {
     const application = app(db, state, 'xwhm'), auth = await session(db, root, 'xwhm')
     const current = await read(application, 'xwhm', auth)
     expect((await request(application, 'xwhm', auth, { method: 'PUT', body: { uiTheme, expectedRevision: current.revision } })).status).toBe(200)
     const render = await createDefaultWebRenderer({ db, store: state.store, serverSecret: SECRET, entryPoint: 'xwhm', publicOrigin: ORIGIN.xwhm })
-    for (const path of ['/whm/preferences', '/whm/security/sign-in', '/does-not-exist', `/whm/preferences?uiTheme=${uiTheme === 'classic' ? 'v2' : 'classic'}`]) {
+    for (const path of ['/whm/preferences', '/whm/security/sign-in', '/does-not-exist', '/whm/preferences?uiTheme=acme']) {
       const response = await render(new Request(ORIGIN.xwhm + path, { headers: { cookie: auth.cookie } }))
       const state = await response.json() as { uiTheme?: string; surface?: string }
       expect(state.uiTheme, path).toBe(uiTheme)
@@ -704,7 +702,7 @@ describe('normal registered owner documents with stored facts and unqualified na
     }
   })
 
-  describe.each(['classic', 'v2'] as const)('with a saved %s theme', uiTheme => {
+  describe.each(['v2'] as const)('with a saved %s theme', uiTheme => {
     let group: DocumentGroup
     beforeAll(async () => { group = await openDocumentGroup('xpanel', owner, uiTheme, { mfaVerified: false }) })
     afterAll(async () => { await group?.close() })
@@ -731,7 +729,7 @@ describe('normal registered owner documents with stored facts and unqualified na
       const html = nodes.find(node => node.namespace === 'html' && node.template < 0 && node.tag === 'html')
       expect(html?.attrs.get('lang')).toBe(locale)
       expect(html?.attrs.get('dir')).toBe(locale === 'ar' ? 'rtl' : 'ltr')
-      expect(html?.attrs.get('data-ui-theme') ?? 'classic').toBe(uiTheme)
+      expect(html?.attrs.get('data-ui-theme')).toBe(uiTheme)
       expect(leakedAccountHrefs(nodes, 'xpanel')).toEqual([])
       expect(observations[0]?.qualified).toBe(false)
     })
@@ -745,7 +743,7 @@ describe('normal registered operator and mailbox documents with stored identity 
     xwhm: documents.filter(document => document.surface === 'xwhm').map(document => document.route).sort(),
     xmail: documents.filter(document => document.surface === 'xmail').map(document => document.route).sort(),
   }
-  const groups = (['xwhm', 'xmail'] as const).flatMap(surface => (['classic', 'v2'] as const).map(uiTheme => ({ surface, uiTheme })))
+  const groups = (['xwhm', 'xmail'] as const).flatMap(surface => (['v2'] as const).map(uiTheme => ({ surface, uiTheme })))
 
   it('pins the actual120 operator and23 mailbox documents with their existing aliases', () => {
     expect(routes.xwhm).toHaveLength(120)
@@ -808,7 +806,7 @@ describe('normal registered operator and mailbox documents with stored identity 
         const html = nodes.find(node => node.namespace === 'html' && node.template < 0 && node.tag === 'html')
         expect(html?.attrs.get('lang')).toBe(locale)
         expect(html?.attrs.get('dir')).toBe(locale === 'ar' ? 'rtl' : 'ltr')
-        expect(html?.attrs.get('data-ui-theme') ?? 'classic').toBe(uiTheme)
+        expect(html?.attrs.get('data-ui-theme')).toBe(uiTheme)
         expect(leakedAccountHrefs(nodes, surface)).toEqual([])
         expect(observations[0]?.qualified).toBe(false)
         expect(snapshot).not.toHaveBeenCalled()

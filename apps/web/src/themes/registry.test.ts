@@ -1,10 +1,10 @@
-import { classicTheme } from './classic/index.ts'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { lexJavaScriptSource, sourceLiteral } from '../../../../scripts/i18n-catalog.mjs'
 import { findUiThemeAsset, registeredUiThemeIds, resolveUiTheme } from './registry.ts'
+import { v2Theme } from './v2/theme.ts'
 import { escapeHtml } from '../html.ts'
 import { serveWebUi } from '../app.ts'
 import { escapeHtml as legacyEscapeHtml } from '../tokens.ts'
@@ -15,14 +15,14 @@ const unknownPreference = (() => {
   return value
 })()
 
-it.each([undefined, null, '', unknownPreference, '../v2', '__proto__', 'constructor', { id: 'classic' }])('falls back for an unregistered preference %j', preference => {
-  expect(resolveUiTheme(preference).id).toBe('signature')
+it.each([undefined, null, '', unknownPreference, '../v2', '__proto__', 'constructor', { id: 'v2' }])('falls back for an unregistered preference %j', preference => {
+  expect(resolveUiTheme(preference).id).toBe('v2')
 })
 
-it('exposes unique immutable registered packages with signature as the default', () => {
+it('exposes unique immutable registered packages with v2 as the default', () => {
   const ids = registeredUiThemeIds()
-  expect(ids).toEqual(['classic', 'v2', 'signature'])
-  expect(resolveUiTheme().id).toBe('signature')
+  expect(ids).toEqual(['v2'])
+  expect(resolveUiTheme().id).toBe('v2')
   expect(new Set(ids).size).toBe(ids.length)
   for (const id of ids) {
     expect(resolveUiTheme(id).id).toBe(id)
@@ -32,17 +32,12 @@ it('exposes unique immutable registered packages with signature as the default',
 })
 
 it('keeps core runtime paths and traversal outside the theme asset registry', () => {
-  for (const path of ['/assets/ws-client.js', '/assets/login.js', '/assets/i18n-en.js', '/assets/../tokens.css', '/assets/themes/classic/../../tokens.css'])
+  for (const path of ['/assets/ws-client.js', '/assets/login.js', '/assets/i18n-en.js', '/assets/../tokens.css', '/assets/themes/v2/../../tokens.css'])
     expect(findUiThemeAsset(path)).toBeUndefined()
-  expect(findUiThemeAsset('/assets/tokens.css')).toMatchObject({ path: '/assets/tokens.css', contentType: 'text/css; charset=utf-8' })
+  expect(findUiThemeAsset('/assets/themes/v2/styles.css')).toMatchObject({ path: '/assets/themes/v2/styles.css', contentType: 'text/css; charset=utf-8' })
 })
 
-it('serves installed Classic and V2 styles through the immutable public asset boundary', async () => {
-  const classic = await serveWebUi(new Request('http://localhost/assets/tokens.css'))
-  expect(classic.status).toBe(200)
-  expect(classic.headers.get('content-type')).toBe('text/css; charset=utf-8')
-  expect((await classic.text()).trim()).not.toBe('')
-
+it('serves installed V2 styles through the immutable public asset boundary', async () => {
   const response = await serveWebUi(new Request('http://localhost/assets/themes/v2/styles.css'))
   expect(response.status).toBe(200)
   expect(response.headers.get('content-type')).toBe('text/css; charset=utf-8')
@@ -129,18 +124,18 @@ it.each(walk(sourceRoot).map(file => portablePath(relative(sourceRoot, file))))(
 })
 
 it.each([
-  ['themes/classic/index.ts', "import { value } from '../v2/index.ts'"],
-  ['themes/v2/index.ts', "export * from '../classic/index.ts'"],
-  ['themes/classic/index.ts', "export { value } from '../v2/index.ts'"],
+  ['themes/other/index.ts', "import { value } from '../v2/index.ts'"],
+  ['themes/v2/index.ts', "export * from '../other/index.ts'"],
+  ['themes/other/index.ts', "export { value } from '../v2/index.ts'"],
   ['themes/v2/index.ts', "export type { Value } from '../future/index.ts'"],
-  ['themes/v2/index.ts', "export { value as from } from '../classic/index.ts'"],
-  ['themes/v2/index.ts', "import { from as value } from '../classic/index.ts'"],
-  ['themes/v2/index.ts', "import '../classic'"],
-  ['app.ts', "export * from './themes/classic'"],
-  ['themes/v2/index.ts', "type Value = typeof import('../classic/index.ts')"],
-  ['surface.ts', "export * from './themes/classic/index.ts'"],
+  ['themes/v2/index.ts', "export { value as from } from '../other/index.ts'"],
+  ['themes/v2/index.ts', "import { from as value } from '../other/index.ts'"],
+  ['themes/v2/index.ts', "import '../other'"],
+  ['app.ts', "export * from './themes/v2'"],
+  ['themes/v2/index.ts', "type Value = typeof import('../other/index.ts')"],
+  ['surface.ts', "export * from './themes/v2/index.ts'"],
   ['other.ts', "import { resolveUiTheme } from './themes/registry.ts'"],
-  ['themes/classic/index.ts', "import { resolveUiTheme } from '../registry.ts'"],
+  ['themes/v2/index.ts', "import { resolveUiTheme } from '../registry.ts'"],
   ['app.ts', "import('./themes/' + preference)"],
   ['app.ts', "const body = `${import('./themes/v2/index.ts')}`"],
   ['app.ts', "export * from '@xpanel/web/themes/v2/index.ts'"],
@@ -150,24 +145,23 @@ it.each([
 
 it('accepts the sole registry seam and ignores import text inside comments and strings', () => {
   expect(boundaryIssues('app.ts', "import { resolveUiTheme } from './themes/registry.ts'")).toEqual([])
-  expect(boundaryIssues('themes/registry.ts', "export { classicTheme } from './classic/index.ts'")).toEqual([])
-  expect(boundaryIssues('themes/classic/index.ts', "import { escapeHtml } from '../../html.ts'")).toEqual([])
-  expect(boundaryIssues('app.ts', "const text = \"export * from './themes/classic/index.ts'\"; // import('../themes/v2/index.ts')")).toEqual([])
+  expect(boundaryIssues('themes/registry.ts', "export { v2Theme } from './v2/theme.ts'")).toEqual([])
+  expect(boundaryIssues('themes/v2/index.ts', "import { escapeHtml } from '../../html.ts'")).toEqual([])
+  expect(boundaryIssues('app.ts', "const text = \"export * from './themes/v2/index.ts'\"; // import('../themes/v2/index.ts')")).toEqual([])
 })
 
-describe('classic qualification mode banner', () => {
+describe('qualification mode banner', () => {
   it('shows only when the host switch is on and keeps the handoff controls', () => {
     const base = { locale: 'en', handoffControls: false, surfaceHtml: '<main>surface</main>', reconcileHtml: '', paletteHtml: '', activityHtml: '', clientScriptsHtml: '' } as const
-    expect(classicTheme.slots.documentBody(base)).not.toContain('data-qualification-mode')
-    const html = classicTheme.slots.documentBody({ ...base, qualificationMode: true })
+    expect(v2Theme.slots.documentBody(base)).not.toContain('data-qualification-mode')
+    const html = v2Theme.slots.documentBody({ ...base, qualificationMode: true })
     expect(html.match(/data-qualification-mode/g)).toHaveLength(1)
     expect(html).toContain('Qualification mode is on.')
     expect(html.indexOf('data-qualification-mode')).toBeLessThan(html.indexOf('surface'))
-    expect(html).toContain('id="xpanel-handoff-controls"')
   })
   it('says a previewed theme was not chosen', () => {
     const base = { locale: 'en', handoffControls: false, surfaceHtml: '<main>surface</main>', reconcileHtml: '', paletteHtml: '', activityHtml: '', clientScriptsHtml: '' } as const
-    expect(classicTheme.slots.documentBody(base)).not.toContain('data-theme-preview')
-    expect(classicTheme.slots.documentBody({ ...base, themePreviewName: 'A & B' })).toContain('Preview of the theme A &amp; B.')
+    expect(v2Theme.slots.documentBody(base)).not.toContain('data-theme-preview')
+    expect(v2Theme.slots.documentBody({ ...base, themePreviewName: 'A & B' })).toContain('Preview of the theme A &amp; B.')
   })
 })

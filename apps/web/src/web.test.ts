@@ -140,14 +140,14 @@ describe('@xpanel/web — Login, xWHM, xPanel, and xMail Surfaces (EN/AR + Dark/
     for (const surface of surfaces) {
       for (const locale of locales) {
         for (const theme of themes) {
-          const html = renderWebApp({ uiTheme: 'classic', surface, locale, theme })
+          const html = renderWebApp({ surface, locale, theme })
           const expectedDir = locale === 'ar' ? 'rtl' : 'ltr'
           assert.match(html, /^<!doctype html>/i)
           assert.match(
             html,
             new RegExp(`<html lang="${locale}" dir="${expectedDir}" data-theme="${theme}"[^>]*data-surface="${surface}"[^>]*>`),
           )
-          assert.match(html, /id="xpanel-design-tokens"/)
+          assert.match(html, /href="\/assets\/themes\/v2\/styles\.css/)
           assert.match(html, /id="xpanel-login-client"/)
           assert.match(inlinePageScripts(html), /\/api\/auth\/login/)
           if (surface === 'login') assert.match(html, /data-login-form/)

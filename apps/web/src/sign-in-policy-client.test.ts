@@ -2,21 +2,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultServerWebSettings, parseTweakValues, suggestServerSettings } from '@xpanel/core'
 import type { ServerSettings } from '@xpanel/core'
-import { tools } from '@xpanel/catalog'
-import { renderWhmDetailPage } from './board-port/approved-xwhm.ts'
 import { renderV2WhmSecurityOverview } from './themes/v2/pages/xwhm/security/overview.ts'
 import { renderV2WhmSetup } from './themes/v2/pages/xwhm/server/setup.ts'
 import { renderV2WhmWebServer } from './themes/v2/pages/xwhm/service-tools/web.ts'
 import { v2Messages } from './themes/v2/messages.ts'
-import { AUTHORITATIVE_CONTROLLER_DECLARATIONS } from './themes/controller-hooks.ts'
-import { checkControllerDeclarations } from './themes/controller-conformance.ts'
-import { parseMarkup } from './themes/markup.ts'
 import { buildSignInPolicy, readSignInLockouts, SIGN_IN_POLICY_CLIENT_BINDING } from './sign-in-policy-client.ts'
 import { buildWebDirectives, WHM_WEB_DIRECTIVES_CLIENT_BINDING } from './whm-web-directives-client.ts'
 import { WHM_TWEAK_SETTINGS_CLIENT_BINDING } from './whm-tweak-settings-client.ts'
 
 type Send = (method: string, path: string, body?: unknown) => Promise<unknown>
-type Theme = 'classic' | 'v2'
 const tick = async () => { for (let index = 0; index < 10; index++) await new Promise(resolve => setTimeout(resolve, 0)) }
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 const ROOT = { kind: 'root' as const, id: 'synthetic-root', username: 'synthetic-root' }
@@ -24,11 +18,9 @@ const R1 = 'a'.repeat(64), R2 = 'b'.repeat(64)
 const suggested = suggestServerSettings({ cores: 2, memoryMb: 2048 })
 const settings: ServerSettings = { hostname: 'srv1.example.test', nameservers: ['ns1.example.test', 'ns2.example.test'], adminEmail: 'ops@example.test', engine: 'apache', apacheMpm: 'itk',
   panelPort: 2087, sshPort: 22, nginx: suggested.nginx, apache: suggested.apache, backendPort: 8080, backendTlsPort: 8443 }
-const catalog = tools.map(tool => tool.id === 'server-settings-edit' ? { ...tool, status: 'verified' as const } : tool)
 const policy = () => ({ lockout: { username: { attempts: 5, windowMin: 15, durationMin: 15 }, ip: { attempts: 5, windowMin: 15, durationMin: 15 }, ipAllow: [], ipDeny: [] },
   passwordStrength: { default: 0, perService: { panel: null, mail: null, ftp: null, database: null, webdisk: null, directory: null } }, session: { idleMin: 30, absoluteHours: 24 } })
-const page = (theme: Theme, route: '/whm/security' | '/whm/services/web' | '/whm/server/setup'): string => {
-  if (theme === 'classic') return renderWhmDetailPage({ activeRoute: route, principal: ROOT, locale: 'en', catalog, serverSettings: settings })!
+const page = (route: '/whm/security' | '/whm/services/web' | '/whm/server/setup'): string => {
   if (route === '/whm/security') return renderV2WhmSecurityOverview({ activeRoute: route, principal: ROOT, locale: 'en', observationAuthority: { canRead: true, canManage: true } })
   if (route === '/whm/services/web') return renderV2WhmWebServer({ activeRoute: route, principal: ROOT, locale: 'en', serverSettings: settings, dataAuthority: { canRead: true, canManage: true } })
   return renderV2WhmSetup(v2Messages.translator('en'), { activeRoute: route, principal: ROOT, locale: 'en', serverSettings: settings }, { canRead: true, canManage: true })
@@ -58,12 +50,11 @@ describe('sign-in policy, web directive and tweak setting readers', { tags: ['un
   })
 })
 
-describe.each(['classic', 'v2'] as const)('%s theme', theme => {
-  it('mounts every declared control of the three controllers', () => {
-    for (const [id, route] of [['sign-in-policy', '/whm/security'], ['whm-web-directives', '/whm/services/web'], ['whm-tweak-settings', '/whm/server/setup']] as const) {
-      const declaration = AUTHORITATIVE_CONTROLLER_DECLARATIONS.find(item => item.id === id)!
-      expect(checkControllerDeclarations(parseMarkup(`<html><body>${page(theme, route)}</body></html>`), [declaration], { route, surface: 'xwhm', qualified: true }), id).toEqual([])
-    }
+describe('sign-in policy, web directive and tweak setting bindings', () => {
+  it('mounts every expected controller root on the rendered pages', () => {
+    expect(page('/whm/security')).toContain('data-sign-in-save')
+    expect(page('/whm/services/web')).toContain('data-web-directives-form')
+    expect(page('/whm/server/setup')).toContain('data-tweak-save')
   })
 
   it('reads the sign-in policy, saves the shown fields and lifts a lock', async () => {
@@ -71,7 +62,7 @@ describe.each(['classic', 'v2'] as const)('%s theme', theme => {
     const send = vi.fn<Send>(async (method, path) => path === '/api/server/sec/sign-in/lockouts' ? lockouts
       : path === '/api/server/sec/sign-in/unlock' ? { cleared: 1 }
         : { state: method === 'PUT' ? 'saved' : 'default', policy: method === 'PUT' ? { ...policy(), lockout: { ...policy().lockout, username: { attempts: 3, windowMin: 15, durationMin: 15 } } } : policy(), updatedAt: null, revision: method === 'PUT' ? R2 : R1, client: { address: '127.0.0.1' } })
-    boot(page(theme, '/whm/security'), SIGN_IN_POLICY_CLIENT_BINDING, send, async () => true); await tick()
+    boot(page('/whm/security'), SIGN_IN_POLICY_CLIENT_BINDING, send, async () => true); await tick()
     const attempts = $<HTMLInputElement>('[data-sign-in-field="lockout.username.attempts"]')
     expect([attempts.value, attempts.disabled, $('[data-sign-in-lockouts]').textContent]).toEqual(['5', false, expect.stringContaining('203.0.113.9')])
     attempts.value = '3'
@@ -89,7 +80,7 @@ describe.each(['classic', 'v2'] as const)('%s theme', theme => {
       if (method === 'GET') return { settings }
       throw { status: 422, code: 'CONFIG_TEST_FAILED', details: { stateChanged: false, failedTest: 'nginx', error: 'unknown directive' } }
     })
-    boot(page(theme, '/whm/services/web'), WHM_WEB_DIRECTIVES_CLIENT_BINDING, send)
+    boot(page('/whm/services/web'), WHM_WEB_DIRECTIVES_CLIENT_BINDING, send)
     $<HTMLTextAreaElement>('[name="web.includes.nginxHttp"]').value = 'bogus_directive on;'
     $<HTMLFormElement>('[data-web-directives-form]').dispatchEvent(new Event('submit', { cancelable: true })); await tick()
     const put = send.mock.calls.find(([method]) => method === 'PUT')!
@@ -101,7 +92,7 @@ describe.each(['classic', 'v2'] as const)('%s theme', theme => {
   it('fills saved values in the settings browser, filters rows and saves a tweak', async () => {
     const send = vi.fn<Send>(async (method, path) => path === '/api/server/settings-index' ? { values: { 'server.healthCheckMinutes': 5, hostname: 'srv1.example.test', 'web.directoryIndex': ['index.php', 'index.html'] } }
       : { state: method === 'PUT' ? 'saved' : 'default', revision: method === 'PUT' ? R2 : R1, values: { ...parseTweakValues(null), 'server.healthCheckMinutes': method === 'PUT' ? 30 : 5 }, definitions: [] })
-    boot(page(theme, '/whm/server/setup'), WHM_TWEAK_SETTINGS_CLIENT_BINDING, send); await tick()
+    boot(page('/whm/server/setup'), WHM_TWEAK_SETTINGS_CLIENT_BINDING, send); await tick()
     expect($('[data-setting-value="web.directoryIndex"]').textContent).toBe('index.php, index.html')
     const input = $<HTMLInputElement>('[data-tweak-input="server.healthCheckMinutes"]')
     expect([input.value, input.disabled]).toEqual(['5', false])

@@ -1,0 +1,39 @@
+[package]
+name = "xpanel-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Privileged host agent daemon serving AF_UNIX /run/xpanel/agent.sock for xPanel."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xpanel-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bytes.workspace = true
+futures.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+libc.workspace = true
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+xpanel-core.workspace = true
+xpanel-db.workspace = true
+xpanel-os.workspace = true
+xpanel-peer-identity.workspace = true
+xpanel-state.workspace = true

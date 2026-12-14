@@ -10571,10 +10571,6 @@ msgstr "إغلاق"
 msgid "Close"
 msgstr "إغلاق"
 
-#: apps/web/src/themes/classic/index.ts
-msgid "Close (Esc)"
-msgstr "إغلاق (Esc)"
-
 #: apps/web/src/design-board.ts
 msgid "Close a panel"
 msgstr "إغلاق لوحة"
@@ -26620,10 +26616,6 @@ msgstr "الأحداث المباشرة"
 #: apps/web/src/board-port/acct-staging-workspace.ts apps/web/src/themes/v2/pages/xpanel/domains/staging.ts
 msgid "Live files"
 msgstr "ملفات الموقع المباشر"
-
-#: apps/web/src/themes/classic/index.ts
-msgid "Live Jobs & Reconcile Stream"
-msgstr "البث المباشر للمهام وسجل التدقيق"
 
 #: apps/web/src/board-port/whm-composer-workspace.ts
 msgid "Live log output"
@@ -55832,10 +55824,6 @@ msgstr "محفوظ؛ لم يُفحص بعد"
 #: apps/web/src/themes/v2/pages/xwhm/tls/index.ts apps/web/src/whm-ssl-client.ts
 msgid "Stored; served TLS unverified"
 msgstr "محفوظة؛ خدمة TLS غير متحققة"
-
-#: apps/web/src/themes/classic/index.ts
-msgid "Streams RBAC-scoped events over RFC 6455 WebSocket (/api/ws): reconcile.stage, reconcile.applied, reconcile.failed, job.updated, and audit.entry."
-msgstr "يستقبل هذا الدرج تحديثات فورية عبر WebSocket (/api/ws) لجميع عمليات المطابقة والمهام الخلفية."
 
 #: packages/core/src/tweaks/security.ts
 msgid "Strict refuses a session cookie from any address other than the one that signed in. Loose accepts the same IPv4 /24 or IPv6 /64 network. Disabled does not compare addresses."

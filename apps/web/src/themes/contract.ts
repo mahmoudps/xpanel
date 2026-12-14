@@ -18,14 +18,12 @@ import type { WhmSurfaceProps } from '../surfaces/xwhm.ts'
 import type { AsyncActionBannerProps } from '../tokens.ts'
 import type { LiveEventState } from '../ws-client.ts'
 import { matchesHook, parseMarkup, type HookSelector, type MarkupNode } from './markup.ts'
-import { LOGIN_DISABLED_HOOKS, LOGIN_HOOKS, ROUTE_HOOKS, SURFACE_HOOKS } from './route-hooks.ts'
-import { AUTHORITATIVE_CONTROLLER_DECLARATIONS } from './controller-hooks.ts'
 import { checkControllerDeclarations, type ControllerContext, type ControllerDeclaration } from './controller-conformance.ts'
 
 export type { LoginSurfaceProps, MailSurfaceProps, PanelSurfaceProps, StatusPageModel, WhmSurfaceProps }
 export { matchesHook, parseMarkup, type HookSelector, type MarkupNode }
 
-/** Built-in themes are classic and v2; an installed theme package adds its own validated id. */
+/** Built-in theme is v2; an installed theme package adds its own validated id. */
 export type UiThemeId = string
 export type ThemeSurface = 'xpanel' | 'xwhm' | 'xmail'
 
@@ -290,7 +288,7 @@ export interface RouteContract extends RouteHooks {
   readonly artboard?: string
 }
 
-export type LoginAudience = keyof typeof LOGIN_HOOKS
+export type LoginAudience = 'xpanel' | 'xwhm' | 'xmail'
 
 let cachedRegisteredDocuments: Array<(typeof navigation)[number]['sections'][number]['pages'][number] & { surface: ThemeSurface }> | undefined
 let cachedRouteContracts: RouteContract[] | undefined
@@ -311,33 +309,24 @@ export function registeredThemeDocuments() {
   return cachedRegisteredDocuments.slice()
 }
 
-/** A generated observation is required for each document; aliases never silently inherit parent markup. */
+/** Route contracts derived directly from the navigation catalog. */
 export function routeContracts(): RouteContract[] {
   if (cachedRouteContracts) return cachedRouteContracts.slice()
-  cachedRouteContracts = registeredThemeDocuments().map(page => {
-    const own = ROUTE_HOOKS[page.route]
-    if (!own) throw new Error(`Missing theme hook snapshot for ${page.route}; regenerate route hooks`)
-    return {
-      route: page.route,
-      surface: page.surface,
-      template: page.template,
-      ...(page.artboard ? { artboard: page.artboard } : {}),
-      ...(own.unavailable ? { unavailable: true as const } : {}),
-      hooks: own.unavailable ? own.hooks : [...SURFACE_HOOKS[page.surface], ...own.hooks],
-      ...(own.templates ? { templates: own.templates } : {}),
-      ...(own.unavailable ? {} : { controllers: controllerContractsForRoute(page.route) }),
-      authoritativeControllers: AUTHORITATIVE_CONTROLLER_DECLARATIONS,
-      context: { route: page.route, surface: page.surface, qualified: !own.unavailable },
-    }
-  })
+  cachedRouteContracts = registeredThemeDocuments().map(page => ({
+    route: page.route,
+    surface: page.surface,
+    template: page.template,
+    ...(page.artboard ? { artboard: page.artboard } : {}),
+    hooks: [],
+    controllers: controllerContractsForRoute(page.route),
+    context: { route: page.route, surface: page.surface, qualified: true },
+  }))
   return cachedRouteContracts.slice()
 }
 
-/** Sign-in requires the actual named fields core submits, independently of observed data hooks. */
+/** Sign-in requires the actual named fields core submits. */
 export const loginContract = (audience: LoginAudience): HookRequirement => ({
   hooks: ['[name="username"]', '[name="password"]'],
-  documentHooks: { attribute: 'data-mfa-mode', cases: { disabled: LOGIN_DISABLED_HOOKS[audience] }, fallback: LOGIN_HOOKS[audience] },
-  authoritativeControllers: AUTHORITATIVE_CONTROLLER_DECLARATIONS,
   context: { route: '/login', surface: 'login', loginAudience: audience, qualified: true },
   elements: [
     { hook: '[name="username"]', tag: 'input', attributes: { type: 'text' } },

@@ -163,10 +163,6 @@ describe('xPanel home board port', () => {
       for (const sample of ['alice-shop.com', '198.51.100.24', '1,431 today', 'Generation 142']) assert.ok(!product.includes(sample), `${name}: ${sample}`)
     }
     const scripts = new URL('../../../../scripts/', import.meta.url)
-    for (const entry of readdirSync(scripts).filter(entry => entry.startsWith('board-fidelity-'))) {
-      const text = readFileSync(new URL(entry, scripts), 'utf8')
-      for (const privatePath of ['/cursor/stores', '/opt/cursor']) assert.ok(!text.includes(privatePath), `${entry}: ${privatePath}`)
-    }
     const src = new URL('../', import.meta.url)
     const walk = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
       ? walk(new URL(entry.name + '/', dir))
@@ -178,20 +174,20 @@ describe('xPanel home board port', () => {
 
 
 describe('authenticated Home account menu', () => {
-  it.each(['en', 'ar'] as const)('renders two native menu owners with unique controls and the trusted document context in %s', { tags: ['feature'] }, locale => {
+  it.each(['en', 'ar'] as const)('renders native menu owner with unique controls and the trusted document context in %s', { tags: ['feature'] }, locale => {
     for (const route of ['/home', '/panel']) {
       const documentRoute = resolveWebDocumentRoute(route)
       assert.ok(documentRoute && documentRoute.surface === 'xpanel')
-      const html = renderWebApp({ uiTheme: 'classic',
+      const html = renderWebApp({
         surface: 'xpanel', activeRoute: documentRoute.activeRoute, locale, theme: 'light', density: 'compact', accountId: account.id,
         visibility: { principal: { kind: 'user', id: 'home-menu-owner', username: account.username, accountId: account.id } },
         panel: { account },
       })
       const nodes = parseMarkup(html), live = nodes.filter(node => node.namespace === 'html' && node.template === -1)
       const menus = live.filter(node => node.tag === 'details' && node.attrs.has('data-user-menu'))
-      assert.equal(menus.length, 2, route)
+      assert.equal(menus.length, 1, route)
       const choices = live.filter(node => node.tag === 'select' && node.attrs.has('data-ui-theme-choice'))
-      assert.deepEqual(choices.map(node => node.attrs.get('id')).sort(), ['xp-home-desktop-ui-theme-choice', 'xp-home-phone-ui-theme-choice'])
+      assert.deepEqual(choices.map(node => node.attrs.get('id')).sort(), ['v2-ui-theme-choice'])
       const ids = live.flatMap(node => node.attrs.has('id') ? [node.attrs.get('id')] : [])
       assert.equal(new Set(ids).size, ids.length)
       for (const menu of menus) {
@@ -255,17 +251,17 @@ describe('Home account query context ownership', () => {
         assert.ok(documentRoute && documentRoute.surface === 'xpanel')
         assert.equal(documentRoute.activeRoute, '/home')
         const html = renderWebApp({
-          surface: 'xpanel', uiTheme: 'classic', activeRoute: documentRoute.activeRoute, locale,
+          surface: 'xpanel', activeRoute: documentRoute.activeRoute, locale,
           theme: 'light', density: 'compact', ...(selected ? { accountId: account.id } : {}),
           visibility: { principal: { kind: 'user', id: 'home-query-owner', username: account.username, accountId: account.id } },
           panel: { account },
         })
         const live = parseMarkup(html).filter(node => node.namespace === 'html' && node.template < 0)
-        assert.equal(live.filter(node => node.tag === 'details' && node.attrs.has('data-user-menu')).length, 2, route)
-        assert.equal(live.filter(node => node.attrs.has('data-ui-theme-choice')).length, 2, route)
+        assert.equal(live.filter(node => node.tag === 'details' && node.attrs.has('data-user-menu')).length, 1, route)
+        assert.equal(live.filter(node => node.attrs.has('data-ui-theme-choice')).length, 1, route)
         const logoutButtons = live.filter(node => node.attrs.get('data-action') === 'logout')
-        assert.equal(logoutButtons.length, 4, route)
-        assert.equal(logoutButtons.filter(node => (node.attrs.get('class') ?? '').split(/\s+/).includes('xp-menu-signout')).length, 2, route)
+        assert.equal(logoutButtons.length, 1, route)
+        assert.equal(logoutButtons.filter(node => (node.attrs.get('class') ?? '').split(/\s+/).includes('v2-menu__item--danger')).length, 1, route)
         for (const button of logoutButtons) {
           assert.equal(button.tag, 'button')
           assert.equal(button.attrs.get('type'), 'button')
@@ -293,7 +289,7 @@ describe('Home account query context ownership', () => {
             } else assert.equal(url.searchParams.get('density'), 'compact')
           }
         }
-        assert.ok(contextualControls >= 6, route)
+        assert.ok(contextualControls >= 3, route)
       }
     })
   }

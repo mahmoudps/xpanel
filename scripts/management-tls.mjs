@@ -137,12 +137,55 @@ ${sharedListen(config, 80)}
 }
 
 // nginx requires the account edge's protocol options on every server of the shared 443 socket.
-export function renderIngress(config, generation, http2) {
+export function renderIngress(config, generation, http2, options = {}) {
   if (!/^[a-f0-9]{64}$/.test(generation)) fail('CERTIFICATE_GENERATION_INVALID')
   if (!NGINX_HTTP2_STYLES.includes(http2)) fail('NGINX_HTTP2_STYLE_INVALID')
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) fail('INGRESS_OPTIONS_INVALID')
+  const spaRoot = options.spaRoot ?? '/opt/xpanel/current/apps/ui/dist'
+  if (typeof spaRoot !== 'string' || !/^\/[A-Za-z0-9._\/-]+$/.test(spaRoot) || spaRoot.endsWith('/') || spaRoot.includes('//') || spaRoot.split('/').includes('..')) fail('SPA_ROOT_INVALID')
+  const rawListeners = options.spaListeners ?? []
+  if (!Array.isArray(rawListeners) && !(rawListeners instanceof Set)) fail('SPA_LISTENER_INVALID')
+  const spaListeners = new Set()
+  for (const name of rawListeners) {
+    if (!ENTRY_POINTS.includes(name)) fail('SPA_LISTENER_INVALID')
+    spaListeners.add(name)
+  }
+  const spaPreview = options.spaPreview ?? false
+  if (typeof spaPreview !== 'boolean') fail('SPA_PREVIEW_INVALID')
+
   const shared443 = sharedListen(config, 443, http2 === 'listen' ? ' ssl http2' : ' ssl') + (http2 === 'directive' ? '\n    http2 on;' : '')
   const certificate = `${PATHS.certs}/${generation}`
   const tls = `    ssl_certificate ${certificate}/fullchain.pem;\n    ssl_certificate_key ${certificate}/privkey.pem;\n    include ${PATHS.tlsPolicy};`
+  const csp = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;"
+  const staticSecurityHeaders = cacheControl => `        add_header Cache-Control "${cacheControl}" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "${csp}" always;`
+  const gateLocations = point => `    location = /_xpanel_gate {
+        internal;
+        proxy_pass http://127.0.0.1:${point.backend}/api/internal/ingress-gate;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        include ${PATHS.include};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-Method $request_method;
+    }
+    location @gate_proxy {
+        proxy_pass http://127.0.0.1:${point.backend};
+        include ${PATHS.include};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+    }`
   const proxy = point => `        proxy_pass http://127.0.0.1:${point.backend};
         include ${PATHS.include};
         proxy_http_version 1.1;
@@ -156,6 +199,98 @@ export function renderIngress(config, generation, http2) {
         proxy_set_header Connection $xpanel_management_connection_upgrade;
         # Account provisioning answers synchronously within its 180 s host deadline; nginx's 60 s default cut it off.
         proxy_read_timeout 300s;`
+  const spaLocations = point => `    root ${spaRoot};
+${gateLocations(point)}
+    location ^~ /assets/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+${staticSecurityHeaders('public, max-age=31536000, immutable')}
+    }
+    location ^~ /fonts/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+${staticSecurityHeaders('public, max-age=31536000, immutable')}
+    }
+    location / {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri $uri/ /index.html;
+${staticSecurityHeaders('no-store')}
+    }
+    location /api/ {
+        auth_request off;
+${proxy(point)}
+    }
+    location = /login/handoff {
+        auth_request off;
+${proxy(point)}
+    }
+    # These paths carry a credential, so no access log may keep them.
+    location ~ ^/(?:share|login/temporary)/ {
+        auth_request off;
+        access_log off;
+${proxy(point)}
+    }
+    location = /mail/unsubscribe {
+        auth_request off;
+${proxy(point)}
+    }
+    location = /nic/update {
+        auth_request off;
+${proxy(point)}
+    }
+    location ^~ /hook/ {
+        auth_request off;
+${proxy(point)}
+    }
+    location ^~ /branding/ {
+        auth_request off;
+${proxy(point)}
+    }`
+  const previewLocations = point => `${gateLocations(point)}
+    location = /_preview {
+        return 308 /_preview/;
+    }
+    location ^~ /_preview/assets/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        root ${spaRoot};
+        rewrite ^/_preview(/assets/.*)$ $1 break;
+        try_files $uri =404;
+${staticSecurityHeaders('public, max-age=31536000, immutable')}
+    }
+    location ^~ /_preview/fonts/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        root ${spaRoot};
+        rewrite ^/_preview(/fonts/.*)$ $1 break;
+        try_files $uri =404;
+${staticSecurityHeaders('public, max-age=31536000, immutable')}
+    }
+    location ^~ /_preview/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        root ${spaRoot};
+        rewrite ^/_preview(/.*)$ $1 break;
+        try_files $uri @preview_index;
+${staticSecurityHeaders('no-store')}
+    }
+    location @preview_index {
+        internal;
+        root ${spaRoot};
+        try_files /index.html =404;
+${staticSecurityHeaders('no-store')}
+    }`
+  const ssrLocations = point => `${spaPreview ? `${previewLocations(point)}\n` : ''}    location / {
+${proxy(point)}
+    }
+    # These paths carry a credential, so no access log may keep them.
+    location ~ ^/(?:share|login/temporary)/ {
+        access_log off;
+${proxy(point)}
+    }`
   return MARKER + `map $http_upgrade $xpanel_management_connection_upgrade { default upgrade; '' close; }\n\n` + profiles(config).map(point => `server {
 ${shared443}
     server_name ${point.host};
@@ -172,14 +307,7 @@ ${tls}
     proxy_hide_header X-Content-Type-Options;
     add_header X-Content-Type-Options nosniff always;
     add_header Strict-Transport-Security "max-age=31536000" always;
-    location / {
-${proxy(point)}
-    }
-    # These paths carry a credential, so no access log may keep them.
-    location ~ ^/(?:share|login/temporary)/ {
-        access_log off;
-${proxy(point)}
-    }
+${spaListeners.has(point.name) ? spaLocations(point) : ssrLocations(point)}
 }
 `).join('\n')
 }
@@ -422,12 +550,21 @@ function assertOriginalReferences(references) {
 
 // An nginx update between runs changes the style, so an ingress rendered for either one is still this lifecycle's file.
 function managedIngress(text, config, generation) {
-  return NGINX_HTTP2_STYLES.some(http2 => text === renderIngress(config, generation, http2))
+  const names = ['xpanel', 'xwhm', 'xmail']
+  const subsets = [[], ['xpanel'], ['xwhm'], ['xmail'], ['xpanel', 'xwhm'], ['xpanel', 'xmail'], ['xwhm', 'xmail'], names]
+  const modes = subsets.flatMap(spaListeners => spaListeners.length === names.length ? [{ spaListeners }] : [{ spaListeners, spaPreview: false }, { spaListeners, spaPreview: true }])
+  return NGINX_HTTP2_STYLES.some(http2 => modes.some(mode => text === renderIngress(config, generation, http2, mode)))
 }
 
 // Every ingress a release wrote: a plain 443 listen before the HTTP/2 styles, inline protocols before the TLS policy file.
 function releasedIngress(text, config, generation) {
-  const shapes = [...NGINX_HTTP2_STYLES.map(http2 => renderIngress(config, generation, http2)), renderIngress(config, generation, 'directive').replaceAll('\n    http2 on;', '')]
+  const names = ['xpanel', 'xwhm', 'xmail']
+  const subsets = [[], ['xpanel'], ['xwhm'], ['xmail'], ['xpanel', 'xwhm'], ['xpanel', 'xmail'], ['xwhm', 'xmail'], names]
+  const modes = subsets.flatMap(spaListeners => spaListeners.length === names.length ? [{ spaListeners }] : [{ spaListeners, spaPreview: false }, { spaListeners, spaPreview: true }])
+  const shapes = [
+    ...NGINX_HTTP2_STYLES.flatMap(http2 => modes.map(mode => renderIngress(config, generation, http2, mode))),
+    renderIngress(config, generation, 'directive').replaceAll('\n    http2 on;', ''),
+  ]
   return shapes
     .flatMap(shape => [shape, shape.replaceAll('\n    proxy_hide_header X-Content-Type-Options;', '').replaceAll('\n    add_header Strict-Transport-Security "max-age=31536000" always;', '')])
     .flatMap(shape => [shape, shape.replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')])
@@ -678,7 +815,14 @@ async function lifecycle(config, phase, configReference, layout = 'flat', served
     // Read before the first nginx -T: that test prints the same warning the reload refuses.
     const http2 = phase === 'verify' ? null : await observeNginxHttp2()
     if (phase !== 'verify') priorCertificate = installedCertificate(served)
-    staleIngress = Boolean(priorCertificate) && managedReferences.get(PATHS.ingress).bytes.toString('utf8') !== renderIngress(served, priorCertificate.generation, http2)
+    const priorIngressText = priorCertificate ? managedReferences.get(PATHS.ingress).bytes.toString('utf8') : null
+    const ingressModes = [[], ['xpanel'], ['xwhm'], ['xmail'], ['xpanel', 'xwhm'], ['xpanel', 'xmail'], ['xwhm', 'xmail'], ['xpanel', 'xwhm', 'xmail']].flatMap(
+      spaListeners => spaListeners.length === 3 ? [{ spaListeners }] : [{ spaListeners, spaPreview: false }, { spaListeners, spaPreview: true }],
+    )
+    const ingressOptions = priorIngressText
+      ? ingressModes.find(mode => NGINX_HTTP2_STYLES.some(style => priorIngressText === renderIngress(served, priorCertificate.generation, style, mode)))
+      : undefined
+    staleIngress = Boolean(priorCertificate) && priorIngressText !== renderIngress(served, priorCertificate.generation, http2, ingressOptions)
     initialConfiguration = await nginxConfigurationDigest(staleIngress)
     if (initialNginx.ActiveState === 'inactive') listenerInventorySha256 = await preflightUnusedListeners(config)
     await dnsPreflight(config)
@@ -717,7 +861,7 @@ async function lifecycle(config, phase, configReference, layout = 'flat', served
     configChanged = true
     // The agent owns this file once WHM saves a policy; the lifecycle only supplies the default. Every current ingress includes it.
     if (!managedReferences.get(PATHS.tlsPolicy)) await transaction.write(PATHS.tlsPolicy, MARKER + 'ssl_protocols TLSv1.2 TLSv1.3;\n', 0o644, 0, false, null)
-    if (staleIngress) await transaction.write(PATHS.ingress, renderIngress(served, priorCertificate.generation, http2), 0o644, 0, false, managedReferences.get(PATHS.ingress))
+    if (staleIngress) await transaction.write(PATHS.ingress, renderIngress(served, priorCertificate.generation, http2, ingressOptions), 0o644, 0, false, managedReferences.get(PATHS.ingress))
     if (initialNginx.ActiveState === 'active') { await assertNginxInvocation(initialNginx); await nginxReload() }
     else {
       const tested = await command('nginx-start-config-test', '/usr/sbin/nginx', ['-t'])
@@ -754,7 +898,7 @@ async function lifecycle(config, phase, configReference, layout = 'flat', served
     await transaction.write(PATHS.include, MARKER + `proxy_set_header X-XPanel-Ingress-Secret "${secret.bytes.toString('utf8').trim()}";\n`, 0o600, 0, false, managedReferences.get(PATHS.include))
     await transaction.write(PATHS.apiEnv, merged, api.st.mode & 0o777, api.st.gid, true, api)
     if (nextAccess) await transaction.write(PATHS.access, nextAccess.bytes, 0o600, 0, true)
-    const ingress = renderIngress(config, certificate.generation, http2)
+    const ingress = renderIngress(config, certificate.generation, http2, ingressOptions)
     if (staleIngress) transaction.rewrite(PATHS.ingress, ingress)
     else await transaction.write(PATHS.ingress, ingress, 0o644, 0, false, managedReferences.get(PATHS.ingress))
     if (phase === 'prepare') {

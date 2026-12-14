@@ -1,4 +1,3 @@
-import '../../../web/src/i18n.ts'
 import net from 'node:net'
 import tls from 'node:tls'
 import { fail, msgid, type ErrorCode } from '@xpanel/core'

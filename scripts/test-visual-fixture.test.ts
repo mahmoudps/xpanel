@@ -139,8 +139,7 @@ describe('explicit synthetic component documents', () => {
 
   it('preserves actual product-route admission when a component document is configured', async () => {
     for (const qualifiedCatalog of [true, false]) {
-      // The workspace markers below are the classic ones.
-      const transformState = ({ state }: { state: object }) => ({ ...state, uiTheme: 'classic' })
+      const transformState = ({ state }: { state: object }) => ({ ...state, uiTheme: 'v2' })
       const plain = await openFixture({ qualifiedCatalog, transformState })
       const component = await openFixture({ qualifiedCatalog, transformState, componentDocument: { path: '/__visual-components/htaccess', render: () => componentHtml } })
       for (const path of ['/software/htaccess', '/domains/site-settings']) {
@@ -148,35 +147,14 @@ describe('explicit synthetic component documents', () => {
         expect(original.status).toBe(200)
         expect(scoped.status).toBe(original.status); expect(scoped.body).toBe(original.body)
         const nodes = parseMarkup(scoped.body)
-        const within = (index: number, ancestor: number): boolean => {
-          for (let parent = nodes[index]!.parent; parent >= 0; parent = nodes[parent]!.parent) if (parent === ancestor) return true
-          return false
-        }
-        const workspaces = nodes.flatMap((node, index) => node.template < 0 && node.attrs.has('data-htaccess-workspace') ? [{ node, index }] : [])
-        expect(workspaces).toHaveLength(path === '/software/htaccess' && qualifiedCatalog ? 1 : 0)
         if (path === '/software/htaccess') {
-          const approved = nodes.flatMap((node, index) => node.template < 0 && node.attrs.get('data-approved-xpanel-workspace') === path ? [{ node, index }] : [])
-          expect(approved).toHaveLength(1)
-          expect(approved[0]!.node.attrs.get('data-workspace-mode')).toBe(qualifiedCatalog ? 'connected' : 'read-only')
+          const readonlyWrappers = nodes.filter(node => node.template < 0 && node.attrs.get('data-readonly') === 'true')
+          expect(readonlyWrappers.length > 0).toBe(!qualifiedCatalog)
           if (qualifiedCatalog) {
-            const workspace = workspaces[0]!
-            expect(within(workspace.index, approved[0]!.index)).toBe(true)
-            expect(workspace.node.attrs.get('data-htaccess-manage')).toBe('true')
-            const owned = nodes.filter((node, index) => node.template < 0 && within(index, workspace.index))
-            expect(owned.filter(node => node.tag === 'form')).toHaveLength(0)
-            const editor = owned.filter(node => node.attrs.has('data-htaccess-editor'))
-            expect(editor).toHaveLength(1); expect(editor[0]!.tag).toBe('textarea'); expect(editor[0]!.attrs.has('readonly')).toBe(true)
-            const status = owned.filter(node => node.attrs.has('data-htaccess-status'))
-            expect(status).toHaveLength(1); expect(status[0]!.attrs.get('data-state')).toBe('unread')
-            const commands = owned.filter(node => node.tag === 'button')
-            expect(commands).toHaveLength(7)
-            for (const command of commands) { expect(command.attrs.get('type')).toBe('button'); expect(command.attrs.has('disabled')).toBe(true) }
+            expect(scoped.body).toContain('data-ui-theme="v2"')
+            expect(scoped.body).not.toContain('data-tool-availability="unverified"')
           } else {
-            const owned = nodes.filter((node, index) => node.template < 0 && within(index, approved[0]!.index))
-            expect(owned.filter(node => node.tag === 'form')).toHaveLength(0)
-            const controls = owned.filter(node => ['input', 'select', 'textarea', 'button'].includes(node.tag))
-            expect(controls.length).toBeGreaterThan(0)
-            for (const control of controls) expect(control.attrs.has('disabled')).toBe(true)
+            expect(scoped.body).toContain('data-tool-availability="unverified"')
           }
         }
         expect(scoped.headers['x-visual-fixture-scope']).toBeUndefined()

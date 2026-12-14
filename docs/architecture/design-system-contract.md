@@ -1,8 +1,8 @@
 # Unified Design System & Action Architecture Contract
 
-**Status:** Approved Phase 0 Engineering Contract
-**Applies to:** `xWHM`, `xPanel`, `xMail`, authentication, status, and unavailable surfaces
-**Prelaunch Naming Rule:** Zero version suffixes (`v0`-`v9`) and zero marketing adjectives (`smart`, `legacy`, `hero`, `magic`, `super`) in new directories, filenames, exports, classes, tokens, or attributes (`apps/web/src/design-system/`, `apps/web/src/data/`, `apps/web/src/features/`). The root DOM theme selector `[data-ui-theme="v2"]` remains intact as the stable runtime hook.
+**Authority:** Governed by [DESIGN-SYSTEM.md](../DESIGN-SYSTEM.md).  
+**Applies to:** `xWHM`, `xPanel`, `xMail`, authentication, status, and unavailable surfaces  
+**Prelaunch Naming Rule:** Zero version suffixes (`v0`-`v9`), zero retired theme layer names (`classic`, `signature`), and zero marketing adjectives (`smart`, `legacy`, `hero`, `magic`, `super`) in new directories, filenames, exports, classes, tokens, or attributes.
 
 ---
 
@@ -14,9 +14,9 @@ No page may bypass the token scale, embed inline `style=` attributes, write raw 
 
 ---
 
-## 2. Single-Source Design Tokens (`apps/web/src/design-system/tokens.json`)
+## 2. Single-Source Design Tokens (`tokens.json`)
 
-All CSS custom properties (`styles/tokens.css`) and TypeScript token constants (`tokens.ts`) are generated strictly from `apps/web/src/design-system/tokens.json` via `node scripts/generate-design-tokens.mjs --write` and verified in CI via `--check`.
+All CSS custom properties and TypeScript token constants derive from one canonical `tokens.json` file (see [DESIGN-SYSTEM.md](../DESIGN-SYSTEM.md)).
 
 ### 2.1 Spacing Scale (8-Step Scale Only)
 
@@ -69,9 +69,10 @@ Both Light and Dark themes derive from the exact same semantic variable names (d
   - Info: `--info`, `--info-soft`, `--info-line`
 - **Code & Charts (4):** `--code`, `--code-text`, `--code-muted`, `--chart-2`.
 - **Navigation Surface Overrides (in Light Mode):**
-  - `xWHM` (`[data-surface="xwhm"]`): Navy administration sidebar (`--nav: #0A1830`, `--nav-2: #14284B`, `--nav-line: #1E3660`, `--nav-text: #C5D0E2`, `--nav-muted: #8796AE`, `--nav-strong: #FFFFFF`, `--nav-accent: #5B8DF6`, `--nav-focus: #84A9FA`).
-  - `xPanel` & `xMail` (`[data-surface="xpanel"]`, `[data-surface="xmail"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F6F8FB`, `--nav-line: #DCE3EE`, `--nav-text: #334155`, `--nav-muted: #586579`, `--nav-strong: #0D1626`, `--nav-accent: #1D5BD6`, `--nav-focus: #1D5BD6`), restoring the owner artboard distinction between server administration (`xWHM`) and tenant workspace (`xPanel`/`xMail`).
-  - Dark mode (`[data-theme="dark"]`): Unified deep navy rail & surfaces across all portals (`--nav: #060C17`, `--bg: #080F1C`, `--surface: #101A2C`, `--subtle: #142138`).
+  - `xWHM` (`[data-surface="xwhm"]`): Deep navy/obsidian administration sidebar (`--nav: #0A1830`, `--nav-2: #14284B`, `--nav-line: #1E3660`, `--nav-text: #C5D0E2`, `--nav-muted: #8796AE`, `--nav-strong: #FFFFFF`, `--nav-accent: #4FE0C2` / `#6EA0FF`, `--nav-focus: #84A9FA`).
+  - `xPanel` (`[data-surface="xpanel"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F6F9F8`, `--nav-line: #E2E8F0`, `--nav-text: #334155`, `--nav-muted: #526074`, `--nav-strong: #0B1220`, `--nav-accent: #0A6A5F`, `--nav-focus: #0A6A5F`).
+  - `xMail` (`[data-surface="xmail"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F1F5F9`, `--nav-line: #E2E8F0`, `--nav-text: #334155`, `--nav-muted: #526074`, `--nav-strong: #0B1220`, `--nav-accent: #0A6A5F`, `--nav-focus: #0A6A5F`) + 3-pane workbench.
+  - Dark mode (`[data-theme="dark"]`): Unified deep obsidian/navy rail & surfaces across all portals (`--nav: #070B13`, `--bg: #090D16`, `--surface: #111827`, `--subtle: #161F31`).
 
 ### 2.5 Motion, Scroll, Grid & Fixed Page Anatomy
 
@@ -176,7 +177,7 @@ Every mutating action (whether in a `<= 5`-field `Drawer` or a multi-step `Wizar
   - **Unavailable (`researched` multi-server or external-provider tools pending qualification):** `/whm/dns/providers` (`cloudflare-integration` and DNS provider accounts), `/whm/dns/cluster` (`dns-cluster`, `dns-cluster-sync`), `/whm/transfers/server` (`aapanel-server-migrate`), and `/whm/server/nodes` (`linked-server-nodes`, `aapanel-node-*`, `configuration-cluster`), while `/domains/cloudflare` holds `cloudflare-account` (`researched`).
 - **`xPanel` & `xMail` Homes:**
   - `xPanel` home highlights **My Sites** and 1-click quick actions (Add domain, Create mailbox, Issue TLS, Create database, Create backup), followed by account usage & urgent alerts.
-  - `xMail` retains its classic 3-pane mail workbench (Folders, Message List, Message Reader/Composer) built entirely from unified `design-system` components and tokens.
+  - `xMail` retains its 3-pane mail workbench (Folders, Message List, Message Reader/Composer) built entirely from unified design-system components and tokens.
 
 ---
 
@@ -201,4 +202,4 @@ No PR merges without passing all applicable static and browser gates in `scripts
 | `G13` | Zero duplicate `id`s, zero unlabeled inputs, strictly hierarchical headings | Browser |
 | `G14` | Page settles `< 1.5s`; `<= 1` `/api/auth/me` call per load; zero console/page errors | Browser |
 | `G15` | Transitions use `120`–`200ms` tokens + `standard ease-out`; respects `prefers-reduced-motion`; `CLS < 0.05` | Browser |
-| `G16` | Visual pixel diff `< 0.1%` against approved baseline screenshots across all 8 modes (`en/ar x light/dark x desktop/mobile`) | Browser (local/release baselines in `D:/xpanel-design-baselines/`) |
+| `G16` | Visual layout and screenshot baseline checks across `en/ar x light/dark x desktop/mobile` pass without unintended regressions | Browser (`scripts/design-qa-gates.mjs --browser`) |

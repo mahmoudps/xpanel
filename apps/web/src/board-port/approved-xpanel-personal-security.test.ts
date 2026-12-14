@@ -3,8 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ACCOUNT_SELF_PASSWORD_MIN_LENGTH, defaultPlan, type Account } from '@xpanel/core';
 import { tools } from '@xpanel/catalog';
 import type { AuthPersonalView } from '../themes/contract.ts';
-import { classicTheme } from '../themes/classic/index.ts';
-import { CLASSIC_ACCOUNT_SECURITY_FACTOR_HOST, renderApprovedXpanelWorkspace, type ApprovedXpanelWorkspaceProps } from './approved-xpanel-workspaces.ts';
+import { renderApprovedXpanelWorkspace, type ApprovedXpanelWorkspaceProps } from './approved-xpanel-workspaces.ts';
 
 const ready: AuthPersonalView = {
     state: 'ready', canChangePassword: true, canReadSessions: true, canRevokeSessions: true,
@@ -135,45 +134,4 @@ describe('Classic independent personal Security controls', () => {
             expect(tokens().dataset.tokensCanManage).toBe(String(flag === 'canManageApiTokens'));
         },
     );
-
-    it.each(['en', 'ar'] as const)('fills the actual standalone MFA host once outside native fences in %s', locale => {
-        const bodyHtml = classicTheme.renderUnavailable({
-            surface: 'xpanel', locale, theme: 'light', density: 'comfortable', route: '/security/account',
-            heading: 'Account security', admitted: true, securityPage: true, qualifiedRoutes: new Set(),
-            signedIn: true, authPersonal: ready,
-        });
-        const filled = classicTheme.slots.accountSecurity({ bodyHtml, security: { locale, surface: 'xpanel', principalKind: 'user', totpEnabled: false, mfaMode: 'disabled' } });
-        document.body.innerHTML = filled;
-        expect(document.querySelectorAll('[data-account-security="two-factor"]')).toHaveLength(1);
-        expect(document.querySelectorAll('[data-classic-account-security-factor-host]')).toHaveLength(0);
-        assertOutsideNative(password());
-        assertOutsideNative(sessions());
-        assertOutsideNative(tokens());
-        expect(document.querySelector('[data-account-security="two-factor"]')?.closest('[data-classic-native-security],[data-tool-availability="unverified"],[inert]')).toBeNull();
-        uniqueIds();
-    });
-
-    it.each(['en', 'ar'] as const)('uses the same helper for qualified live dispatch in %s', locale => {
-        const rendered = classicTheme.renderPanel({
-            account, plan: defaultPlan({ id: account.planId, name: 'Owner plan' }), activeRoute: '/security/account', locale,
-            visibility: { principal: { kind: 'user', id: 'owner-principal', username: account.username, accountId: account.id }, disabledFeatures: new Set() },
-            catalog: tools.map(tool => ({ ...tool, status: 'verified' as const, delivery: { ...tool.delivery, status: 'verified' as const } })),
-            authPersonal: ready,
-        });
-        document.body.innerHTML = rendered;
-        expect(document.querySelectorAll('[data-auth-personal-security]')).toHaveLength(1);
-        expect(password().dataset.accountPasswordCanChange).toBe('true');
-        expect(tokens().dataset.tokensCanManage).toBe('true');
-        expect(document.querySelectorAll('[data-classic-account-security-factor-host]')).toHaveLength(1);
-        uniqueIds();
-    });
-
-    it.each(['duplicate', 'inert-template', 'foreign-namespace'] as const)('rejects a malformed personal MFA host: %s', variant => {
-        const bodyHtml = variant === 'duplicate'
-            ? '<section data-auth-personal-security data-approved-xpanel-workspace="/security/account" data-surface="xpanel">' + CLASSIC_ACCOUNT_SECURITY_FACTOR_HOST + CLASSIC_ACCOUNT_SECURITY_FACTOR_HOST + '</section>'
-            : variant === 'inert-template'
-                ? '<section data-auth-personal-security data-approved-xpanel-workspace="/security/account" data-surface="xpanel"><template>' + CLASSIC_ACCOUNT_SECURITY_FACTOR_HOST + '</template></section>'
-                : '<section data-auth-personal-security data-approved-xpanel-workspace="/security/account" data-surface="xpanel"><svg><g data-classic-account-security-factor-host></g></svg></section>';
-        expect(() => classicTheme.slots.accountSecurity({ bodyHtml, security: { locale: 'en', surface: 'xpanel', principalKind: 'user', totpEnabled: false, mfaMode: 'disabled' } })).toThrow('classic_security_factor_host');
-    });
 });

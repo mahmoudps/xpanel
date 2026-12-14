@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { TestRunner, vi, type RunnerTestFile, type TestRunnerConfig } from 'vitest'
 import { builtinEnvironments, type EnvironmentReturn } from 'vitest/runtime'
-import { msgctxt as coreMsgctxt, msgid as coreMsgid } from '../packages/core/src/index.ts'
-import { isLocale, isolateClientValues, translator } from '../apps/web/src/i18n.ts'
+import { isLocale, isolateClientValues, msgctxt as coreMsgctxt, msgid as coreMsgid, translator } from '../packages/core/src/index.ts'
 
 const ENV_OPTIONS_RE = /@vitest-environment-options\s+(\{[^\r\n]+\})/
 

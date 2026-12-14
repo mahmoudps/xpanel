@@ -1,7 +1,6 @@
-import type { Limit, Locale } from '@xpanel/core'
+import { translator, type Limit, type Locale } from '@xpanel/core'
 import type { Db } from '@xpanel/db'
 import { ExtendedFeaturesStore, type EmailFilter, type StateStore } from '@xpanel/state'
-import { translator } from '../../../web/src/i18n.ts'
 import { mailboxSessionPassword, requireMailboxSessionRecord, type MailboxTransport } from './inbox.ts'
 
 export interface MailDocumentAttachment {

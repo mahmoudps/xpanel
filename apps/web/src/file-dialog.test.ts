@@ -6,7 +6,7 @@ import { BROWSER_REALTIME_SCRIPT } from './ws-client.ts'
 import { routeClientScriptForHtml } from './route-client-chunks.ts'
 import { renderPanelSurface } from './surfaces/xpanel.ts'
 import { FILE_WORKSPACE_CLIENT_BINDING, workspaceEntry, workspaceTrash } from './file-workspace-client.ts'
-import { CLASSIC_PROMPT_TEMPLATE } from './themes/classic/prompt.ts'
+import { V2_PROMPT_TEMPLATE } from './themes/v2/components/prompt.ts'
 
 const plan = { ...defaultPlan({ id: 'file-plan', name: 'Synthetic plan', featureListId: 'file-features' }), shell: 'jailed' as const }
 const account: Account = {
@@ -55,7 +55,7 @@ describe('file manager confirmation dialog', () => {
     ;(window as unknown as { xpanelSessionRequest: typeof request }).xpanelSessionRequest = request
     document.documentElement.lang = 'en'
     document.documentElement.dataset.realtimeEnabled = 'false'
-    document.body.innerHTML = renderPanelSurface({ account, plan, activeRoute: '/files/manager', files: [], locale: 'en' }) + CLASSIC_PROMPT_TEMPLATE
+    document.body.innerHTML = renderPanelSurface({ account, plan, activeRoute: '/files/manager', files: [], locale: 'en' }) + V2_PROMPT_TEMPLATE
     new Function('window', 'document', BROWSER_REALTIME_SCRIPT + '\n' + routeClientScriptForHtml(document.body.innerHTML))(window, document)
     await tick()
     // The file workspace controller reports 1024-based sizes with IEC units.

@@ -1,28 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { renderWhmDetailPage } from './board-port/approved-xwhm.ts'
-import { renderClassicIdentityCards } from './board-port/identity-workspaces.ts'
 import { renderV2IdentityCards } from './themes/v2/pages/identity.ts'
 import { renderV2WhmSsh } from './themes/v2/pages/xwhm/security/ssh.ts'
-import { AUTHORITATIVE_CONTROLLER_DECLARATIONS } from './themes/controller-hooks.ts'
-import { checkControllerDeclarations } from './themes/controller-conformance.ts'
-import { parseMarkup } from './themes/markup.ts'
 import { generatePassword, IDENTITY_CLIENT_BINDING, passwordScore } from './identity-client.ts'
-import { renderLoginSurface } from './surfaces/login.ts'
 import { renderV2Login } from './themes/v2/surfaces/login.ts'
 
 type Send = (method: string, path: string, body?: unknown) => Promise<unknown>
-type Theme = 'classic' | 'v2'
 const ROOT = { kind: 'root' as const, id: 'synthetic-root', username: 'synthetic-root' }
-const VERIFIED = [{ id: 'server-settings-edit', status: 'verified' }] as never
 const tick = async () => { for (let index = 0; index < 10; index++) await new Promise(resolve => setTimeout(resolve, 0)) }
-const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 const within = (page: string) => <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(`[data-sec-page="${page}"] ${selector}`)!
-const ssh = (theme: Theme, canRead = true) => theme === 'classic'
-  ? renderWhmDetailPage({ activeRoute: '/whm/security/ssh', principal: ROOT, locale: 'en', ...(canRead ? { catalog: VERIFIED } : {}) })!
-  : renderV2WhmSsh({ activeRoute: '/whm/security/ssh', principal: ROOT, locale: 'en', observationAuthority: { canRead, canManage: canRead } })
-const cards = (theme: Theme, surface: 'xwhm' | 'xpanel' = 'xwhm', principalKind = 'root') =>
-  (theme === 'classic' ? renderClassicIdentityCards : renderV2IdentityCards)({ locale: 'en', principalKind, surface, identityToolsAvailable: true })
+const ssh = (canRead = true) =>
+  renderV2WhmSsh({ activeRoute: '/whm/security/ssh', principal: ROOT, locale: 'en', observationAuthority: { canRead, canManage: canRead } })
+const cards = (surface: 'xwhm' | 'xpanel' = 'xwhm', principalKind = 'root') =>
+  renderV2IdentityCards({ locale: 'en', principalKind, surface, identityToolsAvailable: true })
 const boot = (html: string, send?: Send, ask: (options: Record<string, unknown>) => Promise<unknown> = async () => true) => {
   delete (window as Window & { xpanelSessionRequest?: Send }).xpanelSessionRequest
   document.body.innerHTML = html
@@ -35,29 +25,29 @@ const group = { observedAt: '2026-11-07T09:00:00.000Z', family: 'rhel', group: '
 afterEach(() => { document.body.innerHTML = ''; history.replaceState(null, '', '/') })
 
 describe('identity workspaces markup', () => {
-  it.each(['classic', 'v2'] as const)('%s renders every declared identity control', theme => {
-    const declarations = AUTHORITATIVE_CONTROLLER_DECLARATIONS.filter(item => item.id.startsWith('identity-'))
-    expect(declarations).toHaveLength(6)
-    expect(checkControllerDeclarations(parseMarkup(ssh(theme)), declarations.filter(item => item.applicableRoutes?.includes('/whm/security/ssh')), { route: '/whm/security/ssh', surface: 'xwhm', qualified: true })).toEqual([])
-    expect(checkControllerDeclarations(parseMarkup(cards(theme)), declarations.filter(item => item.applicableRoutes?.includes('/whm/security/sign-in')), { route: '/whm/security/sign-in', surface: 'xwhm', qualified: true })).toEqual([])
-    const owner = cards(theme, 'xpanel', 'user')
-    expect(checkControllerDeclarations(parseMarkup(owner), declarations.filter(item => item.applicableRoutes?.includes('/security/account')), { route: '/security/account', surface: 'xpanel', qualified: true })).toEqual([])
+  it('renders identity controls for root and owner while omitting admin-only cards for owner and xmail', () => {
+    expect(ssh()).toContain('data-sec-page="admin-group"')
+    expect(ssh()).toContain('data-sec-page="root-password"')
+    expect(cards()).toContain('data-sec-page="external-providers"')
+    expect(cards()).toContain('data-sec-page="security-policy"')
+    const owner = cards('xpanel', 'user')
+    expect(owner).toContain('data-sec-page="security-questions"')
+    expect(owner).toContain('data-sec-page="external-identities"')
     expect(owner).not.toContain('data-sec-page="external-providers"')
     expect(owner).not.toContain('data-sec-page="security-policy"')
-    expect((theme === 'classic' ? renderClassicIdentityCards : renderV2IdentityCards)({ locale: 'en', principalKind: 'user', surface: 'xmail' })).toBe('')
+    expect(renderV2IdentityCards({ locale: 'en', principalKind: 'user', surface: 'xmail' })).toBe('')
   })
 
-  it.each(['classic', 'v2'] as const)('%s sign-in page offers only accepted providers and asks questions in its own step', theme => {
-    const render = theme === 'classic' ? renderLoginSurface : renderV2Login
+  it('sign-in page offers only accepted providers and asks questions in its own step', () => {
     const providers = [{ id: 'corp', label: 'Corporate <SSO>' }, { id: 'Bad Id', label: 'x' }]
-    const html = render({ audience: 'xwhm', locale: 'en', externalProviders: providers })
+    const html = renderV2Login({ audience: 'xwhm', locale: 'en', externalProviders: providers })
     document.body.innerHTML = html
     const links = [...document.querySelectorAll<HTMLAnchorElement>('[data-login-external] a')]
     expect(links.map(link => [link.getAttribute('href'), link.textContent])).toEqual([['/api/auth/oidc/start?provider=corp', 'Continue with Corporate <SSO>']])
     expect(document.querySelector('[data-auth-security-questions]')!.hasAttribute('hidden')).toBe(true)
     expect(document.querySelector('template[data-auth-security-question-template]')).not.toBeNull()
-    expect(render({ audience: 'xmail', locale: 'en', externalProviders: providers })).not.toContain('data-login-external')
-    expect(render({ audience: 'xwhm', locale: 'en' })).not.toContain('data-login-external')
+    expect(renderV2Login({ audience: 'xmail', locale: 'en', externalProviders: providers })).not.toContain('data-login-external')
+    expect(renderV2Login({ audience: 'xwhm', locale: 'en' })).not.toContain('data-login-external')
   })
 
   it('scores a password like the server rule: repeats add nothing and the score stops at 100', () => {
@@ -68,11 +58,10 @@ describe('identity workspaces markup', () => {
     expect(passwordScore('Abcdef1!'.repeat(4))).toBe(100)
   })
 
-  it.each(['classic', 'v2'] as const)('%s drops the security questions card when the account plan withdraws the feature', theme => {
-    const render = theme === 'classic' ? renderClassicIdentityCards : renderV2IdentityCards
+  it('drops the security questions card when the account plan withdraws the feature', () => {
     const props = { locale: 'en', principalKind: 'user', surface: 'xpanel', identityToolsAvailable: true } as const
-    expect(render(props)).toContain('data-sec-page="security-questions"')
-    const withdrawn = render({ ...props, securityPolicyDisabled: true })
+    expect(renderV2IdentityCards(props)).toContain('data-sec-page="security-questions"')
+    const withdrawn = renderV2IdentityCards({ ...props, securityPolicyDisabled: true })
     expect(withdrawn).not.toContain('data-sec-page="security-questions"')
     expect(withdrawn).toContain('data-sec-page="external-identities"')
   })
@@ -85,29 +74,27 @@ describe('identity workspaces markup', () => {
 })
 
 describe('identity client', () => {
-  it.each(['classic', 'v2'] as const)('%s keeps the identity cards closed without authority and read-only in an unqualified document', async theme => {
+  it('keeps the identity cards closed without authority and read-only in an unqualified document', async () => {
     const send = vi.fn(async () => ({}))
-    boot(ssh(theme, false), send)
+    boot(ssh(false), send)
     await tick()
-    // An unqualified document may read saved values; it never sends an unsafe method, and its controls stay disabled.
     expect(send.mock.calls.every(call => (call as unknown[])[0] === 'GET')).toBe(true)
     expect([...document.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, select, textarea, button')].every(node => node.disabled)).toBe(true)
     const unread = vi.fn(async () => ({}))
-    boot((theme === 'classic' ? renderClassicIdentityCards : renderV2IdentityCards)({ locale: 'en', principalKind: 'root', surface: 'xwhm' }), unread)
+    boot(renderV2IdentityCards({ locale: 'en', principalKind: 'root', surface: 'xwhm' }), unread)
     await tick()
-    // Without qualified identity tools the cards still read saved values inside a read-only frame; nothing is written.
     expect(unread.mock.calls.every(call => (call as unknown[])[0] === 'GET')).toBe(true)
     expect([...document.querySelectorAll<HTMLElement>('[data-sec-workspace]')].map(node => node.dataset.secCanRead + '/' + node.dataset.secCanManage)).toEqual(['true/false', 'true/false', 'true/false', 'true/false'])
     expect([...document.querySelectorAll<HTMLElement>('[data-sec-workspace]')].every(node => node.closest('[data-readonly="true"]') !== null)).toBe(true)
     expect([...document.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')].every(node => node.disabled)).toBe(true)
   })
 
-  it.each(['classic', 'v2'] as const)('%s adds a hosting account to the administrator group only after confirmation', async theme => {
+  it('adds a hosting account to the administrator group only after confirmation', async () => {
     const ask = vi.fn(async () => true)
     const send = vi.fn(async (method: string, path: string, body?: unknown) =>
       path === '/api/server/root-password' ? { capability: { secondFactor: 'not_enrolled' }, host: 'connected' }
         : method === 'POST' ? { outcome: 'applied', observation: { ...group, members: [...group.members, { username: 'bob', account: true }], accounts: [{ username: 'alice', member: true }, { username: 'bob', member: true }] }, body } : { observation: group, reason: null })
-    boot(ssh(theme), send, ask)
+    boot(ssh(), send, ask)
     await tick()
     const rows = [...document.querySelectorAll('[data-sec-rows="members"] tr')].map(row => row.textContent)
     expect(rows).toHaveLength(2)
@@ -120,9 +107,9 @@ describe('identity client', () => {
     expect(within('admin-group')('[data-sec-result]').textContent).toContain('bob was added')
   })
 
-  it.each(['classic', 'v2'] as const)('%s changes the root password with re-authentication and clears every secret', async theme => {
+  it('changes the root password with re-authentication and clears every secret', async () => {
     const send = vi.fn(async (method: string, path: string) => path === '/api/server/root-password' ? (method === 'GET' ? { capability: { secondFactor: 'required' }, host: 'connected' } : { outcome: 'applied', scheme: 'y' }) : { observation: group, reason: null })
-    boot(ssh(theme), send)
+    boot(ssh(), send)
     await tick()
     expect(within('root-password')('[data-identity-totp]').hidden).toBe(false)
     expect(within('root-password')('[data-sec-field="strength"]').textContent).toBe('Nothing entered')
@@ -140,7 +127,7 @@ describe('identity client', () => {
     expect(within('root-password')('[data-sec-field="strength"]').textContent).toBe('Nothing entered')
   })
 
-  it.each(['classic', 'v2'] as const)('%s saves the filled security questions and finishes a provider link on return', async theme => {
+  it('saves the filled security questions and finishes a provider link on return', async () => {
     history.replaceState(null, '', '/whm/security/sign-in?lang=en&external=verified')
     const own = { policy: { verifiedIpSignIn: true }, questions: [], addresses: [], client: { address: '203.0.113.7', verified: false }, limits: {} }
     const send = vi.fn(async (method: string, path: string) =>
@@ -149,7 +136,7 @@ describe('identity client', () => {
         : path === '/api/server/sec/security-questions' ? { state: 'default', policy: { verifiedIpSignIn: false }, updatedAt: null, revision: 'a'.repeat(64) }
           : path === '/api/server/sec/external-auth' ? { state: 'default', revision: 'b'.repeat(64), providers: [], redirectUris: { xwhm: 'https://whm.example.test:2087/api/auth/oidc/callback' }, identities: [] }
             : { available: true, reason: null, providers: [{ id: 'corp', label: 'Corporate' }], identities: method === 'POST' ? [] : [{ id: 'i1', providerId: 'corp', providerLabel: 'Corporate', label: 'admin@example.test', createdAt: '2026-11-07T09:00:00.000Z', lastUsedAt: null }] })
-    boot(cards(theme), send)
+    boot(cards(), send)
     await tick()
     expect(send).toHaveBeenCalledWith('POST', '/api/auth/external-identities', {})
     expect(window.location.search).toBe('?lang=en')
@@ -162,7 +149,7 @@ describe('identity client', () => {
     expect(send).toHaveBeenCalledWith('PUT', '/api/auth/security-questions', { currentPassword: 'current', questions: [{ question: 'First pet name?', answer: 'Rex' }, { question: 'City of birth?', answer: 'Amman' }] })
     expect(within('security-questions')<HTMLInputElement>('[data-sec-input="answer-1"]').value).toBe('')
     expect(within('external-providers')('[data-sec-field="redirect-uris"]').textContent).toBe('https://whm.example.test:2087/api/auth/oidc/callback')
-    expect(document.querySelectorAll(`#${theme === 'classic' ? 'xp' : 'v2'}-identity-question-suggestions option`)).toHaveLength(6)
+    expect(document.querySelectorAll('#v2-identity-question-suggestions option')).toHaveLength(6)
     type('security-policy', 'reset-username', ' Alice '); click('security-policy', 'reset-user')
     await tick()
     expect(send).toHaveBeenCalledWith('POST', '/api/server/sec/security-questions/reset', { username: 'Alice' })

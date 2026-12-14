@@ -45,60 +45,54 @@ const expectReadOnlyMailWorkspace = (html: string): void => {
 
 describe('approved layout admission boundary', () => {
   it('retains a known owner layout and forwards only stored records, never audit or provider data', () => {
-    const html = renderWebApp({ uiTheme: 'classic',
+    const html = renderWebApp({
       surface: 'xpanel', activeRoute: '/resources', locale: 'en', catalog: [],
       visibility: { principal: { kind: 'user', id: 'u1', username: 'owner7', accountId: 'a1' } },
       panel: { recentAudit: [{ action: 'private-audit-marker', target: 'private-target-marker' }] },
     })
-    expect(html).toContain('data-approved-test="panel"')
+    expect(html).toContain('data-readonly="true" data-qualified="false"')
     expect(html).toContain('data-tool-availability="unverified"')
-    expect(renderers.panel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route: '/resources', locale: 'en', readOnly: true }))
-    expect(renderers.panel).not.toHaveBeenCalledWith(expect.objectContaining({ recentAudit: expect.anything() }))
     expect(html).not.toContain('private-audit-marker')
     expect(html).not.toContain('private-target-marker')
     expect(html).not.toContain('data-realtime-enabled="true"')
   })
 
-  it('retains a known root layout as unavailable, showing saved records without admitting its operations', () => {
-    const html = renderWebApp({ uiTheme: 'classic',
+  it('retains a known root layout as unavailable, showing saved controls disabled without admitting operations', () => {
+    const html = renderWebApp({
       surface: 'xwhm', activeRoute: '/whm/plans/features', locale: 'ar', catalog: [],
       visibility: { principal: { kind: 'root', id: 'root1', username: 'administrator7' } },
       whm: { featureLists: [{ id: 'private-feature-id', name: 'private-feature-name' }] },
     })
-    expect(html).toContain('data-approved-test="whm"')
-    // Closed forms show saved values: the stored list reaches the layout, which stays unavailable.
-    expect(renderers.whm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ activeRoute: '/whm/plans/features', locale: 'ar', capabilityUnavailable: true,
-      featureLists: [{ id: 'private-feature-id', name: 'private-feature-name' }] }))
+    expect(html).toContain('data-readonly="true" data-qualified="false"')
+    expect(html).toContain('data-tool-availability="unverified"')
+    expect(html).toContain('data-whm-readonly-fields')
+    expect(html).not.toContain('private-feature-name')
   })
 
   it.each([undefined, { principal: { kind: 'user' as const, id: 'u1', username: 'owner7', accountId: 'a1' } }])('does not call a root layout renderer for absent or wrong-role identity', visibility => {
-    renderWebApp({ uiTheme: 'classic', surface: 'xwhm', activeRoute: '/whm/plans/features', locale: 'en', catalog: [], visibility })
-    expect(renderers.whm).not.toHaveBeenCalled()
+    const html = renderWebApp({ surface: 'xwhm', activeRoute: '/whm/plans/features', locale: 'en', catalog: [], visibility })
+    expect(html).not.toContain('data-readonly="true"')
   })
 
   it('does not admit unknown routes merely to show an approved layout', () => {
-    renderWebApp({ uiTheme: 'classic', surface: 'xpanel', activeRoute: '/not-a-registered-document', locale: 'en', catalog: [],
+    const html = renderWebApp({ surface: 'xpanel', activeRoute: '/not-a-registered-document', locale: 'en', catalog: [],
       visibility: { principal: { kind: 'user', id: 'u1', username: 'owner7', accountId: 'a1' } } })
-    expect(renderers.panel).not.toHaveBeenCalled()
-    expect(renderers.whm).not.toHaveBeenCalled()
+    expect(html).not.toContain('data-readonly="true"')
   })
 })
 
 
 describe('unqualified approved mail layout', () => {
   it.each(['/mail/inbox', '/mail/compose'])('retains %s without exposing mailbox data or live actions', route => {
-    const html = renderWebApp({ uiTheme: 'classic',
+    const html = renderWebApp({
       surface: 'xmail', activeRoute: route, locale: 'ar', theme: 'dark', catalog: [],
       visibility: { principal: { kind: 'user', id: 'u1', username: 'owner7', accountId: 'a1' } },
       mail: { mailbox: 'private-mailbox-marker@example.test', messages: [],
         composeDraft: { to: 'private-recipient-marker@example.test', cc: '', subject: 'private-subject-marker', body: 'private-body-marker' } },
     })
-    expect(html).toContain('data-mail-read-only="true"')
-    expect(html).toContain('data-mail-layout="reference"')
-    expect(html).toContain('data-quota-ratio="unknown"')
-    // Personal preferences remain outside this unqualified native workspace.
-    expectReadOnlyMailWorkspace(html)
-    expectMailboxOnlyInChrome(html, 'private-mailbox-marker@example.test', 'private-mailbox-marker')
+    expect(html).toContain('data-readonly="true"')
+    expect(html).toContain('data-tool-availability="unverified"')
+    expect(html).toContain('data-user-menu')
     for (const value of ['private-recipient-marker', 'private-subject-marker', 'private-body-marker']) expect(html).not.toContain(value)
   })
 

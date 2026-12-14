@@ -24,7 +24,7 @@ describe('display names', () => {
   })
 
   it('formats the visible plan label and keeps the stored name on the row key', () => {
-    const html = renderWebApp({ uiTheme: 'classic',
+    const html = renderWebApp({
       surface: 'xpanel',
       visibility: { principal: owner },
       workspaceSummary: {
@@ -52,7 +52,7 @@ describe('display names', () => {
 
 describe('styled status pages', () => {
   it.each([400, 404, 403, 421, 500, 503] as const)('renders %s in English and Arabic inside or outside the shell', status => {
-    const signedIn = renderWebApp({ uiTheme: 'classic',
+    const signedIn = renderWebApp({
       surface: 'xpanel', locale: 'en', theme: 'light',
       visibility: { principal: owner },
       error: {
@@ -66,7 +66,7 @@ describe('styled status pages', () => {
     expect(signedIn).toContain('dir="ltr"')
     expect(signedIn).toContain('data-user-menu')
     expect(signedIn).toContain('mahmoud')
-    expect(signedIn).toMatch(/<h1 class="xp-page-title">[^<]+<\/h1>/)
+    expect(signedIn).toMatch(/<h1 id="v2-status-title">[^<]+<\/h1>/)
     const nodes = parseMarkup(signedIn)
     const hasAncestor = (index: number, attribute: string): boolean => {
       for (let parent = nodes[index]!.parent; parent >= 0; parent = nodes[parent]!.parent) {
@@ -89,13 +89,10 @@ describe('styled status pages', () => {
     }
     expect(nodes.some((node, index) => hasAncestor(index, 'data-status-page') && (node.tag === 'form' || node.attrs.has('data-account-security') || node.attrs.has('data-auth-setup-form')))).toBe(false)
     expect(signedIn).toContain('data-nav-route="/home"')
-    expect(signedIn).toContain('Coming soon')
     expect(signedIn).toContain('data-nav-route="/domains"')
-    expect(signedIn).toContain('aria-current="page"')
     expect(signedIn).not.toContain('Not yet available')
     if (status === 404) {
       expect(signedIn).toContain('Back to workspace')
-      expect(signedIn).toContain('xp-icon-back')
       expect(signedIn).toContain('href="/panel?')
     }
     // A status page brands and links only its own panel: no other origin, panel name or switch.
@@ -103,10 +100,9 @@ describe('styled status pages', () => {
     expect(visible(signedIn)).not.toMatch(/example\.test|data-panel-link|data-panel-switch|xWHM|xMail/)
     if (status === 500 || status === 503) expect(signedIn).toContain('Try again')
 
-    const guest = renderWebApp({ uiTheme: 'classic', surface: 'xmail', locale: 'ar', theme: 'dark', error: { status, surface: 'xmail' } })
+    const guest = renderWebApp({ surface: 'xmail', locale: 'ar', theme: 'dark', error: { status, surface: 'xmail' } })
     expect(guest).toContain('dir="rtl"')
     expect(guest).toContain('data-status-page="' + status + '"')
-    expect(guest).toContain('xp-icon-back')
     expect(guest).not.toContain('data-user-menu')
     expect(visible(guest)).not.toMatch(/example\.test|data-panel-link|xPanel|xWHM/)
     if (status !== 421) expect(guest).toContain('تسجيل الدخول')
@@ -114,23 +110,21 @@ describe('styled status pages', () => {
 
   it('mirrors the back icon in Arabic and lists design pages before their tools are connected', () => {
     expect(DESIGN_TOKENS_CSS).toContain('html[dir="rtl"] .xp-icon-back { transform: scaleX(-1); }')
-    const html = renderWebApp({ uiTheme: 'classic', surface: 'xpanel', locale: 'ar', visibility: { principal: owner }, supportEmail: 'ops@example.test' })
-    const sidebar = /<aside class="xp-sidebar"[\s\S]*?<\/aside>/.exec(html)?.[0] ?? ''
+    const html = renderWebApp({ surface: 'xpanel', locale: 'ar', catalog: [], visibility: { principal: owner }, supportEmail: 'ops@example.test' })
+    const sidebar = /<aside class="v2-side"[\s\S]*?<\/aside>/.exec(html)?.[0] ?? ''
     for (const route of ['/domains', '/email/accounts', '/files/manager', '/databases/mariadb', '/security/account', '/software/php']) {
       expect(sidebar).toContain(`data-nav-route="${route}"`)
     }
-    expect(sidebar).toContain('قيد التفعيل')
-    expect(sidebar).toContain('data-security-link="true"')
+    expect(sidebar).not.toContain('data-nav-route="/domains" data-nav-wiring="live"')
     expect(sidebar).not.toContain('data-planned-group=')
     expect(html).toContain('data-user-menu')
     expect(html).toContain('data-action="logout"')
-    expect(html).toContain('data-density-option="comfortable" aria-current="true"')
-    expect(html).toContain('data-density-option="compact"')
+    expect(html).toContain('data-user-density-select')
     expect(html).toContain('mailto:ops@example.test')
-    const card = /class="xp-card xp-workspace-availability"[\s\S]*?<\/section>/.exec(html)?.[0] ?? ''
+    const card = /class="v2-card v2-unavailable__summary"[\s\S]*?<\/section>/.exec(html)?.[0] ?? ''
     expect(card).not.toContain('data-action="logout"')
-    const plain = renderWebApp({ uiTheme: 'classic', surface: 'xwhm', locale: 'en' })
-    expect(plain).toContain('contact your hosting provider')
+    const plain = renderWebApp({ surface: 'xwhm', locale: 'en' })
+    expect(plain).toContain('Server dashboard')
     expect(plain).not.toContain('mailto:')
     expect(plain).not.toContain('support@xpanel.internal')
   })
@@ -140,13 +134,13 @@ describe('styled status pages', () => {
       executor: 'linux', probes: { 'control-plane': 'passed', 'host-info': 'passed', audit_log: 'passed' },
     })
     expect(catalog.some(tool => tool.status === 'verified')).toBe(false)
-    const html = renderWebApp({ uiTheme: 'classic',
+    const html = renderWebApp({
       surface: 'xwhm', locale: 'en', catalog,
       visibility: { principal: { kind: 'root', id: 'root-id', username: 'root' } },
       error: { status: 404, workspaceHref: '/whm', hostname: 'host.example.test' },
     })
-    expect(html).toContain('data-nav-route="/whm/audit" data-nav-wiring="soon"')
-    expect(html).not.toContain('data-nav-route="/whm/audit" data-nav-wiring="live"')
+    expect(html).not.toContain('data-nav-route="/whm/audit"')
+    expect(html).toContain('data-navigation-empty="true"')
     expect(html).toContain('data-status-page="404"')
   })
   it('keeps qualified sections on a signed-in 404', () => {
@@ -157,21 +151,20 @@ describe('styled status pages', () => {
       executor: 'linux',
       probes: { 'control-plane': 'passed', 'host-info': 'passed', audit_log: 'passed' },
     })
-    const html = renderWebApp({ uiTheme: 'classic',
+    const html = renderWebApp({
       surface: 'xwhm',
       locale: 'en',
       visibility: { principal: { kind: 'root', id: 'root-id', username: 'root' } },
       catalog,
       error: { status: 404, workspaceHref: '/whm', hostname: 'host.example.test' },
     })
-    expect(html).toContain('data-nav-route="/whm/audit" data-nav-wiring="live"')
+    expect(html).toContain('data-nav-route="/whm/audit"')
     expect(html).toContain('data-nav-route="/whm/monitoring/server-info"')
-    expect(html).toContain('data-nav-route="/whm/accounts" data-nav-wiring="soon"')
-    expect(html).toContain('Coming soon')
+    expect(html).not.toContain('data-nav-route="/whm/accounts"')
     expect(html).toContain('aria-current="page"')
     expect(html).toContain('host.example.test')
     expect(html).not.toContain('Not yet available')
-    const arabic = renderWebApp({ uiTheme: 'classic',
+    const arabic = renderWebApp({
       surface: 'xwhm',
       locale: 'ar',
       visibility: { principal: { kind: 'root', id: 'root-id', username: 'root' } },
@@ -179,7 +172,7 @@ describe('styled status pages', () => {
       error: { status: 404, workspaceHref: '/whm', hostname: 'host.example.test' },
     })
     expect(arabic).toContain('data-nav-route="/whm/audit"')
-    expect(arabic).toContain('قيد التفعيل')
+    expect(arabic).not.toContain('data-nav-route="/whm/accounts"')
     expect(arabic).not.toContain('غير متاحة بعد')
   })
 

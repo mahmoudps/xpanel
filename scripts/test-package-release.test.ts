@@ -731,13 +731,12 @@ verify_fresh_pdns_vendor "$VENDOR_CONFIG"
 })
 
 describe('release privacy scan', () => {
-  it('accepts the skill, the design-doc test, the data-token attribute, and the fidelity script from the repo config', () => {
+  it('accepts the skill, the design-doc test, and the data-token attribute from the repo config', () => {
     const sourceRoot = makeSourceFixture()
     const workspace = resolve(import.meta.dirname, '..')
     writeSourceFile(sourceRoot, 'scripts/release-privacy.json', readFileSync(join(workspace, 'scripts/release-privacy.json')))
     writeSourceFile(sourceRoot, '.cursor/skills/design-board-pixel-port/SKILL.md', '# skill\n')
     writeSourceFile(sourceRoot, 'apps/web/src/design-board.test.ts', 'expect(page).toContain(\'data-token="accent"\')\n')
-    writeSourceFile(sourceRoot, 'scripts/board-fidelity.mjs', 'export {}\n')
     expect(scanReleasePrivacy(sourceRoot).violations).toEqual([])
   })
 
@@ -745,17 +744,16 @@ describe('release privacy scan', () => {
     const sourceRoot = makeSourceFixture()
     writeSourceFile(sourceRoot, '.cursor/skills/design-board-pixel-port/SKILL.md', '# skill\n')
     writeSourceFile(sourceRoot, 'apps/web/src/design-board.test.ts', 'expect(page).toContain(\'data-token="accent"\')\n')
-    writeSourceFile(sourceRoot, 'scripts/board-fidelity.mjs', 'export {}\n')
     const blocked = await expectReleaseError(
       () => buildReleaseArtifact({ sourceRoot, outputDir: makeTempDir(), version: '0.1.0', createTarball: false }),
       'PRIVACY_SCAN',
     )
     const markers = new Set((blocked.detail.violations as { marker: string }[]).map(item => item.marker))
-    expect(markers).toEqual(new Set(['SKILL.md', 'design-board.test.ts', 'data-token', 'board-fidelity.mjs']))
+    expect(markers).toEqual(new Set(['SKILL.md', 'design-board.test.ts', 'data-token']))
 
     writeSourceFile(sourceRoot, 'scripts/release-privacy.json', `${JSON.stringify({
       schema: 1,
-      accept: ['SKILL.md', 'design-board.test.ts', 'data-token', 'board-fidelity.mjs'],
+      accept: ['SKILL.md', 'design-board.test.ts', 'data-token'],
     })}\n`)
     expect(scanReleasePrivacy(sourceRoot).violations).toEqual([])
   })
