@@ -110,8 +110,8 @@ export const PANEL_SETTINGS_CSS = `${IDENTITY_ROWS_CSS}
 .v2-panel-settings__fields,.v2-panel-settings__facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:var(--space-2);min-inline-size:0}
 .v2-panel-settings__facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
 .v2-panel-settings__facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0;text-align:start}
-.v2-panel-settings .v2-field>label,.v2-panel-settings__facts dt,.v2-panel-settings .v2-tool-card__facts dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-panel-settings__facts dt{font-size:12px;color:var(--muted)}.v2-panel-settings__facts dd,.v2-panel-settings .v2-tool-card__facts dd{overflow-wrap:anywhere;text-align:start;text-box-trim:trim-start;text-box-edge:text;font-variant-numeric:tabular-nums}
+.v2-panel-settings__facts dt{font-size:12px;color:var(--muted)}.v2-panel-settings__facts dd,.v2-panel-settings .v2-tool-card__facts dd{overflow-wrap:anywhere;text-align:start;font-variant-numeric:tabular-nums}
+.v2-panel-settings__disclosure>summary{display:flex;align-items:center;min-inline-size:44px;min-block-size:44px;font-size:13px;font-weight:600;color:var(--text-2);cursor:pointer}
 .v2-panel-settings__actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
 .v2-panel-settings :is(.v2-btn,button,[role=tab]){min-inline-size:44px;min-block-size:44px;transition-property:background-color,border-color,color,box-shadow,opacity,transform;transition-duration:140ms;transition-timing-function:ease-out}
 .v2-panel-settings__check{display:flex;align-items:center;gap:var(--space-1);min-block-size:44px}

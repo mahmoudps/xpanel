@@ -2,7 +2,7 @@
 
 This note records the visual system used by the dedicated xPanel, xWHM, and xMail screens, restated as tokens the product can implement. The source artboards are light. The dark theme below is derived from the same navy ink used by the administration rail and code blocks, so dark mode stays in the family instead of introducing a second palette.
 
-Product accessibility rules still win where they are stricter than the artboard. Hit targets stay 44px, and the page title stays 26px / 34px (Arabic 36px). The artboard used 40px navigation rows and a 22px page title. Those two sizes are the accessibility polish on top of the artboard, not a second design.
+Product accessibility rules still win where they are stricter than the artboard. Hit targets stay 44px, and the page title stays 26px / 34px (Arabic 36px). The artboard used 40px navigation rows and a 22px page title. Those two sizes are the accessibility polish on top of the artboard, not a second design. In the unified token implementation (`apps/web/src/design-system/tokens.json`, `docs/architecture/design-system-contract.md`), physical `margin-left` and `!important` reduced-motion declarations from the raw artboard CSS are expressed with logical properties, token-driven `0ms` reduced-motion overrides, and WCAG AA contrast across both `v2` and `signature` themes.
 
 ## Colour
 

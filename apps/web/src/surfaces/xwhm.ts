@@ -357,8 +357,8 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
         <button type="button" class="xp-btn" data-backup-local-read>${translator(locale)('Read again')}</button>
         <button type="button" class="xp-btn xp-btn--primary" data-backup-create="true">${translator(locale)('Create backup')}</button>
       </section>` : ''}
-      ${section === 'server-info' ? `<section class="xp-card" data-host-info="true" aria-labelledby="whm-server-info-heading" style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px)">
-        <div class="xp-card__header" style="margin-block-end:0"><h1 id="whm-server-info-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1></div>
+      ${section === 'server-info' ? `<section class="xp-card xp-card-stack" data-host-info="true" aria-labelledby="whm-server-info-heading">
+        <div class="xp-card__header xp-card__header--flush"><h1 id="whm-server-info-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1></div>
         <div class="xp-kpi-grid" data-host-info-grid="true">
           <div class="xp-field"><span class="xp-label">${translator(locale)('Load')}</span><strong data-host-load="true" class="${rtl ? 'xp-ar-sentence' : 'xp-mono'}"${rtl ? '' : ' dir="ltr"'}>${translator(locale)('Reading')}</strong></div>
           <div class="xp-field"><span class="xp-label">${translator(locale)('Memory')}</span><strong data-host-memory="true" class="${rtl ? 'xp-ar-sentence' : 'xp-mono'}"${rtl ? '' : ' dir="ltr"'}>${translator(locale)('Reading')}</strong></div>
@@ -374,7 +374,7 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
           ${section === 'accounts' && (list.state === 'ready' || list.state === 'empty') ? `<span class="xp-help xp-tabular">${translator(locale)('{count, plural, one {{count} account} other {{count} accounts}}', { count: list.accounts.length })}</span>` : ''}
           </div>
         ${section === 'accounts' ? `
-        <div class="xp-form-group" style="gap:var(--xp-space-card)" data-account-list-layout>
+        <div class="xp-form-group xp-form-group--card" data-account-list-layout>
         ${renderAccountListControls(list, locale)}
         ${renderApprovedWhmAccountBulkControls({ ...props, locale })}
         <div class="xp-table-wrap xp-accounts__table-wrap">
@@ -568,10 +568,10 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
             <option value="dedicated:auto" disabled>${translator(locale)('Dedicated · Automatic')}</option>
           </select>
           <div class="xp-help">
-            <output class="xp-field-value xp-mono" data-account-ip-preview hidden><bdi id="new-acc-ipv4-address" dir="ltr" style="display:inline" data-account-ip-address></bdi></output>
+            <output class="xp-field-value xp-mono" data-account-ip-preview hidden><bdi id="new-acc-ipv4-address" dir="ltr" class="xp-inline-bdi" data-account-ip-address></bdi></output>
             <span id="new-acc-ipv4-status" data-account-ip-status role="status" aria-live="polite">${translator(locale)('Loading IP availability…')}</span>
           </div>
-          <button type="button" class="xp-btn xp-btn--ghost" style="justify-self:start" data-account-ip-refresh>${translator(locale)('Refresh IP availability')}</button>
+          <button type="button" class="xp-btn xp-btn--ghost xp-btn--start" data-account-ip-refresh>${translator(locale)('Refresh IP availability')}</button>
           </div>
           <div class="xp-accounts__field">
           <label class="xp-label" for="new-acc-ipv6">${translator(locale)('IPv6 address (optional)')}</label>
@@ -580,21 +580,21 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
           ${renderApprovedWhmAccountCreateFields({ ...props, locale })}
           ${renderAccountPlanPreview(accountPlanPreviewModel({ principal, activeReseller: props.activeReseller, accounts: props.accounts, plans: props.plans, resellers: props.resellers }), locale)}
           <p class="xp-help" data-account-create-status role="status" aria-live="polite" tabindex="-1" hidden></p>
-          <div style="display:flex;flex-wrap:wrap;gap:16px"><button type="reset" class="xp-btn" ${plans.length && (isRoot || heldAcls.has('create-account')) ? '' : 'disabled'}>${escapeHtml(translator(locale)('Discard'))}</button><button type="submit" class="xp-btn xp-btn--primary" ${plans.length && (isRoot || heldAcls.has('create-account')) ? '' : 'disabled'}>${escapeHtml(translator(locale)('Create Account'))}</button></div>
+          <div class="xp-row-wrap--field"><button type="reset" class="xp-btn" ${plans.length && (isRoot || heldAcls.has('create-account')) ? '' : 'disabled'}>${escapeHtml(translator(locale)('Discard'))}</button><button type="submit" class="xp-btn xp-btn--primary" ${plans.length && (isRoot || heldAcls.has('create-account')) ? '' : 'disabled'}>${escapeHtml(translator(locale)('Create Account'))}</button></div>
         </form>${renderApprovedWhmAccountCreateStatus({ ...props, locale })}` : ''}
       </section>
 
 ` : ''}
       ${section === 'plans' ? `      <!-- Plans & Feature Lists + cgroup v2 Resource Limits Drawer -->
-      <section class="xp-card" id="whm-plans" data-section="plans-feature-lists" aria-labelledby="whm-plans-heading" style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px)">
-        <div class="xp-card__header" style="margin-block-end:0">
+      <section class="xp-card xp-card-stack" id="whm-plans" data-section="plans-feature-lists" aria-labelledby="whm-plans-heading">
+        <div class="xp-card__header xp-card__header--flush">
           <div>
             <h1 id="whm-plans-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1>
             <p class="xp-prose">${translator(locale)('A plan sets each account’s resource limits. Choose Unlimited to remove a limit.')}</p>
           </div>
           ${renderStatusBadge('ok', `${plans.length} ${translator(locale)('plans')}`)}
         </div>
-        <div class="xp-form-group" style="gap:var(--xp-space-card);min-inline-size:0" data-plan-list-group>
+        <div class="xp-form-group xp-form-group--card xp-form-group--min0" data-plan-list-group>
         ${isRoot || heldAcls.has('manage-plans') ? `<div class="xp-plan-editor-actions" data-plan-list-toolbar><a class="xp-btn" href="${escapeHtml(planHref())}">${translator(locale)('Create plan')}</a></div>` : ''}
 
         <div class="xp-table-wrap" data-plan-table-region role="region" tabindex="0" aria-labelledby="whm-plans-heading">
@@ -646,7 +646,7 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
             </div>
           </form>
         </dialog>
-        <div class="xp-form-group" style="min-inline-size:0">
+        <div class="xp-form-group xp-form-group--min0">
           ${planEditorUnavailable ? `<p class="xp-help" role="alert">${translator(locale)('The requested plan is unavailable.')}</p>` : renderPlanEditor({
             locale,
             ...(selectedPlan ? { plan: selectedPlan } : {}),
@@ -702,9 +702,9 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
           </table>
         </div>
 
-        <div style="margin-block-start: var(--xp-space-field);" data-reseller-acl-matrix="true">
-          <div class="xp-label" style="margin-block-end: 8px;">${translator(locale)('Reseller permissions')}</div>
-          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+        <div class="xp-reseller-acl-matrix" data-reseller-acl-matrix="true">
+          <div class="xp-label xp-reseller-acl-matrix__label">${translator(locale)('Reseller permissions')}</div>
+          <div class="xp-row-wrap">
             ${ALL_RESELLER_ACLS.map((acl) =>
               renderStatusBadge(
                 heldAcls.has(acl) ? 'ok' : 'suspended',
@@ -723,11 +723,11 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
             <div class="xp-field"><label class="xp-label" for="reseller-bandwidth">${translator(locale)('Bandwidth limit (MiB)')}</label><input id="reseller-bandwidth" name="totalBandwidthMb" type="number" class="xp-input xp-mono" min="1" value="102400" required /></div>
             <div class="xp-field"><label class="xp-label" for="reseller-contact">${translator(locale)('Contact email')}</label><input id="reseller-contact" name="contactEmail" type="email" class="xp-input xp-mono" dir="ltr" maxlength="254" autocomplete="off" /></div>
           </div>
-          <div style="display:grid;gap:var(--xp-space-field,16px);min-inline-size:0">
+          <div class="xp-grid-field">
           <label class="xp-plan-cap-option"><input type="checkbox" name="oversellDisk" /><span>${translator(locale)('Allow disk overselling')}</span></label>
           <label class="xp-plan-cap-option"><input type="checkbox" name="oversellBandwidth" /><span>${translator(locale)('Allow bandwidth overselling')}</span></label>
           <fieldset class="xp-field" data-reseller-acl-choices="true"><legend class="xp-label">${translator(locale)('Permissions')}</legend>
-            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <div class="xp-row-wrap">
               ${ALL_RESELLER_ACLS.map(acl => `<label class="xp-plan-cap-option"><input type="checkbox" name="acl" value="${escapeHtml(acl)}" /><span class="xp-mono" dir="ltr">${escapeHtml(acl)}</span></label>`).join('')}
             </div>
           </fieldset>
@@ -739,13 +739,13 @@ ${section === 'overview' ? `      <section class="xp-card" data-section="overvie
 
       <!-- Multi-IPv4 / Multi-IPv6 Pool & Postfix Mail Outbound IP Configuration -->
 ` : ''}
-      ${section === 'ips' || (section === 'mail-ips' && mailIpConfig) ? `      <section class="xp-card" id="whm-ip-pool" data-section="multi-ip-mail-pool"${section === 'ips' ? ` data-whm-ip-pool data-ip-editable="${isRoot ? 'true' : 'false'}"` : ''} aria-labelledby="whm-ip-pool-heading" style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px)">
-        <div class="xp-card__header" style="margin-block-end:0">
+      ${section === 'ips' || (section === 'mail-ips' && mailIpConfig) ? `      <section class="xp-card xp-card-stack" id="whm-ip-pool" data-section="multi-ip-mail-pool"${section === 'ips' ? ` data-whm-ip-pool data-ip-editable="${isRoot ? 'true' : 'false'}"` : ''} aria-labelledby="whm-ip-pool-heading">
+        <div class="xp-card__header xp-card__header--flush">
           <div>
             <h1 id="whm-ip-pool-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1>
             <p class="xp-prose">${translator(locale)('Manage IP addresses, account and reseller assignments, and outbound mail routing.')}</p>
           </div>
-          ${section === 'ips' ? `<span data-ip-pool-count style="display:contents">${renderStatusBadge('ok', translator(locale)('{count, plural, one {{count} address} other {{count} addresses}}', { count: ipPool.length })).replace('class="xp-badge__label"', 'class="xp-badge__label" data-ip-pool-count-label')}</span>` : renderStatusBadge('ok', mailIpConfig!.mode)}
+          ${section === 'ips' ? `<span data-ip-pool-count class="xp-contents">${renderStatusBadge('ok', translator(locale)('{count, plural, one {{count} address} other {{count} addresses}}', { count: ipPool.length })).replace('class="xp-badge__label"', 'class="xp-badge__label" data-ip-pool-count-label')}</span>` : renderStatusBadge('ok', mailIpConfig!.mode)}
         </div>
 
 ${section === 'ips' ? `        ${renderWhmIpClientTemplates()}<!-- Server IP Pool Table -->
@@ -789,7 +789,7 @@ ${section === 'ips' ? `        ${renderWhmIpClientTemplates()}<!-- Server IP Poo
         <div class="xp-golden-grid">
           <!-- Mail Outbound IP Configuration (MailIpConfig) -->
 ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-form-group" action="/api/mail/ips" method="post" data-mail-ip-config-form="true" data-mail-ip-editable="${isRoot ? 'true' : 'false'}">
-            <div class="xp-card__header" style="margin-block-end:var(--xp-space-label,8px)">
+            <div class="xp-card__header xp-card__header--compact">
               <h3>${escapeHtml(translator(locale)('Postfix Outbound Mail IP & HELO Transport Map'))}</h3>
             </div>
 
@@ -803,7 +803,7 @@ ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-fo
               </select>
             </div>
 
-            <div class="xp-kpi-grid" style="margin-block:calc(var(--xp-space-group,24px) - var(--xp-space-field,16px))">
+            <div class="xp-kpi-grid xp-mail-ip-fields">
               <div class="xp-field">
                 <label class="xp-label" for="mail-default-ipv4">${translator(locale)('Default outbound IPv4')}</label>
                 <input id="mail-default-ipv4" name="defaultIpv4" type="text" class="xp-input xp-mono" dir="ltr" value="${escapeHtml(mailIpConfig.defaultIpv4 ?? '')}" />
@@ -820,18 +820,18 @@ ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-fo
 
             <div class="xp-field">
               <div class="xp-label" id="mail-ip-overrides-label">${escapeHtml(translator(locale)('Per-Domain Outbound IPv4/IPv6 & HELO Overrides'))}</div>
-              <pre class="xp-field-value xp-mono" dir="ltr" role="region" aria-labelledby="mail-ip-overrides-label" style="margin:0;white-space:pre-wrap"><bdi dir="ltr" data-mail-ip-overrides>${escapeHtml(mailIpConfig.domainOverrides.map(override => [override.domainName, override.ipv4, override.ipv6, override.heloHostname].filter(Boolean).join(' · ')).join('\n') || (translator(locale)('No domain overrides are configured.')))}</bdi></pre>
+              <pre class="xp-field-value xp-mono xp-mail-ip-overrides-pre" dir="ltr" role="region" aria-labelledby="mail-ip-overrides-label"><bdi dir="ltr" data-mail-ip-overrides>${escapeHtml(mailIpConfig.domainOverrides.map(override => [override.domainName, override.ipv4, override.ipv6, override.heloHostname].filter(Boolean).join(' · ')).join('\n') || (translator(locale)('No domain overrides are configured.')))}</bdi></pre>
             </div>
 
-            <p class="xp-help" data-mail-ip-status role="status" aria-live="polite" tabindex="-1" style="margin-block-start:calc(var(--xp-space-group,24px) - var(--xp-space-field,16px))" hidden></p>
+            <p class="xp-help xp-mt-diff" data-mail-ip-status role="status" aria-live="polite" tabindex="-1" hidden></p>
             <noscript><p class="xp-help">${translator(locale)('Saving mail settings requires JavaScript.')}</p></noscript>
-            <button type="submit" class="xp-btn xp-btn--primary" style="margin-block-start:calc(var(--xp-space-group,24px) - var(--xp-space-field,16px))" disabled>${escapeHtml(translator(locale)(msgctxt('common', 'Review changes')))}</button>
+            <button type="submit" class="xp-btn xp-btn--primary xp-mt-diff" disabled>${escapeHtml(translator(locale)(msgctxt('common', 'Review changes')))}</button>
           </form>
 
 ` : ''}
           ${section === 'ips' ? `<!-- Add / Assign Server IP Form -->
           <form class="xp-card xp-form-group" action="/api/ips" method="post" data-add-ip-form="true">
-            <div class="xp-card__header" style="margin-block-end:var(--xp-space-label,8px)">
+            <div class="xp-card__header xp-card__header--compact">
               <h3>${escapeHtml(translator(locale)('Add IPv4 / IPv6 Address'))}</h3>
               ${renderStatusBadge('ok', 'IPv4 + IPv6 Dual-Stack')}
             </div>
@@ -865,7 +865,7 @@ ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-fo
             </div>
             <p class="xp-help" data-add-ip-status role="status" hidden></p>
             <noscript><p class="xp-help">${escapeHtml(translator(locale)('Adding an address requires JavaScript.'))}</p></noscript>
-            <button type="submit" class="xp-btn xp-btn--primary" style="margin-block-start:calc(var(--xp-space-group,24px) - var(--xp-space-field,16px))" disabled>${escapeHtml(translator(locale)('Add IPv4 / IPv6 Address'))}</button>
+            <button type="submit" class="xp-btn xp-btn--primary xp-mt-diff" disabled>${escapeHtml(translator(locale)('Add IPv4 / IPv6 Address'))}</button>
           </form>` : ''}
         </div>
         ${section === 'ips' && isRoot ? renderClassicWhmIpTools(props, true) : ''}
@@ -873,8 +873,8 @@ ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-fo
 
       <!-- Firewall (nftables) + Self-Lockout Protection + 60s Dead-Man's Switch -->
 ` : ''}
-      ${section === 'firewall' ? `      <section class="xp-card" id="whm-firewall" data-section="nftables-firewall" aria-labelledby="whm-firewall-heading" style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px)">
-        <div class="xp-card__header" style="margin:0">
+      ${section === 'firewall' ? `      <section class="xp-card xp-card-stack" id="whm-firewall" data-section="nftables-firewall" aria-labelledby="whm-firewall-heading">
+        <div class="xp-card__header xp-card__header--flush">
           <div>
             <h1 id="whm-firewall-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1>
             <p class="xp-prose">${escapeHtml(translator(locale)('Dead-Man’s Switch Active: any rule change that drops your active session IP or panel/SSH port is automatically refused or rolled back.'))}</p>
@@ -884,10 +884,10 @@ ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-fo
 
         <!-- 60-Second Dead-Man's Switch Banner -->
         <div class="xp-reconcile-banner" role="region" aria-label="Firewall dead-man switch" data-firewall-deadman="60s">
-          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+          <div class="xp-userdata-guard__row">
             <div>
               <strong>${translator(locale)('Automatic rollback after 60 seconds')}</strong>
-              <p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--xp-text-secondary);">
+              <p class="xp-userdata-guard__note">
                 ${translator(locale)('Changes that block your current session ({adminSessionIp}), management ports or SSH are refused. Confirm connectivity within 60 seconds or the previous rules are restored.', { adminSessionIp })}
               </p>
             </div>
@@ -929,14 +929,14 @@ ${section === 'mail-ips' && mailIpConfig ? `          <form class="xp-card xp-fo
 
 ` : ''}
       ${section === 'generations' ? renderToolCard({ locale: props.locale ?? 'en', canManage: isRoot }, panelBackupsCard) + renderToolCard({ locale: props.locale ?? 'en', canManage: isRoot }, configAsCodeCard) : ''}
-      ${section === 'generations' ? `        <section class="xp-card" data-section="config-generations" data-whm-generations data-generations-editable="${isRoot ? 'true' : 'false'}" aria-labelledby="whm-generations-heading" style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px)">${classicWhmClientTemplates('panel-data')}
+      ${section === 'generations' ? `        <section class="xp-card xp-card-stack" data-section="config-generations" data-whm-generations data-generations-editable="${isRoot ? 'true' : 'false'}" aria-labelledby="whm-generations-heading">${classicWhmClientTemplates('panel-data')}
           <style>[data-section="config-generations"] .xp-table th{white-space:nowrap;overflow-wrap:normal;word-break:normal}[data-section="config-generations"] .xp-table td{overflow-wrap:normal;word-break:normal}</style>
-          <div class="xp-card__header" style="margin-block-end:0">
+          <div class="xp-card__header xp-card__header--flush">
             <div>
               <h1 id="whm-generations-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1>
               <p class="xp-prose">${translator(locale)('Configuration is checked before applying. Previous generations are kept for rollback.')}</p>
             </div>
-            <span data-generations-current style="display:contents">${classicWhmGenerationCurrent(generationId !== undefined ? translator(locale)('Generation {generationId}', { generationId }) : translator(locale)('Not read'), generationId !== undefined)}</span>
+            <span data-generations-current class="xp-contents">${classicWhmGenerationCurrent(generationId !== undefined ? translator(locale)('Generation {generationId}', { generationId }) : translator(locale)('Pending'), generationId !== undefined)}</span>
           </div>
 
           <div class="xp-table-wrap">
@@ -999,8 +999,8 @@ ${section === 'audit' ? `<section class="xp-card" data-section="audit-log">
               </div>
               <div class="xp-whm-detail-fields">
                 <div class="xp-field"><label class="xp-label" for="audit-outcome">${translator(locale)('Outcome')}</label><select id="audit-outcome" name="outcome" class="xp-select${rtl ? ' xp-ar-sentence' : ''}"><option value=""${rtl ? ' class="xp-ar-sentence"' : ''}>${translator(locale)('All outcomes')}</option>${[['ok', translator(locale)('Success')], ['denied', translator(locale)('Denied')], ['failed', translator(locale)('Failed')]].map(([key, label]) => `<option value="${key}"${rtl ? ' class="xp-ar-sentence"' : ''}${auditOutcome === key ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
-                <div class="xp-field"><label class="xp-label" for="audit-from">${translator(locale)('From (UTC)')}</label><input id="audit-from" class="xp-input" dir="ltr" style="text-align:${rtl ? 'right' : 'left'}" name="from" type="datetime-local" step="0.001" value="${escapeHtml(auditFrom.replace(/Z$/, ''))}"></div>
-                <div class="xp-field"><label class="xp-label" for="audit-to">${translator(locale)('To (UTC)')}</label><input id="audit-to" class="xp-input" dir="ltr" style="text-align:${rtl ? 'right' : 'left'}" name="to" type="datetime-local" step="0.001" value="${escapeHtml(auditTo.replace(/Z$/, ''))}"></div>
+                <div class="xp-field"><label class="xp-label" for="audit-from">${translator(locale)('From (UTC)')}</label><input id="audit-from" class="xp-input xp-input--ltr-edge" dir="ltr" name="from" type="datetime-local" step="0.001" value="${escapeHtml(auditFrom.replace(/Z$/, ''))}"></div>
+                <div class="xp-field"><label class="xp-label" for="audit-to">${translator(locale)('To (UTC)')}</label><input id="audit-to" class="xp-input xp-input--ltr-edge" dir="ltr" name="to" type="datetime-local" step="0.001" value="${escapeHtml(auditTo.replace(/Z$/, ''))}"></div>
               </div>
               <div class="xp-plan-editor-actions"><a class="xp-btn" data-audit-clear href="/whm/audit?lang=${locale}&amp;theme=${theme}&amp;density=${density}">${translator(locale)(msgctxt('xwhm', 'Clear filters'))}</a><button type="submit" class="xp-btn xp-btn--primary">${translator(locale)('Apply filters')}</button></div>
             </form>
@@ -1036,7 +1036,7 @@ ${section === 'audit' ? `<section class="xp-card" data-section="audit-log">
           </section>` : ''}
 ${section === 'upgrade' ? `<section class="xp-card" data-section="root-lifecycle"><h1 class="xp-page-title">${escapeHtml(pageTitle)}</h1><p class="xp-prose"><bdi dir="ltr">${escapeHtml(version)} → ${escapeHtml(availableVersion)}</bdi></p><p class="xp-prose">${translator(locale)('Review the upgrade preflight before confirming any change.')}</p><button type="button" class="xp-btn xp-btn--primary" data-action="start-upgrade" ${isRoot && props.availableVersion ? '' : 'disabled'}>${translator(locale)('Check upgrade')}</button></section>` : ''}
 ${section === 'transfer' ? `<section class="xp-card" data-section="root-lifecycle"><h1 class="xp-page-title">${escapeHtml(pageTitle)}</h1><p class="xp-prose">${translator(locale)('Choose the transfer source and review its accounts before importing.')}</p><button type="button" class="xp-btn xp-btn--primary" data-action="start-transfer" ${isRoot ? '' : 'disabled'}>${translator(locale)('Start transfer')}</button></section>` : ''}
-${section === 'security' ? `<section class="xp-card" data-section="account-security" style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px)"><h1 class="xp-page-title" style="margin:0">${escapeHtml(pageTitle)}</h1></section>` : ''}
+${section === 'security' ? `<section class="xp-card xp-card-stack" data-section="account-security"><h1 class="xp-page-title">${escapeHtml(pageTitle)}</h1></section>` : ''}
 ${section === 'design' ? renderDesignMain(activeRoute, locale) : ''}
 ${section === undefined || (section === 'mail-ips' && !mailIpConfig) ? renderSurfaceUnavailable(locale, '/whm') : ''}`
   const rawHtml = renderSurfaceShell({
@@ -1052,7 +1052,7 @@ ${section === undefined || (section === 'mail-ips' && !mailIpConfig) ? renderSur
 
     ${renderDesignNav('xwhm', locale, activeRoute, qualifiedRoutes, navigationVisibility)}`,
     topbar: renderSurfaceToolbar({ surface: 'xwhm', locale, theme, density, path: section === 'audit' ? auditHref(auditBefore || undefined) : activeRoute, username: principal.username, role: roleLabel(principal.kind, locale), signedIn: true, realtimeEnabled: props.realtimeEnabled, generationId, version: props.version, activityHref: '/whm/jobs' }),
-    content: section === 'backups' ? renderApprovedWhmBackups({ ...props, locale }, nativeContent) : section === 'resellers' ? renderApprovedWhmResellers({ ...props, locale }, nativeContent) : section === 'dns' ? `<div class="xp-form-group" data-whm-dns-workspace style="gap:var(--xp-space-section,32px)">${nativeContent}${renderWhmDnsSupplement({ ...props, locale })}</div>` : section === 'plans' ? nativeContent + renderApprovedWhmPlanSupplement({ ...props, locale }) : section === 'services' || section === 'firewall' ? nativeContent + renderApprovedWhmOperationsSupplement({ ...props, locale }) : section === 'mail-ips' ? nativeContent + renderWhmMailOutboundSupplement({ ...props, locale }) : nativeContent,
+    content: section === 'backups' ? renderApprovedWhmBackups({ ...props, locale }, nativeContent) : section === 'resellers' ? renderApprovedWhmResellers({ ...props, locale }, nativeContent) : section === 'dns' ? `<div class="xp-form-group xp-form-group--section" data-whm-dns-workspace>${nativeContent}${renderWhmDnsSupplement({ ...props, locale })}</div>` : section === 'plans' ? nativeContent + renderApprovedWhmPlanSupplement({ ...props, locale }) : section === 'services' || section === 'firewall' ? nativeContent + renderApprovedWhmOperationsSupplement({ ...props, locale }) : section === 'mail-ips' ? nativeContent + renderWhmMailOutboundSupplement({ ...props, locale }) : nativeContent,
   })
   return ensureAccessibleSurfaceHtml(rawHtml.trim(), locale)
 }

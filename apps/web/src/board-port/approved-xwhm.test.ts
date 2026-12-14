@@ -75,7 +75,7 @@ describe('detailed administrator workspaces', () => {
       host.innerHTML = renderWhmDetailPage({ activeRoute: '/whm/services/web', principal: root, serverSettings: { ...settings, engine, apacheMpm }, catalog: readyCatalog })!
       const flow = host.querySelector('[data-whm-web-flow]')!
       assert.ok(flow.textContent!.includes(expected))
-      assert.ok(flow.textContent!.includes('Runtime not observed'))
+      assert.ok(flow.textContent!.includes('Pending'))
       assert.doesNotMatch(flow.textContent!, /\bRunning\b/)
     }
   })
@@ -86,7 +86,7 @@ describe('detailed administrator workspaces', () => {
       host.innerHTML = renderWhmDetailPage({ activeRoute: '/whm/services/web', principal: root, ...props })!
       assert.equal(host.querySelector('[data-whm-web-proxy-reference]')!.getAttribute('data-state'), 'unread')
       assert.equal(host.querySelectorAll('[data-whm-web-snapshot-setting]').length, 15)
-      assert.ok([...host.querySelectorAll('[data-whm-web-snapshot-setting]')].every(item => item.textContent === 'Not read'))
+      assert.ok([...host.querySelectorAll('[data-whm-web-snapshot-setting]')].every(item => item.textContent === 'Pending'))
       assert.doesNotMatch(host.innerHTML, /proxy_pass http:\/\/127\.0\.0\.1:/)
       if (props.capabilityUnavailable) {
         assert.equal((host.querySelector('[name="backendPort"]') as HTMLInputElement).value, '18181')

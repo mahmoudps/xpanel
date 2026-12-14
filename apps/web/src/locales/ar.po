@@ -645,7 +645,7 @@ msgstr "لم يُفحص {count} من الأسماء المحفوظة."
 msgid "{count} saved rules · evaluated in order"
 msgstr "المرشحات المحفوظة: {count} · تُقيّم بالترتيب"
 
-#: apps/web/src/whm-account-health-client.ts apps/web/src/whm-transfer-client.ts
+#: apps/web/src/file-workspace-client.ts apps/web/src/whm-account-health-client.ts apps/web/src/whm-transfer-client.ts
 msgid "{count} selected"
 msgstr "المحدد: {count}"
 
@@ -717,7 +717,7 @@ msgstr "{days, plural, one {يوم واحد} two {يومان} few {# أيام} m
 msgid "{days, plural, one {kept # day} other {kept # days}}"
 msgstr "{days, plural, one {يُحتفظ بها يومًا واحدًا} two {يُحتفظ بها يومين} few {يُحتفظ بها # أيام} many {يُحتفظ بها # يومًا} other {يُحتفظ بها # يوم}}"
 
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/whm-monitoring-alerts-client.ts
+#: apps/web/src/whm-monitoring-alerts-client.ts
 msgid "{days} d {hours} h"
 msgstr "{days, plural, one {يوم واحد} two {يومين} few {{days} أيام} many {{days} يومًا} other {{days} يوم}} و{hours, plural, one {ساعة واحدة} two {ساعتين} few {{hours} ساعات} other {{hours} ساعة}}"
 
@@ -1356,7 +1356,7 @@ msgstr "0 رسائل"
 msgid "0 of 0"
 msgstr "0 من 0"
 
-#: apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
+#: apps/web/src/board-port/approved-whm-account-components.ts
 msgid "0 selected"
 msgstr "0 مختار"
 
@@ -1726,7 +1726,7 @@ msgstr "أزال عضو في العنقود نسخة من منطقة"
 msgid "A cluster member wrote a zone copy"
 msgstr "كتب عضو في العنقود نسخة من منطقة"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts
 msgid "A color like #1D5BD6. Leave empty to keep the theme color."
 msgstr "لون مثل #1D5BD6. اتركه فارغًا للإبقاء على لون السمة."
 
@@ -2856,10 +2856,6 @@ msgstr "أسماء الحسابات"
 msgid "Account not found"
 msgstr "الحساب غير موجود"
 
-#: apps/web/src/whm-php-client.ts
-msgid "Account not read"
-msgstr "لم يُقرأ الحساب"
-
 #: apps/web/src/board-port/whm-account-health-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/themes/v2/pages/xwhm/account-tools/pages.ts
 msgid "Account or domain"
 msgstr "الحساب أو النطاق"
@@ -2883,6 +2879,10 @@ msgstr "يتوقف أصحاب الحسابات عن رؤية \"{title}\" فور�
 #: apps/web/src/board-port/approved-xpanel-workspaces.ts
 msgid "Account packages"
 msgstr "حزم الحساب"
+
+#: apps/web/src/whm-php-client.ts
+msgid "Account pending"
+msgstr "الحساب قيد الانتظار"
 
 #: apps/web/src/board-port/extensions/account-pages.ts
 msgid "Account plan"
@@ -3149,10 +3149,6 @@ msgstr "الحسابات المستثناة"
 msgid "Accounts limited on the host"
 msgstr "الحسابات المقيدة على الخادم"
 
-#: apps/web/src/board-canvas.ts
-msgid "Accounts not read"
-msgstr "الحسابات غير مقروءة"
-
 #: apps/web/src/sec-security-client.ts
 msgid "Accounts on a jailed shell stay restricted and cannot be added."
 msgstr "تبقى الحسابات ذات الطرفية المعزولة مقيّدة ولا يمكن إضافتها."
@@ -3249,7 +3245,7 @@ msgstr "الإجراء غير متاح. لم تُجرَ تغييرات."
 msgid "Action undone"
 msgstr "تم التراجع عن الإجراء"
 
-#: apps/web/src/board-port/account-cron-workspace.ts apps/web/src/board-port/account-database-remote-workspace.ts apps/web/src/board-port/account-dynamic-dns-workspace.ts apps/web/src/board-port/account-edge-workspace.ts apps/web/src/board-port/account-leech-workspace.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/account-pgp-workspace.ts apps/web/src/board-port/account-reverse-proxy-workspace.ts apps/web/src/board-port/account-runtime-workspace.ts apps/web/src/board-port/account-ssh-workspace.ts apps/web/src/board-port/account-web-directives-workspace.ts apps/web/src/board-port/acct-backup-runs-workspace.ts apps/web/src/board-port/acct-enhancements-workspace.ts apps/web/src/board-port/acct-staging-workspace.ts apps/web/src/board-port/acct-team-workspace.ts apps/web/src/board-port/acct-templates-workspace.ts apps/web/src/board-port/acct-transfer-server.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-whm-operations-components.ts apps/web/src/board-port/approved-xpanel-bindings.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/boxtrapper-section.ts apps/web/src/board-port/ctr-workspace.ts apps/web/src/board-port/db-engines-workspace.ts apps/web/src/board-port/db-profiles-card.ts apps/web/src/board-port/dns-cluster-section.ts apps/web/src/board-port/dnssec-section.ts apps/web/src/board-port/extensions/account-databases.ts apps/web/src/board-port/extensions/account-domains.ts apps/web/src/board-port/extensions/account-filters.ts apps/web/src/board-port/extensions/account-forwarders.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/file-share-links-workspace.ts apps/web/src/board-port/mailing-list-admin-sections.ts apps/web/src/board-port/mailx-collections-workspace.ts apps/web/src/board-port/ops-file-sharing-workspace.ts apps/web/src/board-port/ops-integrations-workspace.ts apps/web/src/board-port/ops-nodes-workspace.ts apps/web/src/board-port/sec-workspace.ts apps/web/src/board-port/service-users-workspace.ts apps/web/src/board-port/ssl-store-workspace.ts apps/web/src/board-port/sw-addon-services-workspace.ts apps/web/src/board-port/sw-deployments-workspace.ts apps/web/src/board-port/whm-announcements-workspace.ts apps/web/src/board-port/whm-backup-destinations-workspace.ts apps/web/src/board-port/whm-dns-workspace.ts apps/web/src/board-port/whm-host-tools-workspace.ts apps/web/src/board-port/whm-ip-tools.ts apps/web/src/board-port/whm-languages-workspace.ts apps/web/src/board-port/whm-mail-queue-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/board-port/whm-nginx-proxy-workspace.ts apps/web/src/board-port/whm-security-tools-workspace.ts apps/web/src/board-port/whm-service-manager-workspace.ts apps/web/src/board-port/whm-ssl-workspace.ts apps/web/src/board-port/xmail-folders.ts apps/web/src/board-port/xmail-mailing-lists.ts apps/web/src/command-palette.ts apps/web/src/mail-cards.ts apps/web/src/models/svc-panels.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/components/data-table.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts apps/web/src/themes/v2/pages/xpanel/domains/cloudflare.ts apps/web/src/themes/v2/pages/xpanel/domains/domains.ts apps/web/src/themes/v2/pages/xpanel/domains/dynamic-dns.ts apps/web/src/themes/v2/pages/xpanel/domains/redirects.ts apps/web/src/themes/v2/pages/xpanel/domains/reverse-proxy.ts apps/web/src/themes/v2/pages/xpanel/domains/staging.ts apps/web/src/themes/v2/pages/xpanel/email-tools/boxtrapper.ts apps/web/src/themes/v2/pages/xpanel/email-tools/collaboration.ts apps/web/src/themes/v2/pages/xpanel/email-tools/encryption.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts apps/web/src/themes/v2/pages/xpanel/email-tools/list-admin.ts apps/web/src/themes/v2/pages/xpanel/email/forwarders.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/leech.ts apps/web/src/themes/v2/pages/xpanel/files/privacy.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xpanel/operations/runtime.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/themes/v2/pages/xpanel/security/certificates.ts apps/web/src/themes/v2/pages/xpanel/security/ip-blocker.ts apps/web/src/themes/v2/pages/xpanel/security/tools.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/settings/team.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/account-tools/pages.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/dns/cluster-members.ts apps/web/src/themes/v2/pages/xwhm/dns/index.ts apps/web/src/themes/v2/pages/xwhm/dns/providers.ts apps/web/src/themes/v2/pages/xwhm/domains/index.ts apps/web/src/themes/v2/pages/xwhm/host/php.ts apps/web/src/themes/v2/pages/xwhm/host/services.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destinations.ts apps/web/src/themes/v2/pages/xwhm/mail/operations.ts apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/themes/v2/pages/xwhm/plans/enhancements.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/tools.ts apps/web/src/themes/v2/pages/xwhm/security/tools.ts apps/web/src/themes/v2/pages/xwhm/server/file-share-links.ts apps/web/src/themes/v2/pages/xwhm/server/host-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ip-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ips.ts apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts apps/web/src/themes/v2/pages/xwhm/service-tools/nginx-proxy.ts apps/web/src/themes/v2/pages/xwhm/software/containers.ts apps/web/src/themes/v2/pages/xwhm/software/ctr-sections.ts apps/web/src/themes/v2/pages/xwhm/software/projects.ts apps/web/src/themes/v2/pages/xwhm/tls/index.ts apps/web/src/themes/v2/pages/xwhm/tls/store.ts apps/web/src/themes/v2/shell/overlays.ts packages/core/src/server-ops-cards.ts
+#: apps/web/src/board-port/account-cron-workspace.ts apps/web/src/board-port/account-database-remote-workspace.ts apps/web/src/board-port/account-dynamic-dns-workspace.ts apps/web/src/board-port/account-edge-workspace.ts apps/web/src/board-port/account-leech-workspace.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/account-pgp-workspace.ts apps/web/src/board-port/account-reverse-proxy-workspace.ts apps/web/src/board-port/account-runtime-workspace.ts apps/web/src/board-port/account-ssh-workspace.ts apps/web/src/board-port/account-web-directives-workspace.ts apps/web/src/board-port/acct-backup-runs-workspace.ts apps/web/src/board-port/acct-enhancements-workspace.ts apps/web/src/board-port/acct-staging-workspace.ts apps/web/src/board-port/acct-team-workspace.ts apps/web/src/board-port/acct-templates-workspace.ts apps/web/src/board-port/acct-transfer-server.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-whm-operations-components.ts apps/web/src/board-port/approved-xpanel-bindings.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/boxtrapper-section.ts apps/web/src/board-port/ctr-workspace.ts apps/web/src/board-port/db-engines-workspace.ts apps/web/src/board-port/db-profiles-card.ts apps/web/src/board-port/dns-cluster-section.ts apps/web/src/board-port/dnssec-section.ts apps/web/src/board-port/extensions/account-databases.ts apps/web/src/board-port/extensions/account-domains.ts apps/web/src/board-port/extensions/account-filters.ts apps/web/src/board-port/extensions/account-forwarders.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/file-share-links-workspace.ts apps/web/src/board-port/mailing-list-admin-sections.ts apps/web/src/board-port/mailx-collections-workspace.ts apps/web/src/board-port/ops-file-sharing-workspace.ts apps/web/src/board-port/ops-integrations-workspace.ts apps/web/src/board-port/ops-nodes-workspace.ts apps/web/src/board-port/sec-workspace.ts apps/web/src/board-port/service-users-workspace.ts apps/web/src/board-port/ssl-store-workspace.ts apps/web/src/board-port/sw-addon-services-workspace.ts apps/web/src/board-port/sw-deployments-workspace.ts apps/web/src/board-port/whm-announcements-workspace.ts apps/web/src/board-port/whm-backup-destinations-workspace.ts apps/web/src/board-port/whm-dns-workspace.ts apps/web/src/board-port/whm-host-tools-workspace.ts apps/web/src/board-port/whm-ip-tools.ts apps/web/src/board-port/whm-languages-workspace.ts apps/web/src/board-port/whm-mail-queue-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/board-port/whm-nginx-proxy-workspace.ts apps/web/src/board-port/whm-security-tools-workspace.ts apps/web/src/board-port/whm-service-manager-workspace.ts apps/web/src/board-port/whm-ssl-workspace.ts apps/web/src/board-port/xmail-folders.ts apps/web/src/board-port/xmail-mailing-lists.ts apps/web/src/command-palette.ts apps/web/src/mail-cards.ts apps/web/src/models/svc-panels.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/components/data-table.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts apps/web/src/themes/v2/pages/xpanel/domains/cloudflare.ts apps/web/src/themes/v2/pages/xpanel/domains/domains.ts apps/web/src/themes/v2/pages/xpanel/domains/dynamic-dns.ts apps/web/src/themes/v2/pages/xpanel/domains/redirects.ts apps/web/src/themes/v2/pages/xpanel/domains/reverse-proxy.ts apps/web/src/themes/v2/pages/xpanel/domains/staging.ts apps/web/src/themes/v2/pages/xpanel/email-tools/boxtrapper.ts apps/web/src/themes/v2/pages/xpanel/email-tools/collaboration.ts apps/web/src/themes/v2/pages/xpanel/email-tools/encryption.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts apps/web/src/themes/v2/pages/xpanel/email-tools/list-admin.ts apps/web/src/themes/v2/pages/xpanel/email/forwarders.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/leech.ts apps/web/src/themes/v2/pages/xpanel/files/privacy.ts apps/web/src/themes/v2/pages/xpanel/files/templates.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xpanel/operations/runtime.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/themes/v2/pages/xpanel/security/certificates.ts apps/web/src/themes/v2/pages/xpanel/security/ip-blocker.ts apps/web/src/themes/v2/pages/xpanel/security/tools.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/settings/team.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/account-tools/pages.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/dns/cluster-members.ts apps/web/src/themes/v2/pages/xwhm/dns/index.ts apps/web/src/themes/v2/pages/xwhm/dns/providers.ts apps/web/src/themes/v2/pages/xwhm/domains/index.ts apps/web/src/themes/v2/pages/xwhm/host/php.ts apps/web/src/themes/v2/pages/xwhm/host/services.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destinations.ts apps/web/src/themes/v2/pages/xwhm/mail/operations.ts apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/themes/v2/pages/xwhm/plans/enhancements.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/tools.ts apps/web/src/themes/v2/pages/xwhm/security/tools.ts apps/web/src/themes/v2/pages/xwhm/server/file-share-links.ts apps/web/src/themes/v2/pages/xwhm/server/host-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ip-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ips.ts apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts apps/web/src/themes/v2/pages/xwhm/service-tools/nginx-proxy.ts apps/web/src/themes/v2/pages/xwhm/software/containers.ts apps/web/src/themes/v2/pages/xwhm/software/ctr-sections.ts apps/web/src/themes/v2/pages/xwhm/software/projects.ts apps/web/src/themes/v2/pages/xwhm/tls/index.ts apps/web/src/themes/v2/pages/xwhm/tls/store.ts apps/web/src/themes/v2/shell/overlays.ts packages/core/src/server-ops-cards.ts
 msgid "Actions"
 msgstr "الإجراءات"
 
@@ -6294,10 +6290,6 @@ msgstr "لم تُقرأ الأرشيفات."
 msgid "Archives in ~/logs"
 msgstr "الأرشيفات في ~/logs"
 
-#: apps/web/src/board-canvas.ts
-msgid "Archives not read"
-msgstr "الأرشيفات غير مقروءة"
-
 #: apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts
 msgid "Archives waiting to be copied into ~/logs"
 msgstr "الأرشيفات المنتظرة للنسخ إلى ~/logs"
@@ -6835,10 +6827,6 @@ msgstr "لا يعمل AutoSSL من هذا الطابور الفارغ."
 msgid "AutoSSL not connected"
 msgstr "AutoSSL غير متصل"
 
-#: apps/web/src/board-port/approved-xpanel-bindings.ts
-msgid "AutoSSL not read"
-msgstr "لم تُقرأ حالة AutoSSL"
-
 #: apps/web/src/account-ssl-client.ts apps/web/src/board-port/xpanel-home.fixture.ts
 msgid "AutoSSL on"
 msgstr "AutoSSL مفعّل"
@@ -6955,14 +6943,6 @@ msgstr "بانتظار حد حجم الاستيراد."
 msgid "Awaiting metrics"
 msgstr "بانتظار المؤشرات"
 
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
-msgid "Awaiting read"
-msgstr "بانتظار القراءة"
-
-#: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
-msgid "Awaiting release state read. Nothing has changed."
-msgstr "بانتظار قراءة حالة الإصدار. لم يتغير شيء."
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
 msgid "Awaiting restore points."
 msgstr "بانتظار نقاط الاستعادة."
@@ -7003,7 +6983,7 @@ msgstr "تقرير AWStats"
 msgid "AWStats report generated from the Nginx access logs of this site. Today is complete only after the next daily run."
 msgstr "تقرير AWStats منشأ من سجلات وصول Nginx لهذا الموقع. لا تكتمل بيانات اليوم إلا بعد التشغيل اليومي التالي."
 
-#: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/whm-db-tools-workspace.ts apps/web/src/themes/v2/layouts/wizard-page.ts apps/web/src/themes/v2/pages/xpanel/databases/wizard.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
+#: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/whm-db-tools-workspace.ts apps/web/src/themes/v2/layouts/wizard-page.ts apps/web/src/themes/v2/pages/xpanel/databases/wizard.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts
 msgid "Back"
 msgstr "رجوع"
 
@@ -7338,6 +7318,10 @@ msgstr "نقل البيانات"
 #: apps/web/src/board-canvas.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
 msgid "Bandwidth / month"
 msgstr "النطاق الشهري"
+
+#: apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts
+msgid "Bandwidth & requests"
+msgstr "النطاق الترددي والطلبات"
 
 #: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts
 msgid "Bandwidth by domain"
@@ -7926,8 +7910,8 @@ msgid "Built in"
 msgstr "مدمجة"
 
 #: apps/web/src/whm-php-client.ts
-msgid "Built into the probed binary; FPM not read"
-msgstr "مدمج في الملف المفحوص؛ لم يُقرأ FPM"
+msgid "Built into the probed binary; FPM pending"
+msgstr "مدمج في الملف المفحوص؛ FPM قيد الانتظار"
 
 #: apps/web/src/whm-panel-branding-client.ts
 msgid "Built-in defaults"
@@ -8227,7 +8211,7 @@ msgstr "تتخطى الحملات والمسارات هذه العناوين ح�
 msgid "Can sign in"
 msgstr "يمكنه تسجيل الدخول"
 
-#: apps/web/src/account-api-tokens-client.ts apps/web/src/board-port/account-dav-workspace.ts apps/web/src/board-port/account-dynamic-dns-workspace.ts apps/web/src/board-port/account-reverse-proxy-workspace.ts apps/web/src/board-port/approved-whm-operations-components.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/service-users-workspace.ts apps/web/src/board-port/whm-host-tools-workspace.ts apps/web/src/board-port/whm-repair-workspace.ts apps/web/src/board-port/whm-upgrade-workspace.ts apps/web/src/board-port/xmail-calendar-view.ts apps/web/src/board-port/xmail-folders.ts apps/web/src/board-port/xmail-vacation.ts apps/web/src/prompt-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/pages/xmail/vacation.ts apps/web/src/themes/v2/pages/xmail/workspaces/organizer.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/domains/dynamic-dns.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/dns/index.ts apps/web/src/themes/v2/pages/xwhm/host/firewall.ts apps/web/src/themes/v2/pages/xwhm/host/php.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts apps/web/src/themes/v2/pages/xwhm/monitoring/workflows.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/server/host-tools.ts apps/web/src/whm-firewall-client.ts apps/web/src/whm-whmcs-client.ts
+#: apps/web/src/account-api-tokens-client.ts apps/web/src/board-port/account-dav-workspace.ts apps/web/src/board-port/account-dynamic-dns-workspace.ts apps/web/src/board-port/account-reverse-proxy-workspace.ts apps/web/src/board-port/approved-whm-operations-components.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/service-users-workspace.ts apps/web/src/board-port/whm-host-tools-workspace.ts apps/web/src/board-port/whm-repair-workspace.ts apps/web/src/board-port/whm-upgrade-workspace.ts apps/web/src/board-port/xmail-calendar-view.ts apps/web/src/board-port/xmail-folders.ts apps/web/src/board-port/xmail-vacation.ts apps/web/src/prompt-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/pages/xmail/vacation.ts apps/web/src/themes/v2/pages/xmail/workspaces/organizer.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/domains/dynamic-dns.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/dns/index.ts apps/web/src/themes/v2/pages/xwhm/host/firewall.ts apps/web/src/themes/v2/pages/xwhm/host/php.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts apps/web/src/themes/v2/pages/xwhm/monitoring/workflows.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/server/host-tools.ts apps/web/src/whm-firewall-client.ts apps/web/src/whm-whmcs-client.ts
 msgid "Cancel"
 msgstr "إلغاء"
 
@@ -8342,10 +8326,6 @@ msgstr "لم تُقرأ إعدادات المرشح. لا تثبت المعاي�
 #: apps/web/src/board-port/approved-xwhm.ts apps/web/src/themes/v2/pages/xwhm/server/setup.ts
 msgid "Candidate generation tests"
 msgstr "فحوص الجيل المرشح"
-
-#: apps/web/src/account-preflight-client.ts apps/web/src/board-port/approved-whm-account-components.ts
-msgid "Candidate not read"
-msgstr "المرشح غير مقروء"
 
 #: apps/web/src/panel-tools-client.ts
 msgid "Cannot be imported"
@@ -10276,7 +10256,7 @@ msgstr "الحملة المختارة"
 msgid "Chosen template"
 msgstr "القالب المختار"
 
-#: apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+#: apps/web/src/surfaces/xpanel.ts
 msgid "Chroot enforced inside account home directory (0750 home, 0640 files, symlink traversal blocked)."
 msgstr "عزل chroot مفروض داخل المجلد الرئيسي للحساب (صلاحيات 0750 للمجلد الرئيسي و0640 للملفات ومنع تجاوز الروابط الرمزية)."
 
@@ -10437,7 +10417,7 @@ msgstr "مسح بيانات المستودعات بعد التحقق من الن
 msgid "Clear search"
 msgstr "مسح البحث"
 
-#: apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/themes/v2/pages/xpanel/domains/reverse-proxy.ts apps/web/src/themes/v2/pages/xpanel/files/templates.ts
+#: apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/domains/reverse-proxy.ts apps/web/src/themes/v2/pages/xpanel/files/templates.ts
 msgid "Clear selection"
 msgstr "إلغاء الاختيار"
 
@@ -10787,7 +10767,7 @@ msgstr "ربط الأعمدة"
 msgid "Columns"
 msgstr "الأعمدة"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/board-port/whm-preferences-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/whm-preferences-client.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/board-port/whm-preferences-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/themes/v2/shell/shell.ts apps/web/src/whm-preferences-client.ts
 msgid "Comfortable"
 msgstr "مريح"
 
@@ -10848,9 +10828,13 @@ msgctxt "resources-board"
 msgid "Command and unit"
 msgstr "الأمر والوحدة"
 
-#: apps/web/src/board-port/whm-monitoring-workspace.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts
+#: apps/web/src/board-port/whm-monitoring-workspace.ts
 msgid "Command arguments are not read, so secrets passed as arguments are never shown. Root, kernel, panel and core service processes cannot be signalled here."
 msgstr "لا تُقرأ وسائط الأوامر، لذا لا تظهر الأسرار المُمرّرة كوسائط. لا يمكن إرسال إشارات هنا إلى عمليات الجذر أو النواة أو اللوحة أو الخدمات الأساسية."
+
+#: apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts
+msgid "Command arguments are omitted so secrets passed as arguments are never shown. Root, kernel, panel and core service processes cannot be signalled here."
+msgstr "تُستبعد وسائط الأوامر حتى لا تظهر الأسرار المُمرّرة كوسائط أبدًا. لا يمكن إرسال إشارات هنا إلى عمليات الجذر أو النواة أو اللوحة أو الخدمات الأساسية."
 
 #: apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/themes/v2/pages/xwhm/server/terminal.ts
 msgid "Command execution"
@@ -10954,7 +10938,7 @@ msgstr "جداول شائعة"
 msgid "Common settings"
 msgstr "الإعدادات الشائعة"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/board-port/whm-preferences-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/whm-preferences-client.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/board-port/whm-preferences-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/themes/v2/shell/shell.ts apps/web/src/whm-preferences-client.ts
 msgid "Compact"
 msgstr "مضغوط"
 
@@ -12185,7 +12169,7 @@ msgstr "نسخ البريد المرسل إلى هذه العناوين"
 msgid "Copy password"
 msgstr "نسخ كلمة المرور"
 
-#: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/themes/v2/pages/xpanel/files/templates.ts
+#: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/templates.ts
 msgid "Copy path"
 msgstr "نسخ المسار"
 
@@ -12332,10 +12316,6 @@ msgstr "تعذّر تحديث استهلاك الموارد. حاول مرة أ�
 #: apps/web/src/board-port/transfer-client-templates.ts apps/web/src/board-port/whm-security-components.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/security/ssh.ts
 msgid "Count"
 msgstr "العدد"
-
-#: apps/web/src/board-port/xmail-contacts.ts
-msgid "Count not read"
-msgstr "لم يُقرأ العدد"
 
 #: apps/web/src/whm-metering-client.ts
 msgid "Counted"
@@ -13464,10 +13444,6 @@ msgstr "الوضع الحالي"
 msgid "Current password"
 msgstr "كلمة المرور الحالية"
 
-#: apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
-msgid "Current plan not read"
-msgstr "الخطة الحالية غير مقروءة"
-
 #: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/extensions/account-domains.ts apps/web/src/themes/v2/pages/xpanel/domains/domains.ts
 msgid "Current primary domain"
 msgstr "النطاق الرئيسي الحالي"
@@ -14070,10 +14046,6 @@ msgstr "التاريخ (UTC)"
 #: apps/web/src/board-port/xmail-mailbox-preferences.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts
 msgid "Date format"
 msgstr "تنسيق التاريخ"
-
-#: apps/web/src/whm-transfer-client.ts
-msgid "Date not read"
-msgstr "لم يُقرأ التاريخ"
 
 #: apps/web/src/board-canvas.ts apps/web/src/board-port/account-cron-workspace.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/boxtrapper-section.ts apps/web/src/board-port/ftp-tools-workspace.ts apps/web/src/design-board.ts apps/web/src/models/svc-panels.ts apps/web/src/themes/v2/pages/xpanel/email-tools/boxtrapper.ts apps/web/src/themes/v2/pages/xpanel/observations/logs.ts apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts
 msgid "Day"
@@ -15479,10 +15451,6 @@ msgstr "الوجهات"
 msgid "Destinations could not be read. No changes were made."
 msgstr "تعذرت قراءة الوجهات. لم تُجرَ تغييرات."
 
-#: apps/web/src/board-canvas.ts
-msgid "Destinations not read"
-msgstr "الوجهات غير مقروءة"
-
 #: apps/web/src/whm-backups-client.ts
 msgid "Destinations selected by this policy"
 msgstr "الوجهات المختارة في هذه السياسة"
@@ -16490,7 +16458,7 @@ msgstr "إغلاق نهائي"
 msgid "Dismissed an announcement"
 msgstr "أخفى إعلانًا"
 
-#: apps/web/src/board-port/xmail-mailbox-preferences.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts
+#: apps/web/src/board-port/xmail-mailbox-preferences.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/shell/shell.ts
 msgid "Display density"
 msgstr "كثافة العرض"
 
@@ -19901,9 +19869,13 @@ msgstr "جارٍ الاستخراج. لا تظهر النتيجة إلا بعد 
 msgid "Extraction started. The live site is not touched."
 msgstr "بدأ الاستخراج. لن يتأثر الموقع المباشر."
 
-#: apps/web/src/board-port/whm-support-workspace.ts apps/web/src/themes/v2/pages/xwhm/activity/support.ts
-msgid "Facts read from this server for a support request. A value that could not be read is shown as not read or not verified, never assumed."
-msgstr "حقائق تُقرأ من هذا الخادم لطلب دعم. تُعرض القيمة التي تعذرت قراءتها كغير مقروءة أو غير متحقق منها، ولا تُفترض أبدًا."
+#: apps/web/src/board-port/whm-support-workspace.ts
+msgid "Facts read from this server for a support request. A value that could not be read is shown as unavailable or not verified, never assumed."
+msgstr "حقائق تُقرأ من هذا الخادم لطلب دعم. تُعرض القيمة التي تعذرت قراءتها كغير متاحة أو غير متحقق منها، ولا تُفترض أبدًا."
+
+#: apps/web/src/themes/v2/pages/xwhm/activity/support.ts
+msgid "Facts read from this server for a support request. Pending or unverified values are marked explicitly and never assumed."
+msgstr "حقائق تُقرأ من هذا الخادم لطلب دعم. تُميَّز القيم المعلقة أو غير المتحقق منها صراحةً ولا تُفترض أبدًا."
 
 #: apps/web/src/board-port/whm-security-tools-workspace.ts
 msgid "Fail2ban"
@@ -21033,7 +21005,7 @@ msgstr "اسم المجلد"
 msgid "Folder names use 1 to 64 characters without slashes, quotes, wildcards, the folder separator or a leading dot."
 msgstr "تتكون أسماء المجلدات من 1 إلى 64 حرفًا دون شرطة مائلة أو علامات اقتباس أو أحرف بدل أو فاصل المجلدات أو نقطة في البداية."
 
-#: apps/web/src/board-port/ops-file-sharing-workspace.ts apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts
+#: apps/web/src/board-port/ops-file-sharing-workspace.ts apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts
 msgid "Folder path"
 msgstr "مسار المجلد"
 
@@ -21627,7 +21599,7 @@ msgstr "تعذرت قراءة إعدادات FTP."
 msgid "FTP settings have not been read."
 msgstr "لم تتم قراءة إعدادات FTP بعد."
 
-#: apps/web/src/board-port/ftp-tools-workspace.ts apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts
+#: apps/web/src/board-port/ftp-tools-workspace.ts apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts
 msgid "FTP statistics"
 msgstr "إحصاءات FTP"
 
@@ -21968,8 +21940,8 @@ msgid "Granted (UTC)"
 msgstr "وقت المنح (UTC)"
 
 #: apps/web/src/sec-security-client.ts
-msgid "Granted; group membership not read"
-msgstr "ممنوح؛ لم تُقرأ عضوية المجموعة"
+msgid "Granted; group membership pending"
+msgstr "ممنوح؛ عضوية المجموعة قيد الانتظار"
 
 #: apps/web/src/board-port/whm-databases-workspace.ts apps/web/src/surfaces/xpanel.ts
 msgid "Grants"
@@ -22408,7 +22380,7 @@ msgstr "يحتجز البريد الوارد من مرسلين مجهولين ح
 msgid "Holds the server and the login, never a password. The device asks for the password when you install it."
 msgstr "يحتوي الخادم واسم الدخول، ولا يحتوي كلمة المرور أبدًا. يطلب الجهاز كلمة المرور عند تثبيته."
 
-#: apps/web/src/board-port/composed/sections/xwhm-home.ts apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/board-port/xpanel-home.fixture.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/design-board.ts apps/web/src/shell.ts apps/web/src/themes/v2/pages/xpanel/databases/common.ts apps/web/src/themes/v2/pages/xpanel/domains/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/common.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/email/forwarders.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/privacy.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/common.ts apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xpanel/services/common.ts apps/web/src/themes/v2/pages/xpanel/settings/common.ts apps/web/src/themes/v2/pages/xwhm/account-tools/common.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/activity/audit.ts apps/web/src/themes/v2/pages/xwhm/domains/common.ts apps/web/src/themes/v2/pages/xwhm/host/common.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/shared.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts apps/web/src/themes/v2/pages/xwhm/mail/common.ts apps/web/src/themes/v2/pages/xwhm/monitoring/common.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/pages/xwhm/plans/common.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/records.ts apps/web/src/themes/v2/pages/xwhm/server/common.ts apps/web/src/themes/v2/pages/xwhm/software/common.ts
+#: apps/web/src/board-port/composed/sections/xwhm-home.ts apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/board-port/xpanel-home.fixture.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/design-board.ts apps/web/src/shell.ts apps/web/src/themes/v2/pages/xpanel/databases/common.ts apps/web/src/themes/v2/pages/xpanel/domains/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/common.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/email/forwarders.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/privacy.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/common.ts apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xpanel/services/common.ts apps/web/src/themes/v2/pages/xpanel/settings/common.ts apps/web/src/themes/v2/pages/xwhm/account-tools/common.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/activity/audit.ts apps/web/src/themes/v2/pages/xwhm/domains/common.ts apps/web/src/themes/v2/pages/xwhm/host/common.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/shared.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts apps/web/src/themes/v2/pages/xwhm/mail/common.ts apps/web/src/themes/v2/pages/xwhm/monitoring/common.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/pages/xwhm/plans/common.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/records.ts apps/web/src/themes/v2/pages/xwhm/server/common.ts apps/web/src/themes/v2/pages/xwhm/software/common.ts apps/web/src/themes/v2/surfaces/unavailable.ts
 msgid "Home"
 msgstr "الرئيسية"
 
@@ -22891,6 +22863,10 @@ msgstr "الساعات"
 msgid "Hours (UTC)"
 msgstr "الساعات (UTC)"
 
+#: apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts
+msgid "Hours & visitors"
+msgstr "الساعات والزوار"
+
 #: apps/web/src/board-port/approved-xpanel-pages.ts
 msgid "How a change is applied"
 msgstr "كيف يُطبّق التغيير"
@@ -22911,6 +22887,10 @@ msgstr "كيفية وصول الاسم إلى موقعه"
 #: apps/web/src/design-board.ts
 msgid "How a name finds its site on this server."
 msgstr "كيف يجد الاسم موقعه على هذا الخادم."
+
+#: apps/web/src/themes/v2/pages/xwhm/mail/operations.ts
+msgid "How DNS, SPF, DKIM and PTR are checked"
+msgstr "كيف يُفحص DNS وSPF وDKIM وPTR"
 
 #: packages/core/src/server-ops-cards.ts
 msgid "How far the updater may move from the current release. It takes only verified staged releases, signed by a trusted key, and acts as the root user who saved these preferences."
@@ -23406,6 +23386,10 @@ msgstr "استيراد الإضافة"
 #: apps/web/src/board-port/xmail-contacts-tools.ts apps/web/src/themes/v2/pages/xmail/workspaces/organizer.ts
 msgid "Import reviewed cards"
 msgstr "استيراد البطاقات المراجعة"
+
+#: apps/web/src/themes/v2/pages/xwhm/host/firewall.ts
+msgid "Import rules from JSON"
+msgstr "استيراد القواعد من JSON"
 
 #: apps/web/src/board-port/approved-xwhm.ts
 msgid "Import selected account"
@@ -24196,10 +24180,6 @@ msgstr "وجهة التثبيت"
 #: apps/web/src/board-port/approved-xpanel-pages.ts
 msgid "Installation targets"
 msgstr "أهداف التثبيت"
-
-#: apps/web/src/board-port/approved-xpanel-pages.ts
-msgid "Installation targets not read"
-msgstr "لم تُقرأ أهداف التثبيت"
 
 #: apps/web/src/board-port/db-engines-workspace.ts apps/web/src/board-port/whm-updates-workspace.ts apps/web/src/board-port/whm-upgrade-workspace.ts apps/web/src/models/release-packages-panel.ts apps/web/src/models/svc-panels.ts apps/web/src/panel-tools-client.ts apps/web/src/sw-addon-services-client.ts apps/web/src/sw-app-projects-client.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts apps/web/src/themes/v2/pages/xwhm/software/updates.ts apps/web/src/whm-app-installer-client.ts apps/web/src/whm-extend-client.ts packages/core/src/host-tool-cards.ts
 msgid "Installed"
@@ -27090,10 +27070,6 @@ msgstr "نوع السجل"
 msgid "Log list read."
 msgstr "قُرئت قائمة السجلات."
 
-#: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts
-msgid "Log not read"
-msgstr "سجل لم يُقرأ"
-
 #: apps/web/src/board-port/ctr-workspace.ts apps/web/src/themes/v2/pages/xwhm/software/ctr-sections.ts
 msgid "Log out"
 msgstr "تسجيل الخروج"
@@ -27727,8 +27703,8 @@ msgid "Mailbox quota (MiB)"
 msgstr "حصة صندوق البريد (MiB)"
 
 #: apps/web/src/surfaces/xmail.ts
-msgid "Mailbox quota: not read"
-msgstr "حصة صندوق البريد: غير مقروءة"
+msgid "Mailbox quota: unavailable"
+msgstr "حصة صندوق البريد: غير متاحة"
 
 #: apps/web/src/board-port/xmail-compose.ts apps/web/src/board-port/xmail-inbox.ts
 msgid "Mailbox settings"
@@ -27778,7 +27754,7 @@ msgstr "أدوات صندوق البريد"
 msgid "Mailbox, domain, account or plan name"
 msgstr "اسم صندوق البريد أو النطاق أو الحساب أو الباقة"
 
-#: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/mailx-mail-tools-workspace.ts apps/web/src/board-port/transfer-client-templates.ts apps/web/src/board-port/whm-mail-server-workspace.ts apps/web/src/board-port/whm-mailbox-maintenance-workspace.ts apps/web/src/board-port/whm-server-observation-workspace.ts apps/web/src/board-port/xpanel-home.fixture.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/design-board.ts apps/web/src/mail-cards.ts apps/web/src/models/plan-fields.ts apps/web/src/themes/v2/pages/xpanel/email-tools/spam.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts apps/web/src/themes/v2/pages/xwhm/mail/operations.ts apps/web/src/themes/v2/pages/xwhm/mail/server.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/server/observations.ts apps/web/src/whm-account-health-client.ts apps/web/src/whm-transfer-client.ts
+#: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/mailx-mail-tools-workspace.ts apps/web/src/board-port/transfer-client-templates.ts apps/web/src/board-port/whm-mail-server-workspace.ts apps/web/src/board-port/whm-mailbox-maintenance-workspace.ts apps/web/src/board-port/whm-server-observation-workspace.ts apps/web/src/board-port/xpanel-home.fixture.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/design-board.ts apps/web/src/mail-cards.ts apps/web/src/models/plan-fields.ts apps/web/src/themes/v2/pages/xpanel/email-tools/spam.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts apps/web/src/themes/v2/pages/xwhm/mail/server.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/server/observations.ts apps/web/src/whm-account-health-client.ts apps/web/src/whm-transfer-client.ts
 msgid "Mailboxes"
 msgstr "صناديق البريد"
 
@@ -28488,8 +28464,8 @@ msgid "Measured: expired."
 msgstr "القيمة المقيسة: منتهية الصلاحية."
 
 #: apps/web/src/whm-monitoring-alerts-client.ts
-msgid "Measured: not read."
-msgstr "القيمة المقيسة: لم تُقرأ."
+msgid "Measured: pending."
+msgstr "القيمة المقيسة: قيد الانتظار."
 
 #: apps/web/src/board-port/composed/layout.ts
 msgid "Measurements"
@@ -29458,7 +29434,7 @@ msgstr "التنقل بين التواريخ"
 msgid "Move to folder"
 msgstr "نقل إلى مجلد"
 
-#: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/database-workspace-client.ts apps/web/src/db-engines-client.ts
+#: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/database-workspace-client.ts apps/web/src/db-engines-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
 msgid "Move to trash"
 msgstr "نقل إلى السلة"
 
@@ -30000,7 +29976,7 @@ msgstr "استثناء جديد"
 msgid "New file"
 msgstr "ملف جديد"
 
-#: apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+#: apps/web/src/file-workspace-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
 msgid "New File"
 msgstr "ملف جديد"
 
@@ -30008,7 +29984,7 @@ msgstr "ملف جديد"
 msgid "New folder"
 msgstr "مجلد جديد"
 
-#: apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+#: apps/web/src/file-workspace-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
 msgid "New Folder"
 msgstr "مجلد جديد"
 
@@ -34515,35 +34491,6 @@ msgstr "غير مطلوب ما دامت المترجمات مفعّلة لجمي
 msgid "Not needed: this list has no posting rules"
 msgstr "غير مطلوب: لا توجد قواعد نشر لهذه القائمة"
 
-#: apps/web/src/board-port/approved-whm-account-components.ts
-msgid "Not observed"
-msgstr "غير مرصود"
-
-msgctxt "account-database-insights-client"
-msgid "Not observed"
-msgstr "لم تُرصد"
-
-msgctxt "mail-mailing-lists-client"
-msgid "Not observed"
-msgstr "غير مقاس"
-
-msgctxt "mail-tools-client"
-msgid "Not observed"
-msgstr "غير مقاس"
-
-msgctxt "whm-database-tuning-client"
-msgid "Not observed"
-msgstr "لم تُرصد"
-
-#: apps/web/src/board-port/whm-database-tuning-workspace.ts
-msgctxt "whm-database-tuning-workspace"
-msgid "Not observed"
-msgstr "لم تُرصد"
-
-msgctxt "whm-server-observation-client"
-msgid "Not observed"
-msgstr "غير مرصودة"
-
 #: apps/web/src/whm-extend-client.ts apps/web/src/whm-languages-client.ts
 msgid "Not offered"
 msgstr "غير متاحة"
@@ -34588,7 +34535,6 @@ msgstr "لم يُدرج"
 msgid "Not reached"
 msgstr "لم تُبلغ"
 
-#: apps/web/src/board-canvas.ts apps/web/src/board-port/account-cron-workspace.ts apps/web/src/board-port/account-edge-workspace.ts apps/web/src/board-port/account-file-restoration-workspace.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/account-runtime-workspace.ts apps/web/src/board-port/account-site-settings-workspace.ts apps/web/src/board-port/acct-backup-runs-workspace.ts apps/web/src/board-port/acct-convert-addon.ts apps/web/src/board-port/acct-enhancements-workspace.ts apps/web/src/board-port/acct-restore-workspace.ts apps/web/src/board-port/acct-staging-workspace.ts apps/web/src/board-port/acct-team-workspace.ts apps/web/src/board-port/acct-templates-workspace.ts apps/web/src/board-port/acct-transfer-server.ts apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-whm-operations-components.ts apps/web/src/board-port/approved-whm-plan-components.ts apps/web/src/board-port/approved-whm-resellers.ts apps/web/src/board-port/approved-xpanel-bindings.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/board-port/ctr-workspace.ts apps/web/src/board-port/db-engines-workspace.ts apps/web/src/board-port/db-profiles-card.ts apps/web/src/board-port/dns-cluster-section.ts apps/web/src/board-port/dnssec-section.ts apps/web/src/board-port/ftp-tools-workspace.ts apps/web/src/board-port/identity-workspaces.ts apps/web/src/board-port/list-moderation-section.ts apps/web/src/board-port/mailx-archive-workspace.ts apps/web/src/board-port/mailx-mail-tools-workspace.ts apps/web/src/board-port/mailx-whm-workspace.ts apps/web/src/board-port/ops-file-sharing-workspace.ts apps/web/src/board-port/ops-integrations-workspace.ts apps/web/src/board-port/ops-nodes-workspace.ts apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/board-port/sec-workspace.ts apps/web/src/board-port/sw-applications-workspace.ts apps/web/src/board-port/sw-deployments-workspace.ts apps/web/src/board-port/sw-optimize-workspace.ts apps/web/src/board-port/whm-account-health-workspace.ts apps/web/src/board-port/whm-announcements-workspace.ts apps/web/src/board-port/whm-backup-destinations-workspace.ts apps/web/src/board-port/whm-backup-files-workspace.ts apps/web/src/board-port/whm-benchmark-workspace.ts apps/web/src/board-port/whm-composer-workspace.ts apps/web/src/board-port/whm-configuration-health-workspace.ts apps/web/src/board-port/whm-databases-workspace.ts apps/web/src/board-port/whm-db-services-workspace.ts apps/web/src/board-port/whm-db-tools-workspace.ts apps/web/src/board-port/whm-developer-workspace.ts apps/web/src/board-port/whm-dns-tools-workspace.ts apps/web/src/board-port/whm-extend-workspace.ts apps/web/src/board-port/whm-ftp-log-workspace.ts apps/web/src/board-port/whm-host-tools-workspace.ts apps/web/src/board-port/whm-ip-tools.ts apps/web/src/board-port/whm-jobs-workspace.ts apps/web/src/board-port/whm-languages-workspace.ts apps/web/src/board-port/whm-log-tools-workspace.ts apps/web/src/board-port/whm-mail-log-workspace.ts apps/web/src/board-port/whm-mail-quality-workspace.ts apps/web/src/board-port/whm-mail-queue-workspace.ts apps/web/src/board-port/whm-mail-server-workspace.ts apps/web/src/board-port/whm-mailbox-maintenance-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/board-port/whm-monitoring-alerts-workspace.ts apps/web/src/board-port/whm-monitoring-workspace.ts apps/web/src/board-port/whm-nginx-proxy-workspace.ts apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/board-port/whm-panel-notifications-workspace.ts apps/web/src/board-port/whm-panel-settings-workspace.ts apps/web/src/board-port/whm-php-workspace.ts apps/web/src/board-port/whm-preferences-workspace.ts apps/web/src/board-port/whm-repair-workspace.ts apps/web/src/board-port/whm-security-components.ts apps/web/src/board-port/whm-security-tools-workspace.ts apps/web/src/board-port/whm-server-health-workspace.ts apps/web/src/board-port/whm-server-observation-workspace.ts apps/web/src/board-port/whm-server-ops-workspace.ts apps/web/src/board-port/whm-service-detail-workspace.ts apps/web/src/board-port/whm-service-manager-workspace.ts apps/web/src/board-port/whm-software-center-workspace.ts apps/web/src/board-port/whm-ssl-install-workspace.ts apps/web/src/board-port/whm-ssl-workspace.ts apps/web/src/board-port/whm-support-workspace.ts apps/web/src/board-port/whm-traffic-workspace.ts apps/web/src/board-port/whm-trusted-proxies-workspace.ts apps/web/src/board-port/whm-updates-workspace.ts apps/web/src/board-port/whm-upgrade-workspace.ts apps/web/src/board-port/whm-web-server-workspace.ts apps/web/src/board-port/whm-whmcs-workspace.ts apps/web/src/board-port/xmail-calendar.ts apps/web/src/board-port/xmail-connect-devices.ts apps/web/src/board-port/xmail-disk-usage.ts apps/web/src/board-port/xmail-folders.ts apps/web/src/board-port/xmail-mailbox-forwarders.ts apps/web/src/board-port/xmail-track-delivery.ts apps/web/src/models/db-services.ts apps/web/src/models/reseller-usage.ts apps/web/src/models/svc-panels.ts apps/web/src/models/tool-cards.ts apps/web/src/plan-editor.ts apps/web/src/surfaces/xpanel.ts apps/web/src/surfaces/xwhm.ts
 msgid "Not read"
 msgstr "غير مقروء"
 
@@ -34596,12 +34542,10 @@ msgctxt "account-backup-client"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/account-backup-workspace.ts
 msgctxt "account-backup-workspace"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/extensions/account-contact.ts
 msgctxt "account-contact"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
@@ -34610,27 +34554,22 @@ msgctxt "account-contact-client"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/account-database-insights-workspace.ts
 msgctxt "account-database-insights-workspace"
 msgid "Not read"
 msgstr "لم تُقرأ"
 
-#: apps/web/src/board-port/account-database-remote-workspace.ts
 msgctxt "account-database-remote-workspace"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/extensions/account-databases.ts
 msgctxt "account-databases"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/account-domains.ts
 msgctxt "account-domains"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/account-filters.ts
 msgctxt "account-filters"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
@@ -34639,7 +34578,6 @@ msgctxt "account-filters-client"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/account-forwarders.ts
 msgctxt "account-forwarders"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
@@ -34652,7 +34590,6 @@ msgctxt "account-git-client"
 msgid "Not read"
 msgstr "لم تُقرأ"
 
-#: apps/web/src/board-port/account-git-workspace.ts
 msgctxt "account-git-workspace"
 msgid "Not read"
 msgstr "لم تُقرأ"
@@ -34661,7 +34598,6 @@ msgctxt "account-htaccess-client"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/account-htaccess-workspace.ts
 msgctxt "account-htaccess-workspace"
 msgid "Not read"
 msgstr "لم يُقرأ"
@@ -34670,12 +34606,10 @@ msgctxt "account-packages-workspace"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/extensions/account-pages.ts
 msgctxt "account-pages"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/account-quarantine.ts
 msgctxt "account-quarantine"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
@@ -34688,7 +34622,6 @@ msgctxt "account-reverse-proxy-client"
 msgid "Not read"
 msgstr "لم تُقرأ"
 
-#: apps/web/src/board-port/account-reverse-proxy-workspace.ts
 msgctxt "account-reverse-proxy-workspace"
 msgid "Not read"
 msgstr "لم تُقرأ"
@@ -34697,17 +34630,14 @@ msgctxt "account-site-publisher-client"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/account-site-publisher-workspace.ts
 msgctxt "account-site-publisher-workspace"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/account-ssh-workspace.ts
 msgctxt "account-ssh-workspace"
 msgid "Not read"
 msgstr "لم تُقرأ"
 
-#: apps/web/src/board-port/account-virus-scan-workspace.ts
 msgctxt "account-virus-scan-workspace"
 msgid "Not read"
 msgstr "لم تُقرأ"
@@ -34716,7 +34646,6 @@ msgctxt "account-web-directives-client"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/account-web-directives-workspace.ts
 msgctxt "account-web-directives-workspace"
 msgid "Not read"
 msgstr "لم يُقرأ"
@@ -34725,12 +34654,10 @@ msgctxt "approved-xpanel-bindings"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/approved-xpanel-pages.ts
 msgctxt "approved-xpanel-pages"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/approved-xpanel-workspaces.ts
 msgctxt "approved-xpanel-workspaces"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
@@ -34743,17 +34670,14 @@ msgctxt "domain-workspace-client"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/email-accounts.ts
 msgctxt "email-accounts"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/resources-board.ts
 msgctxt "resources-board"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/extensions/shared.ts
 msgctxt "shared"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
@@ -34766,54 +34690,41 @@ msgctxt "whm-transfer-client"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/whm-transfer-workspace.ts
 msgctxt "whm-transfer-workspace"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/xmail-compose.ts
 msgctxt "xmail-compose"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/xmail-contact-groups.ts
 msgctxt "xmail-contact-groups"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/xmail-contacts.ts
 msgctxt "xmail-contacts"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
 
-#: apps/web/src/board-port/xmail-spam.ts
 msgctxt "xmail-spam"
 msgid "Not read"
 msgstr "لم تُقرأ"
 
-#: apps/web/src/board-port/xmail-spam.ts
 msgctxt "xmail-spam:3"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/xmail-tools.ts
 msgctxt "xmail-tools"
 msgid "Not read"
 msgstr "لم تُقرأ"
 
-#: apps/web/src/board-port/xmail-tools.ts
 msgctxt "xmail-tools:3"
 msgid "Not read"
 msgstr "لم يُقرأ"
 
-#: apps/web/src/board-port/xmail-vacation.ts
 msgctxt "xmail-vacation"
 msgid "Not read"
 msgstr "لم تُقرأ البيانات"
-
-#: apps/web/src/board-port/account-edge-workspace.ts apps/web/src/board-port/account-leech-workspace.ts apps/web/src/board-port/sw-optimize-workspace.ts apps/web/src/board-port/whm-nginx-proxy-workspace.ts
-msgid "Not read."
-msgstr "لم تُقرأ."
 
 #: apps/web/src/account-api-tokens-client.ts apps/web/src/account-sessions-client.ts apps/web/src/file-workspace-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/records.ts apps/web/src/whm-ssl-observations-client.ts
 msgid "Not recorded"
@@ -35636,8 +35547,8 @@ msgid "Observed web services"
 msgstr "خدمات الويب المرصودة"
 
 #: apps/web/src/whm-ssh-client.ts
-msgid "Observed; ban state not read"
-msgstr "مرصود؛ لم تُقرأ حالة الحظر"
+msgid "Observed; ban state pending"
+msgstr "مرصود؛ حالة الحظر قيد الانتظار"
 
 msgid "OCI runtime"
 msgstr "بيئة تشغيل OCI"
@@ -36403,7 +36314,7 @@ msgctxt "design-board"
 msgid "open"
 msgstr "فتح"
 
-#: apps/web/src/account-mailing-lists-client.ts apps/web/src/account-network-tools-client.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/extensions/account-mailing-lists.ts apps/web/src/board-port/list-moderation-section.ts apps/web/src/themes/v2/pages/xpanel/email-tools/list-moderation.ts apps/web/src/themes/v2/pages/xpanel/email-tools/mailing-lists.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts
+#: apps/web/src/account-mailing-lists-client.ts apps/web/src/account-network-tools-client.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/extensions/account-mailing-lists.ts apps/web/src/board-port/list-moderation-section.ts apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/email-tools/list-moderation.ts apps/web/src/themes/v2/pages/xpanel/email-tools/mailing-lists.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts
 msgid "Open"
 msgstr "مفتوح"
 
@@ -36682,11 +36593,9 @@ msgstr "فتح تقويمات xMail"
 msgid "Open xMail contacts"
 msgstr "فتح جهات اتصال xMail"
 
-#: apps/web/src/themes/v2/surfaces/status.ts
 msgid "Open xPanel"
 msgstr "فتح xPanel"
 
-#: apps/web/src/themes/v2/surfaces/status.ts
 msgid "Open xWHM"
 msgstr "فتح xWHM"
 
@@ -37379,10 +37288,6 @@ msgid "Owner after this account"
 msgstr "المالك بعد إنشاء هذا الحساب"
 
 #: apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
-msgid "Owner choices not read"
-msgstr "خيارات المالك غير مقروءة"
-
-#: apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
 msgid "Owner for selected accounts"
 msgstr "مالك الحسابات المحددة"
 
@@ -37478,12 +37383,9 @@ msgstr "توثيق الحزمة"
 msgid "Package family"
 msgstr "عائلة الحزم"
 
-#~ #: apps/web/src/whm-php-client.ts
-#~ msgid "Package installed; binary unverified"
-#~ msgstr "الحزمة مثبتة؛ لم يُتحقق من الملف التنفيذي"
 #: apps/web/src/whm-php-client.ts
-msgid "Package installed; enablement not read"
-msgstr "الحزمة مثبتة؛ لم يُقرأ التفعيل"
+msgid "Package installed; enablement pending"
+msgstr "الحزمة مثبتة؛ التفعيل قيد الانتظار"
 
 #: apps/web/src/whm-php-client.ts
 msgid "Package installed; version outside supported provisioning"
@@ -37645,9 +37547,9 @@ msgstr "عنوان الصفحة"
 msgid "Page unavailable"
 msgstr "الصفحة غير متاحة"
 
-#: apps/web/src/board-port/whm-dns-tools-workspace.ts apps/web/src/whm-dns-tools-client.ts
-msgid "Page: not read"
-msgstr "الصفحة: غير مقروءة"
+#: apps/web/src/whm-dns-tools-client.ts
+msgid "Page: pending"
+msgstr "الصفحة: قيد الانتظار"
 
 #: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts
 msgid "Pages"
@@ -38379,7 +38281,7 @@ msgstr "تصبح كتل PEM (المفاتيح الخاصة والشهادات و
 msgid "PEM format. It stays on this server, readable only by the web server, and is never shown again."
 msgstr "بصيغة PEM. يبقى على هذا الخادم، ولا يقرؤه إلا خادم الويب، ولن يُعرض مرة أخرى."
 
-#: apps/web/src/account-backup-client.ts apps/web/src/account-filters-client.ts apps/web/src/account-preflight-client.ts apps/web/src/account-virus-scan-client.ts apps/web/src/acct-enhancements-client.ts apps/web/src/acct-restore-client.ts apps/web/src/acct-staging-client.ts apps/web/src/list-moderation-client.ts apps/web/src/mail-cards-client.ts apps/web/src/mail-vacation-workspace-client.ts apps/web/src/themes/v2/pages/identity.ts apps/web/src/themes/v2/pages/xmail/compose.ts apps/web/src/themes/v2/pages/xmail/inbox.ts apps/web/src/themes/v2/pages/xmail/vacation.ts apps/web/src/themes/v2/pages/xmail/workspaces/organizer.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts apps/web/src/themes/v2/pages/xpanel/advanced/tools.ts apps/web/src/themes/v2/pages/xpanel/databases/mariadb.ts apps/web/src/themes/v2/pages/xpanel/domains/cloudflare.ts apps/web/src/themes/v2/pages/xpanel/domains/domains.ts apps/web/src/themes/v2/pages/xpanel/domains/dynamic-dns.ts apps/web/src/themes/v2/pages/xpanel/domains/publisher.ts apps/web/src/themes/v2/pages/xpanel/domains/redirects.ts apps/web/src/themes/v2/pages/xpanel/domains/reverse-proxy.ts apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts apps/web/src/themes/v2/pages/xpanel/domains/staging.ts apps/web/src/themes/v2/pages/xpanel/email-tools/archive-deliverability.ts apps/web/src/themes/v2/pages/xpanel/email-tools/boxtrapper.ts apps/web/src/themes/v2/pages/xpanel/email-tools/collaboration.ts apps/web/src/themes/v2/pages/xpanel/email-tools/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/disk-usage.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts apps/web/src/themes/v2/pages/xpanel/email-tools/list-moderation.ts apps/web/src/themes/v2/pages/xpanel/email-tools/mailing-lists.ts apps/web/src/themes/v2/pages/xpanel/email-tools/quarantine.ts apps/web/src/themes/v2/pages/xpanel/email-tools/spam.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/email/forwarders.ts apps/web/src/themes/v2/pages/xpanel/files/dav-connection.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/leech.ts apps/web/src/themes/v2/pages/xpanel/files/privacy.ts apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/observations/logs.ts apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/file-restoration.ts apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts apps/web/src/themes/v2/pages/xpanel/operations/git.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xpanel/operations/runtime.ts apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/themes/v2/pages/xpanel/security/certificates.ts apps/web/src/themes/v2/pages/xpanel/security/ip-blocker.ts apps/web/src/themes/v2/pages/xpanel/security/tools.ts apps/web/src/themes/v2/pages/xpanel/services/cron.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/settings/team.ts apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts apps/web/src/themes/v2/pages/xpanel/software/optimize.ts apps/web/src/themes/v2/pages/xpanel/software/php.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/account-tools/pages.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/activity/audit.ts apps/web/src/themes/v2/pages/xwhm/activity/jobs.ts apps/web/src/themes/v2/pages/xwhm/activity/support.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/databases/services.ts apps/web/src/themes/v2/pages/xwhm/dns/cluster-members.ts apps/web/src/themes/v2/pages/xwhm/dns/index.ts apps/web/src/themes/v2/pages/xwhm/dns/providers.ts apps/web/src/themes/v2/pages/xwhm/dns/tools.ts apps/web/src/themes/v2/pages/xwhm/domains/index.ts apps/web/src/themes/v2/pages/xwhm/host/firewall.ts apps/web/src/themes/v2/pages/xwhm/host/php.ts apps/web/src/themes/v2/pages/xwhm/host/services.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destinations.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts apps/web/src/themes/v2/pages/xwhm/mail/common.ts apps/web/src/themes/v2/pages/xwhm/mail/logs.ts apps/web/src/themes/v2/pages/xwhm/mail/operations.ts apps/web/src/themes/v2/pages/xwhm/mail/policy.ts apps/web/src/themes/v2/pages/xwhm/mail/server.ts apps/web/src/themes/v2/pages/xwhm/monitoring/common.ts apps/web/src/themes/v2/pages/xwhm/monitoring/health.ts apps/web/src/themes/v2/pages/xwhm/monitoring/log-tools.ts apps/web/src/themes/v2/pages/xwhm/monitoring/resources.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts apps/web/src/themes/v2/pages/xwhm/monitoring/web-stats-engines.ts apps/web/src/themes/v2/pages/xwhm/monitoring/workflows.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/data.ts apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/themes/v2/pages/xwhm/panel/notifications.ts apps/web/src/themes/v2/pages/xwhm/panel/tokens.ts apps/web/src/themes/v2/pages/xwhm/panel/whmcs.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/plans/enhancements.ts apps/web/src/themes/v2/pages/xwhm/plans/features.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/convert.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/restore.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/records.ts apps/web/src/themes/v2/pages/xwhm/security/overview.ts apps/web/src/themes/v2/pages/xwhm/security/panel-access.ts apps/web/src/themes/v2/pages/xwhm/security/policies.ts apps/web/src/themes/v2/pages/xwhm/security/ssh.ts apps/web/src/themes/v2/pages/xwhm/security/tools.ts apps/web/src/themes/v2/pages/xwhm/server/file-share-links.ts apps/web/src/themes/v2/pages/xwhm/server/host-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ip-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ips.ts apps/web/src/themes/v2/pages/xwhm/server/observations.ts apps/web/src/themes/v2/pages/xwhm/server/server-ops.ts apps/web/src/themes/v2/pages/xwhm/server/setup.ts apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts apps/web/src/themes/v2/pages/xwhm/server/terminal.ts apps/web/src/themes/v2/pages/xwhm/server/trusted-proxies.ts apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts apps/web/src/themes/v2/pages/xwhm/service-tools/nginx-proxy.ts apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/software/common.ts apps/web/src/themes/v2/pages/xwhm/software/containers.ts apps/web/src/themes/v2/pages/xwhm/software/ctr-sections.ts apps/web/src/themes/v2/pages/xwhm/software/projects.ts apps/web/src/themes/v2/pages/xwhm/software/updates.ts apps/web/src/themes/v2/pages/xwhm/tls/index.ts apps/web/src/themes/v2/pages/xwhm/tls/install.ts apps/web/src/themes/v2/pages/xwhm/tls/store.ts apps/web/src/whm-backup-files-client.ts apps/web/src/whm-composer-client.ts apps/web/src/whm-jobs-client.ts apps/web/src/whm-service-manager-client.ts apps/web/src/whm-transfer-client.ts apps/web/src/whm-web-server-client.ts
+#: apps/web/src/account-backup-client.ts apps/web/src/account-filters-client.ts apps/web/src/account-preflight-client.ts apps/web/src/account-virus-scan-client.ts apps/web/src/acct-enhancements-client.ts apps/web/src/acct-restore-client.ts apps/web/src/acct-staging-client.ts apps/web/src/board-canvas.ts apps/web/src/board-port/account-backup-workspace.ts apps/web/src/board-port/account-cron-workspace.ts apps/web/src/board-port/account-database-insights-workspace.ts apps/web/src/board-port/account-database-remote-workspace.ts apps/web/src/board-port/account-edge-workspace.ts apps/web/src/board-port/account-file-restoration-workspace.ts apps/web/src/board-port/account-git-workspace.ts apps/web/src/board-port/account-htaccess-workspace.ts apps/web/src/board-port/account-leech-workspace.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/account-reverse-proxy-workspace.ts apps/web/src/board-port/account-runtime-workspace.ts apps/web/src/board-port/account-site-publisher-workspace.ts apps/web/src/board-port/account-site-settings-workspace.ts apps/web/src/board-port/account-ssh-workspace.ts apps/web/src/board-port/account-virus-scan-workspace.ts apps/web/src/board-port/account-web-directives-workspace.ts apps/web/src/board-port/acct-backup-runs-workspace.ts apps/web/src/board-port/acct-convert-addon.ts apps/web/src/board-port/acct-enhancements-workspace.ts apps/web/src/board-port/acct-restore-workspace.ts apps/web/src/board-port/acct-staging-workspace.ts apps/web/src/board-port/acct-team-workspace.ts apps/web/src/board-port/acct-templates-workspace.ts apps/web/src/board-port/acct-transfer-server.ts apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-whm-operations-components.ts apps/web/src/board-port/approved-whm-plan-components.ts apps/web/src/board-port/approved-whm-resellers.ts apps/web/src/board-port/approved-xpanel-bindings.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xpanel-workspaces.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/board-port/ctr-workspace.ts apps/web/src/board-port/db-engines-workspace.ts apps/web/src/board-port/db-profiles-card.ts apps/web/src/board-port/dns-cluster-section.ts apps/web/src/board-port/dnssec-section.ts apps/web/src/board-port/extensions/account-contact.ts apps/web/src/board-port/extensions/account-databases.ts apps/web/src/board-port/extensions/account-domains.ts apps/web/src/board-port/extensions/account-filters.ts apps/web/src/board-port/extensions/account-forwarders.ts apps/web/src/board-port/extensions/account-pages.ts apps/web/src/board-port/extensions/account-quarantine.ts apps/web/src/board-port/extensions/email-accounts.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/board-port/extensions/shared.ts apps/web/src/board-port/ftp-tools-workspace.ts apps/web/src/board-port/identity-workspaces.ts apps/web/src/board-port/list-moderation-section.ts apps/web/src/board-port/mailx-archive-workspace.ts apps/web/src/board-port/mailx-mail-tools-workspace.ts apps/web/src/board-port/mailx-whm-workspace.ts apps/web/src/board-port/ops-file-sharing-workspace.ts apps/web/src/board-port/ops-integrations-workspace.ts apps/web/src/board-port/ops-nodes-workspace.ts apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/board-port/sec-workspace.ts apps/web/src/board-port/sw-applications-workspace.ts apps/web/src/board-port/sw-deployments-workspace.ts apps/web/src/board-port/sw-optimize-workspace.ts apps/web/src/board-port/whm-account-health-workspace.ts apps/web/src/board-port/whm-announcements-workspace.ts apps/web/src/board-port/whm-backup-destinations-workspace.ts apps/web/src/board-port/whm-backup-files-workspace.ts apps/web/src/board-port/whm-benchmark-workspace.ts apps/web/src/board-port/whm-composer-workspace.ts apps/web/src/board-port/whm-configuration-health-workspace.ts apps/web/src/board-port/whm-database-tuning-workspace.ts apps/web/src/board-port/whm-databases-workspace.ts apps/web/src/board-port/whm-db-services-workspace.ts apps/web/src/board-port/whm-db-tools-workspace.ts apps/web/src/board-port/whm-developer-workspace.ts apps/web/src/board-port/whm-dns-tools-workspace.ts apps/web/src/board-port/whm-extend-workspace.ts apps/web/src/board-port/whm-ftp-log-workspace.ts apps/web/src/board-port/whm-host-tools-workspace.ts apps/web/src/board-port/whm-ip-tools.ts apps/web/src/board-port/whm-jobs-workspace.ts apps/web/src/board-port/whm-languages-workspace.ts apps/web/src/board-port/whm-log-tools-workspace.ts apps/web/src/board-port/whm-mail-log-workspace.ts apps/web/src/board-port/whm-mail-quality-workspace.ts apps/web/src/board-port/whm-mail-queue-workspace.ts apps/web/src/board-port/whm-mail-server-workspace.ts apps/web/src/board-port/whm-mailbox-maintenance-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/board-port/whm-monitoring-alerts-workspace.ts apps/web/src/board-port/whm-monitoring-workspace.ts apps/web/src/board-port/whm-nginx-proxy-workspace.ts apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/board-port/whm-panel-notifications-workspace.ts apps/web/src/board-port/whm-panel-settings-workspace.ts apps/web/src/board-port/whm-php-workspace.ts apps/web/src/board-port/whm-preferences-workspace.ts apps/web/src/board-port/whm-repair-workspace.ts apps/web/src/board-port/whm-security-components.ts apps/web/src/board-port/whm-security-tools-workspace.ts apps/web/src/board-port/whm-server-health-workspace.ts apps/web/src/board-port/whm-server-observation-workspace.ts apps/web/src/board-port/whm-server-ops-workspace.ts apps/web/src/board-port/whm-service-detail-workspace.ts apps/web/src/board-port/whm-service-manager-workspace.ts apps/web/src/board-port/whm-software-center-workspace.ts apps/web/src/board-port/whm-ssl-install-workspace.ts apps/web/src/board-port/whm-ssl-workspace.ts apps/web/src/board-port/whm-support-workspace.ts apps/web/src/board-port/whm-traffic-workspace.ts apps/web/src/board-port/whm-transfer-workspace.ts apps/web/src/board-port/whm-trusted-proxies-workspace.ts apps/web/src/board-port/whm-updates-workspace.ts apps/web/src/board-port/whm-upgrade-workspace.ts apps/web/src/board-port/whm-web-server-workspace.ts apps/web/src/board-port/whm-whmcs-workspace.ts apps/web/src/board-port/xmail-calendar.ts apps/web/src/board-port/xmail-compose.ts apps/web/src/board-port/xmail-connect-devices.ts apps/web/src/board-port/xmail-contact-groups.ts apps/web/src/board-port/xmail-contacts.ts apps/web/src/board-port/xmail-disk-usage.ts apps/web/src/board-port/xmail-folders.ts apps/web/src/board-port/xmail-mailbox-forwarders.ts apps/web/src/board-port/xmail-mailbox-preferences.ts apps/web/src/board-port/xmail-spam.ts apps/web/src/board-port/xmail-tools.ts apps/web/src/board-port/xmail-track-delivery.ts apps/web/src/board-port/xmail-vacation.ts apps/web/src/file-workspace-client.ts apps/web/src/list-moderation-client.ts apps/web/src/mail-cards-client.ts apps/web/src/mail-vacation-workspace-client.ts apps/web/src/models/db-services.ts apps/web/src/models/svc-panels.ts apps/web/src/models/tool-cards.ts apps/web/src/plan-editor.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/pages/identity.ts apps/web/src/themes/v2/pages/xmail/compose.ts apps/web/src/themes/v2/pages/xmail/inbox.ts apps/web/src/themes/v2/pages/xmail/vacation.ts apps/web/src/themes/v2/pages/xmail/workspaces/organizer.ts apps/web/src/themes/v2/pages/xmail/workspaces/settings.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/advanced/directives.ts apps/web/src/themes/v2/pages/xpanel/advanced/tools.ts apps/web/src/themes/v2/pages/xpanel/databases/mariadb.ts apps/web/src/themes/v2/pages/xpanel/domains/cloudflare.ts apps/web/src/themes/v2/pages/xpanel/domains/domains.ts apps/web/src/themes/v2/pages/xpanel/domains/dynamic-dns.ts apps/web/src/themes/v2/pages/xpanel/domains/publisher.ts apps/web/src/themes/v2/pages/xpanel/domains/redirects.ts apps/web/src/themes/v2/pages/xpanel/domains/reverse-proxy.ts apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts apps/web/src/themes/v2/pages/xpanel/domains/staging.ts apps/web/src/themes/v2/pages/xpanel/email-tools/archive-deliverability.ts apps/web/src/themes/v2/pages/xpanel/email-tools/boxtrapper.ts apps/web/src/themes/v2/pages/xpanel/email-tools/collaboration.ts apps/web/src/themes/v2/pages/xpanel/email-tools/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/disk-usage.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts apps/web/src/themes/v2/pages/xpanel/email-tools/list-moderation.ts apps/web/src/themes/v2/pages/xpanel/email-tools/mailing-lists.ts apps/web/src/themes/v2/pages/xpanel/email-tools/quarantine.ts apps/web/src/themes/v2/pages/xpanel/email-tools/spam.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts apps/web/src/themes/v2/pages/xpanel/email/forwarders.ts apps/web/src/themes/v2/pages/xpanel/files/dav-connection.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/leech.ts apps/web/src/themes/v2/pages/xpanel/files/privacy.ts apps/web/src/themes/v2/pages/xpanel/files/web-disk.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/observations/logs.ts apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts apps/web/src/themes/v2/pages/xpanel/observations/web-stats.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/file-restoration.ts apps/web/src/themes/v2/pages/xpanel/operations/ftp.ts apps/web/src/themes/v2/pages/xpanel/operations/git.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xpanel/operations/runtime.ts apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/themes/v2/pages/xpanel/security/certificates.ts apps/web/src/themes/v2/pages/xpanel/security/ip-blocker.ts apps/web/src/themes/v2/pages/xpanel/security/tools.ts apps/web/src/themes/v2/pages/xpanel/services/cron.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/settings/team.ts apps/web/src/themes/v2/pages/xpanel/software/htaccess.ts apps/web/src/themes/v2/pages/xpanel/software/optimize.ts apps/web/src/themes/v2/pages/xpanel/software/php.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/account-tools/pages.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/activity/audit.ts apps/web/src/themes/v2/pages/xwhm/activity/jobs.ts apps/web/src/themes/v2/pages/xwhm/activity/support.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/databases/services.ts apps/web/src/themes/v2/pages/xwhm/dns/cluster-members.ts apps/web/src/themes/v2/pages/xwhm/dns/index.ts apps/web/src/themes/v2/pages/xwhm/dns/providers.ts apps/web/src/themes/v2/pages/xwhm/dns/tools.ts apps/web/src/themes/v2/pages/xwhm/domains/index.ts apps/web/src/themes/v2/pages/xwhm/host/firewall.ts apps/web/src/themes/v2/pages/xwhm/host/php.ts apps/web/src/themes/v2/pages/xwhm/host/services.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/client-templates.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destination-manager.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destinations.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts apps/web/src/themes/v2/pages/xwhm/mail/common.ts apps/web/src/themes/v2/pages/xwhm/mail/logs.ts apps/web/src/themes/v2/pages/xwhm/mail/operations.ts apps/web/src/themes/v2/pages/xwhm/mail/policy.ts apps/web/src/themes/v2/pages/xwhm/mail/server.ts apps/web/src/themes/v2/pages/xwhm/monitoring/common.ts apps/web/src/themes/v2/pages/xwhm/monitoring/health.ts apps/web/src/themes/v2/pages/xwhm/monitoring/log-tools.ts apps/web/src/themes/v2/pages/xwhm/monitoring/resources.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts apps/web/src/themes/v2/pages/xwhm/monitoring/web-stats-engines.ts apps/web/src/themes/v2/pages/xwhm/monitoring/workflows.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/panel/data.ts apps/web/src/themes/v2/pages/xwhm/panel/integrations-developer.ts apps/web/src/themes/v2/pages/xwhm/panel/locales-preferences.ts apps/web/src/themes/v2/pages/xwhm/panel/notifications.ts apps/web/src/themes/v2/pages/xwhm/panel/tokens.ts apps/web/src/themes/v2/pages/xwhm/panel/whmcs.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/plans/enhancements.ts apps/web/src/themes/v2/pages/xwhm/plans/features.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/convert.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/restore.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/resellers/records.ts apps/web/src/themes/v2/pages/xwhm/security/overview.ts apps/web/src/themes/v2/pages/xwhm/security/panel-access.ts apps/web/src/themes/v2/pages/xwhm/security/policies.ts apps/web/src/themes/v2/pages/xwhm/security/ssh.ts apps/web/src/themes/v2/pages/xwhm/security/tools.ts apps/web/src/themes/v2/pages/xwhm/server/file-share-links.ts apps/web/src/themes/v2/pages/xwhm/server/host-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ip-tools.ts apps/web/src/themes/v2/pages/xwhm/server/ips.ts apps/web/src/themes/v2/pages/xwhm/server/observations.ts apps/web/src/themes/v2/pages/xwhm/server/server-ops.ts apps/web/src/themes/v2/pages/xwhm/server/setup.ts apps/web/src/themes/v2/pages/xwhm/server/sharing-nodes.ts apps/web/src/themes/v2/pages/xwhm/server/terminal.ts apps/web/src/themes/v2/pages/xwhm/server/trusted-proxies.ts apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts apps/web/src/themes/v2/pages/xwhm/service-tools/nginx-proxy.ts apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/software/common.ts apps/web/src/themes/v2/pages/xwhm/software/containers.ts apps/web/src/themes/v2/pages/xwhm/software/ctr-sections.ts apps/web/src/themes/v2/pages/xwhm/software/projects.ts apps/web/src/themes/v2/pages/xwhm/software/updates.ts apps/web/src/themes/v2/pages/xwhm/tls/index.ts apps/web/src/themes/v2/pages/xwhm/tls/install.ts apps/web/src/themes/v2/pages/xwhm/tls/store.ts apps/web/src/whm-backup-files-client.ts apps/web/src/whm-composer-client.ts apps/web/src/whm-jobs-client.ts apps/web/src/whm-service-manager-client.ts apps/web/src/whm-transfer-client.ts apps/web/src/whm-web-server-client.ts
 msgid "Pending"
 msgstr "قيد الانتظار"
 
@@ -39115,6 +39017,10 @@ msgstr "تم بلوغ حد الباقة"
 msgid "Plan limits"
 msgstr "حدود الخطة"
 
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts
+msgid "Plan limits & readings"
+msgstr "حدود الخطة والقراءات"
+
 #: apps/web/src/board-port/approved-xwhm.ts
 msgid "Plan limits compared with the caps the kernel enforces and with observed usage per account. Read-only."
 msgstr "حدود الخطط مقارنة بالحدود التي تفرضها النواة وبالاستخدام المرصود لكل حساب. للقراءة فقط."
@@ -39802,8 +39708,8 @@ msgid "Present"
 msgstr "موجودة"
 
 #: apps/web/src/whm-service-detail-client.ts
-msgid "Present (not read)"
-msgstr "موجود (لم يُقرأ)"
+msgid "Present (pending)"
+msgstr "موجود (قيد الانتظار)"
 
 #: apps/web/src/board-port/account-file-restoration-workspace.ts apps/web/src/themes/v2/pages/xpanel/operations/file-restoration.ts
 msgid "Present now"
@@ -40245,6 +40151,10 @@ msgstr "معالجة الآن"
 #: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/composed/sections/xwhm-monitoring.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/board-port/whm-databases-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/board-port/whm-monitoring-workspace.ts apps/web/src/board-port/xpanel-home.fixture.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/charts.ts apps/web/src/models/plan-fields.ts apps/web/src/models/svc-panels.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/observations/health.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/create.ts apps/web/src/themes/v2/pages/xwhm/accounts/list.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/monitoring/resources.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts apps/web/src/whm-server-health-client.ts
 msgid "Processes"
 msgstr "العمليات"
+
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts
+msgid "Processes & service"
+msgstr "العمليات والخدمة"
 
 #: apps/web/src/board-port/whm-monitoring-workspace.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts
 msgid "Processes are grouped by the numeric user id of each saved account. Kill all sends KILL to one account only; root, service and panel users cannot be chosen."
@@ -43053,7 +42963,7 @@ msgstr "تظهر القراءات عندما يجيب المضيف."
 msgid "Reads the latest journal entries of one reviewed service unit. Messages are shown as recorded; each is limited to 4 KiB and the whole read to 1 MiB, with truncation marked."
 msgstr "يقرأ أحدث مدخلات السجل لوحدة خدمة واحدة معتمدة. تُعرض الرسائل كما سُجلت؛ تُحدّ كل رسالة بـ 4 KiB والقراءة كاملة بـ 1 MiB مع وسم الاقتطاع."
 
-#: apps/web/src/account-dynamic-dns-client.ts apps/web/src/acct-staging-client.ts apps/web/src/board-port/approved-xpanel-workspaces.ts apps/web/src/db-engines-client.ts apps/web/src/mailx-archive-client.ts apps/web/src/models/action-state.ts apps/web/src/panel-tools-client.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts
+#: apps/web/src/account-dynamic-dns-client.ts apps/web/src/acct-staging-client.ts apps/web/src/board-port/approved-xpanel-workspaces.ts apps/web/src/db-engines-client.ts apps/web/src/mailx-archive-client.ts apps/web/src/models/action-state.ts apps/web/src/panel-tools-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts
 msgid "Ready"
 msgstr "جاهز"
 
@@ -43802,7 +43712,7 @@ msgstr "تحديث جهات الاتصال"
 msgid "Refresh current page"
 msgstr "تحديث الصفحة الحالية"
 
-#: apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+#: apps/web/src/file-workspace-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
 msgid "Refresh files"
 msgstr "تحديث الملفات"
 
@@ -44628,7 +44538,7 @@ msgstr "إزالة البيئة"
 msgid "Remove exception"
 msgstr "إزالة الاستثناء"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts
 msgid "Remove favicon"
 msgstr "إزالة أيقونة الموقع"
 
@@ -44712,7 +44622,7 @@ msgstr "إزالة الشبكة {name}؟"
 msgid "Remove packages and repair"
 msgstr "حذف الحزم والإصلاح"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts
 msgid "Remove panel logo"
 msgstr "إزالة شعار اللوحة"
 
@@ -45266,7 +45176,7 @@ msgstr "جارٍ إزالة الكتالوج المرفوع…"
 msgid "Removing…"
 msgstr "جارٍ الإزالة…"
 
-#: apps/web/src/account-api-tokens-client.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/whm-transfer-client.ts
+#: apps/web/src/account-api-tokens-client.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/file-workspace-client.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/whm-transfer-client.ts
 msgid "Rename"
 msgstr "إعادة التسمية"
 
@@ -45581,7 +45491,7 @@ msgstr "تكرار كلمة المرور الجديدة"
 msgid "Repeat password"
 msgstr "تكرار كلمة المرور"
 
-#: apps/web/src/whm-ssl-client.ts
+#: apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/whm-ssl-client.ts
 msgid "Replace"
 msgstr "استبدال"
 
@@ -46413,6 +46323,10 @@ msgstr "قياسات الموارد غير متاحة بعد. حدود الخط�
 #: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/themes/v2/pages/xpanel/resources.ts
 msgid "Resource readings"
 msgstr "قراءات الموارد"
+
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts
+msgid "Resource sections"
+msgstr "أقسام الموارد"
 
 #: apps/web/src/whm-security-tools-client.ts
 msgid "Resource slice unit"
@@ -48716,10 +48630,6 @@ msgstr "ينفّذ CHECK TABLE أو REPAIR TABLE على كل جداول قاعد
 msgid "Runs from this server, not from your computer. Only public internet addresses are tested: private, loopback, link-local and reserved addresses, and names that resolve to them, are refused. DNS lookup takes a domain name. At most 10 runs per minute, one at a time."
 msgstr "يُشغَّل من هذا الخادم، لا من جهازك. تُختبر عناوين الإنترنت العامة فقط: تُرفض العناوين الخاصة وعناوين loopback والربط المحلي والعناوين المحجوزة، والأسماء التي تُحل إليها. يتطلب استعلام DNS اسم نطاق. 10 عمليات تشغيل بحد أقصى في الدقيقة، واحدة في كل مرة."
 
-#: apps/web/src/board-canvas.ts
-msgid "Runs not read"
-msgstr "العمليات غير مقروءة"
-
 #: apps/web/src/board-port/whm-dns-tools-workspace.ts apps/web/src/themes/v2/pages/xwhm/dns/tools.ts
 msgid "Runs pdnsutil check-zone for every saved zone as read-only host jobs of up to 32 zones each. Nothing is changed. Results appear when a job has run."
 msgstr "يشغّل pdnsutil check-zone لكل منطقة محفوظة كمهام مضيف للقراءة فقط، تضم كل منها حتى 32 منطقة. لا يُغيّر شيء. تظهر النتائج بعد تشغيل المهمة."
@@ -48748,10 +48658,6 @@ msgstr "سجل التشغيل"
 #: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/themes/v2/pages/xpanel/domains/site-settings.ts
 msgid "Runtime logs"
 msgstr "سجلات التشغيل"
-
-#: apps/web/src/board-port/whm-web-server-workspace.ts
-msgid "Runtime not observed"
-msgstr "لم تُرصد حالة التشغيل"
 
 #: apps/web/src/board-canvas.ts
 msgid "Runtime readings have not been loaded."
@@ -50236,10 +50142,6 @@ msgstr "حفظ إعدادات أرشفة سجلات الوصول الخام"
 msgid "Saved readback and global apply acknowledgement verified. External serving, DNS and TLS remain unverified."
 msgstr "تأكدت القراءة المحفوظة وإفادة التطبيق العام. خدمة الموقع الخارجية وDNS وTLS غير متحقق منها."
 
-#: apps/web/src/board-port/xmail-mailbox-preferences.ts apps/web/src/board-port/xmail-vacation.ts apps/web/src/mail-vacation-workspace-client.ts
-msgid "Saved record not read."
-msgstr "لم يُقرأ السجل المحفوظ."
-
 #: apps/web/src/board-port/approved-xpanel-pages.ts
 msgid "Saved redirects"
 msgstr "التحويلات المحفوظة"
@@ -50372,8 +50274,8 @@ msgid "Saved state checksum"
 msgstr "بصمة الحالة المحفوظة"
 
 #: apps/web/src/whm-service-detail-client.ts
-msgid "Saved state not read"
-msgstr "لم تُقرأ الحالة المحفوظة"
+msgid "Saved state pending"
+msgstr "الحالة المحفوظة قيد الانتظار"
 
 #: apps/web/src/account-runtime-client.ts
 msgid "Saved stopped. Install its dependencies, then start it."
@@ -51863,7 +51765,7 @@ msgstr "اختيار الحساب"
 msgid "Select accounts and build review to preview destination UID, systemd slice, vhost and PHP pool."
 msgstr "اختر الحسابات وابنِ المراجعة لمعاينة معرّف UID في الوجهة وشريحة systemd والمضيف الافتراضي ومجمع PHP."
 
-#: apps/web/src/design-board.ts apps/web/src/mail-cards.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts
+#: apps/web/src/design-board.ts apps/web/src/file-workspace-client.ts apps/web/src/mail-cards.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts
 msgid "Select all"
 msgstr "تحديد الكل"
 
@@ -52091,7 +51993,7 @@ msgstr "قُرئت إعدادات النطاق المحدد. لم تُرسل ت�
 msgid "Selected engine & MPM"
 msgstr "المحرك ونمط المعالجة المحددان"
 
-#: apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+#: apps/web/src/surfaces/xpanel.ts
 msgid "Selected file"
 msgstr "الملف المحدد"
 
@@ -53937,10 +53839,6 @@ msgstr "لم تُقرأ إعدادات تسجيل الدخول بعد."
 msgid "Sign-in settings read."
 msgstr "قُرئت إعدادات تسجيل الدخول."
 
-#: apps/web/src/board-port/approved-whm-resellers.ts
-msgid "Sign-in state not read"
-msgstr "حالة تسجيل الدخول غير مقروءة"
-
 #: apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts
 msgid "Sign-in, API credentials, SSH access and site protection."
 msgstr "تسجيل الدخول وبيانات API والوصول عبر SSH وحماية الموقع."
@@ -54249,6 +54147,10 @@ msgstr "المواقع المسموح لها بالتضمين"
 msgid "Sites and their staging copies"
 msgstr "المواقع ونسخها التجريبية"
 
+#: apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts
+msgid "Six-digit hex color code. Leave empty to keep the theme color."
+msgstr "رمز لون ست عشري من 6 خانات. اتركه فارغًا للإبقاء على لون السمة."
+
 #: apps/web/src/account-filters-client.ts apps/web/src/board-canvas.ts apps/web/src/board-port/account-backup-workspace.ts apps/web/src/board-port/account-file-restoration-workspace.ts apps/web/src/board-port/account-gitweb-workspace.ts apps/web/src/board-port/account-logs-workspace.ts apps/web/src/board-port/account-owner-tools-cards.ts apps/web/src/board-port/account-site-publisher-workspace.ts apps/web/src/board-port/acct-backup-runs-workspace.ts apps/web/src/board-port/acct-restore-workspace.ts apps/web/src/board-port/acct-staging-workspace.ts apps/web/src/board-port/approved-whm-backups.ts apps/web/src/board-port/approved-xpanel-pages.ts apps/web/src/board-port/boxtrapper-section.ts apps/web/src/board-port/classic-file-templates.ts apps/web/src/board-port/ctr-workspace.ts apps/web/src/board-port/db-engines-workspace.ts apps/web/src/board-port/email-disk-usage-workspace.ts apps/web/src/board-port/extensions/account-databases.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/board-port/whm-backup-files-workspace.ts apps/web/src/board-port/whm-databases-workspace.ts apps/web/src/board-port/whm-ftp-log-workspace.ts apps/web/src/board-port/whm-mail-queue-workspace.ts apps/web/src/board-port/whm-mailbox-maintenance-workspace.ts apps/web/src/board-port/whm-metering-workspace.ts apps/web/src/board-port/whm-monitoring-workspace.ts apps/web/src/board-port/whm-service-detail-workspace.ts apps/web/src/board-port/xmail-disk-usage.ts apps/web/src/design-board.ts apps/web/src/mail-cards.ts apps/web/src/models/db-services.ts apps/web/src/models/tool-cards.ts apps/web/src/surfaces/xpanel.ts apps/web/src/surfaces/xwhm.ts apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts apps/web/src/themes/v2/pages/xpanel/domains/publisher.ts apps/web/src/themes/v2/pages/xpanel/domains/staging.ts apps/web/src/themes/v2/pages/xpanel/email-tools/boxtrapper.ts apps/web/src/themes/v2/pages/xpanel/email-tools/disk-usage.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xpanel/files/templates.ts apps/web/src/themes/v2/pages/xpanel/observations/logs.ts apps/web/src/themes/v2/pages/xpanel/operations/backup.ts apps/web/src/themes/v2/pages/xpanel/operations/file-restoration.ts apps/web/src/themes/v2/pages/xpanel/operations/gitweb.ts apps/web/src/themes/v2/pages/xpanel/operations/owner-tools.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xwhm/accounts/admin.ts apps/web/src/themes/v2/pages/xwhm/databases/index.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/backups.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/destinations.ts apps/web/src/themes/v2/pages/xwhm/mail/operations.ts apps/web/src/themes/v2/pages/xwhm/monitoring/snapshots.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/backup-files-client-templates.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/common.ts apps/web/src/themes/v2/pages/xwhm/recovery-tools/restore.ts apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts apps/web/src/themes/v2/pages/xwhm/service-tools/ftp-log.ts apps/web/src/themes/v2/pages/xwhm/software/containers.ts apps/web/src/themes/v2/pages/xwhm/software/ctr-sections.ts
 msgid "Size"
 msgstr "الحجم"
@@ -54466,8 +54368,8 @@ msgid "Some checks timed out. Run them again."
 msgstr "انتهت مهلة بعض الفحوص. أعد تشغيلها."
 
 #: apps/web/src/whm-mail-server-client.ts
-msgid "Some configuration sources could not be read. Their values are shown as not read."
-msgstr "تعذرت قراءة بعض مصادر الإعدادات. تظهر قيمها على أنها غير مقروءة."
+msgid "Some configuration sources could not be read. Their values are shown as unavailable."
+msgstr "تعذرت قراءة بعض مصادر الإعدادات. تظهر قيمها على أنها غير متاحة."
 
 #: apps/web/src/whm-security-tools-client.ts
 msgid "Some controls could not be verified."
@@ -54506,8 +54408,8 @@ msgid "Some measurements are unavailable."
 msgstr "بعض القياسات غير متاحة."
 
 #: apps/web/src/board-port/xmail-folders.ts
-msgid "Some message counts could not be read. They are shown as not read."
-msgstr "تعذرت قراءة بعض أعداد الرسائل، وتظهر على أنها غير مقروءة."
+msgid "Some message counts could not be read. They are shown as pending."
+msgstr "تعذرت قراءة بعض أعداد الرسائل، وتظهر على أنها قيد الانتظار."
 
 #: apps/web/src/themes/v2/pages/xmail/workspaces/tools.ts
 msgid "Some message counts could not be read. They are shown as unavailable."
@@ -54578,8 +54480,8 @@ msgid "Some values are not valid. Nothing was saved."
 msgstr "بعض القيم غير صالحة. لم يُحفظ أي شيء."
 
 #: apps/web/src/account-database-insights-client.ts
-msgid "Some values could not be read from the database server and are shown as not observed."
-msgstr "تعذرت قراءة بعض القيم من خادم قواعد البيانات وتظهر على أنها لم تُرصد."
+msgid "Some values could not be read from the database server and are shown as unavailable."
+msgstr "تعذرت قراءة بعض القيم من خادم قواعد البيانات وتظهر على أنها غير متاحة."
 
 #: apps/web/src/account-web-directives-client.ts
 msgid "Some values were refused. Review the marked fields; nothing was saved."
@@ -56603,7 +56505,7 @@ msgstr "سجلات النظام المدوَّرة"
 msgid "System service state could not be verified. Actions are unavailable."
 msgstr "تعذر التحقق من حالة خدمات النظام. الإجراءات غير متاحة."
 
-#: apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/composed/sections/xwhm-software.ts
+#: apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/composed/sections/xwhm-software.ts apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
 msgid "System updates"
 msgstr "تحديثات النظام"
 
@@ -65054,7 +64956,6 @@ msgstr "منفذ الخادم هذا مستخدم بالفعل. لم يتغير 
 msgid "This hostname is already linked."
 msgstr "اسم المضيف هذا مرتبط بالفعل."
 
-#: apps/web/src/themes/v2/surfaces/status.ts
 msgid "This hosting account can access xPanel, not the xWHM server administration surface."
 msgstr "يمكن لحساب الاستضافة هذا الوصول إلى xPanel، وليس إلى واجهة إدارة الخادم xWHM."
 
@@ -66211,6 +66112,10 @@ msgstr "المستوى الأعلى"
 msgid "Top pages"
 msgstr "الصفحات الأكثر زيارة"
 
+#: apps/web/src/themes/v2/pages/xpanel/observations/traffic.ts
+msgid "Top pages & status"
+msgstr "الصفحات الأكثر زيارة والحالة"
+
 #: apps/web/src/models/svc-panels.ts
 msgid "Top processes"
 msgstr "أعلى العمليات"
@@ -67058,7 +66963,7 @@ msgstr "الرد على غير الموثقين"
 msgid "unavailable"
 msgstr "غير متاح"
 
-#: apps/web/src/account-backup-client.ts apps/web/src/account-collaboration-client.ts apps/web/src/account-contact-client.ts apps/web/src/account-cron-client.ts apps/web/src/account-database-insights-client.ts apps/web/src/account-edge-client.ts apps/web/src/account-forwarders-client.ts apps/web/src/account-git-client.ts apps/web/src/account-htaccess-client.ts apps/web/src/account-leech-client.ts apps/web/src/account-list.ts apps/web/src/account-owner-tools-client.ts apps/web/src/account-pgp-client.ts apps/web/src/account-preflight-client.ts apps/web/src/account-quarantine-client.ts apps/web/src/account-reverse-proxy-client.ts apps/web/src/account-runtime-client.ts apps/web/src/account-sessions-client.ts apps/web/src/account-site-publisher-client.ts apps/web/src/account-ssh-client.ts apps/web/src/account-ssl-client.ts apps/web/src/account-virus-scan-client.ts apps/web/src/account-web-directives-client.ts apps/web/src/acct-backup-runs-client.ts apps/web/src/acct-convert-addon-client.ts apps/web/src/acct-restore-client.ts apps/web/src/acct-team-client.ts apps/web/src/acct-templates-client.ts apps/web/src/approved-host-services-client.ts apps/web/src/board-canvas.ts apps/web/src/board-port/account-logs-workspace.ts apps/web/src/board-port/approved-xpanel-bindings.ts apps/web/src/board-port/approved-xpanel-workspaces.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/board-port/whm-developer-workspace.ts apps/web/src/board-port/whm-software-center-workspace.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/board-port/xwhm-dashboard.ts apps/web/src/charts.ts apps/web/src/ctr-client.ts apps/web/src/database-workspace-client.ts apps/web/src/db-engines-client.ts apps/web/src/design-board.ts apps/web/src/dnssec-client.ts apps/web/src/domain-workspace-client.ts apps/web/src/file-workspace-client.ts apps/web/src/list-moderation-client.ts apps/web/src/mail-calendar-client.ts apps/web/src/mail-calendar-view-client.ts apps/web/src/mail-cards-client.ts apps/web/src/mail-contacts-tools-client.ts apps/web/src/mail-contacts-workspace-client.ts apps/web/src/mail-disk-usage-client.ts apps/web/src/mail-folder-workspace-client.ts apps/web/src/mail-folders-client.ts apps/web/src/mail-mailbox-preferences-client.ts apps/web/src/mail-mailing-lists-client.ts apps/web/src/mail-tools-client.ts apps/web/src/mail-track-delivery-client.ts apps/web/src/mail-vacation-workspace-client.ts apps/web/src/mailx-archive-client.ts apps/web/src/mailx-mail-tools-client.ts apps/web/src/mailx-whm-client.ts apps/web/src/models/action-state.ts apps/web/src/models/mail-cert-panels.ts apps/web/src/models/svc-panels.ts apps/web/src/node-cluster-client.ts apps/web/src/ops-file-sharing-client.ts apps/web/src/ops-integrations-client.ts apps/web/src/ops-nodes-client.ts apps/web/src/ops-terminal-client.ts apps/web/src/panel-resources-client.ts apps/web/src/panel-tools-client.ts apps/web/src/plan-editor.ts apps/web/src/sec-security-client.ts apps/web/src/surfaces/xwhm.ts apps/web/src/svc-panels-client.ts apps/web/src/sw-addon-services-client.ts apps/web/src/sw-app-projects-client.ts apps/web/src/sw-applications-client.ts apps/web/src/sw-containers-client.ts apps/web/src/sw-deployments-client.ts apps/web/src/sw-optimize-client.ts apps/web/src/themes/v2/pages/xpanel/advanced/tools.ts apps/web/src/themes/v2/pages/xpanel/domains/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/observations/logs.ts apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/themes/v2/pages/xpanel/security/tools.ts apps/web/src/themes/v2/pages/xpanel/settings/common.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/plans/features.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/security/overview.ts apps/web/src/themes/v2/pages/xwhm/security/ssh.ts apps/web/src/themes/v2/pages/xwhm/server/terminal.ts apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/tls/install.ts apps/web/src/themes/v2/shell/activity-control.ts apps/web/src/themes/v2/surfaces/unavailable.ts apps/web/src/tokens.ts apps/web/src/whm-account-health-client.ts apps/web/src/whm-announcements-client.ts apps/web/src/whm-app-installer-client.ts apps/web/src/whm-backups-client.ts apps/web/src/whm-benchmark-client.ts apps/web/src/whm-composer-client.ts apps/web/src/whm-configuration-health-client.ts apps/web/src/whm-database-tuning-client.ts apps/web/src/whm-databases-client.ts apps/web/src/whm-db-root-password-client.ts apps/web/src/whm-db-services-client.ts apps/web/src/whm-db-tools-client.ts apps/web/src/whm-db-tuning-client.ts apps/web/src/whm-developer-client.ts apps/web/src/whm-dns-client.ts apps/web/src/whm-dns-tools-client.ts apps/web/src/whm-domains-client.ts apps/web/src/whm-extend-client.ts apps/web/src/whm-firewall-client.ts apps/web/src/whm-ftp-log-client.ts apps/web/src/whm-host-tools-client.ts apps/web/src/whm-jobs-client.ts apps/web/src/whm-log-tools-client.ts apps/web/src/whm-mail-log-client.ts apps/web/src/whm-mail-quality-client.ts apps/web/src/whm-mail-queue-client.ts apps/web/src/whm-mail-server-client.ts apps/web/src/whm-mailbox-maintenance-client.ts apps/web/src/whm-metering-client.ts apps/web/src/whm-monitoring-client.ts apps/web/src/whm-network-client.ts apps/web/src/whm-nginx-proxy-client.ts apps/web/src/whm-panel-branding-client.ts apps/web/src/whm-panel-data-client.ts apps/web/src/whm-panel-notifications-client.ts apps/web/src/whm-panel-tokens-client.ts apps/web/src/whm-php-client.ts apps/web/src/whm-preferences-client.ts apps/web/src/whm-quota-setup-client.ts apps/web/src/whm-security-client.ts apps/web/src/whm-security-tools-client.ts apps/web/src/whm-server-health-client.ts apps/web/src/whm-server-info-client.ts apps/web/src/whm-server-observation-client.ts apps/web/src/whm-service-detail-client.ts apps/web/src/whm-service-manager-client.ts apps/web/src/whm-software-center-client.ts apps/web/src/whm-ssh-client.ts apps/web/src/whm-ssh-policy-client.ts apps/web/src/whm-ssl-client.ts apps/web/src/whm-ssl-install-client.ts apps/web/src/whm-ssl-observations-client.ts apps/web/src/whm-support-client.ts apps/web/src/whm-traffic-client.ts apps/web/src/whm-transfer-client.ts apps/web/src/whm-trusted-proxies-client.ts apps/web/src/whm-updates-client.ts apps/web/src/whm-upgrade-client.ts apps/web/src/whm-web-server-client.ts apps/web/src/whm-whmcs-client.ts
+#: apps/web/src/account-backup-client.ts apps/web/src/account-collaboration-client.ts apps/web/src/account-contact-client.ts apps/web/src/account-cron-client.ts apps/web/src/account-database-insights-client.ts apps/web/src/account-edge-client.ts apps/web/src/account-forwarders-client.ts apps/web/src/account-git-client.ts apps/web/src/account-htaccess-client.ts apps/web/src/account-leech-client.ts apps/web/src/account-list.ts apps/web/src/account-owner-tools-client.ts apps/web/src/account-pgp-client.ts apps/web/src/account-preflight-client.ts apps/web/src/account-quarantine-client.ts apps/web/src/account-reverse-proxy-client.ts apps/web/src/account-runtime-client.ts apps/web/src/account-sessions-client.ts apps/web/src/account-site-publisher-client.ts apps/web/src/account-ssh-client.ts apps/web/src/account-ssl-client.ts apps/web/src/account-virus-scan-client.ts apps/web/src/account-web-directives-client.ts apps/web/src/acct-backup-runs-client.ts apps/web/src/acct-convert-addon-client.ts apps/web/src/acct-restore-client.ts apps/web/src/acct-team-client.ts apps/web/src/acct-templates-client.ts apps/web/src/approved-host-services-client.ts apps/web/src/board-canvas.ts apps/web/src/board-port/account-logs-workspace.ts apps/web/src/board-port/approved-whm-account-components.ts apps/web/src/board-port/approved-xpanel-bindings.ts apps/web/src/board-port/approved-xpanel-workspaces.ts apps/web/src/board-port/approved-xwhm.ts apps/web/src/board-port/extensions/resources-board.ts apps/web/src/board-port/ops-terminal-workspace.ts apps/web/src/board-port/whm-developer-workspace.ts apps/web/src/board-port/whm-software-center-workspace.ts apps/web/src/board-port/xpanel-home.ts apps/web/src/board-port/xwhm-dashboard.ts apps/web/src/charts.ts apps/web/src/ctr-client.ts apps/web/src/database-workspace-client.ts apps/web/src/db-engines-client.ts apps/web/src/design-board.ts apps/web/src/dnssec-client.ts apps/web/src/domain-workspace-client.ts apps/web/src/file-workspace-client.ts apps/web/src/list-moderation-client.ts apps/web/src/mail-calendar-client.ts apps/web/src/mail-calendar-view-client.ts apps/web/src/mail-cards-client.ts apps/web/src/mail-contacts-tools-client.ts apps/web/src/mail-contacts-workspace-client.ts apps/web/src/mail-disk-usage-client.ts apps/web/src/mail-folder-workspace-client.ts apps/web/src/mail-folders-client.ts apps/web/src/mail-mailbox-preferences-client.ts apps/web/src/mail-mailing-lists-client.ts apps/web/src/mail-tools-client.ts apps/web/src/mail-track-delivery-client.ts apps/web/src/mail-vacation-workspace-client.ts apps/web/src/mailx-archive-client.ts apps/web/src/mailx-mail-tools-client.ts apps/web/src/mailx-whm-client.ts apps/web/src/models/action-state.ts apps/web/src/models/mail-cert-panels.ts apps/web/src/models/reseller-usage.ts apps/web/src/models/svc-panels.ts apps/web/src/node-cluster-client.ts apps/web/src/ops-file-sharing-client.ts apps/web/src/ops-integrations-client.ts apps/web/src/ops-nodes-client.ts apps/web/src/ops-terminal-client.ts apps/web/src/panel-resources-client.ts apps/web/src/panel-tools-client.ts apps/web/src/plan-editor.ts apps/web/src/sec-security-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/surfaces/xwhm.ts apps/web/src/svc-panels-client.ts apps/web/src/sw-addon-services-client.ts apps/web/src/sw-app-projects-client.ts apps/web/src/sw-applications-client.ts apps/web/src/sw-containers-client.ts apps/web/src/sw-deployments-client.ts apps/web/src/sw-optimize-client.ts apps/web/src/themes/v2/pages/xpanel/advanced/tools.ts apps/web/src/themes/v2/pages/xpanel/domains/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/common.ts apps/web/src/themes/v2/pages/xpanel/email-tools/filters.ts apps/web/src/themes/v2/pages/xpanel/home.ts apps/web/src/themes/v2/pages/xpanel/observations/logs.ts apps/web/src/themes/v2/pages/xpanel/operations/terminal.ts apps/web/src/themes/v2/pages/xpanel/resources.ts apps/web/src/themes/v2/pages/xpanel/security/account.ts apps/web/src/themes/v2/pages/xpanel/security/tools.ts apps/web/src/themes/v2/pages/xpanel/settings/common.ts apps/web/src/themes/v2/pages/xpanel/settings/preferences.ts apps/web/src/themes/v2/pages/xpanel/store/index.ts apps/web/src/themes/v2/pages/xwhm/overview/index.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts apps/web/src/themes/v2/pages/xwhm/plans/editor.ts apps/web/src/themes/v2/pages/xwhm/plans/features.ts apps/web/src/themes/v2/pages/xwhm/resellers/index.ts apps/web/src/themes/v2/pages/xwhm/security/overview.ts apps/web/src/themes/v2/pages/xwhm/security/ssh.ts apps/web/src/themes/v2/pages/xwhm/server/terminal.ts apps/web/src/themes/v2/pages/xwhm/software/catalog.ts apps/web/src/themes/v2/pages/xwhm/tls/install.ts apps/web/src/themes/v2/shell/activity-control.ts apps/web/src/themes/v2/surfaces/unavailable.ts apps/web/src/tokens.ts apps/web/src/whm-account-health-client.ts apps/web/src/whm-announcements-client.ts apps/web/src/whm-app-installer-client.ts apps/web/src/whm-backups-client.ts apps/web/src/whm-benchmark-client.ts apps/web/src/whm-composer-client.ts apps/web/src/whm-configuration-health-client.ts apps/web/src/whm-database-tuning-client.ts apps/web/src/whm-databases-client.ts apps/web/src/whm-db-root-password-client.ts apps/web/src/whm-db-services-client.ts apps/web/src/whm-db-tools-client.ts apps/web/src/whm-db-tuning-client.ts apps/web/src/whm-developer-client.ts apps/web/src/whm-dns-client.ts apps/web/src/whm-dns-tools-client.ts apps/web/src/whm-domains-client.ts apps/web/src/whm-extend-client.ts apps/web/src/whm-firewall-client.ts apps/web/src/whm-ftp-log-client.ts apps/web/src/whm-host-tools-client.ts apps/web/src/whm-jobs-client.ts apps/web/src/whm-log-tools-client.ts apps/web/src/whm-mail-log-client.ts apps/web/src/whm-mail-quality-client.ts apps/web/src/whm-mail-queue-client.ts apps/web/src/whm-mail-server-client.ts apps/web/src/whm-mailbox-maintenance-client.ts apps/web/src/whm-metering-client.ts apps/web/src/whm-monitoring-client.ts apps/web/src/whm-network-client.ts apps/web/src/whm-nginx-proxy-client.ts apps/web/src/whm-panel-branding-client.ts apps/web/src/whm-panel-data-client.ts apps/web/src/whm-panel-notifications-client.ts apps/web/src/whm-panel-tokens-client.ts apps/web/src/whm-php-client.ts apps/web/src/whm-preferences-client.ts apps/web/src/whm-quota-setup-client.ts apps/web/src/whm-security-client.ts apps/web/src/whm-security-tools-client.ts apps/web/src/whm-server-health-client.ts apps/web/src/whm-server-info-client.ts apps/web/src/whm-server-observation-client.ts apps/web/src/whm-service-detail-client.ts apps/web/src/whm-service-manager-client.ts apps/web/src/whm-software-center-client.ts apps/web/src/whm-ssh-client.ts apps/web/src/whm-ssh-policy-client.ts apps/web/src/whm-ssl-client.ts apps/web/src/whm-ssl-install-client.ts apps/web/src/whm-ssl-observations-client.ts apps/web/src/whm-support-client.ts apps/web/src/whm-traffic-client.ts apps/web/src/whm-transfer-client.ts apps/web/src/whm-trusted-proxies-client.ts apps/web/src/whm-updates-client.ts apps/web/src/whm-upgrade-client.ts apps/web/src/whm-web-server-client.ts apps/web/src/whm-whmcs-client.ts
 msgid "Unavailable"
 msgstr "غير متاح"
 
@@ -67610,7 +67515,7 @@ msgstr "رُفض مسار تضمين غير آمن في إعدادات OpenLiteS
 msgid "Unsaved catalog entries and orphan zone files are removed and PowerDNS reloads."
 msgstr "تُحذف مدخلات الفهرس غير المحفوظة وملفات المناطق اليتيمة ويُعاد تحميل PowerDNS."
 
-#: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-whm-plan-components.ts apps/web/src/design-board.ts apps/web/src/plan-editor.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
+#: apps/web/src/board-canvas.ts apps/web/src/board-port/approved-whm-plan-components.ts apps/web/src/design-board.ts apps/web/src/plan-editor.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts apps/web/src/themes/v2/pages/xwhm/plans/plans.ts
 msgid "Unsaved changes"
 msgstr "تغييرات غير محفوظة"
 
@@ -68301,11 +68206,11 @@ msgstr "تم تأكيد الرفع"
 msgid "Upload failed"
 msgstr "فشل الرفع"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts
 msgid "Upload favicon"
 msgstr "رفع أيقونة الموقع"
 
-#: apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
+#: apps/web/src/file-workspace-client.ts apps/web/src/surfaces/xpanel.ts apps/web/src/themes/v2/pages/xpanel/files/index.ts
 msgid "Upload File"
 msgstr "رفع ملف"
 
@@ -68316,7 +68221,7 @@ msgstr "رفع ملفات"
 msgid "Upload outcome uncertain"
 msgstr "نتيجة الرفع غير مؤكدة"
 
-#: apps/web/src/board-port/whm-panel-branding-workspace.ts apps/web/src/themes/v2/pages/xwhm/panel/configuration.ts
+#: apps/web/src/board-port/whm-panel-branding-workspace.ts
 msgid "Upload panel logo"
 msgstr "رفع شعار اللوحة"
 
@@ -68468,6 +68373,10 @@ msgstr "الاستخدام"
 #: apps/web/src/board-port/approved-whm-account-components.ts
 msgid "Usage / configured plan limit. Usage has not been read."
 msgstr "الاستخدام / حد الخطة المضبوط. لم يُقرأ الاستخدام."
+
+#: apps/web/src/themes/v2/pages/xpanel/resources.ts
+msgid "Usage & IO history"
+msgstr "الاستخدام وسجل الإدخال والإخراج"
 
 #: apps/web/src/models/svc-panels.ts
 msgid "Usage by user"
@@ -69244,10 +69153,6 @@ msgstr "أُنشئ الإصدار مما هو محفوظ على هذا الخا�
 msgid "Version inventory, engine compatibility, extensions and global defaults."
 msgstr "جرد الإصدارات وتوافق المحرك والامتدادات والقيم العامة الافتراضية."
 
-#: apps/web/src/board-canvas.ts
-msgid "Version not read"
-msgstr "الإصدار غير مقروء"
-
 #: apps/web/src/board-port/approved-xwhm.ts
 msgid "Version to install"
 msgstr "الإصدار المطلوب تثبيته"
@@ -69267,10 +69172,6 @@ msgstr "الإصدارات هي التي تعرضها مستودعاتك. تنس
 #: apps/web/src/design-board.ts
 msgid "Versions installed for this server."
 msgstr "الإصدارات المثبّتة لهذا الخادم."
-
-#: apps/web/src/board-canvas.ts
-msgid "Versions not read"
-msgstr "الإصدارات غير مقروءة"
 
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/transfers.ts
 msgid "Vhost"
@@ -69927,6 +69828,10 @@ msgstr "ما الذي يتغيّر"
 msgid "What do you want to back up?"
 msgstr "ماذا تريد نسخه؟"
 
+#: apps/web/src/themes/v2/pages/xwhm/mail/operations.ts
+msgid "What each maintenance action does"
+msgstr "ما يفعله كل إجراء صيانة"
+
 #: apps/web/src/board-port/acct-enhancements-workspace.ts apps/web/src/themes/v2/pages/xwhm/plans/enhancements.ts
 msgid "What enhancements do"
 msgstr "ما الذي تفعله المزايا الإضافية"
@@ -70506,7 +70411,6 @@ msgstr "xMail وإعداد الأجهزة"
 msgid "xMail navigation"
 msgstr "التنقل في xMail"
 
-#: apps/web/src/themes/v2/surfaces/status.ts
 msgid "xMail requires a mailbox sign-in with your full email address and mailbox password."
 msgstr "يتطلب xMail تسجيل الدخول بصندوق بريد باستخدام عنوان البريد الإلكتروني الكامل وكلمة مرور الصندوق."
 
@@ -70631,7 +70535,6 @@ msgstr "غير مصرّح لك بهذا الحساب أو الإجراء."
 msgid "You are signed in"
 msgstr "تم تسجيل الدخول"
 
-#: apps/web/src/themes/v2/surfaces/status.ts
 msgid "You are signed in as a server administrator. Open xWHM to manage accounts or launch xPanel for a specific hosting account."
 msgstr "أنت مسجّل الدخول بصفتك مسؤول خادم. افتح xWHM لإدارة الحسابات أو تشغيل xPanel لحساب استضافة محدد."
 
@@ -71224,7 +71127,7 @@ msgstr "محدد"
 msgid "Double-click a text or code file, or choose Edit in its menu or details, to open it in the code editor."
 msgstr "انقر نقراً مزدوجاً على ملف نصي أو برمجي، أو اختر تحرير من قائمته أو تفاصيله لفتحه في محرر الكود."
 
-#: apps/web/src/chrome.ts apps/web/src/themes/v2/shell/shell.ts
+#: apps/web/src/chrome.ts apps/web/src/themes/v2/shell/shell.ts apps/web/src/whm-extend-client.ts
 msgid "Signature theme"
 msgstr "ثيم سيجنتشر"
 

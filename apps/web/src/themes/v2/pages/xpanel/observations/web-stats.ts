@@ -1,7 +1,7 @@
 import type { PanelSurfaceProps } from '../../../../contract.ts'
 import { formatAsciiBytes, formatAsciiNumber, formatDisplayDateTime } from '../../../../../display-format.ts'
 import { parseWebStatsView, webalizerReportHref, webStatsRunLabel, WEB_STATS_GENERATORS, WEB_STATS_SCHEMES, type WebStatsGenerator, type WebStatsRun, type WebStatsScheme } from '../../../../../models/web-stats.ts'
-import { kpiCard, lineChart, notice } from '../../../components/index.ts'
+import { kpiCard, lineChart, notice, tabPanel, tabs } from '../../../components/index.ts'
 import { check, emailContext, esc, facts, field, fields, header, page, section, select, table, technical } from '../email-tools/common.ts'
 import { blankState, pair, tableCard, type PanelObservationAuthority } from './common.ts'
 import { ftpReport } from './traffic.ts'
@@ -89,7 +89,7 @@ export function renderV2PanelWebStatistics(props: PanelSurfaceProps, authority?:
     { label: t(msgid('Next run')), valueHtml: view ? when(view.schedule.nextRunAt) : '—' },
     { label: t(msgid('Waiting for the next run')), valueHtml: bytes(scheme?.pendingBytes) },
     { label: t(msgid('Lines not processed')), valueHtml: scheme ? technical(formatAsciiNumber(scheme.droppedLines)) : '—' },
-    { label: t(msgid('Log not read')), valueHtml: bytes(scheme?.lostBytes) },
+    { label: t(msgid('Pending')), valueHtml: bytes(scheme?.lostBytes) },
   ]))
   const geoip = section('v2-web-stats-geoip', t(msgid('Visitor countries')), facts([
     { label: t(msgid('Location database')), valueHtml: view ? view.geoip.installed ? `${esc(view.geoip.source)} ${technical(view.geoip.month ?? '')}` : esc(t(msgid('Not installed; countries are not resolved'))) : '—' },
@@ -109,6 +109,14 @@ export function renderV2PanelWebStatistics(props: PanelSurfaceProps, authority?:
     afterHtml: `<div class="v2-panel-extra__actions"><button type="button" class="v2-btn v2-btn--primary" data-web-stats-metrics-save disabled>${esc(t(msgid('Save')))}</button></div><p role="status" data-web-stats-metrics-status data-state="idle"></p>`,
     hooks: { 'data-web-stats-metrics': true, 'data-web-stats-enabled': String(editable), 'data-web-stats-revision': view?.choice.revision ?? '' } })
 
+  const statsTabs: readonly (readonly [string, string, string])[] = [
+    ['daily', t(msgid('Days of month')), `${days}${history}`],
+    ['breakdowns', t(msgid('Hours & visitors')), `${pair(hours, countries, true)}${pair(browsers, systems, true)}${pair(codes, robots, true)}`],
+    ['pages', t(msgid('Pages and URLs')), `${urls}${pair(referrers, geoip, true)}`],
+    ['engines', t(msgid('Statistics engines')), `${schedule}${engines}${sites}${editor}`],
+    ['ftp', t(msgid('FTP statistics')), ftpReport(props, authority)],
+  ]
+  const workspaceTabs = `<div class="v2-panel-extra__groups" data-presentation-tabs="panels">${tabs({ label: t(msgid('Web statistics')), tabs: statsTabs.map(([key, label], index) => ({ id: `v2-webstats-tab-${key}`, label, panelId: `v2-webstats-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${statsTabs.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-webstats-panel-${key}`, tabId: `v2-webstats-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
   return page(locale, ROUTE, header(t, ROUTE, t(msgid('Web statistics')), t(msgid('AWStats and Webalizer reports for your sites, generated daily from the Nginx access logs.')))
-    + `<div class="v2-panel-extra__groups"${readOnly ? ' data-readonly="true"' : ''} data-surface-widget="web-stats" data-chart-state="${readState}">${scope}${status}${summary}${days}${history}${pair(hours, countries, true)}${pair(browsers, systems, true)}${pair(codes, robots, true)}${urls}${pair(referrers, geoip, true)}${schedule}${engines}${sites}${editor}${ftpReport(props, authority)}</div>`)
+    + `<div class="v2-panel-extra__groups"${readOnly ? ' data-readonly="true"' : ''} data-surface-widget="web-stats" data-chart-state="${readState}">${summary}${scope}${status}${workspaceTabs}</div>`)
 }

@@ -213,9 +213,9 @@ export const startAgentDaemon = async (opts: AgentDaemonOptions = {}) => {
     // An upgrade finishing or release retention can hold EX past one lock wait: startup waits for it, it does not exit.
     const daemon = await withLifecycleWriterAdmission(async () => {
       if (dbPath !== ':memory:') {
-        await mkdir(dirname(dbPath), { recursive: true })
+        await mkdir(dirname(dbPath), { recursive: true, mode: 0o750 })
       }
-      await mkdir(stateDir, { recursive: true })
+      await mkdir(stateDir, { recursive: true, mode: 0o750 })
       const runtimeDirectory = dirname(socketPath)
       const createdRuntimeDirectory = await mkdir(runtimeDirectory, { recursive: true, mode: 0o750 })
       if (createdRuntimeDirectory) await chown(runtimeDirectory, 0, socketGid)

@@ -199,7 +199,7 @@ describe('approved firewall port columns', () => {
       document.documentElement.lang = locale; document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
       const saved = Object.assign(typedPortRule(), { purpose: 'not an authoritative purpose', origin: 'not an authoritative origin' }), before = JSON.stringify(saved)
       document.body.innerHTML = firewallMarkup(theme, locale, [saved])
-      const table = portTable(), header = table.tHead?.rows[0], row = table.tBodies[0]?.rows[0], t = translator(locale), unread = t('Unavailable'), ssrUnread = theme === 'v2' ? '—' : t('Not read')
+      const table = portTable(), header = table.tHead?.rows[0], row = table.tBodies[0]?.rows[0], t = translator(locale), unread = t('Unavailable'), ssrUnread = theme === 'v2' ? '—' : t('Pending')
       if (!header || !row) throw new Error('missing_test_port_rows')
       expect(header.cells).toHaveLength(9); expect(row.cells).toHaveLength(9)
       expect(header.cells[5]?.textContent).toBe(locale === 'en' ? 'Purpose' : 'الغرض')

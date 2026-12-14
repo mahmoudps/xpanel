@@ -35,7 +35,7 @@ ${PT} ${CB}>:nth-child(2){grid-column:1;grid-row:1;justify-self:start;text-align
 export const V2_BASE_CSS = `${R}{--v2-panel-padding:24px;--v2-control-align:-webkit-match-parent;--v2-elev:0 20px 48px -12px rgba(7,14,26,.22),0 2px 6px rgba(7,14,26,.06)}
 ${R} body{margin:0;background:var(--bg);color:var(--text);font:14px/var(--lh-body) var(--font-sans);-webkit-font-smoothing:antialiased;text-size-adjust:100%}
 ${R} *,${R} *::before,${R} *::after{box-sizing:border-box}
-${R} .v2-shell .v2-main [hidden],${R} .v2-shell [hidden],${R} [hidden]{display:none}
+${R} .v2-shell .v2-main [hidden][hidden][hidden],${R} .v2-shell [hidden][hidden],${R} [hidden][hidden]{display:none}
 ${W} :is(h1,h2,h3,h4,p,figure,dl,dd,pre){margin:0}
 ${W} h1{font-size:var(--ds-text-26);line-height:var(--lh-head);font-weight:700;letter-spacing:-.02em}
 ${W}:dir(rtl) :is(h1,h2){letter-spacing:0}

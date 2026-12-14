@@ -35,7 +35,7 @@ describe('HTML editor inserts', () => {
     expect(htmlVideoMarkup('https://www.youtube.com/watch?t=3&v=dQw4w9WgXcQ')).toContain('src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"')
     expect(htmlVideoMarkup('https://youtu.be/dQw4w9WgXcQ?t=3')).toContain('src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"')
     expect(htmlVideoMarkup('https://vimeo.com/76979871')).toContain('src="https://player.vimeo.com/video/76979871"')
-    expect(htmlVideoMarkup('videos/intro.mp4')).toBe('<video src="videos/intro.mp4" controls preload="metadata" style="max-width:100%"></video>')
+    expect(htmlVideoMarkup('videos/intro.mp4')).toBe('<video src="videos/intro.mp4" controls preload="metadata"></video>')
     expect(htmlVideoMarkup('https://cdn.example.test/a.mp4?x=1&y=2')).toContain('src="https://cdn.example.test/a.mp4?x=1&amp;y=2"')
     for (const bad of ['', 'javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:video/mp4;base64,AA', '//evil.test/a.mp4', 'a.mp4" onerror="x', 'a b.mp4', 'file:///etc/passwd']) expect(htmlVideoMarkup(bad)).toBeNull()
   })

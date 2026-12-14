@@ -11,9 +11,9 @@ export function renderOpsFileSharingWorkspace(input: { locale: Locale; canRead: 
       <h2 id="ops-shares-state">${t('Shared folders')}</h2>
       <p class="xp-whm-detail-status" data-ops-shares-status data-state="${input.canRead ? 'unread' : 'unavailable'}" role="status">${input.canRead ? t('No share configuration has been read.') : t('Server file sharing requires an authorized root administrator. Nothing was read or changed.')}</p>
       <dl class="xp-ops-shares__facts">
-        <div><dt>${t('NFS server')}</dt><dd><span data-ops-shares-fact="nfs">${t('Not read')}</span></dd></div>
-        <div><dt>${t('Configured shares')}</dt><dd><bdi dir="ltr" data-ops-shares-fact="count">${t('Not read')}</bdi></dd></div>
-        <div><dt>${t('Managed exports file')}</dt><dd><span data-ops-shares-fact="managed">${t('Not read')}</span></dd></div>
+        <div><dt>${t('NFS server')}</dt><dd><span data-ops-shares-fact="nfs">${t('Pending')}</span></dd></div>
+        <div><dt>${t('Configured shares')}</dt><dd><bdi dir="ltr" data-ops-shares-fact="count">${t('Pending')}</bdi></dd></div>
+        <div><dt>${t('Managed exports file')}</dt><dd><span data-ops-shares-fact="managed">${t('Pending')}</span></dd></div>
       </dl>
       <div class="xp-whm-detail-actions"><button type="button" class="xp-btn xp-btn--primary" data-ops-shares-action="read"${input.canRead ? '' : ' disabled'}>${t('Read shares')}</button><button type="button" class="xp-btn" data-ops-shares-action="apply" disabled>${t('Apply to active exports')}</button></div>
       <p class="xp-help">${t('Shares are saved as configuration. Applying rewrites the one managed exports file and re-exports with exportfs; active state is read back from the kernel export table. Other NFS exports on this server are never changed.')}</p>

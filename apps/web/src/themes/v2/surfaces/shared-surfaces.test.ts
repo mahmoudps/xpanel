@@ -105,14 +105,29 @@ describe('v2 status and unqualified routes', () => {
     expect(denied).not.toContain('Back to workspace')
   })
 
-  it.each(['xpanel', 'xwhm', 'xmail'] as const)('preserves security navigation and does not expose an inert search on %s', surface => {
+  it.each(['xpanel', 'xwhm', 'xmail'] as const)('preserves security navigation, disables inert status search, and enables palette search on signed-in unavailable %s', surface => {
     const securityHref = surface === 'xwhm' ? '/whm/security/sign-in' : surface === 'xmail' ? '/mail/settings/security' : '/security/account'
     const visibility = { principal: surface === 'xwhm' ? { kind: 'root' as const, id: 'root-id', username: 'root' } : { kind: 'user' as const, id: 'user-id', username: 'alice', accountId: 'account-id' } }
-    for (const html of [renderV2Status(statusModel(503, { surface, signedIn: true, visibility })), createV2UnavailableRenderer(() => undefined)(unavailable({ surface, admitted: false, visibility }))]) {
-      expect(html).toContain(`href="${securityHref}" data-security-link="true"`)
-      expect(html).not.toContain('data-action="open-cmdk"')
-      expect(nodes(html).find(node => node.attrs.get('class') === 'v2-search')?.attrs.has('disabled')).toBe(true)
-    }
+    const statusHtml = renderV2Status(statusModel(503, { surface, signedIn: true, visibility }))
+    expect(statusHtml).toContain(`href="${securityHref}" data-security-link="true"`)
+    expect(statusHtml).not.toContain('data-action="open-cmdk"')
+    expect(nodes(statusHtml).find(node => node.attrs.get('class') === 'v2-search')?.attrs.has('disabled')).toBe(true)
+
+    const unavailableHtml = createV2UnavailableRenderer(() => undefined)(unavailable({ surface, admitted: false, visibility }))
+    expect(unavailableHtml).toContain(`href="${securityHref}" data-security-link="true"`)
+    expect(unavailableHtml).toContain('data-action="open-cmdk"')
+    expect(unavailableHtml).toContain('id="xp-cmdk-modal"')
+    const expectedEntry = surface === 'xwhm' ? 'page:/whm' : surface === 'xmail' ? 'page:/mail/inbox' : 'page:/home'
+    expect(unavailableHtml).toContain(`data-cmdk-key="${expectedEntry}"`)
+    expect(nodes(unavailableHtml).find(node => node.attrs.get('class') === 'v2-search')?.attrs.has('disabled')).toBe(false)
+
+    const signedOutHtml = createV2UnavailableRenderer(() => undefined)(unavailable({ surface, admitted: false, signedIn: false, visibility }))
+    expect(signedOutHtml).not.toContain('data-action="open-cmdk"')
+    expect(nodes(signedOutHtml).find(node => node.attrs.get('class') === 'v2-search')?.attrs.has('disabled')).toBe(true)
+
+    const emptyVisibilityHtml = createV2UnavailableRenderer(() => undefined)(unavailable({ surface, admitted: false, signedIn: true, visibility: undefined }))
+    expect(emptyVisibilityHtml).not.toContain('data-action="open-cmdk"')
+    expect(nodes(emptyVisibilityHtml).find(node => node.attrs.get('class') === 'v2-search')?.attrs.has('disabled')).toBe(true)
   })
 
   it('renders clear role guidance without an empty sidebar when root hits a 403 on xpanel', () => {

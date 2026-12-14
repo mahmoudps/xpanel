@@ -222,11 +222,6 @@ msgctxt "theme:v2"
 msgid "Account information"
 msgstr "معلومات الحساب"
 
-#: apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
-msgctxt "theme:v2"
-msgid "Account list"
-msgstr "قائمة الحسابات"
-
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Account owners manage database users, passwords and grants in xPanel."
@@ -851,11 +846,6 @@ msgstr "التغييرات مقارنة بالنسخة الفعلية"
 msgctxt "theme:v2"
 msgid "Changes are applied as tested configuration generations."
 msgstr "تُطبّق التغييرات كأجيال إعدادات اجتازت الاختبار."
-
-#: apps/web/src/themes/v2/pages/xpanel/services/dns.ts
-msgctxt "theme:v2"
-msgid "Changes are saved as desired state. Saving does not prove public DNS propagation."
-msgstr "تُحفظ التغييرات كحالة مطلوبة. لا يثبت الحفظ انتشارها في DNS العام."
 
 #: apps/web/src/themes/v2/pages/xwhm/server/setup.ts apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
 msgctxt "theme:v2"
@@ -2067,11 +2057,6 @@ msgctxt "theme:v2"
 msgid "Hosting accounts, their configured plans and authorized actions."
 msgstr "حسابات الاستضافة وخططها المضبوطة والإجراءات المصرح بها."
 
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "Hosting plans have not been read."
-msgstr "لم تُقرأ خطط الاستضافة."
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
 msgid "Hostname covered"
@@ -2326,11 +2311,6 @@ msgstr "حد كتابة الإدخال والإخراج"
 msgctxt "theme:v2"
 msgid "IP addresses and nameservers"
 msgstr "عناوين IP وخوادم الأسماء"
-
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "IP availability has not been read."
-msgstr "لم تُقرأ حالة توفر عناوين IP."
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
@@ -3654,8 +3634,8 @@ msgstr "تُقرأ بيانات Podman وDocker وفق صِيَغهما المو
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
-msgid "Policy is rendered desired configuration. Host files are read separately; running daemon flags are not observed here."
-msgstr "السياسة هي إعدادات الحالة المطلوبة المولّدة. تُقرأ ملفات الخادم على حدة؛ لا تُرصد هنا خيارات تشغيل البرامج الخدمية."
+msgid "Policy is rendered desired configuration. Host files are read separately from desired configuration."
+msgstr "السياسة هي إعدادات الحالة المطلوبة المولّدة. تُقرأ ملفات الخادم على حدة بشكل منفصل عن الحالة المطلوبة."
 
 #: apps/web/src/themes/v2/pages/xwhm/host/php.ts
 msgctxt "theme:v2"
@@ -3809,8 +3789,8 @@ msgstr "الغرض"
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
-msgid "Query text is not read. Root, system, replication and the panel connection are protected from termination."
-msgstr "لا يُقرأ نص الاستعلام. اتصالات root والنظام والنسخ المتماثل واللوحة محمية من الإنهاء."
+msgid "Query text is hidden for privacy. Root, system, replication and the panel connection are protected from termination."
+msgstr "يُخفى نص الاستعلام حفاظًا على الخصوصية. اتصالات root والنظام والنسخ المتماثل واللوحة محمية من الإنهاء."
 
 #: apps/web/src/themes/v2/pages/xwhm/mail/operations.ts
 msgctxt "theme:v2"
@@ -3976,11 +3956,6 @@ msgstr "قراءة الحالة المحفوظة والمرصودة"
 msgctxt "theme:v2"
 msgid "Read saved configuration"
 msgstr "قراءة الإعدادات المحفوظة"
-
-#: apps/web/src/themes/v2/pages/xpanel/services/cron.ts
-msgctxt "theme:v2"
-msgid "Read saved jobs and host status before interpreting these values."
-msgstr "اقرأ المهام المحفوظة وحالة الخادم قبل تفسير هذه القيم."
 
 #: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
 msgctxt "theme:v2"
@@ -4277,11 +4252,6 @@ msgctxt "theme:v2"
 msgid "Restoring configuration does not imply that account databases, mail or other live user data were restored."
 msgstr "استعادة الإعدادات لا تعني استعادة قواعد بيانات الحسابات أو البريد أو بيانات المستخدمين الفعلية الأخرى."
 
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Review {account}"
-msgstr "مراجعة {account}"
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
 msgctxt "theme:v2"
 msgid "Review a verified release, run host preflight and confirm before changing the control plane."
@@ -4521,11 +4491,6 @@ msgstr "يعمل بهوية"
 msgctxt "theme:v2"
 msgid "Runtime"
 msgstr "بيئة التشغيل"
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Runtime not observed"
-msgstr "لم تُرصد حالة التشغيل"
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
@@ -5559,13 +5524,8 @@ msgstr "هذا آخر قياس متاح."
 
 #: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
 msgctxt "theme:v2"
-msgid "This is the saved stack model. Live request identity is not observed here."
-msgstr "هذا هو نموذج المكدس المحفوظ. لا تُرصد هوية الطلب الفعلي هنا."
-
-#: apps/web/src/themes/v2/pages/xpanel/resources.ts
-msgctxt "theme:v2"
-msgid "This is the supplied account sample. Refresh and detailed host observations require an available reader."
-msgstr "هذه عينة الحساب المتاحة. يتطلب التحديث وقراءة تفاصيل الخادم وجود أداة قراءة متاحة."
+msgid "This is the saved stack model. Live request identity is verified separately."
+msgstr "هذا هو نموذج المكدس المحفوظ. يُتحقق من هوية الطلب الفعلي بشكل منفصل."
 
 #: apps/web/src/themes/v2/components/data-table.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts
 msgctxt "theme:v2"

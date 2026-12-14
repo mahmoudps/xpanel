@@ -16,13 +16,15 @@ const object = (value, keys, code) => {
   safe(Reflect.ownKeys(value).length === keys.length && Reflect.ownKeys(value).every(key => keys.includes(key) && Object.hasOwn(Object.getOwnPropertyDescriptor(value, key) ?? {}, 'value')), code)
 }
 const freeze = value => { if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value) } return value }
-const REMOVABLE = new Set([
+const CLI_API_PATHS = Object.freeze(['/usr/local/bin/xuapi', '/opt/xpanel/bin/xuapi', '/usr/local/bin/xwhmapi', '/opt/xpanel/bin/xwhmapi'])
+const CORE_REMOVABLE = Object.freeze([
   '/usr/local/bin/xpanel-ctl', '/opt/xpanel/bin/xpanel-ctl',
   ...OWNED_PANEL_UNITS.map(unit => `/etc/systemd/system/${unit}`),
   '/etc/systemd/system/multi-user.target.wants/xpanel-api.service', '/etc/systemd/system/multi-user.target.wants/xpanel-agent.service',
   '/etc/systemd/system/timers.target.wants/xpanel-management-tls.timer',
   '/etc/nginx/conf.d/xpanel-management.conf', '/etc/nginx/conf.d/xpanel-management-challenge.conf', '/etc/nginx/xpanel-management/ingress-secret.conf',
 ])
+const REMOVABLE = new Set([...CORE_REMOVABLE, ...CLI_API_PATHS])
 // The agent rewrites it when WHM saves a TLS policy, so the receipt cannot pin it; uninstall removes it by path.
 const UNPINNED_REMOVABLE = Object.freeze(['/etc/nginx/xpanel-management/tls-policy.conf', '/etc/xpanel/management-access.json'])
 export const isRemovableControlPlanePath = path => typeof path === 'string' && REMOVABLE.has(path)
@@ -30,6 +32,12 @@ export const isRemovableControlPlanePath = path => typeof path === 'string' && R
 // the receipt's inode, size and hash stay install-time observations.
 const TLS_REWRITTEN = Object.freeze({ '/etc/nginx/conf.d/xpanel-management.conf': 'ingressSha256', '/etc/nginx/xpanel-management/ingress-secret.conf': 'includeSha256', '/etc/nginx/conf.d/xpanel-management-challenge.conf': 'challengeSha256' })
 const tlsRewritten = entry => Object.hasOwn(TLS_REWRITTEN, entry.path) && entry.kind === 'file'
+
+const expectedLinkTarget = path => ['/usr/local/bin/xpanel-ctl', '/usr/local/bin/xuapi', '/usr/local/bin/xwhmapi'].includes(path)
+  ? `/opt/xpanel/bin/${posix.basename(path)}`
+  : path.startsWith('/etc/systemd/system/') && path.includes('.wants/')
+    ? `/etc/systemd/system/${posix.basename(path)}`
+    : null
 
 /** Syntax only. A copied receipt is neither ownership proof nor authority to mutate the host. */
 export function parseInstallationReceipt(value) {
@@ -44,19 +52,24 @@ export function parseInstallationReceipt(value) {
   safe(canonical(value.runtime.nodePath) && !/^\/(?:home(?:\d+)?|tmp|var\/tmp)(?:\/|$)/.test(value.runtime.nodePath) && value.runtime.nodeVersion === '26.12.1' && [value.runtime.nodeSha256, value.runtime.systemctlSha256, value.runtime.nginxSha256].every(hash => typeof hash === 'string' && SHA.test(hash)), 'INSTALLATION_RUNTIME_INVALID')
   safe(value.writerProtocol === 'lifecycle-admission-v1', 'INSTALLATION_WRITERS_UNQUALIFIED')
   safe(Array.isArray(value.units) && value.units.length === OWNED_PANEL_UNITS.length && new Set(value.units).size === OWNED_PANEL_UNITS.length && value.units.every(unit => OWNED_PANEL_UNITS.includes(unit)), 'INSTALLATION_UNITS_INVALID')
-  safe(Array.isArray(value.files) && value.files.length === REMOVABLE.size, 'INSTALLATION_FILES_INVALID')
+  safe(Array.isArray(value.files) && (value.files.length === CORE_REMOVABLE.length || value.files.length === REMOVABLE.size), 'INSTALLATION_FILES_INVALID')
   const paths = new Set()
   for (const entry of value.files) {
     object(entry, ['path', 'kind', 'device', 'inode', 'size', 'mode', 'sha256', 'target'], 'INSTALLATION_FILE_INVALID')
     safe(isRemovableControlPlanePath(entry.path) && !paths.has(entry.path), 'INSTALLATION_FILE_NOT_REMOVABLE'); paths.add(entry.path)
     safe(['file', 'symlink'].includes(entry.kind) && typeof entry.device === 'string' && DECIMAL.test(entry.device) && typeof entry.inode === 'string' && DECIMAL.test(entry.inode) && Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= 1024 * 1024 && Number.isInteger(entry.mode) && entry.mode >= 0 && entry.mode <= 0o7777, 'INSTALLATION_FILE_INVALID')
-    if (entry.kind === 'file') safe(typeof entry.sha256 === 'string' && SHA.test(entry.sha256) && entry.target === null && (entry.mode & 0o6022) === 0, 'INSTALLATION_FILE_INVALID')
-    else {
-      const expected = entry.path === '/usr/local/bin/xpanel-ctl' ? '/opt/xpanel/bin/xpanel-ctl' : `/etc/systemd/system/${posix.basename(entry.path)}`
-      safe(entry.sha256 === null && entry.target === expected && entry.path !== expected, 'INSTALLATION_LINK_INVALID')
+    const expected = expectedLinkTarget(entry.path)
+    if (entry.kind === 'file') {
+      safe(expected === null, 'INSTALLATION_LINK_INVALID')
+      safe(typeof entry.sha256 === 'string' && SHA.test(entry.sha256) && entry.target === null && (entry.mode & 0o6022) === 0, 'INSTALLATION_FILE_INVALID')
+    } else {
+      safe(expected !== null && entry.sha256 === null && entry.target === expected && entry.path !== expected, 'INSTALLATION_LINK_INVALID')
     }
   }
-  for (const path of REMOVABLE) safe(paths.has(path), 'INSTALLATION_FILES_INCOMPLETE')
+  for (const path of CORE_REMOVABLE) safe(paths.has(path), 'INSTALLATION_FILES_INCOMPLETE')
+  if (CLI_API_PATHS.some(path => paths.has(path))) {
+    for (const path of CLI_API_PATHS) safe(paths.has(path), 'INSTALLATION_FILES_INCOMPLETE')
+  }
   return freeze(structuredClone(value))
 }
 
@@ -166,5 +179,7 @@ async function activationSha256(entry) {
 /** A finite preservation plan, not uninstall authorization or TLS handoff proof. */
 export function preservingUninstallPlan(receipt) {
   const parsed = parseInstallationReceipt(receipt); safe(parsed.status !== 'uninstalled', 'ALREADY_UNINSTALLED')
-  return freeze({ kind: 'uninstall', removal: [...parsed.files.map(entry => entry.path), ...UNPINNED_REMOVABLE], stopUnits: [...OWNED_PANEL_UNITS], retain: ['/opt/xpanel', '/etc/xpanel', '/var/lib/xpanel', '/var/lib/xpanel-agent', '/var/lib/xpanel-lifecycle', '/var/lib/xpanel-management-tls', '/var/log/xpanel', '/etc/letsencrypt', '/home', '/var/mail', '/var/vmail', '/var/lib/mysql', '/var/lib/mariadb'], purge: false, restoreHistoricalAuthority: false })
+  const pinned = parsed.files.map(entry => entry.path)
+  const missingCliApi = CLI_API_PATHS.filter(path => !pinned.includes(path))
+  return freeze({ kind: 'uninstall', removal: [...pinned, ...missingCliApi, ...UNPINNED_REMOVABLE], stopUnits: [...OWNED_PANEL_UNITS], retain: ['/opt/xpanel', '/etc/xpanel', '/var/lib/xpanel', '/var/lib/xpanel-agent', '/var/lib/xpanel-lifecycle', '/var/lib/xpanel-management-tls', '/var/log/xpanel', '/etc/letsencrypt', '/home', '/var/mail', '/var/vmail', '/var/lib/mysql', '/var/lib/mariadb'], purge: false, restoreHistoricalAuthority: false })
 }

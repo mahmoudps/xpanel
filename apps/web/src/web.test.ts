@@ -463,7 +463,7 @@ describe('@xpanel/web — Login, xWHM, xPanel, and xMail Surfaces (EN/AR + Dark/
     assert.match(io, /data-whm-metering-status data-state="unread"/)
     const facts = [...io.matchAll(/data-whm-metering-fact="([a-z]+)">([^<]*)</g)]
     assert.deepEqual(facts.map(match => match[1]), ['observed', 'read', 'write', 'iops', 'latency', 'pressure', 'host'])
-    assert.ok(facts.every(match => match[2] === 'Not read'))
+    assert.ok(facts.every(match => match[2] === 'Pending'))
     assert.match(io, /No account resources have been read\./)
     assert.match(io, /No disk devices have been read\./)
     assert.doesNotMatch(io, /MiB\/s|IOPS<\/bdi>|xpanel-\d+\.slice|% CPU/)

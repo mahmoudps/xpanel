@@ -25,7 +25,8 @@ describe('approved account creation components', () => {
     expect(html).toContain(`name="ownerId" value="${reseller.id}"`)
     expect(html).toContain('name="shell" type="radio" value="none"')
     expect(html).toContain('Owner after this account')
-    expect(html).toContain('Candidate not read')
+    expect(html).toContain('Pending')
+    expect(html).toContain('A candidate owner and plan capacity result has not been read.')
     expect(html).toContain('data-create-owner-capacity')
     expect(html).toContain('name="shell" type="radio" value="jailed" checked')
     expect(html).toContain('data-account-generate-password data-password-target="new-acc-password"')
@@ -64,7 +65,7 @@ describe('approved account creation components', () => {
   it('shows operation steps and expected artifacts without fabricating a provisioning result', () => {
     const html = renderApprovedWhmAccountCreateStatus(base())
     expect(html.match(/data-account-creation-step="/g)).toHaveLength(6)
-    expect(html.match(/data-account-creation-step-state>Not observed/g)).toHaveLength(6)
+    expect(html.match(/data-account-creation-step-state>Pending/g)).toHaveLength(6)
     for (const label of ['Creation progress', 'What will be created', 'Linux user', 'Home', 'Slice', 'Apache vhost', 'Nginx server', 'PHP-FPM pool', 'DNS zone', 'Mail domain', 'Databases']) expect(html).toContain(label)
     expect(html).not.toMatch(/<form\b|<h1\b|role="progressbar"|aria-valuenow|Created xpanel|1007|\/home\/owner7|192\.0\.2\.7/)
     expect(html).toContain('No account-creation operation has been observed')
@@ -92,7 +93,7 @@ describe('approved account list components', () => {
     }
     for (const plans of [undefined, [otherPlan], [{ ...plan, resources: { ...plan.resources, ioWriteBps: Number.NaN } }], [{ ...plan, resources: { ...plan.resources, ioWriteBps: -1 } }]]) {
       const cell = ioCell(renderApprovedWhmAccountTableCells({ ...base(), locale, plans }, account.username))
-      expect(text(cell)).toContain(translate('Not read'))
+      expect(text(cell)).toContain(translate('Unavailable'))
       expect(cell).not.toContain(' B/s')
     }
   })
@@ -104,7 +105,7 @@ describe('approved account list components', () => {
       expect(text(cell({ ...scoped, plans: [{ ...plan, ownerId, resources: { ...plan.resources, ioWriteBps: 2_000_000 } }] }))).toBe('IO write cap1.91\u00a0MiB/s')
     }
     const foreignPlan = { ...plan, ownerId: foreign.id, resources: { ...plan.resources, ioWriteBps: 9_000_000 } }
-    expect(text(cell({ ...scoped, plans: [foreignPlan] }))).toBe('IO write capNot read')
+    expect(text(cell({ ...scoped, plans: [foreignPlan] }))).toBe('IO write capUnavailable')
     expect(cell({ ...scoped, accounts: [{ ...account, ownerId: foreign.id }], plans: [foreignPlan] })).not.toContain('MiB/s')
   })
 
@@ -198,8 +199,7 @@ describe('approved account list components', () => {
   it('does not assume a missing current plan or unknown owner means root', () => {
     const html = renderApprovedWhmAccountActions({ ...base(), plans: [globalPlan], resellers: [] }, account.username)
     expect(html).not.toMatch(/data-account-plan-form|data-reseller-owner-form/)
-    expect(html).toContain('Current plan not read')
-    expect(html).toContain('Owner choices not read')
+    expect(html.match(/<option value="">Pending<\/option>/g)).toHaveLength(2)
     expect(html).not.toContain('value="" selected')
   })
 

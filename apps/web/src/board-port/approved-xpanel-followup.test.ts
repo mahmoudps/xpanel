@@ -319,7 +319,8 @@ describe('approved follow-up component and native validation boundaries', () => 
         })!;
         const targets = document.querySelector('[data-workspace-section="certificate-targets"]')!;
         expect(targets.querySelector('select[disabled]')).not.toBeNull();
-        expect(targets.textContent).toContain('Installation targets not read');
+        expect(targets.textContent).toContain('Coverage has not been read from the certificate.');
+        expect(targets.textContent).toContain('Pending');
         const wizard = document.querySelector('[data-workspace-section="certificate-wizard"]')!;
         for (const label of ['Existing certificate'])
             expect(wizard.textContent).toContain(label);

@@ -55,9 +55,13 @@ export const WHM_DATA_COMMON_CSS = `.v2-whm-data{display:flex;flex-direction:col
 .v2-whm-data__fields,.v2-whm-data__facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2);min-inline-size:0}
 .v2-whm-data__facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0;text-align:start}
 .v2-whm-data__facts{grid-template-columns:repeat(auto-fill,minmax(min(200px,calc(50% - 8px)),1fr))}
-.v2-whm-data .v2-field>label,.v2-whm-data__facts dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-whm-data__facts dd{font-weight:500;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:var(--v2-control-align,match-parent);text-box-trim:trim-start;text-box-edge:text}
+.v2-whm-data__facts dd{font-weight:500;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:var(--v2-control-align,match-parent)}
 .v2-whm-data__facts dd>span{unicode-bidi:plaintext}
+.v2-whm-data__toolbar{display:flex;flex-wrap:wrap;gap:var(--space-2) 16px;align-items:flex-end;justify-content:space-between;margin-block-end:var(--space-2)}
+.v2-whm-data__fold{border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
+.v2-whm-data__fold>summary{display:flex;align-items:center;gap:var(--space-2);min-block-size:var(--target);padding-inline:16px;font-weight:600;cursor:pointer}
+.v2-whm-data__fold[open]>summary{border-block-end:1px solid var(--line)}
+.v2-whm-data__fold>:not(summary){padding:12px 16px}
 @media(min-width:1101px){.v2-whm-data__facts:has(>:nth-child(5):last-child):not(.v2-whm-data__split>aside *,.v2-whm-data__split--rail-first>:first-child *){grid-template-columns:repeat(5,minmax(0,1fr))}}
 .v2-whm-data__actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
 .v2-whm-data .v2-btn{min-inline-size:var(--target);min-block-size:var(--target)}

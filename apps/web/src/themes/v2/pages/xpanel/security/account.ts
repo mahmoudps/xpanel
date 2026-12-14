@@ -96,15 +96,15 @@ export function renderV2AccountSecurityPage(props: PanelSurfaceProps & ThemeView
   const hotlink = section('v2-account-hotlink', t(msgid('Hotlink protection')), note(t(msgid('Allowed sites and file types are set on the hotlink protection page.'))), actions(authority.relatedRoutes?.has('/security/hotlink') ? link(t(msgid('Hotlink protection')), '/security/hotlink') : ''))
   const privacy = section('v2-account-privacy', t(msgid('Directory privacy')), table('v2-account-protected-folders', t(msgid('Protected folders')), [t(msgid('Folder')), t(msgid('Prompt')), t(msgid('Users'))], unreadRow(3, t(msgid('Pending')))), actions(authority.relatedRoutes?.has('/files/directory-privacy') ? link(t(msgid('Directory privacy')), '/files/directory-privacy') : ''))
   const native = (html: string): string => c.readable ? html : `<div class="v2-panel-settings" data-readonly="true" data-qualified="false">${html}</div>`
-  const group = (keys: string, html: string, row?: 'wide' | 'narrow'): string => `<div class="v2-panel-settings" data-presentation-tab-visible="${keys}"${row ? ` data-v2-row="${row}"` : ''}>${html}</div>`
-  // As on the board, Overview shows every section and each other tab narrows the page to one area.
-  // The tab controller takes flat sections only, so the paired cards are row siblings sized by PANEL_SETTINGS_CSS.
-  const body = (teamAudit: string): string => group('overview signin', native(summary))
-    // The core slot holds several cards (two-factor, questions, identities), so it and the password run full width.
-    + group('overview twofactor', V2_SECURITY_SLOT) + group('overview signin', password)
-    + group('overview sessions', sessions) + group('overview tokens', tokens)
-    + group('overview ssh', native(ssh), 'wide') + group('overview ssh', native(shell), 'narrow')
-    + group('overview site', native(blocked), 'wide') + group('overview site', native(hotlink), 'narrow') + group('overview site', native(privacy))
+  const group = (keys: string, html: string, row?: 'wide' | 'narrow'): string => {
+    const initiallyHidden = !keys.split(/\s+/).includes('overview')
+    return `<div class="v2-panel-settings" data-presentation-tab-visible="${keys}"${row ? ` data-v2-row="${row}"` : ''}${initiallyHidden ? ' hidden' : ''}>${html}</div>`
+  }
+  const body = (teamAudit: string): string => group('overview', native(summary))
+    + group('twofactor', V2_SECURITY_SLOT) + group('signin', password)
+    + group('sessions', sessions) + group('tokens', tokens)
+    + group('ssh', native(ssh), 'wide') + group('ssh', native(shell), 'narrow')
+    + group('site', native(blocked), 'wide') + group('site', native(hotlink), 'narrow') + group('site', native(privacy))
     + (teamAudit ? group('overview', teamAudit) : '')
   const auditHead = [t(msgid('Time')), t(msgid('Caller')), t(msgid('Action')), t(msgid('Target')), t(msgid('Outcome'))]
   const teamAudit = c.account ? native(section('v2-team-audit', t(msgid('Team activity')), `<div data-team-audit="${esc(c.account.id)}" class="v2-panel-settings__groups"><p>${esc(t(msgid('Actions by you and your team members, newest first.')))}</p>${field('v2-team-audit-search', t(msgid('Search')), '<input id="v2-team-audit-search" type="search" maxlength="128" data-team-audit-search disabled>')}${table('v2-team-audit-table', t(msgid('Team activity')), auditHead, '', { 'data-team-audit-rows': true })}<p data-team-audit-status data-state="unread" role="status">${esc(t(msgid('Pending')))}</p>${actions(button(t(msgid('Read team activity')), { 'data-team-audit-read': true }) + `<button type="button" class="v2-btn" data-team-audit-more hidden disabled>${esc(t(msgid('Load more')))}</button>`)}<template data-xp-template="team-audit-row"><tr><td><bdi dir="ltr" class="v2-num" data-xp-slot="at"></bdi></td><td><bdi dir="ltr" class="v2-mono" data-xp-slot="caller"></bdi></td><td><bdi dir="ltr" class="v2-mono" data-xp-slot="action"></bdi></td><td><bdi dir="ltr" class="v2-mono" data-xp-slot="target"></bdi></td><td data-xp-slot="outcome"></td></tr></template></div>`)) : ''

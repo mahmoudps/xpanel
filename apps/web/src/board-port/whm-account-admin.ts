@@ -84,18 +84,17 @@ export function renderClassicEnhancementAssign(locale: Locale, editable: boolean
 
 /** WHM Home: the administrator's favorites and notifications, filled by WHM_HOME_CLIENT_BINDING. */
 export function renderClassicWhmHome(locale: Locale): string {
-  const t = tr(locale), box = 'min-width: 0; flex: 1 1 320px; display: flex; flex-direction: column; gap: 16px; padding: 24px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))'
-  const copyStyle = 'margin: 0; font-size: 13px; line-height: 1.6; color: light-dark(#475467,var(--xp-text-secondary,#475467))'
-  return `<div style="display: flex; flex-wrap: wrap; align-items: stretch; gap: 16px">
-    <section data-whm-favorites aria-labelledby="whm-favorites-heading" style="${box}"><h2 id="whm-favorites-heading" style="margin: 0; font-size: 16px; font-weight: 600">${t('Favorites')}</h2>
-      <p data-whm-favorites-empty style="${copyStyle}">${t('Star a page in the quick bar to keep it here and in the side menu.')}</p>
-      <ul data-whm-favorites-list style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px"></ul>
-      <label class="xp-whm-detail-choice" style="margin-block-start: auto; display: flex; gap: 8px; align-items: center; min-block-size: 44px; font-size: 14px"><input type="checkbox" data-whm-favorites-descriptions checked><span>${t('Show descriptions')}</span></label>
-      <p role="status" data-whm-favorites-status hidden style="${copyStyle}"></p></section>
-    <section data-whm-inbox aria-labelledby="whm-inbox-heading" style="${box}"><h2 id="whm-inbox-heading" style="margin: 0; font-size: 16px; font-weight: 600">${t('Notifications')}</h2>
-      <p role="status" data-whm-inbox-status data-state="unread" style="${copyStyle}">${t('Notifications have not been read.')}</p>
-      <ul data-whm-inbox-list style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px"></ul>
-      <div style="margin-block-start: auto"><button type="button" class="xp-btn" data-whm-inbox-read disabled>${t('Mark all as read')}</button></div></section>
+  const t = tr(locale)
+  return `<div class="xp-whm-home-widgets"><style>.xp-whm-home-widgets{display:flex;flex-wrap:wrap;align-items:stretch;gap:16px}.xp-whm-home-widgets__box{min-width:0;flex:1 1 320px;display:flex;flex-direction:column;gap:16px;padding:24px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}.xp-whm-home-widgets__title{margin:0;font-size:16px;font-weight:600}.xp-whm-home-widgets__copy{margin:0;font-size:13px;line-height:1.6;color:light-dark(#475467,var(--xp-text-secondary,#475467))}.xp-whm-home-widgets__list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}.xp-whm-home-widgets__choice{margin-block-start:auto;display:flex;gap:8px;align-items:center;min-block-size:44px;font-size:14px}.xp-whm-home-widgets__footer{margin-block-start:auto}</style>
+    <section data-whm-favorites aria-labelledby="whm-favorites-heading" class="xp-whm-home-widgets__box"><h2 id="whm-favorites-heading" class="xp-whm-home-widgets__title">${t('Favorites')}</h2>
+      <p data-whm-favorites-empty class="xp-whm-home-widgets__copy">${t('Star a page in the quick bar to keep it here and in the side menu.')}</p>
+      <ul data-whm-favorites-list class="xp-whm-home-widgets__list"></ul>
+      <label class="xp-whm-detail-choice xp-whm-home-widgets__choice"><input type="checkbox" data-whm-favorites-descriptions checked><span>${t('Show descriptions')}</span></label>
+      <p role="status" data-whm-favorites-status hidden class="xp-whm-home-widgets__copy"></p></section>
+    <section data-whm-inbox aria-labelledby="whm-inbox-heading" class="xp-whm-home-widgets__box"><h2 id="whm-inbox-heading" class="xp-whm-home-widgets__title">${t('Notifications')}</h2>
+      <p role="status" data-whm-inbox-status data-state="unread" class="xp-whm-home-widgets__copy">${t('Notifications have not been read.')}</p>
+      <ul data-whm-inbox-list class="xp-whm-home-widgets__list"></ul>
+      <div class="xp-whm-home-widgets__footer"><button type="button" class="xp-btn" data-whm-inbox-read disabled>${t('Mark all as read')}</button></div></section>
   </div>`
 }
 
@@ -108,11 +107,12 @@ export function renderClassicWebTemplates(locale: Locale, editable: boolean): st
       <div class="xp-whm-detail-actions"><button type="submit" class="xp-btn xp-btn--primary"${off}>${t('Save')}</button><button type="button" class="xp-btn" data-web-template-action="revert"${off}>${t('Revert to last saved')}</button><button type="button" class="xp-btn" data-web-template-action="shipped"${off}>${t('Restore the shipped page')}</button><button type="button" class="xp-btn" data-web-template-action="preview"${off}>${t('Preview')}</button><label class="xp-btn">${t('Upload a file')}<input type="file" accept=".html,.htm,text/html" hidden data-web-template-upload${off}></label></div>
     </form>`
   return formless(editable, `<section class="xp-whm-detail-card" data-whm-web-templates data-account-admin-editable="${editable}" aria-labelledby="whm-web-templates-heading">
+    <style>[data-whm-web-templates] [data-web-template-preview]{inline-size:100%;block-size:320px;border:1px solid currentColor}</style>
     <h2 id="whm-web-templates-heading">${t('Web template editor')}</h2>
     <p class="xp-help">${t('Your pages apply to the accounts you own. %contact% becomes your contact address. Saving publishes the page through the web server.')}</p>
     ${page('default', t('Default website page'), t('Shown for a site with an empty public_html instead of an access error.'))}
     ${page('suspended', t('Suspended account page'), t('Shown while an account is suspended.'))}
-    <iframe title="${t('Preview')}" sandbox="" data-web-template-preview hidden style="inline-size:100%;block-size:320px;border:1px solid currentColor"></iframe>
+    <iframe title="${t('Preview')}" sandbox="" data-web-template-preview hidden></iframe>
     <p class="xp-whm-detail-status" role="status" data-web-template-status data-state="unread">${t('Templates have not been read.')}</p>
   </section>`)
 }

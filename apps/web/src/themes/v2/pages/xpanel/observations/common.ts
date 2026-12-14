@@ -50,8 +50,6 @@ export const PANEL_OBSERVATIONS_CSS = `.v2-panel-extra{display:flex;flex-directi
 .v2-panel-extra__facts,.v2-panel-operation-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:var(--space-2);min-inline-size:0;margin:0}
 .v2-panel-extra__facts>div,.v2-panel-operation-facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0;text-align:start;padding-inline-start:12px;border-inline-start:1px solid var(--line)}
 .v2-panel-extra__facts :is(dt,dd),.v2-panel-operation-facts :is(dt,dd){margin:0;text-align:start;overflow-wrap:anywhere}
-.v2-panel-extra .v2-field>:is(label,.v2-label),.v2-panel-extra__facts dt,.v2-panel-operation-facts dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-panel-extra__facts dd,.v2-panel-operation-facts dd{text-box-trim:trim-start;text-box-edge:text}
 .v2-panel-extra__facts dt,.v2-panel-operation-facts dt{font-size:12px;color:var(--muted)}
 .v2-panel-extra__facts dd,.v2-panel-operation-facts dd{font-size:14px;font-weight:500;font-variant-numeric:tabular-nums}
 .v2-panel-extra__facts dd bdi,.v2-panel-operation-facts dd bdi{unicode-bidi:isolate}

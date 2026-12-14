@@ -148,7 +148,7 @@ describe('account workspace structures and native binding boundaries', () => {
             ], visibility: owner, catalog: qualify('domain-php-settings')
         })!;
         assert.doesNotMatch(html, /private\.foreign\.test|data-domain-php-form/);
-        assert.match(html, /Not read/);
+        assert.match(html, /Pending/);
     });
     it('exposes the existing DNS controller only with its narrow capability', () => {
         const base = {

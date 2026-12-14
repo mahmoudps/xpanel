@@ -6,13 +6,13 @@ export interface WhmDnsToolsWorkspaceInput { locale: Locale; canRead: boolean; c
 export function renderWhmDnsToolsWorkspace({ locale, canRead, canManage }: WhmDnsToolsWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values)
   const off = canRead ? '' : ' disabled'
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const facts = (items: [string, string][]): string => `<dl class="xp-whm-dns-tools__facts">${items.map(([key, label]) => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-dns-tools-fact="${key}">${notRead}</bdi></dd></div>`).join('')}</dl>`
   const table = (caption: string, headers: string[], rows: string, empty: string): string => `<div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${caption}"><table class="xp-whm-detail-table"><caption class="sr-only">${caption}</caption><thead><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-whm-dns-tools-rows="${rows}"><tr><td colspan="${headers.length}">${empty}</td></tr></tbody></table></div>`
   const card = (key: string, title: string, body: string, extra = ''): string => `<section class="xp-whm-dns-tools__card" aria-labelledby="whm-dns-tools-${key}-heading"><div class="xp-whm-dns-tools__heading"><h2 id="whm-dns-tools-${key}-heading">${title}</h2>${extra ? `<div class="xp-whm-dns-tools__actions">${extra}</div>` : ''}</div>${body}</section>`
   const button = (attribute: string, label: string, primary = false): string => `<button type="button" class="xp-btn${primary ? ' xp-btn--primary' : ''}" ${attribute} disabled>${label}</button>`
   const status = (key: string, message: string, state = 'unread'): string => `<p class="xp-whm-detail-status" data-whm-dns-tools-status="${key}" data-state="${state}" role="status">${message}</p>`
-  const pager = (key: string): string => `<div class="xp-whm-dns-tools__actions">${button(`data-whm-dns-tools-page="${key}" data-direction="previous"`, t('Previous page'))}<p data-whm-dns-tools-page-label="${key}" role="status">${t('Page: not read')}</p>${button(`data-whm-dns-tools-page="${key}" data-direction="next"`, t('Next page'))}</div>`
+  const pager = (key: string): string => `<div class="xp-whm-dns-tools__actions">${button(`data-whm-dns-tools-page="${key}" data-direction="previous"`, t('Previous page'))}<p data-whm-dns-tools-page-label="${key}" role="status">${t('Pending')}</p>${button(`data-whm-dns-tools-page="${key}" data-direction="next"`, t('Next page'))}</div>`
   const rootOnly = canRead && canManage ? '' : `<p class="xp-help">${t('Checks and changes require root authorization.')}</p>`
   const unread = t('Nothing has been read yet.')
 

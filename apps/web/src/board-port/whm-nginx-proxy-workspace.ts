@@ -15,7 +15,7 @@ export const classicNginxProxyTemplates = (): string => `<template data-xp-templ
 /** /whm/services/nginx-proxy: per-domain reverse proxy rules at the edge and the response cache of each account. */
 export function renderWhmNginxProxyWorkspace(input: { locale: Locale; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.locale)(message, values))
-  const notRead = t('Not read.')
+  const notRead = t('Pending')
   return `<div class="xp-acct-tool" data-nginx-proxy data-np-manage="${input.canManage}" lang="${input.locale}" dir="${localeDirection(input.locale)}">${ACCOUNT_TOOL_STYLE}<style>[data-nginx-proxy] .xp-acct-tool__table table{min-inline-size:44rem}[data-nginx-proxy] .xp-acct-tool__table:focus-visible{outline:var(--xp-focus-width) solid var(--xp-border-focus);outline-offset:var(--xp-focus-offset)}[data-nginx-proxy] [data-np-error]{color:var(--xp-status-critical-fg)}[data-nginx-proxy] [dir=ltr]{unicode-bidi:isolate}@media(min-width:601px){[data-nginx-proxy] .xp-acct-tool__card{padding:24px}}</style>
   <section class="xp-acct-tool__card" aria-labelledby="np-rules"><h2 id="np-rules">${t('Reverse proxy rules')}</h2>
     <p>${t('Send one path of a domain, or the whole domain, to another server. The rest of the site keeps serving from its web server.')}</p>
@@ -27,7 +27,7 @@ export function renderWhmNginxProxyWorkspace(input: { locale: Locale; canManage:
     <p id="np-error" data-np-error hidden></p>
     <div class="xp-acct-tool__actions"><button type="button" class="xp-btn xp-btn--primary" data-np-add disabled>${t('Add rule')}</button><button type="button" class="xp-btn" data-np-refresh disabled>${t('Read rules')}</button></div>
     <p data-np-status role="status" data-state="unread">${t('The reverse proxy rules have not been read.')}</p>
-    <p data-np-count>${t('Not read')}</p>
+    <p data-np-count>${t('Pending')}</p>
     ${table('np-rules', t('Reverse proxy rules'), [t('Path'), t('Target'), t('Host header'), t('WebSocket'), t('State'), t('Actions')], 'data-np-rows', notRead)}
   </section>
   <section class="xp-acct-tool__card" aria-labelledby="np-cache"><h2 id="np-cache">${t('Response cache by account')}</h2>

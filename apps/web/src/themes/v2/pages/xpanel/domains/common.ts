@@ -90,8 +90,10 @@ export const DOMAIN_PAGES_CSS = `.v2-domain-page{display:flex;flex-direction:col
 .v2-domain-split--strip .v2-domain-facts{grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}
 .v2-domain-fields,.v2-domain-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2);min-inline-size:0}
 .v2-domain-field,.v2-domain-facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0;text-align:start}
-.v2-domain-field>label,.v2-domain-page .v2-filter__label,.v2-domain-facts dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-domain-field>label{padding-inline:13px;font-size:13px;line-height:1.25;font-weight:600}.v2-domain-facts dt{font-size:12px;color:var(--muted)}.v2-domain-facts dd{font-size:13px;text-box-trim:trim-start;text-box-edge:text}
+.v2-domain-field>label{padding-inline:13px;font-size:13px;line-height:1.25;font-weight:600}.v2-domain-facts dt{font-size:12px;color:var(--muted)}.v2-domain-facts dd{font-size:13px}
+.v2-domain-disclosure>summary{display:flex;align-items:center;min-inline-size:44px;min-block-size:44px;font-size:13px;font-weight:600;color:var(--text-2);cursor:pointer}
+.v2-domain-actions--inset,.v2-domain-inset-note{padding:var(--space-2) var(--v2-panel-padding) 0}
+.v2-domain-inset-note{padding-block-end:var(--space-2);color:var(--muted)}
 .v2-domain-field>p{font-size:13px;line-height:1.5;color:var(--muted)}
 .v2-domain-page .v2-kpi-row{grid-template-columns:repeat(4,minmax(0,1fr))}.v2-domain-page .v2-kpi__value>:first-child{font-size:26px;overflow-wrap:anywhere}.v2-domain-page .v2-kpi__note{overflow-wrap:anywhere}
 .v2-domain-page .v2-card p{font-size:13px;line-height:1.6}.v2-domain-page .v2-card__body>p,.v2-domain-page :is(form,.v2-domain-create)>p{color:var(--text-2)}

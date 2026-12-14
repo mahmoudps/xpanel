@@ -83,10 +83,7 @@
     "panel-detail-domain-rename-primary-3 c",
     "v2-domain-create-name vV",
     "v2-domain-create-php vV",
-    "v2-domain-create-root vV",
-    "v2-domain-primary-confirm vV",
-    "v2-domain-primary-current v",
-    "v2-domain-primary-new vV"
+    "v2-domain-create-root vV"
   ],
   "/domains/dynamic-dns": [
     "ddns-description cC",
@@ -97,14 +94,7 @@
     "v2-ddns-zone vV"
   ],
   "/domains/reverse-proxy": [
-    "pp-domains vV",
-    "pp-name vV",
-    "pp-note vV",
-    "pp-target vV",
     "rp-upstream cC",
-    "spr-domain vV",
-    "spr-path vV",
-    "spr-target vV",
     "v2-rp-upstream vV"
   ],
   "/domains/site-settings": [
@@ -151,8 +141,7 @@
     "panel-detail-email-deliverability-3 cC",
     "panel-dns-new-name C",
     "panel-dnssec-disable-confirm cC",
-    "v2-dns-new-name vV",
-    "v2-dnssec-disable-confirm vV"
+    "v2-dns-new-name vV"
   ],
   "/email/accounts": [
     "extension-quota-next C",
@@ -304,8 +293,7 @@
     "panel-detail-visitors-1 cC"
   ],
   "/metrics/web-stats": [
-    "ftp-report-month C",
-    "v2-ftp-report-month vV"
+    "ftp-report-month C"
   ],
   "/preferences": [
     "account-contact-email C",
@@ -367,10 +355,7 @@
     "panel-detail-certificate-wizard-6 c",
     "ssl-upload-bundle C",
     "ssl-upload-cert C",
-    "ssl-upload-key C",
-    "v2-ssl-upload-bundle vV",
-    "v2-ssl-upload-cert vV",
-    "v2-ssl-upload-key vV"
+    "ssl-upload-key C"
   ],
   "/software/htaccess": [
     "htaccess-content C",
@@ -695,9 +680,6 @@
     "action cCvV",
     "v2-firewall-comment vV",
     "v2-firewall-firewall-import-json vV",
-    "v2-firewall-firewall-prefix-name vV",
-    "v2-firewall-firewall-prefix-ports vV",
-    "v2-firewall-firewall-unban-address vV",
     "v2-firewall-port vV",
     "v2-firewall-source vV",
     "whm-ops-comment cC",

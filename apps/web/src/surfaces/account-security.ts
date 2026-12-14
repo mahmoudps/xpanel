@@ -27,8 +27,8 @@ const line = (locale: Locale, message: string): string => escapeHtml(translator(
 
 const cliHint = (locale: Locale): string => {
   const [before, after] = translator(locale)('An administrator with root SSH access can turn it off with {command}. Password sign-in works again afterwards.').split('{command}')
-  const command = ['xpanel', 'disable-2fa', 'root', '--confirm'].map(token => `<span style="white-space: nowrap">${escapeHtml(token)}</span>`).join(' ')
-  return `${escapeHtml(before ?? '')}<bdi dir="ltr" class="xp-mono" style="overflow-wrap: anywhere">${command}</bdi>${escapeHtml(after ?? '')}`
+  const command = ['xpanel', 'disable-2fa', 'root', '--confirm'].map(token => `<span class="xp-cmd-token">${escapeHtml(token)}</span>`).join(' ')
+  return `${escapeHtml(before ?? '')}<bdi dir="ltr" class="xp-mono xp-wrap-anywhere">${command}</bdi>${escapeHtml(after ?? '')}`
 }
 
 /** Owner decision D5: a mailbox's authenticator guards xMail sign-in only. */
@@ -41,20 +41,20 @@ export const renderAccountSecurityCard = (props: AccountSecurityCardProps): stri
   const mailbox = surface === 'xmail', api = mailbox ? ' data-auth-api="/api/webmail/security"' : '', scope = mailbox ? mailboxScope(locale) : ''
   if (props.mfaMode === 'disabled') {
     const notice = translator(locale)('Two-factor verification is disabled in development. Saved factors and recovery codes stay unchanged. Factor management is unavailable in this mode.')
-    return `<section class="xp-card xp-account-security" style="display:flex;flex-direction:column;gap:var(--xp-space-card)" data-account-security="two-factor" data-auth-state="development-disabled" data-mfa-disabled data-mfa-configured="${totpEnabled}" aria-labelledby="account-security-heading">
+    return `<section class="xp-card xp-card-stack xp-account-security" data-account-security="two-factor" data-auth-state="development-disabled" data-mfa-disabled data-mfa-configured="${totpEnabled}" aria-labelledby="account-security-heading">
       <h2 id="account-security-heading">${line(locale, 'Two-factor authentication')}</h2>
       <p class="xp-prose" role="status">${escapeHtml(notice)}</p>
     </section>`
   }
   if (props.readOnly) {
-    return `<section class="xp-card xp-account-security" style="display:flex;flex-direction:column;gap:var(--xp-space-card)" data-account-security="two-factor" data-auth-state="read-only" data-auth-readonly="true" data-mfa-configured="${totpEnabled}" aria-labelledby="account-security-heading">
+    return `<section class="xp-card xp-card-stack xp-account-security" data-account-security="two-factor" data-auth-state="read-only" data-auth-readonly="true" data-mfa-configured="${totpEnabled}" aria-labelledby="account-security-heading">
       <h2 id="account-security-heading">${line(locale, 'Two-factor authentication')}</h2>
       <p class="xp-prose" role="status">${line(locale, msgctxt('account-security', 'Two-factor settings cannot be changed from a handed-off session.'))}</p>
       <p class="xp-prose">${totpEnabled ? line(locale, 'Sign-in asks for an authenticator code because two-factor authentication is enabled.') : line(locale, msgctxt('account-security', 'Password sign-in is active.'))}</p>
     </section>`
   }
   if (totpEnabled) {
-    return `<section class="xp-card xp-account-security" style="display:flex;flex-direction:column;gap:var(--xp-space-card)" data-account-security="two-factor" data-mfa-enabled="true"${api} aria-labelledby="account-security-heading">
+    return `<section class="xp-card xp-card-stack xp-account-security" data-account-security="two-factor" data-mfa-enabled="true"${api} aria-labelledby="account-security-heading">
       <h2 id="account-security-heading">${line(locale, 'Two-factor authentication')}</h2>
       <p class="xp-prose" role="status">${line(locale, 'Sign-in asks for an authenticator code because two-factor authentication is enabled.')}</p>
       ${rootOperator ? `<p class="xp-help">${cliHint(locale)}</p>` : ''}${scope}
@@ -67,7 +67,7 @@ export const renderAccountSecurityCard = (props: AccountSecurityCardProps): stri
       </form>` : ''}
     </section>`
   }
-  return `<section class="xp-card xp-account-security" style="display:flex;flex-direction:column;gap:var(--xp-space-card)" data-account-security="two-factor" data-auth-state="optional"${api} aria-labelledby="account-security-heading">
+  return `<section class="xp-card xp-card-stack xp-account-security" data-account-security="two-factor" data-auth-state="optional"${api} aria-labelledby="account-security-heading">
     <h2 id="account-security-heading">${line(locale, 'Two-factor authentication')}</h2>${scope}
     <div role="alert" data-auth-error hidden></div>
     <p class="xp-help" role="status" aria-live="polite" data-auth-status></p>
@@ -105,7 +105,7 @@ export const renderAccountSecurityCard = (props: AccountSecurityCardProps): stri
 /** Classic xMail: the mailbox changes its own password through the mailbox route (account-password-client.ts). */
 export const renderMailboxPasswordCard = (locale: Locale, canChange: boolean): string => {
   const secret = (id: string, name: string, label: string, auto: string) => `<div class="xp-field"><label class="xp-label" for="${id}">${line(locale, label)}</label><input id="${id}" name="${name}" type="password" class="xp-input" dir="ltr" autocomplete="${auto}" required${name === 'currentPassword' ? '' : ' minlength="8"'}${canChange ? '' : ' disabled'} /></div>`
-  return `<section class="xp-card" style="display:flex;flex-direction:column;gap:var(--xp-space-card)" data-account-password data-account-password-can-change="${canChange}" data-account-password-state="${canChange ? 'ready' : 'unavailable'}" aria-busy="false" aria-labelledby="mailbox-password-heading">
+  return `<section class="xp-card xp-card-stack" data-account-password data-account-password-can-change="${canChange}" data-account-password-state="${canChange ? 'ready' : 'unavailable'}" aria-busy="false" aria-labelledby="mailbox-password-heading">
     <h2 id="mailbox-password-heading">${line(locale, 'Mailbox password')}</h2>
     <form class="xp-form" method="post" action="/api/webmail/security/password" data-account-password-form>
       ${secret('mailbox-current-password', 'currentPassword', 'Current password', 'current-password')}${secret('mailbox-new-password', 'newPassword', 'New password', 'new-password')}${secret('mailbox-confirm-password', 'confirmPassword', 'Confirm new password', 'new-password')}

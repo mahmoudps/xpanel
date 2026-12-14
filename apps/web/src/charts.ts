@@ -145,7 +145,7 @@ function renderTopEntriesTable(
             )
           })
           .join('')
-      : `<tr><td colspan="4" style="text-align:center;color:var(--xp-text-muted);">${escapeHtml(translator(locale)('No records match the current filter.'))}</td></tr>`
+      : `<tr><td colspan="4" class="xp-chart-empty-cell">${escapeHtml(translator(locale)('No records match the current filter.'))}</td></tr>`
 
   return (
     `<div class="xp-card">` +
@@ -185,7 +185,7 @@ const analyticsShell = (
   const dir = localeDirection(locale)
   return {
     dir,
-    open: `<style>.xp-website-analytics{display:flex;flex-direction:column;gap:var(--xp-space-group,24px);min-inline-size:0}.xp-website-analytics>.xp-card__header{margin-block-end:0}.xp-website-analytics .xp-card>.xp-card__header{margin-block-end:var(--xp-space-group,24px)}.xp-website-analytics>.xp-kpi-grid{align-items:start}.xp-website-analytics .xp-kpi__value{margin:0}</style><section class="xp-website-analytics" dir="${dir}" data-surface-widget="website-analytics" data-domain="${escapeHtml(snapshot.domain)}" data-chart-state="${state}" aria-label="${escapeHtml(translator(locale)('Real-Time Website Traffic, Cache & Upstream Analytics'))}">`,
+    open: `<style>.xp-website-analytics{display:flex;flex-direction:column;gap:var(--xp-space-group,24px);min-inline-size:0}.xp-website-analytics>.xp-card__header{margin-block-end:0}.xp-website-analytics .xp-card>.xp-card__header{margin-block-end:var(--xp-space-group,24px)}.xp-website-analytics>.xp-kpi-grid{align-items:start}.xp-website-analytics .xp-kpi__value{margin:0}.xp-analytics-title{margin:0;font-size:1.2rem}.xp-analytics-subtitle{margin:8px 0 0;color:var(--xp-text-secondary);font-size:0.88rem}.xp-analytics-empty-title{margin:0;font-size:1rem}.xp-analytics-empty-copy{margin:0}.xp-analytics-kpi-label{font-size:0.82rem;color:var(--xp-text-secondary)}.xp-analytics-kpi-value{font-size:1.45rem;font-weight:700;margin:0}.xp-analytics-kpi-value--latency{font-size:1.35rem;font-weight:700;margin:0}.xp-analytics-kpi-sub{font-size:0.78rem;color:var(--xp-text-muted)}.xp-chart-empty-cell{text-align:center;color:var(--xp-text-muted)}.xp-chart-swatch--2xx{background:var(--xp-chart-2xx)}.xp-chart-swatch--4xx{background:var(--xp-chart-4xx)}.xp-chart-swatch--5xx{background:var(--xp-chart-5xx)}.xp-chart-swatch--latency{background:var(--xp-chart-latency)}</style><section class="xp-website-analytics" dir="${dir}" data-surface-widget="website-analytics" data-domain="${escapeHtml(snapshot.domain)}" data-chart-state="${state}" aria-label="${escapeHtml(translator(locale)('Real-Time Website Traffic, Cache & Upstream Analytics'))}">`,
     close: '</section>',
   }
 }
@@ -199,7 +199,7 @@ const analyticsHeader = (
   const range = window
     ? `<p class="xp-help" data-analytics-range="${window}">${escapeHtml(text('Range: {value}.', { value: windowCopy(window, locale) }))}</p>`
     : ''
-  return `<header class="xp-card__header"><div><h2 style="margin:0;font-size:1.2rem;">${escapeHtml(translator(locale)('Real-Time Website Traffic, Cache & Upstream Analytics'))} — <span class="xp-mono">${renderLtrValue(snapshot.domain)}</span></h2><p class="xp-prose" style="margin:8px 0 0;color:var(--xp-text-secondary);font-size:0.88rem;">${escapeHtml(translator(locale)('Derived incrementally from Nginx edge access logs without external tracking scripts.'))}</p>${range}</div><time class="xp-mono xp-tabular" datetime="${escapeHtml(snapshot.at)}">${renderLtrValue(formatDisplayDateTime(snapshot.at))}</time></header>`
+  return `<header class="xp-card__header"><div><h2 class="xp-analytics-title">${escapeHtml(translator(locale)('Real-Time Website Traffic, Cache & Upstream Analytics'))} — <span class="xp-mono">${renderLtrValue(snapshot.domain)}</span></h2><p class="xp-prose xp-analytics-subtitle">${escapeHtml(translator(locale)('Derived incrementally from Nginx edge access logs without external tracking scripts.'))}</p>${range}</div><time class="xp-mono xp-tabular" datetime="${escapeHtml(snapshot.at)}">${renderLtrValue(formatDisplayDateTime(snapshot.at))}</time></header>`
 }
 
 const analyticsInvalid = (locale: Locale): string => {
@@ -230,8 +230,8 @@ export function renderWebsiteAnalyticsChart(
     const observed = Number.isFinite(Date.parse(parsed.at)) ? renderLtrValue(formatDisplayDateTime(parsed.at)) : escapeHtml(text('Unavailable'))
     return shell.open +
       analyticsHeader(parsed, locale, window) +
-      `<div class="xp-card" data-analytics-empty="true" role="status" ><style>[data-analytics-empty]{display:flex;flex-direction:column;gap:var(--xp-space-group,24px)}[data-analytics-empty] .xp-panel-detail__facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:var(--xp-space-field,16px);margin:0}[data-analytics-empty] .xp-panel-detail__facts>div{display:flex;flex-direction:column;gap:var(--xp-space-label,8px);min-inline-size:0}[data-analytics-empty] dd{margin:0}</style><h3 style="margin:0;font-size:1rem;">${escapeHtml(text('No traffic rows were observed'))}</h3>` +
-      `<p class="xp-prose" style="margin:0;">${escapeHtml(text('The account-scoped analytics read returned no hourly rows for this range. Request, bandwidth and visitor totals are not shown because a missing row is not a measured zero.'))}</p>` +
+      `<div class="xp-card" data-analytics-empty="true" role="status" ><style>[data-analytics-empty]{display:flex;flex-direction:column;gap:var(--xp-space-group,24px)}[data-analytics-empty] .xp-panel-detail__facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:var(--xp-space-field,16px);margin:0}[data-analytics-empty] .xp-panel-detail__facts>div{display:flex;flex-direction:column;gap:var(--xp-space-label,8px);min-inline-size:0}[data-analytics-empty] dd{margin:0}</style><h3 class="xp-analytics-empty-title">${escapeHtml(text('No traffic rows were observed'))}</h3>` +
+      `<p class="xp-prose xp-analytics-empty-copy">${escapeHtml(text('The account-scoped analytics read returned no hourly rows for this range. Request, bandwidth and visitor totals are not shown because a missing row is not a measured zero.'))}</p>` +
       `<dl class="xp-panel-detail__facts"><div><dt>${escapeHtml(text('Observed at'))}</dt><dd><time class="xp-mono xp-tabular" datetime="${escapeHtml(parsed.at)}">${observed}</time></dd></div>` +
       (window ? `<div><dt>${escapeHtml(text('Range'))}</dt><dd>${escapeHtml(windowCopy(window, locale))}</dd></div>` : '') +
       `<div><dt>${escapeHtml(text('Series'))}</dt><dd>${escapeHtml(text('Empty observation'))}</dd></div></dl></div>` +
@@ -289,44 +289,44 @@ export function renderWebsiteAnalyticsChart(
     analyticsHeader(parsed, locale, window) +
     `<div class="xp-kpi-grid" >` +
     `<div class="xp-card xp-field">` +
-    `<div class="xp-label" style="font-size:0.82rem;color:var(--xp-text-secondary);">${escapeHtml(translator(locale)('Total Requests'))}</div>` +
-    `<div class="xp-kpi__value xp-tabular" data-live-kpi="web-requests" style="font-size:1.45rem;font-weight:700;margin:0;">${renderLtrValue(`${totals.requests.toLocaleString('en-US')}`)}</div>` +
-    `<div class="xp-mono xp-tabular" style="font-size:0.78rem;color:var(--xp-text-muted);">${renderLtrValue(`2xx: ${totals.status2xx} · 3xx: ${totals.status3xx} · 4xx: ${totals.status4xx} · 5xx: ${totals.status5xx}`)}</div>` +
+    `<div class="xp-label xp-analytics-kpi-label">${escapeHtml(translator(locale)('Total Requests'))}</div>` +
+    `<div class="xp-kpi__value xp-tabular xp-analytics-kpi-value" data-live-kpi="web-requests">${renderLtrValue(`${totals.requests.toLocaleString('en-US')}`)}</div>` +
+    `<div class="xp-mono xp-tabular xp-analytics-kpi-sub">${renderLtrValue(`2xx: ${totals.status2xx} · 3xx: ${totals.status3xx} · 4xx: ${totals.status4xx} · 5xx: ${totals.status5xx}`)}</div>` +
     `</div>` +
     `<div class="xp-card xp-field">` +
-    `<div class="xp-label" style="font-size:0.82rem;color:var(--xp-text-secondary);">${escapeHtml(translator(locale)('Edge Bandwidth'))}</div>` +
-    `<div class="xp-kpi__value xp-tabular" style="font-size:1.45rem;font-weight:700;margin:0;">${renderLtrValue(`${formatBytes(totals.bytes)}`)}</div>` +
-    `<div class="xp-mono xp-tabular" style="font-size:0.78rem;color:var(--xp-text-muted);">${renderLtrValue(`${totals.bytes.toLocaleString('en-US')}\u00a0B`)}</div>` +
+    `<div class="xp-label xp-analytics-kpi-label">${escapeHtml(translator(locale)('Edge Bandwidth'))}</div>` +
+    `<div class="xp-kpi__value xp-tabular xp-analytics-kpi-value">${renderLtrValue(`${formatBytes(totals.bytes)}`)}</div>` +
+    `<div class="xp-mono xp-tabular xp-analytics-kpi-sub">${renderLtrValue(`${totals.bytes.toLocaleString('en-US')}\u00a0B`)}</div>` +
     `</div>` +
     `<div class="xp-card xp-field">` +
-    `<div class="xp-label" style="font-size:0.82rem;color:var(--xp-text-secondary);">${escapeHtml(translator(locale)('Unique Visitors'))}</div>` +
-    `<div class="xp-kpi__value xp-tabular" style="font-size:1.45rem;font-weight:700;margin:0;">${renderLtrValue(`${totals.uniqueVisitors.toLocaleString('en-US')}`)}</div>` +
-    `<div class="xp-mono xp-tabular" style="font-size:0.78rem;color:var(--xp-text-muted);">Edge log cardinality</div>` +
+    `<div class="xp-label xp-analytics-kpi-label">${escapeHtml(translator(locale)('Unique Visitors'))}</div>` +
+    `<div class="xp-kpi__value xp-tabular xp-analytics-kpi-value">${renderLtrValue(`${totals.uniqueVisitors.toLocaleString('en-US')}`)}</div>` +
+    `<div class="xp-mono xp-tabular xp-analytics-kpi-sub">Edge log cardinality</div>` +
     `</div>` +
     `<div class="xp-card xp-field">` +
-    `<div class="xp-label" style="font-size:0.82rem;color:var(--xp-text-secondary);">${escapeHtml(translator(locale)('Cache Hit Ratio'))}</div>` +
-    `<div class="xp-kpi__value xp-tabular" data-live-kpi="web-cache-hit" style="font-size:1.45rem;font-weight:700;margin:0;">${renderLtrValue(`${totals.cacheHitRatioPercent.toFixed(1)}%`)}</div>` +
+    `<div class="xp-label xp-analytics-kpi-label">${escapeHtml(translator(locale)('Cache Hit Ratio'))}</div>` +
+    `<div class="xp-kpi__value xp-tabular xp-analytics-kpi-value" data-live-kpi="web-cache-hit">${renderLtrValue(`${totals.cacheHitRatioPercent.toFixed(1)}%`)}</div>` +
     `<div>${renderStatusBadge(cacheLevel, `Hit ${totalCacheHit} · Miss ${totalCacheMiss} · Bypass ${totalCacheBypass}`)}</div>` +
     `</div>` +
     `<div class="xp-card xp-field">` +
-    `<div class="xp-label" style="font-size:0.82rem;color:var(--xp-text-secondary);">${escapeHtml(translator(locale)('5xx Error Rate'))}</div>` +
-    `<div class="xp-kpi__value xp-tabular" style="font-size:1.45rem;font-weight:700;margin:0;">${renderLtrValue(`${totals.errorRatePercent.toFixed(2)}%`)}</div>` +
+    `<div class="xp-label xp-analytics-kpi-label">${escapeHtml(translator(locale)('5xx Error Rate'))}</div>` +
+    `<div class="xp-kpi__value xp-tabular xp-analytics-kpi-value">${renderLtrValue(`${totals.errorRatePercent.toFixed(2)}%`)}</div>` +
     `<div>${renderStatusBadge(errorLevel, `${totals.status5xx} 5xx responses`)}</div>` +
     `</div>` +
     `<div class="xp-card xp-field">` +
-    `<div class="xp-label" style="font-size:0.82rem;color:var(--xp-text-secondary);">${escapeHtml(translator(locale)('Avg / P95 Latency'))}</div>` +
-    `<div class="xp-kpi__value xp-tabular" data-live-kpi="web-p95" style="font-size:1.35rem;font-weight:700;margin:0;">${renderLtrValue(`${totals.avgRequestTimeMs.toFixed(1)} / ${totals.p95RequestTimeMs.toFixed(1)} ms`)}</div>` +
-    `<div class="xp-mono xp-tabular" style="font-size:0.78rem;color:var(--xp-text-muted);">${renderLtrValue(`Upstream avg: ${totals.avgUpstreamTimeMs.toFixed(1)} ms`)}</div>` +
+    `<div class="xp-label xp-analytics-kpi-label">${escapeHtml(translator(locale)('Avg / P95 Latency'))}</div>` +
+    `<div class="xp-kpi__value xp-tabular xp-analytics-kpi-value--latency" data-live-kpi="web-p95">${renderLtrValue(`${totals.avgRequestTimeMs.toFixed(1)} / ${totals.p95RequestTimeMs.toFixed(1)} ms`)}</div>` +
+    `<div class="xp-mono xp-tabular xp-analytics-kpi-sub">${renderLtrValue(`Upstream avg: ${totals.avgUpstreamTimeMs.toFixed(1)} ms`)}</div>` +
     `</div>` +
     `</div>` +
     `<div class="xp-card" >` +
     `<div class="xp-card__header">` +
     `<strong>${escapeHtml(translator(locale)('HTTP Status Breakdown (2xx / 3xx / 4xx / 5xx), Cache Ratio & P95 Response Time'))}</strong>` +
     `<div class="xp-chart-legend">` +
-    `<span><span class="xp-chart-swatch" style="background:var(--xp-chart-2xx);"></span>${escapeHtml(translator(locale)('2xx OK'))}</span>` +
-    `<span><span class="xp-chart-swatch" style="background:var(--xp-chart-4xx);"></span>${escapeHtml(translator(locale)('4xx Client Error'))}</span>` +
-    `<span><span class="xp-chart-swatch" style="background:var(--xp-chart-5xx);"></span>${escapeHtml(translator(locale)('5xx Server Error'))}</span>` +
-    `<span><span class="xp-chart-swatch" style="background:var(--xp-chart-latency);"></span>P95 ms</span>` +
+    `<span><span class="xp-chart-swatch xp-chart-swatch--2xx"></span>${escapeHtml(translator(locale)('2xx OK'))}</span>` +
+    `<span><span class="xp-chart-swatch xp-chart-swatch--4xx"></span>${escapeHtml(translator(locale)('4xx Client Error'))}</span>` +
+    `<span><span class="xp-chart-swatch xp-chart-swatch--5xx"></span>${escapeHtml(translator(locale)('5xx Server Error'))}</span>` +
+    `<span><span class="xp-chart-swatch xp-chart-swatch--latency"></span>P95 ms</span>` +
     `</div>` +
     `</div>` +
     `<div class="xp-chart-container">` +

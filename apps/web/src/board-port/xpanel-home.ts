@@ -9,53 +9,6 @@ import { HOME_TOOL_MATCHING_FUNCTIONS } from '../home-tools-client.ts'
 import { pageScript, pageScriptTag } from '../page-scripts.ts'
 
 
-// Preserve the approved light swatches; dark paint uses the existing semantic theme roles.
-// Fixed brand/logo colors are kept by their rendering sites.
-type HomeColorRole = 'ink' | 'surface' | 'border'
-const HOME_THEME_ROLES: Record<HomeColorRole, Readonly<Record<string, string>>> = {
-  "ink": {
-    "#101828": "--xp-text-primary",
-    "#344054": "--xp-text-secondary",
-    "#475467": "--xp-text-secondary",
-    "#5D6B7E": "--xp-text-muted",
-    "#98A2B3": "--xp-text-muted",
-    "#8A99AF": "--xp-text-muted",
-    "#C9D3E1": "--xp-text-secondary",
-    "#1D5BD6": "--xp-accent",
-    "#1546A8": "--xp-accent-hover",
-    "#0E7A4E": "--xp-status-ok-fg",
-    "#B54708": "--xp-status-warn-fg",
-    "#B42318": "--xp-status-critical-fg"
-  },
-  "surface": {
-    "#F5F6F8": "--xp-bg-canvas",
-    "#FFFFFF": "--xp-bg-surface",
-    "#F8F9FB": "--xp-bg-elevated",
-    "#EEF0F3": "--xp-bg-elevated",
-    "#E9ECF1": "--xp-border",
-    "#E8EFFD": "--xp-accent-soft",
-    "#F3F7FE": "--xp-accent-soft",
-    "#E7F5EE": "--xp-status-ok-bg",
-    "#FDECEA": "--xp-status-critical-bg",
-    "#FFF6EE": "--xp-status-warn-bg",
-    "#10182866": "--xp-nav-backdrop"
-  },
-  "border": {
-    "#E2E6EC": "--xp-border",
-    "#EEF0F3": "--xp-border",
-    "#D0D5DD": "--xp-border-strong",
-    "#C9CFD8": "--xp-border-strong",
-    "#E8EFFD": "--xp-accent-border",
-    "#C7D7F8": "--xp-accent-border",
-    "#F9C9A0": "--xp-status-warn-border",
-    "#1D5BD6": "--xp-border-focus"
-  }
-}
-const themeColor = (value: string, role: HomeColorRole = 'ink'): string => {
-  const token = HOME_THEME_ROLES[role][value.toUpperCase()]
-  return token ? `light-dark(${value},var(${token},${value}))` : value
-}
-
 type IconName = keyof typeof ICONS
 
 const ICONS = {
@@ -98,6 +51,8 @@ const ICONS = {
 
 export const MONO = "'IBM Plex Mono', monospace"
 
+const PCT_CSS = Array.from({ length: 101 }, (_, n) => `:where(.xp-bp-pct-${n}){width:${n}%}`).join('')
+
 const PORT_CSS = `.xp-board-port{line-height:normal;font-size:16px;font-kerning:auto;font-feature-settings:normal;font-synthesis:weight style small-caps;-webkit-font-smoothing:antialiased}
 .xp-board-port a{color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}.xp-board-port a:hover{color:light-dark(#1546A8,var(--xp-accent-hover,#1546A8))}
 .xp-board-port :focus-visible{outline:2px solid light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6));outline-offset:2px}
@@ -105,13 +60,165 @@ const PORT_CSS = `.xp-board-port{line-height:normal;font-size:16px;font-kerning:
 .xp-board-port [data-tool] > a:hover{background-color:light-dark(#F3F7FE,var(--xp-bg-elevated,#F3F7FE))}
 @media(prefers-reduced-motion:reduce){.xp-board-port :is([data-tool] > a,nav a,[data-action="logout"]){transition:none}}
 .xp-board-port p{max-inline-size:none}
-[data-home-desktop] [aria-labelledby="info-title"]{padding:var(--xp-space-card,24px)!important;gap:var(--xp-space-group,24px)!important}
+:where(.xp-bp-mono){font-family:'IBM Plex Mono',monospace}
+:where(.xp-bp-num){font-variant-numeric:tabular-nums}
+:where(.xp-bp-wrap){overflow-wrap:anywhere}
+:where(.xp-bp-pill){display:inline-flex;align-items:center;border-radius:999px;font-size:12px;font-weight:600}
+:where(.xp-bp-fs-11){font-size:11px}:where(.xp-bp-fs-12){font-size:12px}:where(.xp-bp-fs-13){font-size:13px}:where(.xp-bp-fs-14){font-size:14px}:where(.xp-bp-fs-15){font-size:15px}:where(.xp-bp-fs-16){font-size:16px}:where(.xp-bp-fs-17){font-size:17px}:where(.xp-bp-fs-18){font-size:18px}:where(.xp-bp-fs-22){font-size:22px}
+${PCT_CSS}
+:where(.xp-xh-flex-none){flex:none}:where(.xp-xh-flex-1){flex:1 1 auto}
+:where(.xp-xh-fw-500){font-weight:500}:where(.xp-xh-fw-600){font-weight:600}
+:where(.xp-xh-lh-16){line-height:1.6}:where(.xp-xh-lh-17){line-height:1.7}
+:where(.xp-xh-ta-right){text-align:right}
+:where(.xp-xh-rel){position:relative}
+:where(.xp-xh-color-muted){color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+:where(.xp-xh-color-disabled){color:light-dark(#98A2B3,var(--xp-text-muted,#98A2B3))}
+:where(.xp-xh-color-sec){color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+:where(.xp-xh-color-sec-dark){color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-color-pri){color:light-dark(#101828,var(--xp-text-primary,#101828))}
+:where(.xp-xh-color-accent){color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+:where(.xp-xh-color-warn){color:light-dark(#B54708,var(--xp-status-warn-fg,#B54708))}
+:where(.xp-xh-pill){gap:6px;padding:4px 10px}
+:where(.xp-xh-pill-dot){width:6px;height:6px;border-radius:50%}
+:where(.xp-xh-pill--ok){background:light-dark(#E7F5EE,var(--xp-status-ok-bg,#E7F5EE));color:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+:where(.xp-xh-pill-dot--ok){background:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+:where(.xp-xh-pill--bad){background:light-dark(#FDECEA,var(--xp-status-critical-bg,#FDECEA));color:light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+:where(.xp-xh-pill-dot--bad){background:light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+:where(.xp-xh-pill--warn){background:light-dark(#FFF6EE,var(--xp-status-warn-bg,#FFF6EE));color:light-dark(#B54708,var(--xp-status-warn-fg,#B54708))}
+:where(.xp-xh-pill-dot--warn){background:light-dark(#B54708,var(--xp-status-warn-fg,#B54708))}
+:where(.xp-xh-pill--accent){background:light-dark(#E8EFFD,var(--xp-accent-soft,#E8EFFD));color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+:where(.xp-xh-pill-dot--accent){background:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+:where(.xp-xh-pill--neutral){background:light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-pill-dot--neutral){background:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-nav-link){display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border-radius:8px;text-decoration:none;color:light-dark(#344054,var(--xp-text-secondary,#344054));background:light-dark(transparent,var(--xp-bg-surface,transparent));font-weight:500}
+:where(.xp-xh-nav-link--current){color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));background:light-dark(#E8EFFD,var(--xp-accent-soft,#E8EFFD));font-weight:600}
+:where(.xp-xh-nav-link--current-rtl){box-shadow:inset -3px 0 0 light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6))}
+:where(.xp-xh-nav-link--rtl){box-shadow:none}
+:where(.xp-xh-nav-link--disabled){color:light-dark(#98A2B3,var(--xp-text-muted,#98A2B3));cursor:not-allowed}
+:where(.xp-xh-nav-group){display:flex;flex-direction:column;gap:4px}
+:where(.xp-xh-nav-group--phone){gap:2px}
+:where(.xp-xh-nav-label){padding:0 12px;font-weight:600;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+:where(.xp-xh-nav-label--ltr){letter-spacing:0.02em}
+:where(.xp-xh-nav-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+:where(.xp-xh-lang-link){min-height:44px;display:inline-flex;align-items:center;padding:0 12px;border-radius:8px;font-weight:600;text-decoration:none}
+:where(.xp-xh-lang-link--phone){align-self:center;border-radius:0}
+:where(.xp-xh-font-rtl){font-family:sans-serif}:where(.xp-xh-font-ltr){font-family:'IBM Plex Sans',sans-serif}:where(.xp-xh-font-inherit){font-family:inherit}
+:where(.xp-xh-meta-value){flex:none;flex-shrink:0;white-space:nowrap}
+:where(.xp-xh-meta){display:inline-flex;align-items:baseline;gap:0.35em;flex:1 1 auto;min-width:0;font-variant-numeric:tabular-nums}
+:where(.xp-xh-flip){transform:scaleX(-1)}:where(.xp-xh-noflip){transform:none}
+:where(.xp-xh-tool-hint){flex:none;font-variant-numeric:tabular-nums}
+:where(.xp-xh-tool-row){display:flex;align-items:center;gap:10px;min-height:44px;padding:0 8px;border-radius:8px;text-decoration:none;color:light-dark(#101828,var(--xp-text-primary,#101828))}
+:where(.xp-xh-tool-row--phone){gap:12px;min-height:48px}
+:where(.xp-xh-tool-row--disabled){color:light-dark(#98A2B3,var(--xp-text-muted,#98A2B3));cursor:not-allowed}
+:where(.xp-xh-tool-well){flex:none;width:30px;height:30px;border-radius:8px;background:light-dark(#F3F7FE,var(--xp-accent-soft,#F3F7FE));border:1px solid light-dark(#E8EFFD,var(--xp-accent-border,#E8EFFD));color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));display:flex;align-items:center;justify-content:center}
+:where(.xp-xh-tool-well--phone){width:32px;height:32px}
+:where(.xp-xh-tool-name){flex:1 1 auto;min-width:0;font-weight:500}
+:where(.xp-xh-search-icon){position:absolute;inset-inline-start:12px;top:13px}
+:where(.xp-xh-dd){margin:0;text-align:end}:where(.xp-xh-dd--plan){font-weight:600}:where(.xp-xh-dd--stack){display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+:where(.xp-xh-side-meter){display:flex;flex-direction:column;gap:5px}
+:where(.xp-xh-side-meter-head){display:flex;justify-content:space-between;gap:8px}
+:where(.xp-xh-bar-sm){height:6px;border-radius:3px;background:light-dark(#E9ECF1,var(--xp-border,#E9ECF1));overflow:hidden}
+:where(.xp-xh-bar-sm-fill){height:6px;border-radius:3px;background:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+:where(.xp-xh-bar-fill--accent){background:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+:where(.xp-xh-bar-fill--warn){background:light-dark(#B54708,var(--xp-status-warn-fg,#B54708))}
+:where(.xp-xh-bar-fill--bad){background:light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+:where(.xp-xh-desktop-root){min-height:100vh;display:flex;flex-wrap:wrap;background:light-dark(#F5F6F8,var(--xp-bg-canvas,#F5F6F8));color:light-dark(#101828,var(--xp-text-primary,#101828))}
+:where(.xp-xh-desktop-nav){flex:1 1 248px;max-width:100%;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border-inline-end:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC));padding:20px 14px;display:flex;flex-direction:column;gap:16px}
+:where(.xp-xh-brand-link){display:flex;align-items:center;gap:10px;min-height:44px;padding:0 4px;text-decoration:none;color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+:where(.xp-xh-brand-mark){width:36px;height:36px;border-radius:8px;background:#101828;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-weight:600}
+:where(.xp-xh-brand-mark--sm){width:28px;height:28px;border-radius:7px;background:#101828;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-weight:600}
+:where(.xp-xh-side-card){display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:12px;border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC));background:light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))}
+:where(.xp-xh-side-head){display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+:where(.xp-xh-side-ident){display:flex;flex-direction:column;gap:2px;min-width:0}
+:where(.xp-xh-side-ident--rtl){align-items:flex-start}
+:where(.xp-xh-plan-pill){padding:3px 9px;background:light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-main){flex:999 1 560px;min-width:0;display:flex;flex-direction:column}
+:where(.xp-xh-header){display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px clamp(16px,3vw,32px);background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border-bottom:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+:where(.xp-xh-header-search-wrap){position:relative;flex:1 1 260px;max-width:420px}
+:where(.xp-xh-header-search){width:100%;min-height:44px;padding-inline-start:40px;padding-inline-end:44px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB));font-family:inherit;color:light-dark(#101828,var(--xp-text-primary,#101828))}
+:where(.xp-xh-search-kbd){position:absolute;inset-inline-end:10px;top:11px;min-width:22px;height:22px;padding:0 6px;display:flex;align-items:center;justify-content:center;border-radius:6px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+:where(.xp-xh-domain-pill){gap:6px;padding:4px 10px;background:light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-logout){min-height:44px;padding:0 12px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#344054,var(--xp-text-secondary,#344054));font-family:inherit;font-weight:600;cursor:pointer}
+:where(.xp-xh-logout--phone){flex:none;padding:0 10px}
+:where(.xp-xh-container){width:100%;max-width:1180px;margin:0 auto;padding:24px clamp(16px,3vw,32px) 52px;display:flex;flex-direction:column;gap:26px}
+:where(.xp-xh-page-head){display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px}
+:where(.xp-xh-page-title-wrap){display:flex;flex-direction:column;gap:6px;min-width:0;max-width:68ch}
+:where(.xp-xh-h1){margin:0;font-weight:600}
+:where(.xp-xh-lede){margin:0;color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+:where(.xp-xh-gen-wrap){display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+:where(.xp-xh-banner){display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:0 14px;border-radius:10px;border:1px solid light-dark(#F9C9A0,var(--xp-status-warn-border,#F9C9A0));background:light-dark(#FFF6EE,var(--xp-status-warn-bg,#FFF6EE))}
+:where(.xp-xh-banner-body){flex:1 1 320px;padding:11px 0}:where(.xp-xh-banner-body--rtl){padding:10px 0}
+:where(.xp-xh-banner-link){min-height:44px;display:inline-flex;align-items:center;font-weight:600}
+:where(.xp-xh-cols){display:flex;flex-wrap:wrap;align-items:flex-start;gap:26px}
+:where(.xp-xh-tools-col){flex:1.618 1 420px;min-width:0;display:flex;flex-direction:column;gap:16px}
+:where(.xp-xh-tools-head){display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px}
+:where(.xp-xh-h2){margin:0;font-weight:600}:where(.xp-xh-h2--changes){margin:0 0 8px;font-weight:600}
+:where(.xp-xh-filter-wrap){display:flex;flex-direction:column;gap:8px}
+:where(.xp-xh-filter-input){width:100%;min-height:44px;padding-inline-start:40px;padding-inline-end:12px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));font-family:inherit;color:light-dark(#101828,var(--xp-text-primary,#101828))}
+:where(.xp-xh-filter-input--rtl){text-align:start}
+:where(.xp-xh-tools-grid){display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:16px}
+:where(.xp-xh-group-card){display:flex;flex-direction:column;gap:6px;padding:16px 12px 10px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+:where(.xp-xh-group-head){display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:0 8px}
+:where(.xp-xh-group-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+:where(.xp-xh-aside){flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:26px}
+:where(.xp-xh-aside-card){display:flex;flex-direction:column;gap:10px;padding:20px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+:where(.xp-xh-aside-card--usage){gap:16px}:where(.xp-xh-aside-card--changes){gap:4px}
+:where(.xp-xh-info-dl){margin:0;display:flex;flex-direction:column}
+:where(.xp-xh-info-row){display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:9px 0}
+:where(.xp-xh-info-row--sep){border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))}
+:where(.xp-xh-usage-head){display:flex;align-items:center;justify-content:space-between;gap:8px}
+:where(.xp-xh-usage-link){min-height:44px;display:inline-flex;align-items:center;font-weight:600}
+:where(.xp-xh-usage-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}
+:where(.xp-xh-meter-item){display:flex;flex-direction:column;gap:6px}
+:where(.xp-xh-meter-head){display:flex;justify-content:space-between;gap:8px}
+:where(.xp-xh-bar-md){height:8px;border-radius:4px;background:light-dark(#E9ECF1,var(--xp-border,#E9ECF1));overflow:hidden}
+:where(.xp-xh-bar-md-fill){height:8px;border-radius:4px}
+:where(.xp-xh-changes-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+:where(.xp-xh-change-item){display:flex;flex-direction:column;gap:4px}
+:where(.xp-xh-change-item--only){padding:0}:where(.xp-xh-change-item--first){padding:0 0 12px}:where(.xp-xh-change-item--mid){padding:12px 0}:where(.xp-xh-change-item--last){padding:12px 0 0}
+:where(.xp-xh-change-item--sep){border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))}
+:where(.xp-xh-change-head){display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+:where(.xp-xh-change-action){align-self:flex-start;min-height:44px;display:inline-flex;align-items:center;font-weight:600}
+:where(.xp-xh-empty-changes){margin:0;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+:where(.xp-xh-drawer-wrap){position:absolute;inset:0;z-index:10}
+:where(.xp-xh-drawer-backdrop){position:absolute;inset:0;width:100%;height:100%;padding:0;border:none;background:light-dark(#10182866,var(--xp-nav-backdrop,#10182866))}
+:where(.xp-xh-drawer-panel){position:absolute;top:0;bottom:0;inset-inline-start:0;width:304px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border-inline-end:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC));display:flex;flex-direction:column}
+:where(.xp-xh-drawer-head){flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+:where(.xp-xh-drawer-close){flex:none;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-drawer-nav){flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 14px 20px;display:flex;flex-direction:column;gap:14px}
+:where(.xp-xh-drawer-card){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC));background:light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))}
+:where(.xp-xh-drawer-ident){display:flex;flex-direction:column;gap:2px;min-width:0}
+:where(.xp-xh-phone-root){width:390px;height:844px;position:relative;overflow:hidden;display:flex;flex-direction:column;background:light-dark(#F5F6F8,var(--xp-bg-canvas,#F5F6F8));color:light-dark(#101828,var(--xp-text-primary,#101828))}
+:where(.xp-xh-phone-header){flex:none;min-height:64px;display:flex;align-items:center;gap:8px;padding:8px 12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border-bottom:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+:where(.xp-xh-phone-menu-btn){flex:none;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+:where(.xp-xh-phone-brand){display:flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;text-decoration:none}
+:where(.xp-xh-phone-main){flex:1 1 auto;min-height:0;overflow-y:auto;padding:16px 16px 32px;display:flex;flex-direction:column;gap:16px}
+:where(.xp-xh-phone-intro){display:flex;flex-direction:column;gap:4px}
+:where(.xp-xh-sr-only){position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:where(.xp-xh-phone-usage){display:flex;flex-direction:column;gap:4px}
+:where(.xp-xh-phone-meter-list){list-style:none;margin:0 -16px;padding:0 16px 6px;display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding-inline:16px}
+:where(.xp-xh-phone-meter-card){flex:none;width:150px;scroll-snap-align:start;display:flex;flex-direction:column;gap:6px;padding:12px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+:where(.xp-xh-phone-tools-head){display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+:where(.xp-xh-phone-groups){display:flex;flex-direction:column;gap:8px;margin-top:-8px}
+:where(.xp-xh-phone-group){border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC));overflow:hidden}
+:where(.xp-xh-phone-group-btn){width:100%;min-height:52px;display:flex;align-items:center;gap:12px;padding:0 16px;border:none;background:transparent;font-family:inherit;font-weight:600;color:light-dark(#101828,var(--xp-text-primary,#101828));text-align:start}
+:where(.xp-xh-phone-group-panel){display:none;flex-direction:column;list-style:none;margin:0;padding:4px 8px 8px;border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))}
+:where(.xp-xh-phone-group-panel--open){display:flex}
+:where(.xp-xh-rot-180){transform:rotate(180deg)}
+:where(.xp-xh-phone-footer){display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+[hidden]{display:none}
+#xpanel-home-drawer-host:not([hidden]){display:contents}
+:where(.xp-xh-tool-empty){display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:40px 24px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px dashed light-dark(#C9CFD8,var(--xp-border-strong,#C9CFD8));text-align:center}
+:where(.xp-xh-tool-empty--phone){justify-content:flex-start;gap:8px;padding:28px 20px}
+:where(.xp-xh-empty-copy){margin:0;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+:where(.xp-xh-copy-narrow){max-width:46ch}
+[data-home-desktop] [aria-labelledby="info-title"]{padding:var(--xp-space-card,24px);gap:var(--xp-space-group,24px)}
 [data-home-desktop] [aria-labelledby="info-title"] dl{gap:var(--xp-space-field,16px)}
-[data-home-desktop] [aria-labelledby="info-title"] dl>div{flex-direction:column;align-items:stretch!important;gap:var(--xp-space-label,8px)!important;padding:0!important;border:0!important}
-[data-home-desktop] [aria-labelledby="info-title"] dd{text-align:start!important;align-items:stretch!important;min-inline-size:0;overflow-wrap:anywhere}
+[data-home-desktop] [aria-labelledby="info-title"] dl>div{flex-direction:column;align-items:stretch;gap:var(--xp-space-label,8px);padding:0;border:0}
+[data-home-desktop] [aria-labelledby="info-title"] dd{text-align:start;align-items:stretch;min-inline-size:0;overflow-wrap:anywhere}
 [data-home-desktop] label[for="tool-filter"]{box-sizing:border-box;padding-inline-start:41px}
-[data-home-desktop] #tool-filter{text-align:match-parent!important}
-[data-home-desktop][dir="rtl"] #tool-filter{padding-right:40px!important;padding-left:12px!important;text-align:right!important}
+[data-home-desktop] #tool-filter{text-align:match-parent}
+[data-home-desktop][dir="rtl"] #tool-filter{padding-right:40px;padding-left:12px;text-align:right}
 
 [data-home-desktop] .xp-user-menu,[data-home-phone] .xp-user-menu{flex:none;margin:0}
 [data-home-desktop] .xp-user-menu__summary,[data-home-phone] .xp-user-menu__summary,[data-home-desktop] .xp-home-avatar,[data-home-phone] .xp-home-avatar{box-sizing:border-box;display:flex;align-items:center;justify-content:center;inline-size:44px;block-size:44px;min-block-size:44px;padding:0;border:1px solid light-dark(#C7D7F8,var(--xp-accent-border,#C7D7F8));border-radius:50%;background:light-dark(#E8EFFD,var(--xp-accent-soft,#E8EFFD));color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));font-family:'IBM Plex Mono',monospace;font-size:15px;font-weight:600;list-style:none}
@@ -240,23 +347,34 @@ const NAV: NavGroup[] = [
   ] },
 ]
 
-const iconSvg = (name: IconName, size: number, style = ''): string =>
-  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${style}><path d="${ICONS[name]}"></path></svg>`
+const iconSvg = (name: IconName, size: number, cls = ''): string =>
+  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${cls ? ` class="${cls}"` : ''}><path d="${ICONS[name]}"></path></svg>`
 
-const bareIcon = (name: IconName, style = ''): string =>
-  `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${style}><path d="${ICONS[name]}"></path></svg>`
+const bareIcon = (name: IconName, cls = ''): string =>
+  `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${cls ? ` class="${cls}"` : ''}><path d="${ICONS[name]}"></path></svg>`
 
 const TOOL_COUNT = msgid('{count, plural, one {# tool} other {# tools}}')
 
 /** The languages a switch offers: every registered locale except the current one. */
 
-const pill = (label: string, bg: string, fg: string): string =>
-  `<span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: ${themeColor(bg, 'surface')}; color: ${themeColor(fg)}; font-size: 12px; font-weight: 600"><span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: ${themeColor(fg)}"></span>${escapeHtml(label)}</span>`
+const pillTone = (bg: string, fg: string): 'ok' | 'bad' | 'warn' | 'accent' | 'neutral' => {
+  const key = `${bg.toUpperCase()}:${fg.toUpperCase()}`
+  if (key === '#E7F5EE:#0E7A4E') return 'ok'
+  if (key === '#FDECEA:#B42318') return 'bad'
+  if (key === '#FFF6EE:#B54708') return 'warn'
+  if (key === '#E8EFFD:#1D5BD6') return 'accent'
+  return 'neutral'
+}
 
-const meterPaint = (pct: number): { color: string; noteColor: string; noteWeight: string } => ({
-  color: pct >= 95 ? '#B42318' : pct >= 80 ? '#B54708' : '#1D5BD6',
-  noteColor: pct >= 80 ? '#B54708' : '#5D6B7E',
-  noteWeight: pct >= 80 ? '600' : '500',
+const pill = (label: string, bg: string, fg: string): string => {
+  const tone = pillTone(bg, fg)
+  return `<span class="xp-bp-pill xp-xh-pill xp-xh-pill--${tone}"><span aria-hidden="true" class="xp-xh-pill-dot xp-xh-pill-dot--${tone}"></span>${escapeHtml(label)}</span>`
+}
+
+const meterPaint = (pct: number): { barClass: string; noteColorClass: string; noteWeightClass: string } => ({
+  barClass: pct >= 95 ? 'xp-xh-bar-fill--bad' : pct >= 80 ? 'xp-xh-bar-fill--warn' : 'xp-xh-bar-fill--accent',
+  noteColorClass: pct >= 80 ? 'xp-xh-color-warn' : 'xp-xh-color-muted',
+  noteWeightClass: pct >= 80 ? 'xp-xh-fw-600' : 'xp-xh-fw-500',
 })
 
 export interface HomeMeter {
@@ -432,24 +550,24 @@ export const totalCount = (groups: HomeGroupView[], locale: Locale, phone: boole
   return t('{count, plural, one {# tool} other {# tools}} in {groups} groups', { count, groups: groups.length })
 }
 
-const linkStyle = (current: boolean, rtl: boolean, phone: boolean): string => {
-  const base = `display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: ${phone ? 15 : 14}px; text-decoration: none; color: ${themeColor(current ? '#1D5BD6' : '#344054')}; background: ${themeColor(current ? '#E8EFFD' : 'transparent', 'surface')}; font-weight: ${current ? 600 : 500}`
-  return rtl ? `${base}; box-shadow: ${current ? 'inset -3px 0 0 light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6))' : 'none'}` : base
-}
+const linkClass = (current: boolean, rtl: boolean, phone: boolean): string => [
+  'xp-xh-nav-link',
+  phone ? 'xp-bp-fs-15' : 'xp-bp-fs-14',
+  current ? 'xp-xh-nav-link--current' : '',
+  rtl ? (current ? 'xp-xh-nav-link--current-rtl' : 'xp-xh-nav-link--rtl') : '',
+].filter(Boolean).join(' ')
 
 const navHtml = (groups: HomeNavView[], locale: Locale, phone: boolean): string => {
   const rtl = localeDirection(locale) === 'rtl'
   const unavailable = translator(locale)('Unavailable')
-  const labelStyle = rtl
-    ? 'padding: 0 12px; font-size: 12px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))'
-    : 'padding: 0 12px; font-size: 11px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); letter-spacing: 0.02em'
+  const labelClass = rtl ? 'xp-xh-nav-label xp-bp-fs-12' : 'xp-xh-nav-label xp-xh-nav-label--ltr xp-bp-fs-11'
   return groups.map(group => {
     const items = group.items.map(item => item.enabled === false
-      ? `<li><span aria-disabled="true" style="${linkStyle(false, rtl, phone)}; color: light-dark(#98A2B3,var(--xp-text-muted,#98A2B3)); cursor: not-allowed">${iconSvg(item.icon, 18, ' style="flex: none"')}<span>${escapeHtml(item.label)} · ${unavailable}</span></span></li>`
-      : `<li><a href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.route ?? item.href)}" aria-current="${item.current ? 'page' : 'false'}" style="${linkStyle(item.current, rtl, phone)}">${iconSvg(item.icon, 18, ' style="flex: none"')}<span>${escapeHtml(item.label)}</span></a></li>`).join('')
-    return `<div style="display: flex; flex-direction: column; gap: ${phone ? 2 : 4}px">
-        <span id="${group.id}" style="${labelStyle}">${escapeHtml(group.label)}</span>
-        <ul aria-labelledby="${group.id}" style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px">${items}</ul>
+      ? `<li><span aria-disabled="true" class="${linkClass(false, rtl, phone)} xp-xh-nav-link--disabled">${iconSvg(item.icon, 18, 'xp-xh-flex-none')}<span>${escapeHtml(item.label)} · ${unavailable}</span></span></li>`
+      : `<li><a href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.route ?? item.href)}" aria-current="${item.current ? 'page' : 'false'}" class="${linkClass(item.current, rtl, phone)}">${iconSvg(item.icon, 18, 'xp-xh-flex-none')}<span>${escapeHtml(item.label)}</span></a></li>`).join('')
+    return `<div class="${phone ? 'xp-xh-nav-group xp-xh-nav-group--phone' : 'xp-xh-nav-group'}">
+        <span id="${group.id}" class="${labelClass}">${escapeHtml(group.label)}</span>
+        <ul aria-labelledby="${group.id}" class="xp-xh-nav-list">${items}</ul>
       </div>`
   }).join('')
 }
@@ -457,51 +575,51 @@ const navHtml = (groups: HomeNavView[], locale: Locale, phone: boolean): string 
 /** Links to the other registered languages, each named and tagged in its own language. */
 const langLinks = (locale: Locale, phone: boolean): string => alternateLocales(locale).map(info => {
   const dir = info.dir === 'ltr' && localeDirection(locale) === 'rtl' ? ' dir="ltr"' : ''
-  const font = info.dir === 'rtl' ? 'sans-serif' : "'IBM Plex Sans', sans-serif"
-  return `<a href="?lang=${info.tag}" data-lang-switch="${info.tag}" lang="${info.tag}" hreflang="${info.tag}"${dir} style="${phone ? 'align-self: center; ' : ''}min-height: 44px; display: inline-flex; align-items: center; padding: 0 12px; ${phone ? '' : 'border-radius: 8px; '}font-family: ${font}; font-size: 14px; font-weight: 600; text-decoration: none">${escapeHtml(info.nativeName)}</a>`
+  const fontClass = info.dir === 'rtl' ? 'xp-xh-font-rtl' : 'xp-xh-font-ltr'
+  const phoneClass = phone ? ' xp-xh-lang-link--phone' : ''
+  return `<a href="?lang=${info.tag}" data-lang-switch="${info.tag}" lang="${info.tag}" hreflang="${info.tag}"${dir} class="xp-xh-lang-link${phoneClass} ${fontClass} xp-bp-fs-14">${escapeHtml(info.nativeName)}</a>`
 }).join('')
 
-const metaHtml = (text: string, dir: 'ltr' | 'rtl', font: string, color: string): string => {
+const metaHtml = (text: string, dir: 'ltr' | 'rtl', font: string, colorClass: string): string => {
   const pieces = metaPieces(text)
   if (pieces.length === 0) return ''
+  const fontClass = font === MONO ? 'xp-bp-mono' : 'xp-xh-font-inherit'
   const body = pieces.map(piece => piece.kind === 'value'
-    ? `<bdi data-meta-value dir="ltr" style="flex: none; flex-shrink: 0; white-space: nowrap">${escapeHtml(piece.text)}</bdi>`
+    ? `<bdi data-meta-value dir="ltr" class="xp-xh-meta-value">${escapeHtml(piece.text)}</bdi>`
     : `<span data-meta-label>${escapeHtml(piece.text)}</span>`).join('')
-  return `<span data-meta title="${escapeHtml(text)}" dir="${dir}" style="display: inline-flex; align-items: baseline; gap: 0.35em; flex: 1 1 auto; min-width: 0; font-size: 12px; color: ${themeColor(color)}; font-variant-numeric: tabular-nums; font-family: ${font}">${body}</span>`
+  return `<span data-meta title="${escapeHtml(text)}" dir="${dir}" class="xp-xh-meta xp-bp-fs-12 ${colorClass} ${fontClass}">${body}</span>`
 }
 
 const toolRow = (item: HomeToolView, rtl: boolean, phone: boolean): string => {
-  const svgStyle = rtl ? ` style="transform: ${item.flip ? 'scaleX(-1)' : 'none'}"` : ''
-  const hintColor = item.enabled ? '#5D6B7E' : '#98A2B3'
+  const svgClass = rtl ? (item.flip ? 'xp-xh-flip' : 'xp-xh-noflip') : ''
+  const hintColorClass = item.enabled ? 'xp-xh-color-muted' : 'xp-xh-color-disabled'
+  const hintFontClass = item.hintFont === MONO ? 'xp-bp-mono' : 'xp-xh-font-inherit'
   const hint = rtl
-    ? metaHtml(item.hint, item.hintDir, item.hintFont, hintColor)
-    : `<span style="flex: none; font-size: 12px; color: ${themeColor(hintColor)}; font-variant-numeric: tabular-nums; font-family: ${item.hintFont}">${escapeHtml(item.hint)}</span>`
-  const well = phone ? 'width: 32px; height: 32px' : 'width: 30px; height: 30px'
-  const row = phone
-    ? 'display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 8px; border-radius: 8px; text-decoration: none; color: light-dark(#101828,var(--xp-text-primary,#101828)); font-size: 15px'
-    : 'display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px; border-radius: 8px; text-decoration: none; color: light-dark(#101828,var(--xp-text-primary,#101828)); font-size: 14px'
-  const icon = `<span aria-hidden="true" style="flex: none; ${well}; border-radius: 8px; background: light-dark(#F3F7FE,var(--xp-accent-soft,#F3F7FE)); border: 1px solid light-dark(#E8EFFD,var(--xp-accent-border,#E8EFFD)); color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6)); display: flex; align-items: center; justify-content: center">${bareIcon(item.icon, svgStyle)}</span><span style="flex: 1 1 auto; min-width: 0; font-weight: 500">${escapeHtml(item.name)}</span>${hint}`
+    ? metaHtml(item.hint, item.hintDir, item.hintFont, hintColorClass)
+    : `<span class="xp-xh-tool-hint xp-bp-fs-12 ${hintColorClass} ${hintFontClass}">${escapeHtml(item.hint)}</span>`
+  const wellClass = phone ? 'xp-xh-tool-well xp-xh-tool-well--phone' : 'xp-xh-tool-well'
+  const rowClass = phone ? 'xp-xh-tool-row xp-xh-tool-row--phone xp-bp-fs-15' : 'xp-xh-tool-row xp-bp-fs-14'
+  const icon = `<span aria-hidden="true" class="${wellClass}">${bareIcon(item.icon, svgClass)}</span><span class="xp-xh-tool-name">${escapeHtml(item.name)}</span>${hint}`
   if (!item.enabled) {
-    const disabled = `${row}; color: light-dark(#98A2B3,var(--xp-text-muted,#98A2B3)); cursor: not-allowed`
-    return `<li data-tool="true" data-tool-wiring="soon" data-tool-keys="${escapeHtml(item.keys)}"><span aria-disabled="true" style="${disabled}">${icon}</span></li>`
+    return `<li data-tool="true" data-tool-wiring="soon" data-tool-keys="${escapeHtml(item.keys)}"><span aria-disabled="true" class="${rowClass} xp-xh-tool-row--disabled">${icon}</span></li>`
   }
-  return `<li data-tool="true" data-tool-keys="${escapeHtml(item.keys)}"><a href="${escapeHtml(item.href)}" style="${row}">${icon}</a></li>`
+  return `<li data-tool="true" data-tool-keys="${escapeHtml(item.keys)}"><a href="${escapeHtml(item.href)}" class="${rowClass}">${icon}</a></li>`
 }
 
 const tech = (value: string, rtl: boolean): string => rtl && !/[\u0600-\u06FF]/.test(value) ? `<bdi dir="ltr">${escapeHtml(value)}</bdi>` : escapeHtml(value)
 
 export const monoSpan = (value: string, rtl: boolean): string => rtl
-  ? `<bdi dir="ltr" style="font-family: ${MONO}; font-size: 13px">${escapeHtml(value)}</bdi>`
-  : `<span style="font-family: ${MONO}; font-size: 13px">${escapeHtml(value)}</span>`
+  ? `<bdi dir="ltr" class="xp-bp-mono xp-bp-fs-13">${escapeHtml(value)}</bdi>`
+  : `<span class="xp-bp-mono xp-bp-fs-13">${escapeHtml(value)}</span>`
 
-const searchIcon = `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))" stroke-width="2" stroke-linecap="round" style="position: absolute; inset-inline-start: 12px; top: 13px"><path d="M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M20 20l-4-4"></path></svg>`
+const searchIcon = `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))" stroke-width="2" stroke-linecap="round" class="xp-xh-search-icon"><path d="M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M20 20l-4-4"></path></svg>`
 
-const warnIcon = `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#B54708,var(--xp-status-warn-fg,#B54708))" stroke-width="2" stroke-linecap="round" style="flex: none"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path></svg>`
+const warnIcon = `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#B54708,var(--xp-status-warn-fg,#B54708))" stroke-width="2" stroke-linecap="round" class="xp-xh-flex-none"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path></svg>`
 
-const DD_MONO = `margin: 0; font-size: 13px; font-family: ${MONO}; text-align: end`
-const DD_WRAP = `${DD_MONO}; overflow-wrap: anywhere`
-const DD_PLAN = 'margin: 0; font-size: 13px; text-align: end; font-weight: 600'
-const DD_STACK = 'margin: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: end'
+const DD_MONO = 'xp-xh-dd xp-bp-fs-13 xp-bp-mono'
+const DD_WRAP = 'xp-xh-dd xp-bp-fs-13 xp-bp-mono xp-bp-wrap'
+const DD_PLAN = 'xp-xh-dd xp-bp-fs-13 xp-xh-dd--plan'
+const DD_STACK = 'xp-xh-dd xp-xh-dd--stack'
 
 export const infoRows = (input: {
   locale: Locale
@@ -535,8 +653,8 @@ export const infoRows = (input: {
 }
 
 const signInEmpty = (rtl: boolean): string => rtl
-  ? `<bdi dir="ltr" style="font-size: 13px; font-variant-numeric: tabular-nums">—</bdi>`
-  : `<span style="font-size: 13px; font-variant-numeric: tabular-nums">—</span>`
+  ? `<bdi dir="ltr" class="xp-bp-fs-13 xp-bp-num">—</bdi>`
+  : `<span class="xp-bp-fs-13 xp-bp-num">—</span>`
 
 const finite = (value: number | 'unlimited' | undefined): number | null => typeof value === 'number' ? value : null
 
@@ -699,8 +817,8 @@ const liveGeneration = (facts: LiveFacts): { pill: { label: string; bg: string; 
   const neutral = { label: '—', bg: '#EEF0F3', fg: '#344054' }
   if (!facts.generationId) return { pill: neutral, html: '<span>—</span>' }
   const t = translator(facts.locale)
-  if (localeDirection(facts.locale) === 'rtl') return { pill: neutral, html: `<span>${t('Generation {id}', { id: `<bdi dir="ltr" style="font-variant-numeric: tabular-nums">${facts.generationId}</bdi>` })}</span>` }
-  return { pill: neutral, html: `<span style="font-variant-numeric: tabular-nums">${t('Generation {id}', { id: facts.generationId })}</span>` }
+  if (localeDirection(facts.locale) === 'rtl') return { pill: neutral, html: `<span>${t('Generation {id}', { id: `<bdi dir="ltr" class="xp-bp-num">${facts.generationId}</bdi>` })}</span>` }
+  return { pill: neutral, html: `<span class="xp-bp-num">${t('Generation {id}', { id: facts.generationId })}</span>` }
 }
 
 const desktopFromFacts = (facts: LiveFacts, actionHtml: string, qualified?: ReadonlySet<string>, signOutLabel?: string): HomeDesktopModel => {
@@ -869,9 +987,11 @@ const homeControls = (model: { locale: Locale; theme?: 'dark' | 'light'; realtim
   return `${renderPageSearchButton(locale)}${renderLiveUpdatesIndicator(locale, model.realtimeEnabled === true)}<a href="?theme=${nextTheme}" class="xp-btn xp-btn--ghost" data-theme-toggle="${nextTheme}">${themeLabel}</a>`
 }
 
+const pctClass = (pct: number): string => `xp-bp-pct-${Math.max(0, Math.min(100, Math.round(pct)))}`
+
 const sideMeter = (label: string, value: string, pct: number, rtl: boolean): string => {
-  const shown = rtl ? `<bdi dir="ltr" style="color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-weight: 500; font-variant-numeric: tabular-nums">${escapeHtml(value)}</bdi>` : `<span style="color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-weight: 500; font-variant-numeric: tabular-nums">${escapeHtml(value)}</span>`
-  return `<div style="display: flex; flex-direction: column; gap: 5px"><div style="display: flex; justify-content: space-between; gap: 8px; font-size: 12px"><span style="color: light-dark(#475467,var(--xp-text-secondary,#475467))">${escapeHtml(label)}</span>${shown}</div><div aria-hidden="true" style="height: 6px; border-radius: 3px; background: light-dark(#E9ECF1,var(--xp-border,#E9ECF1)); overflow: hidden"><div style="width: ${pct}%; height: 6px; border-radius: 3px; background: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))"></div></div></div>`
+  const shown = rtl ? `<bdi dir="ltr" class="xp-xh-color-sec-dark xp-xh-fw-500 xp-bp-num">${escapeHtml(value)}</bdi>` : `<span class="xp-xh-color-sec-dark xp-xh-fw-500 xp-bp-num">${escapeHtml(value)}</span>`
+  return `<div class="xp-xh-side-meter"><div class="xp-xh-side-meter-head xp-bp-fs-12"><span class="xp-xh-color-sec">${escapeHtml(label)}</span>${shown}</div><div aria-hidden="true" class="xp-xh-bar-sm"><div class="xp-xh-bar-sm-fill ${pctClass(pct)}"></div></div></div>`
 }
 
 export const renderDesktop = (model: HomeDesktopModel): string => {
@@ -879,119 +999,120 @@ export const renderDesktop = (model: HomeDesktopModel): string => {
   const t = translator(locale)
   const rtl = localeDirection(locale) === 'rtl'
   const brand = rtl
-    ? `<bdi dir="ltr" style="font-family: ${MONO}; font-size: 17px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">xPanel</bdi>`
-    : `<span style="font-family: ${MONO}; font-size: 17px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">xPanel</span>`
-  const identityAlign = rtl ? ' align-items: flex-start;' : ''
+    ? `<bdi dir="ltr" class="xp-bp-mono xp-bp-fs-17 xp-xh-fw-500 xp-xh-color-accent">xPanel</bdi>`
+    : `<span class="xp-bp-mono xp-bp-fs-17 xp-xh-fw-500 xp-xh-color-accent">xPanel</span>`
+  const identityAlignClass = rtl ? ' xp-xh-side-ident--rtl' : ''
   const planPill = rtl ? `<bdi dir="ltr">${escapeHtml(model.planLabel)}</bdi>` : escapeHtml(model.planLabel)
   const domainPill = rtl ? `<bdi dir="ltr">${escapeHtml(model.domain)}</bdi>` : escapeHtml(model.domain)
-  const countStyle = rtl ? 'font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))' : 'font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); font-variant-numeric: tabular-nums'
+  const countClass = rtl ? 'xp-bp-fs-12 xp-xh-color-muted' : 'xp-bp-fs-12 xp-xh-color-muted xp-bp-num'
   const groups = model.groups.map((group, index) => {
     const tools = group.tools.map(item => toolRow(item, rtl, false)).join('')
-    return `<section data-tool-group="true" data-show="flex" data-size="${group.size}" data-group-label="${escapeHtml(group.label)}" aria-labelledby="tools-group-${index}" style="display: flex; flex-direction: column; gap: 6px; padding: 16px 12px 10px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-                <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 8px">
-                  <h3 id="tools-group-${index}" style="margin: 0; font-size: 15px; font-weight: 600">${escapeHtml(group.label)}</h3>
-                  <span data-group-count="true" data-rest="${escapeHtml(group.countText)}" style="${countStyle}">${escapeHtml(group.countText)}</span>
+    return `<section data-tool-group="true" data-show="flex" data-size="${group.size}" data-group-label="${escapeHtml(group.label)}" aria-labelledby="tools-group-${index}" class="xp-xh-group-card">
+                <div class="xp-xh-group-head">
+                  <h3 id="tools-group-${index}" class="xp-xh-h2 xp-bp-fs-15">${escapeHtml(group.label)}</h3>
+                  <span data-group-count="true" data-rest="${escapeHtml(group.countText)}" class="${countClass}">${escapeHtml(group.countText)}</span>
                 </div>
-                <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">${tools}</ul>
+                <ul class="xp-xh-group-list">${tools}</ul>
               </section>`
   }).join('')
-  const info = model.info.map((row, index) => `<div style="display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0${index ? '; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))' : ''}"><dt style="font-size: 13px; color: light-dark(#475467,var(--xp-text-secondary,#475467))">${escapeHtml(row.label)}</dt><dd style="${row.ddStyle}">${row.valueHtml}</dd></div>`).join('')
+  const info = model.info.map((row, index) => `<div class="${index ? 'xp-xh-info-row xp-xh-info-row--sep' : 'xp-xh-info-row'}"><dt class="xp-bp-fs-13 xp-xh-color-sec">${escapeHtml(row.label)}</dt><dd class="${row.ddStyle}">${row.valueHtml}</dd></div>`).join('')
   const meters = model.meters.map(meter => {
     const paint = meterPaint(meter.pct)
     const value = rtl
-      ? `<bdi dir="ltr" style="color: light-dark(#475467,var(--xp-text-secondary,#475467)); font-variant-numeric: tabular-nums">${escapeHtml(meter.value)}</bdi>`
-      : `<span style="color: light-dark(#475467,var(--xp-text-secondary,#475467)); font-variant-numeric: tabular-nums">${escapeHtml(meter.value)}</span>`
-    return `<li style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between; gap: 8px; font-size: 13px"><span style="font-weight: 600">${escapeHtml(meter.label)}</span>${value}</div><div aria-hidden="true" style="height: 8px; border-radius: 4px; background: light-dark(#E9ECF1,var(--xp-border,#E9ECF1)); overflow: hidden"><div style="height: 8px; width: ${meter.pct}%; background: ${themeColor(paint.color)}; border-radius: 4px"></div></div><span style="font-size: 12px; color: ${themeColor(paint.noteColor)}">${rtl ? isolateLtrRuns(meter.note) : escapeHtml(meter.note)}</span></li>`
+      ? `<bdi dir="ltr" class="xp-xh-color-sec xp-bp-num">${escapeHtml(meter.value)}</bdi>`
+      : `<span class="xp-xh-color-sec xp-bp-num">${escapeHtml(meter.value)}</span>`
+    return `<li class="xp-xh-meter-item"><div class="xp-xh-meter-head xp-bp-fs-13"><span class="xp-xh-fw-600">${escapeHtml(meter.label)}</span>${value}</div><div aria-hidden="true" class="xp-xh-bar-md"><div class="xp-xh-bar-md-fill ${paint.barClass} ${pctClass(meter.pct)}"></div></div><span class="xp-bp-fs-12 ${paint.noteColorClass}">${rtl ? isolateLtrRuns(meter.note) : escapeHtml(meter.note)}</span></li>`
   }).join('')
-  const line = rtl ? '1.7' : '1.6'
+  const lineClass = rtl ? 'xp-xh-lh-17' : 'xp-xh-lh-16'
   const changes = model.changes.length
-    ? `<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">${model.changes.map((change, index) => {
+    ? `<ol class="xp-xh-changes-list">${model.changes.map((change, index) => {
         const last = index === model.changes.length - 1
-        const pad = model.changes.length === 1 ? '0' : index === 0 ? '0 0 12px' : last ? '12px 0 0' : '12px 0'
-        const border = index === 0 ? '' : '; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))'
-        const action = change.actionHref ? `<a href="${escapeHtml(change.actionHref)}" style="align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; font-size: 13px; font-weight: 600">${escapeHtml(change.actionLabel ?? '')}</a>` : ''
-        return `<li style="display: flex; flex-direction: column; gap: 4px; padding: ${pad}${border}"><div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">${pill(change.pill, change.pillBg, change.pillFg)}<span style="font-size: 14px; font-weight: 600">${change.titleHtml}</span></div>${change.detailHtml ? `<span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); line-height: ${line}">${change.detailHtml}</span>` : ''}${action}</li>`
+        const padClass = model.changes.length === 1 ? 'xp-xh-change-item--only' : index === 0 ? 'xp-xh-change-item--first' : last ? 'xp-xh-change-item--last' : 'xp-xh-change-item--mid'
+        const sepClass = index === 0 ? '' : ' xp-xh-change-item--sep'
+        const action = change.actionHref ? `<a href="${escapeHtml(change.actionHref)}" class="xp-xh-change-action xp-bp-fs-13">${escapeHtml(change.actionLabel ?? '')}</a>` : ''
+        return `<li class="xp-xh-change-item ${padClass}${sepClass}"><div class="xp-xh-change-head">${pill(change.pill, change.pillBg, change.pillFg)}<span class="xp-bp-fs-14 xp-xh-fw-600">${change.titleHtml}</span></div>${change.detailHtml ? `<span class="xp-bp-fs-12 xp-xh-color-muted ${lineClass}">${change.detailHtml}</span>` : ''}${action}</li>`
       }).join('')}</ol>`
-    : `<p role="status" style="margin: 0; font-size: 13px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); line-height: ${line}">${escapeHtml(model.emptyChanges)}</p>`
+    : `<p role="status" class="xp-xh-empty-changes xp-bp-fs-13 ${lineClass}">${escapeHtml(model.emptyChanges)}</p>`
   const banner = model.bannerHtml
-    ? `<div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 0 14px; border-radius: 10px; border: 1px solid light-dark(#F9C9A0,var(--xp-status-warn-border,#F9C9A0)); background: light-dark(#FFF6EE,var(--xp-status-warn-bg,#FFF6EE)); font-size: 13px; line-height: ${line}">${warnIcon}<span style="flex: 1 1 320px; padding: ${rtl ? '10px' : '11px'} 0">${model.bannerHtml}</span><a href="${escapeHtml(model.bannerHref)}" style="min-height: 44px; display: inline-flex; align-items: center; font-weight: 600">${escapeHtml(model.bannerLabel)}</a></div>`
+    ? `<div role="status" class="xp-xh-banner xp-bp-fs-13 ${lineClass}">${warnIcon}<span class="${rtl ? 'xp-xh-banner-body xp-xh-banner-body--rtl' : 'xp-xh-banner-body'}">${model.bannerHtml}</span><a href="${escapeHtml(model.bannerHref)}" class="xp-xh-banner-link">${escapeHtml(model.bannerLabel)}</a></div>`
     : ''
-  const filterExtra = rtl ? ' dir="auto" style="width: 100%; min-height: 44px; padding-inline-start: 40px; padding-inline-end: 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary,#101828)); text-align: start"' : ' style="width: 100%; min-height: 44px; padding-inline-start: 40px; padding-inline-end: 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary,#101828))"'
-  return `<div class="xp-board-port" data-home-desktop="true" data-locale="${locale}"${rtl ? ' dir="rtl"' : ''} style="min-height: 100vh; display: flex; flex-wrap: wrap; background: light-dark(#F5F6F8,var(--xp-bg-canvas,#F5F6F8)); color: light-dark(#101828,var(--xp-text-primary,#101828))">
+  const filterDir = rtl ? ' dir="auto"' : ''
+  const filterClass = rtl ? 'xp-xh-filter-input xp-xh-filter-input--rtl xp-bp-fs-14' : 'xp-xh-filter-input xp-bp-fs-14'
+  return `<div class="xp-board-port xp-xh-desktop-root" data-home-desktop="true" data-locale="${locale}"${rtl ? ' dir="rtl"' : ''}>
   <style>${PORT_CSS}</style>
-  <nav data-xp-sidebar aria-label="${t('xPanel navigation')}" style="flex: 1 1 248px; max-width: 100%; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border-inline-end: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC)); padding: 20px 14px; display: flex; flex-direction: column; gap: 16px">
-    <a href="/home" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 4px; text-decoration: none; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">
-      <span aria-hidden="true" style="width: 36px; height: 36px; border-radius: 8px; background: #101828; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-family: ${MONO}; font-size: 18px; font-weight: 600">x</span>
+  <nav data-xp-sidebar aria-label="${t('xPanel navigation')}" class="xp-xh-desktop-nav">
+    <a href="/home" class="xp-xh-brand-link">
+      <span aria-hidden="true" class="xp-xh-brand-mark xp-bp-mono xp-bp-fs-18">x</span>
       ${brand}
     </a>
-    <div style="display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 12px; border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC)); background: light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))">
-      <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 8px">
-        <div style="display: flex; flex-direction: column;${identityAlign} gap: 2px; min-width: 0">
-          ${rtl ? `<bdi dir="ltr" style="font-family: ${MONO}; font-size: 14px; font-weight: 600; color: light-dark(#101828,var(--xp-text-primary,#101828))">${escapeHtml(model.username)}</bdi><bdi dir="ltr" style="font-family: ${MONO}; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); overflow-wrap: anywhere">${escapeHtml(model.domain)}</bdi>` : `<span style="font-family: ${MONO}; font-size: 14px; font-weight: 600; color: light-dark(#101828,var(--xp-text-primary,#101828))">${escapeHtml(model.username)}</span><span style="font-family: ${MONO}; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); overflow-wrap: anywhere">${escapeHtml(model.domain)}</span>`}
+    <div class="xp-xh-side-card">
+      <div class="xp-xh-side-head">
+        <div class="xp-xh-side-ident${identityAlignClass}">
+          ${rtl ? `<bdi dir="ltr" class="xp-bp-mono xp-bp-fs-14 xp-xh-fw-600 xp-xh-color-pri">${escapeHtml(model.username)}</bdi><bdi dir="ltr" class="xp-bp-mono xp-bp-fs-12 xp-xh-color-muted xp-bp-wrap">${escapeHtml(model.domain)}</bdi>` : `<span class="xp-bp-mono xp-bp-fs-14 xp-xh-fw-600 xp-xh-color-pri">${escapeHtml(model.username)}</span><span class="xp-bp-mono xp-bp-fs-12 xp-xh-color-muted xp-bp-wrap">${escapeHtml(model.domain)}</span>`}
         </div>
-        <span style="display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; background: light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-size: 12px; font-weight: 600">${planPill}</span>
+        <span class="xp-bp-pill xp-xh-plan-pill">${planPill}</span>
       </div>
       ${sideMeter(model.diskLabel, model.diskValue, model.diskPct, rtl)}
       ${sideMeter(model.procLabel, model.procValue, model.procPct, rtl)}
     </div>
     ${navHtml(model.nav, locale, false)}
   </nav>
-  <main id="main-content" tabindex="-1" data-home-main="desktop" style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
-    <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px clamp(16px, 3vw, 32px); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border-bottom: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-      <div role="search" style="position: relative; flex: 1 1 260px; max-width: 420px">
+  <main id="main-content" tabindex="-1" data-home-main="desktop" class="xp-xh-main">
+    <header class="xp-xh-header">
+      <div role="search" class="xp-xh-header-search-wrap">
         ${searchIcon}
-        <input id="home-header-search" type="search" aria-describedby="tool-filter-count" aria-label="${t('Find a tool, domain or mailbox')}" placeholder="${t('Find a tool')}" style="width: 100%; min-height: 44px; padding-inline-start: 40px; padding-inline-end: 44px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary,#101828))">
-        <kbd aria-hidden="true" style="position: absolute; inset-inline-end: 10px; top: 11px; min-width: 22px; height: 22px; padding: 0 6px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#475467,var(--xp-text-secondary,#475467)); font-family: ${MONO}; font-size: 12px">/</kbd>
+        <input id="home-header-search" type="search" aria-describedby="tool-filter-count" aria-label="${t('Find a tool, domain or mailbox')}" placeholder="${t('Find a tool')}" class="xp-xh-header-search xp-bp-fs-14">
+        <kbd aria-hidden="true" class="xp-xh-search-kbd xp-bp-mono xp-bp-fs-12">/</kbd>
       </div>
-      <span style="flex: 1 1 auto"></span>
-      <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-size: 12px; font-weight: 600; font-family: ${MONO}">${domainPill}</span>
+      <span class="xp-xh-flex-1"></span>
+      <span class="xp-bp-pill xp-xh-domain-pill xp-bp-mono">${domainPill}</span>
       ${homeControls(model)}
       ${langLinks(locale, false)}
-      ${model.signOutLabel ? `<button type="button" data-action="logout" style="min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer">${escapeHtml(model.signOutLabel)}</button>` : ''}
+      ${model.signOutLabel ? `<button type="button" data-action="logout" class="xp-xh-logout xp-bp-fs-14">${escapeHtml(model.signOutLabel)}</button>` : ''}
       ${homeUserMenu(model, 'xp-home-desktop')}
     </header>
-    <div style="width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 32px) 52px; display: flex; flex-direction: column; gap: 26px">
+    <div class="xp-xh-container">
       ${model.actionHtml}
-      <div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px">
-        <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 68ch">
-          <h1 style="margin: 0; font-size: 22px; font-weight: 600">${escapeHtml(model.title)}</h1>
-          <p style="margin: 0; font-size: 14px; color: light-dark(#475467,var(--xp-text-secondary,#475467)); line-height: ${line}">${model.ledeHtml}</p>
+      <div class="xp-xh-page-head">
+        <div class="xp-xh-page-title-wrap">
+          <h1 class="xp-xh-h1 xp-bp-fs-22">${escapeHtml(model.title)}</h1>
+          <p class="xp-xh-lede xp-bp-fs-14 ${lineClass}">${model.ledeHtml}</p>
         </div>
-        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: light-dark(#475467,var(--xp-text-secondary,#475467))">
+        <div class="xp-xh-gen-wrap xp-bp-fs-13">
           ${model.pill ? pill(model.pill.label, model.pill.bg, model.pill.fg) : ''}
           ${model.generationHtml}
         </div>
       </div>
       ${banner}
-      <div style="display: flex; flex-wrap: wrap; align-items: flex-start; gap: 26px">
-        <section data-tool-section="true" aria-labelledby="tools-title" style="flex: 1.618 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
-          <div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px">
-            <h2 id="tools-title" style="margin: 0; font-size: 16px; font-weight: 600">${t('Tools')}</h2>
-            <span id="tool-filter-count" role="status" data-rest="${escapeHtml(model.countText)}" style="${countStyle}">${escapeHtml(model.countText)}</span>
+      <div class="xp-xh-cols">
+        <section data-tool-section="true" aria-labelledby="tools-title" class="xp-xh-tools-col">
+          <div class="xp-xh-tools-head">
+            <h2 id="tools-title" class="xp-xh-h2 xp-bp-fs-16">${t('Tools')}</h2>
+            <span id="tool-filter-count" role="status" data-rest="${escapeHtml(model.countText)}" class="${countClass}">${escapeHtml(model.countText)}</span>
           </div>
-          <div style="display: flex; flex-direction: column; gap: 8px">
-            <label for="tool-filter" style="font-size: 13px; font-weight: 600">${t('Filter tools')}</label>
-            <div style="position: relative">
+          <div class="xp-xh-filter-wrap">
+            <label for="tool-filter" class="xp-bp-fs-13 xp-xh-fw-600">${t('Filter tools')}</label>
+            <div class="xp-xh-rel">
               ${searchIcon}
-              <input id="tool-filter" type="search"${filterExtra} autocomplete="off" placeholder="${t('Type part of a name, such as cron or ssl')}" aria-describedby="tool-filter-count">
+              <input id="tool-filter" type="search"${filterDir} class="${filterClass}" autocomplete="off" placeholder="${t('Type part of a name, such as cron or ssl')}" aria-describedby="tool-filter-count">
             </div>
           </div>
-          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px">${groups}</div>
+          <div class="xp-xh-tools-grid">${groups}</div>
         </section>
-        <aside aria-label="${t('Account summary')}" style="flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 26px">
-          <section aria-labelledby="info-title" style="display: flex; flex-direction: column; gap: 10px; padding: 20px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <h2 id="info-title" style="margin: 0; font-size: 16px; font-weight: 600">${escapeHtml(model.infoTitle)}</h2>
-            <dl style="margin: 0; display: flex; flex-direction: column">${info}</dl>
+        <aside aria-label="${t('Account summary')}" class="xp-xh-aside">
+          <section aria-labelledby="info-title" class="xp-xh-aside-card">
+            <h2 id="info-title" class="xp-xh-h2 xp-bp-fs-16">${escapeHtml(model.infoTitle)}</h2>
+            <dl class="xp-xh-info-dl">${info}</dl>
           </section>
-          <section aria-labelledby="usage-title"${model.metricsUnavailable ? ' data-resource-metrics="unavailable"' : ''} style="display: flex; flex-direction: column; gap: 16px; padding: 20px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-              <h2 id="usage-title" style="margin: 0; font-size: 16px; font-weight: 600">${escapeHtml(model.usageTitle)}</h2>
-              <a data-usage-link="true" href="/resources" style="min-height: 44px; display: inline-flex; align-items: center; font-size: 13px; font-weight: 600">${escapeHtml(model.usageLink)}</a>
+          <section aria-labelledby="usage-title"${model.metricsUnavailable ? ' data-resource-metrics="unavailable"' : ''} class="xp-xh-aside-card xp-xh-aside-card--usage">
+            <div class="xp-xh-usage-head">
+              <h2 id="usage-title" class="xp-xh-h2 xp-bp-fs-16">${escapeHtml(model.usageTitle)}</h2>
+              <a data-usage-link="true" href="/resources" class="xp-xh-usage-link xp-bp-fs-13">${escapeHtml(model.usageLink)}</a>
             </div>
-            <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px">${meters}</ul>
+            <ul class="xp-xh-usage-list">${meters}</ul>
           </section>
-          <section aria-labelledby="changes-title" style="display: flex; flex-direction: column; gap: 4px; padding: 20px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <h2 id="changes-title" style="margin: 0 0 8px; font-size: 16px; font-weight: 600">${escapeHtml(model.changesTitle)}</h2>
+          <section aria-labelledby="changes-title" class="xp-xh-aside-card xp-xh-aside-card--changes">
+            <h2 id="changes-title" class="xp-xh-h2--changes xp-bp-fs-16">${escapeHtml(model.changesTitle)}</h2>
             ${changes}
           </section>
         </aside>
@@ -1006,9 +1127,9 @@ const drawerHtml = (model: HomePhoneModel): string => {
   const t = translator(locale)
   const rtl = localeDirection(locale) === 'rtl'
   const card = rtl
-    ? `<bdi dir="ltr" style="font-family: ${MONO}; font-size: 14px; font-weight: 600; text-align: right">${escapeHtml(model.username)}</bdi><bdi dir="ltr" style="font-family: ${MONO}; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); text-align: right; overflow-wrap: anywhere">${escapeHtml(model.domain)}</bdi>`
-    : `<span style="font-family: ${MONO}; font-size: 14px; font-weight: 600">${escapeHtml(model.username)}</span><span style="font-family: ${MONO}; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); overflow-wrap: anywhere">${escapeHtml(model.domain)}</span>`
-  return `<template id="xpanel-home-drawer"><div style="position: absolute; inset: 0; z-index: 10"><button type="button" data-home-action="close-menu" aria-label="${t('Close navigation')}" tabindex="-1" style="position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: none; background: light-dark(#10182866,var(--xp-nav-backdrop,#10182866))"></button><div id="m-drawer" tabindex="-1" role="dialog" aria-modal="true" aria-label="${t('xPanel navigation')}" style="position: absolute; top: 0; bottom: 0; inset-inline-start: 0; width: 304px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border-inline-end: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC)); display: flex; flex-direction: column"><div style="flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))"><span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 7px; background: #101828; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-family: ${MONO}; font-size: 15px; font-weight: 600">x</span><span style="flex: 1 1 auto; font-family: ${MONO}; font-size: 17px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">xPanel</span><button type="button" data-home-action="close-menu" aria-label="${t('Close navigation')}" style="flex: none; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#344054,var(--xp-text-secondary,#344054))"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><nav data-xp-sidebar aria-label="${t('xPanel navigation')}" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 14px"><div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC)); background: light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))"><div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">${card}</div><span style="display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; background: light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-size: 12px; font-weight: 600">${rtl ? `<bdi dir="ltr">${escapeHtml(model.planLabel)}</bdi>` : escapeHtml(model.planLabel)}</span></div>${navHtml(model.nav, locale, true)}</nav></div></div></template>`
+    ? `<bdi dir="ltr" class="xp-bp-mono xp-bp-fs-14 xp-xh-fw-600 xp-xh-ta-right">${escapeHtml(model.username)}</bdi><bdi dir="ltr" class="xp-bp-mono xp-bp-fs-12 xp-xh-color-muted xp-xh-ta-right xp-bp-wrap">${escapeHtml(model.domain)}</bdi>`
+    : `<span class="xp-bp-mono xp-bp-fs-14 xp-xh-fw-600">${escapeHtml(model.username)}</span><span class="xp-bp-mono xp-bp-fs-12 xp-xh-color-muted xp-bp-wrap">${escapeHtml(model.domain)}</span>`
+  return `<template id="xpanel-home-drawer"><div class="xp-xh-drawer-wrap"><button type="button" data-home-action="close-menu" aria-label="${t('Close navigation')}" tabindex="-1" class="xp-xh-drawer-backdrop"></button><div id="m-drawer" tabindex="-1" role="dialog" aria-modal="true" aria-label="${t('xPanel navigation')}" class="xp-xh-drawer-panel"><div class="xp-xh-drawer-head"><span aria-hidden="true" class="xp-xh-brand-mark--sm xp-bp-mono xp-bp-fs-15">x</span><span class="xp-xh-flex-1 xp-bp-mono xp-bp-fs-17 xp-xh-fw-500 xp-xh-color-accent">xPanel</span><button type="button" data-home-action="close-menu" aria-label="${t('Close navigation')}" class="xp-xh-drawer-close"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><nav data-xp-sidebar aria-label="${t('xPanel navigation')}" class="xp-xh-drawer-nav"><div class="xp-xh-drawer-card"><div class="xp-xh-drawer-ident">${card}</div><span class="xp-bp-pill xp-xh-plan-pill">${rtl ? `<bdi dir="ltr">${escapeHtml(model.planLabel)}</bdi>` : escapeHtml(model.planLabel)}</span></div>${navHtml(model.nav, locale, true)}</nav></div></div></template>`
 }
 
 export const renderPhone = (model: HomePhoneModel): string => {
@@ -1016,65 +1137,63 @@ export const renderPhone = (model: HomePhoneModel): string => {
   const t = translator(locale)
   const rtl = localeDirection(locale) === 'rtl'
   const title = model.titleTag === 'h1'
-    ? `<h1 style="margin: 0; font-size: 22px; font-weight: 600">${escapeHtml(model.title)}</h1>`
-    : `<div role="heading" aria-level="1" style="margin: 0; font-size: 22px; font-weight: 600">${escapeHtml(model.title)}</div>`
+    ? `<h1 class="xp-xh-h1 xp-bp-fs-22">${escapeHtml(model.title)}</h1>`
+    : `<div role="heading" aria-level="1" class="xp-xh-h1 xp-bp-fs-22">${escapeHtml(model.title)}</div>`
   const meters = model.meters.map(meter => {
     const paint = meterPaint(meter.pct)
     const value = rtl
-      ? `<bdi dir="ltr" style="font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums">${escapeHtml(meter.value)}</bdi>`
-      : `<span style="font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums">${escapeHtml(meter.value)}</span>`
-    return `<li style="flex: none; width: 150px; scroll-snap-align: start; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))"><span style="font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary,#475467))">${escapeHtml(meter.label)}</span>${value}<div aria-hidden="true" style="height: 6px; border-radius: 3px; background: light-dark(#E9ECF1,var(--xp-border,#E9ECF1)); overflow: hidden"><div style="height: 6px; width: ${meter.pct}%; background: ${themeColor(paint.color)}; border-radius: 3px"></div></div><span style="font-size: 12px; color: ${themeColor(paint.noteColor)}; font-weight: ${paint.noteWeight}">${rtl ? isolateLtrRuns(meter.note) : escapeHtml(meter.note)}</span></li>`
+      ? `<bdi dir="ltr" class="xp-bp-fs-15 xp-xh-fw-600 xp-bp-num">${escapeHtml(meter.value)}</bdi>`
+      : `<span class="xp-bp-fs-15 xp-xh-fw-600 xp-bp-num">${escapeHtml(meter.value)}</span>`
+    return `<li class="xp-xh-phone-meter-card"><span class="xp-bp-fs-12 xp-xh-color-sec">${escapeHtml(meter.label)}</span>${value}<div aria-hidden="true" class="xp-xh-bar-sm"><div class="xp-xh-bar-sm-fill ${paint.barClass} ${pctClass(meter.pct)}"></div></div><span class="xp-bp-fs-12 ${paint.noteColorClass} ${paint.noteWeightClass}">${rtl ? isolateLtrRuns(meter.note) : escapeHtml(meter.note)}</span></li>`
   }).join('')
   const groups = model.groups.map((group, index) => {
     const tools = group.tools.map(item => toolRow(item, rtl, true)).join('')
     const open = group.open
-    return `<section data-tool-group="true" data-show="block" data-size="${group.size}" data-group-label="${escapeHtml(group.label)}" aria-labelledby="m-group-${index}" style="border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC)); overflow: hidden">
-          <h3 id="m-group-${index}" style="margin: 0; font-size: 15px; font-weight: 600">
-            <button type="button" data-home-action="toggle-group" data-user-open="${open ? 'true' : 'false'}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="m-group-tools-${index}" style="width: 100%; min-height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border: none; background: transparent; font-family: inherit; font-size: 15px; font-weight: 600; color: light-dark(#101828,var(--xp-text-primary,#101828)); text-align: start">
-              <span style="flex: 1 1 auto">${escapeHtml(group.label)}</span>
-              <span data-group-count="true" data-rest="${escapeHtml(group.countText)}" style="font-size: 12px; font-weight: 500; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); font-variant-numeric: tabular-nums">${escapeHtml(group.countText)}</span>
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#475467,var(--xp-text-secondary,#475467))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; transform: ${open ? 'rotate(180deg)' : 'none'}"><path d="M6 9l6 6 6-6"></path></svg>
+    return `<section data-tool-group="true" data-show="block" data-size="${group.size}" data-group-label="${escapeHtml(group.label)}" aria-labelledby="m-group-${index}" class="xp-xh-phone-group">
+          <h3 id="m-group-${index}" class="xp-xh-h2 xp-bp-fs-15">
+            <button type="button" data-home-action="toggle-group" data-user-open="${open ? 'true' : 'false'}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="m-group-tools-${index}" class="xp-xh-phone-group-btn xp-bp-fs-15">
+              <span class="xp-xh-flex-1">${escapeHtml(group.label)}</span>
+              <span data-group-count="true" data-rest="${escapeHtml(group.countText)}" class="xp-bp-fs-12 xp-xh-fw-500 xp-xh-color-muted xp-bp-num">${escapeHtml(group.countText)}</span>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#475467,var(--xp-text-secondary,#475467))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="${open ? 'xp-xh-flex-none xp-xh-rot-180' : 'xp-xh-flex-none'}"><path d="M6 9l6 6 6-6"></path></svg>
             </button>
           </h3>
-          <ul id="m-group-tools-${index}" data-tool-panel="true" style="display: ${open ? 'flex' : 'none'}; flex-direction: column; list-style: none; margin: 0; padding: 4px 8px 8px; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))">${tools}</ul>
+          <ul id="m-group-tools-${index}" data-tool-panel="true" class="${open ? 'xp-xh-phone-group-panel xp-xh-phone-group-panel--open' : 'xp-xh-phone-group-panel'}">${tools}</ul>
         </section>`
   }).join('')
   const brand = rtl
-    ? `<bdi dir="ltr" style="font-family: ${MONO}; font-size: 17px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">xPanel</bdi>`
-    : `<span style="font-family: ${MONO}; font-size: 17px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">xPanel</span>`
-  const filterStyle = rtl
-    ? 'width: 100%; min-height: 44px; padding-inline-start: 40px; padding-inline-end: 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); font-family: inherit; font-size: 16px; color: light-dark(#101828,var(--xp-text-primary,#101828)); text-align: start'
-    : 'width: 100%; min-height: 44px; padding-inline-start: 40px; padding-inline-end: 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); font-family: inherit; font-size: 16px; color: light-dark(#101828,var(--xp-text-primary,#101828))'
-  return `<div class="xp-board-port" data-home-phone="true" data-locale="${locale}"${rtl ? ' dir="rtl"' : ''} style="width: 390px; height: 844px; position: relative; overflow: hidden; display: flex; flex-direction: column; background: light-dark(#F5F6F8,var(--xp-bg-canvas,#F5F6F8)); color: light-dark(#101828,var(--xp-text-primary,#101828))">
+    ? `<bdi dir="ltr" class="xp-bp-mono xp-bp-fs-17 xp-xh-fw-500 xp-xh-color-accent">xPanel</bdi>`
+    : `<span class="xp-bp-mono xp-bp-fs-17 xp-xh-fw-500 xp-xh-color-accent">xPanel</span>`
+  const filterClass = rtl ? 'xp-xh-filter-input xp-xh-filter-input--rtl xp-bp-fs-16' : 'xp-xh-filter-input xp-bp-fs-16'
+  return `<div class="xp-board-port xp-xh-phone-root" data-home-phone="true" data-locale="${locale}"${rtl ? ' dir="rtl"' : ''}>
   <style>${PORT_CSS}</style>
-  <header style="flex: none; min-height: 64px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border-bottom: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-    <button type="button" id="xpanel-home-menu" data-home-action="open-menu" aria-label="${t('Open navigation')}" aria-expanded="false" aria-controls="m-drawer" style="flex: none; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#344054,var(--xp-text-secondary,#344054))"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></button>
-    <a href="/home" style="display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; text-decoration: none">${`<span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 7px; background: #101828; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-family: ${MONO}; font-size: 15px; font-weight: 600">x</span>`}${brand}</a>
-    <span style="flex: 1 1 auto"></span>
-    ${model.signOutLabel ? `<button type="button" data-action="logout" style="flex: none; min-height: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer">${escapeHtml(model.signOutLabel)}</button>` : ''}
+  <header class="xp-xh-phone-header">
+    <button type="button" id="xpanel-home-menu" data-home-action="open-menu" aria-label="${t('Open navigation')}" aria-expanded="false" aria-controls="m-drawer" class="xp-xh-phone-menu-btn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"></path></svg></button>
+    <a href="/home" class="xp-xh-phone-brand">${`<span aria-hidden="true" class="xp-xh-brand-mark--sm xp-bp-mono xp-bp-fs-15">x</span>`}${brand}</a>
+    <span class="xp-xh-flex-1"></span>
+    ${model.signOutLabel ? `<button type="button" data-action="logout" class="xp-xh-logout xp-xh-logout--phone xp-bp-fs-13">${escapeHtml(model.signOutLabel)}</button>` : ''}
     ${homeUserMenu(model, 'xp-home-phone')}
   </header>
-  <main tabindex="-1" data-home-main="phone" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 16px 32px; display: flex; flex-direction: column; gap: 16px">
+  <main tabindex="-1" data-home-main="phone" class="xp-xh-phone-main">
     ${model.actionHtml}
-    <div style="display: flex; flex-direction: column; gap: 4px">${title}<p style="margin: 0; font-size: 13px; color: light-dark(#475467,var(--xp-text-secondary,#475467)); line-height: ${rtl ? '1.7' : '1.6'}">${model.ledeHtml}</p></div>
-    <div style="position: relative">
-      <label for="m-filter" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap">${t('Filter tools')}</label>
+    <div class="xp-xh-phone-intro">${title}<p class="xp-xh-lede xp-bp-fs-13 ${rtl ? 'xp-xh-lh-17' : 'xp-xh-lh-16'}">${model.ledeHtml}</p></div>
+    <div class="xp-xh-rel">
+      <label for="m-filter" class="xp-xh-sr-only">${t('Filter tools')}</label>
       ${searchIcon}
-      <input id="m-filter" type="search"${rtl ? ' dir="auto"' : ''} autocomplete="off" placeholder="${t('Find a tool')}" aria-describedby="m-filter-count" style="${filterStyle}">
+      <input id="m-filter" type="search"${rtl ? ' dir="auto"' : ''} autocomplete="off" placeholder="${t('Find a tool')}" aria-describedby="m-filter-count" class="${filterClass}">
     </div>
-    <section aria-labelledby="m-usage-title"${model.metricsUnavailable ? ' data-resource-metrics="unavailable"' : ''} style="display: flex; flex-direction: column; gap: 4px">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-        <h2 id="m-usage-title" style="margin: 0; font-size: 15px; font-weight: 600">${t('Usage')}</h2>
-        <a data-usage-link="true" href="/resources" style="min-height: 44px; display: inline-flex; align-items: center; font-size: 13px; font-weight: 600">${t('All limits')}</a>
+    <section aria-labelledby="m-usage-title"${model.metricsUnavailable ? ' data-resource-metrics="unavailable"' : ''} class="xp-xh-phone-usage">
+      <div class="xp-xh-usage-head">
+        <h2 id="m-usage-title" class="xp-xh-h2 xp-bp-fs-15">${t('Usage')}</h2>
+        <a data-usage-link="true" href="/resources" class="xp-xh-usage-link xp-bp-fs-13">${t('All limits')}</a>
       </div>
-      <ul tabindex="0" aria-label="${t('Usage meters, scroll sideways for more')}" style="list-style: none; margin: 0 -16px; padding: 0 16px 6px; display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 16px">${meters}</ul>
+      <ul tabindex="0" aria-label="${t('Usage meters, scroll sideways for more')}" class="xp-xh-phone-meter-list">${meters}</ul>
     </section>
-    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px">
-      <h2 style="margin: 0; font-size: 15px; font-weight: 600">${t('Tools')}</h2>
-      <span id="m-filter-count" role="status" data-rest="${escapeHtml(model.countText)}" style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); font-variant-numeric: tabular-nums">${escapeHtml(model.countText)}</span>
+    <div class="xp-xh-phone-tools-head">
+      <h2 class="xp-xh-h2 xp-bp-fs-15">${t('Tools')}</h2>
+      <span id="m-filter-count" role="status" data-rest="${escapeHtml(model.countText)}" class="xp-bp-fs-12 xp-xh-color-muted xp-bp-num">${escapeHtml(model.countText)}</span>
     </div>
-    <div data-tool-section="true" style="display: flex; flex-direction: column; gap: 8px; margin-top: -8px">${groups}</div>
-    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">${homeControls(model)}${langLinks(locale, true)}</div>
+    <div data-tool-section="true" class="xp-xh-phone-groups">${groups}</div>
+    <div class="xp-xh-phone-footer">${homeControls(model)}${langLinks(locale, true)}</div>
   </main>
   <div id="xpanel-home-drawer-host" hidden></div>
   ${drawerHtml(model)}
@@ -1112,7 +1231,7 @@ export const HOME_SOURCE = `
           tool.hidden = !hit
           if (hit) hits += 1
         }
-        group.style.display = hits ? (group.getAttribute('data-show') || 'flex') : 'none'
+        group.hidden = !hits
         if (hits) shown += hits
         var badge = group.querySelector('[data-group-count]')
         if (badge) badge.textContent = q === '' ? (badge.getAttribute('data-rest') || '') : xpT('{hits} of {size}', { hits: hits, size: size })
@@ -1121,11 +1240,11 @@ export const HOME_SOURCE = `
           var toggle = group.querySelector('[data-home-action="toggle-group"]')
           var remembered = toggle && toggle.getAttribute('data-user-open') === 'true'
           var expand = q !== '' ? hits > 0 : remembered
-          if (panel) panel.style.display = expand ? 'flex' : 'none'
+          if (panel) panel.classList.toggle('xp-xh-phone-group-panel--open', !!expand)
           if (toggle) {
             toggle.setAttribute('aria-expanded', expand ? 'true' : 'false')
             var chev = toggle.querySelector('svg')
-            if (chev) chev.style.transform = expand ? 'rotate(180deg)' : 'none'
+            if (chev) chev.classList.toggle('xp-xh-rot-180', !!expand)
           }
         }
       }
@@ -1140,9 +1259,7 @@ export const HOME_SOURCE = `
       if (!empty && slot && q && shown === 0) {
         empty = document.createElement('div')
         empty.setAttribute('data-tool-empty', 'true')
-        empty.style.cssText = phone
-          ? 'display:flex;flex-direction:column;align-items:center;gap:8px;padding:28px 20px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px dashed light-dark(#C9CFD8,var(--xp-border-strong,#C9CFD8));text-align:center'
-          : 'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:40px 24px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px dashed light-dark(#C9CFD8,var(--xp-border-strong,#C9CFD8));text-align:center'
+        empty.className = phone ? 'xp-xh-tool-empty xp-xh-tool-empty--phone' : 'xp-xh-tool-empty'
         if (!phone) {
           var icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
           icon.setAttribute('aria-hidden', 'true')
@@ -1159,7 +1276,7 @@ export const HOME_SOURCE = `
           empty.appendChild(icon)
         }
         var heading = document.createElement('h3')
-        heading.setAttribute('style', 'margin:0;font-size:' + (phone ? '15px' : '16px') + ';font-weight:600')
+        heading.className = phone ? 'xp-xh-h2 xp-bp-fs-15' : 'xp-xh-h2 xp-bp-fs-16'
         var queryNode = rtl ? document.createElement('bdi') : document.createElement('span')
         queryNode.setAttribute('data-empty-query', 'true')
         // The query node replaces a marker, so the translation decides where the query sits.
@@ -1169,15 +1286,13 @@ export const HOME_SOURCE = `
         heading.appendChild(queryNode)
         heading.appendChild(document.createTextNode(around[1] || ''))
         var copy = document.createElement('p')
-        copy.setAttribute('style', phone
-          ? 'margin:0;font-size:13px;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E));line-height:1.6'
-          : 'margin:0;font-size:13px;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E));max-width:46ch;line-height:' + (rtl ? '1.7' : '1.6'))
+        copy.className = 'xp-xh-empty-copy xp-bp-fs-13 ' + (phone ? 'xp-xh-lh-16' : (rtl ? 'xp-xh-lh-17 xp-xh-copy-narrow' : 'xp-xh-lh-16 xp-xh-copy-narrow'))
         empty.appendChild(heading)
         empty.appendChild(copy)
         slot.appendChild(empty)
       }
       if (empty) {
-        empty.style.display = q && shown === 0 ? 'flex' : 'none'
+        empty.hidden = !(q && shown === 0)
         var query = empty.querySelector('[data-empty-query]')
         var body = empty.querySelector('p')
         if (query) query.textContent = raw
@@ -1225,7 +1340,6 @@ export const HOME_SOURCE = `
     var ownedFocus = state.host.contains(document.activeElement) || document.activeElement === document.body
     homeOverlay = null
     state.host.hidden = true
-    state.host.style.display = 'none'
     state.trigger.setAttribute('aria-expanded', 'false')
     state.inert.forEach(function (previous) {
       if (previous.value === null) previous.element.removeAttribute('inert')
@@ -1249,7 +1363,6 @@ export const HOME_SOURCE = `
     if (!drawer) return
     var state = { host: host, drawer: drawer, trigger: trigger, inert: [], scroll: [] }
     host.hidden = false
-    host.style.display = 'contents'
     trigger.setAttribute('aria-expanded', 'true')
     // Save and restore sibling state at each ancestor, as with the shared shell overlays.
     var current = host
@@ -1327,9 +1440,9 @@ export const HOME_SOURCE = `
       var filtering = !!(phoneInput && phoneInput.value.trim())
       var show = filtering ? true : nextOpen
       button.setAttribute('aria-expanded', show ? 'true' : 'false')
-      if (panel) panel.style.display = show ? 'flex' : 'none'
+      if (panel) panel.classList.toggle('xp-xh-phone-group-panel--open', !!show)
       var chevron = button.querySelector('svg')
-      if (chevron) chevron.style.transform = show ? 'rotate(180deg)' : 'none'
+      if (chevron) chevron.classList.toggle('xp-xh-rot-180', !!show)
     }
     if (action === 'open-menu') openHomeMenu(button)
     if (action === 'close-menu') closeHomeMenu(true)
@@ -1338,7 +1451,7 @@ export const HOME_SOURCE = `
 `
 export const HOME_SCRIPT = pageScriptTag(pageScript('xpanel-home', HOME_SOURCE), 'xpanel-home-client')
 
-const RESPONSIVE_CSS = `.xp-home-phone-only{display:none}.xp-home-phone-only > [data-home-phone]{width:100% !important;min-inline-size:0;max-inline-size:100%}@media (max-width:800px){.xp-home-desk-only{display:none}.xp-home-phone-only{display:block}}`
+const RESPONSIVE_CSS = `.xp-home-phone-only{display:none}.xp-home-phone-only > [data-home-phone]{width:100%;min-inline-size:0;max-inline-size:100%}@media (max-width:800px){.xp-home-desk-only{display:none}.xp-home-phone-only{display:block}}`
 
 export const renderXpanelHome = (model: { desktop: HomeDesktopModel; phone: HomePhoneModel }): string =>
   `<div data-board-port="xpanel-home"><style>${RESPONSIVE_CSS}</style><div class="xp-home-desk-only">${renderDesktop(model.desktop)}</div><div class="xp-home-phone-only">${renderPhone(model.phone)}</div>${HOME_SCRIPT}</div>`

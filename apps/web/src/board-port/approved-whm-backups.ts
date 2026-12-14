@@ -10,7 +10,7 @@ interface View {
   text(value: Copy): string
 }
 
-const unread: Copy = msgid('Not read')
+const unread: Copy = msgid('Pending')
 const reasonId = 'whm-backup-layout-unavailable'
 const disabled = ` disabled data-backup-layout-control aria-describedby="${reasonId}"`
 const section = (v: View, id: string, title: Copy, body: string): string => `<section class="xp-whm-backup-card" data-backup-section="${id}" aria-labelledby="backup-layout-${id}"><h2 id="backup-layout-${id}">${v.text(title)}</h2>${body}</section>`

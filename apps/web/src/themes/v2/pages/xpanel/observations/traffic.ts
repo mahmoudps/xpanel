@@ -2,7 +2,7 @@ import type { WebsiteTopEntry } from '@xpanel/core'
 import type { PanelSurfaceProps } from '../../../../contract.ts'
 import { formatAsciiBytes, formatAsciiNumber, formatDisplayDateTime } from '../../../../../display-format.ts'
 import { parseWebsiteAnalyticsSnapshot, WEBSITE_ANALYTICS_WINDOWS, type WebsiteAnalyticsWindow } from '../../../../../models/website-analytics.ts'
-import { kpiCard, lineChart, notice, statusPill } from '../../../components/index.ts'
+import { kpiCard, lineChart, notice, statusPill, tabPanel, tabs } from '../../../components/index.ts'
 import { actions, button, emailContext, esc, facts, field, fields, header, missingAccount, page, section, select, state, table, technical, unread } from '../email-tools/common.ts'
 import { blankState, pair, strip, tableCard, type PanelObservationAuthority } from './common.ts'
 
@@ -112,8 +112,14 @@ export function renderV2PanelTraffic(props: PanelSurfaceProps, authority?: Panel
     + `<template data-xp-template="traffic-monitor-ip-empty"><tr><td colspan="4" data-xp-slot="message"></td></tr></template>`
   const liveMonitor = `<div class="v2-panel-extra__groups" data-account-traffic-monitor data-traffic-monitor-can-read="${canMonitor}" data-traffic-monitor-manage="${canBlockIp}" data-traffic-monitor-domain="${selected ? esc(selected.name) : ''}">${strip(latency + visitors + logs)}${liveOverview}${pair(liveAgents, liveIps, true)}${liveTemplates}</div>`
   const readonly = !authority?.canRead || authority.presentation === 'read-only' || !account ? ' data-readonly="true"' : ''
-  return page(locale, route, header(t, route, title, t(msgctxt('theme:v2', 'Visitors, requests, bandwidth and errors for your domains, counted from the Nginx access logs.'))) + meta
-    + `<div class="v2-panel-extra__groups"${readonly} data-surface-widget="website-analytics" data-chart-state="${readState}"${selected ? ` data-domain="${esc(selected.name)}"` : ''}>${scope}${status}${summary}${requests}${pair(bandwidthChart, bandwidth)}${pair(`<div class="v2-panel-extra__groups">${paths}${errors}</div>`, responses)}${pair(referrers, clients, true)}${liveMonitor}</div>`)
+  const trafficTabs: readonly (readonly [string, string, string])[] = [
+    ['overview', t(msgid('Bandwidth & requests')), `${requests}${pair(bandwidthChart, bandwidth)}`],
+    ['paths', t(msgid('Top pages & status')), `${pair(`<div class="v2-panel-extra__groups">${paths}${errors}</div>`, responses)}${pair(referrers, clients, true)}`],
+    ['live', t(msgid('Live visitor stream')), liveMonitor],
+  ]
+  const workspaceTabs = `<div class="v2-panel-extra__groups" data-presentation-tabs="panels">${tabs({ label: title, tabs: trafficTabs.map(([key, label], index) => ({ id: `v2-traffic-tab-${key}`, label, panelId: `v2-traffic-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${trafficTabs.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-traffic-panel-${key}`, tabId: `v2-traffic-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
+  return page(locale, route, header(t, route, title, t(msgctxt('theme:v2', 'Visitors, requests, bandwidth and errors for your domains, counted from the Nginx access logs.')))
+    + `<div class="v2-panel-extra__groups"${readonly} data-surface-widget="website-analytics" data-chart-state="${readState}"${selected ? ` data-domain="${esc(selected.name)}"` : ''}>${summary}${scope}${meta}${status}${workspaceTabs}</div>`)
 }
 
 export const ftpReport = (props: PanelSurfaceProps, authority: PanelObservationAuthority | undefined): string => {

@@ -3,7 +3,9 @@ import { escapeHtml } from '../tokens.ts'
 
 /** Shared by the root (/whm/server/terminal) and account (/advanced/terminal) terminals; the client binding drives both. */
 const TERMINAL_CSS = `<style>
-.xp-term-page{display:flex;flex-direction:column;gap:var(--xp-space-group,24px)}.xp-term{display:flex;flex-direction:column;gap:24px;min-inline-size:0}.xp-term :is(h2,p,dl,dd,ul){margin:0}.xp-term [hidden]{display:none!important}
+.xp-term-page{display:flex;flex-direction:column;gap:var(--xp-space-group,24px)}.xp-term{display:flex;flex-direction:column;gap:24px;min-inline-size:0}.xp-term :is(h2,p,dl,dd,ul){margin:0}.xp-term [hidden][hidden]{display:none}
+.xp-term__heading{display:flex;flex-direction:column;gap:4px;min-inline-size:0}
+.xp-term__card--compact{gap:16px}
 .xp-term__pills{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .xp-term__pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:var(--xp-bg-subtle);color:var(--xp-text-secondary)}
 .xp-term__pill::before{content:"";inline-size:6px;block-size:6px;border-radius:50%;background:currentColor}
@@ -57,12 +59,12 @@ export function renderOpsTerminalWorkspace(input: { locale: Locale; canUse: bool
     ${TERMINAL_CSS}
     <div class="xp-term__pills">
       <span class="xp-term__pill" data-terminal-pill>${input.canUse ? t('No session') : t('Unavailable')}</span>
-      <span class="xp-term__pill" data-terminal-exec-pill>${t('Not read')}</span>
+      <span class="xp-term__pill" data-terminal-exec-pill>${t('Pending')}</span>
     </div>
     <div class="xp-term__grid">
       <div class="xp-term__main">
         <section class="xp-term__card" aria-labelledby="terminal-root-heading">
-          <div style="display:flex;flex-direction:column;gap:4px">
+          <div class="xp-term__heading">
             <h2 id="terminal-root-heading">${t('Root terminal')}</h2>
             <p>${t('Opening a root terminal session requires re-entering your password, and every session is recorded in the audit log.')}</p>
           </div>
@@ -84,7 +86,7 @@ export function renderOpsTerminalWorkspace(input: { locale: Locale; canUse: bool
         </section>
         <section class="xp-term__session" aria-labelledby="terminal-session-heading" data-terminal-session hidden>
           <div class="xp-term__head">
-            <div style="display:flex;flex-direction:column;gap:4px;min-inline-size:0">
+            <div class="xp-term__heading">
               <h2 id="terminal-session-heading">${t('Session')}</h2>
               <p>${t('Recorded in the audit log as {action}. Commands and output are not recorded.', { action: 'server.terminal.session_opened' })}</p>
             </div>
@@ -99,16 +101,16 @@ export function renderOpsTerminalWorkspace(input: { locale: Locale; canUse: bool
         </section>
       </div>
       <aside class="xp-term__aside">
-        <section class="xp-term__card" aria-labelledby="terminal-how-heading" style="gap:16px">
+        <section class="xp-term__card xp-term__card--compact" aria-labelledby="terminal-how-heading">
           <h2 id="terminal-how-heading">${t('How it works')}</h2>
           ${unavailableBanner(t)}
           <dl class="xp-term__facts">
             <div><dt>${t('Re-authentication')}</dt><dd>${t('Required')}</dd></div>
-            <div><dt>${t('Two-factor code')}</dt><dd data-terminal-fact="second-factor">${t('Not read')}</dd></div>
+            <div><dt>${t('Two-factor code')}</dt><dd data-terminal-fact="second-factor">${t('Pending')}</dd></div>
             <div><dt>${t('Audit')}</dt><dd>${t('Enabled')}</dd></div>
-            <div><dt>${t('Command execution')}</dt><dd data-terminal-fact="execution">${t('Not read')}</dd></div>
-            <div><dt>${t('Idle timeout')}</dt><dd data-terminal-fact="idle">${t('Not read')}</dd></div>
-            <div><dt>${t('Session limit')}</dt><dd data-terminal-fact="absolute">${t('Not read')}</dd></div>
+            <div><dt>${t('Command execution')}</dt><dd data-terminal-fact="execution">${t('Pending')}</dd></div>
+            <div><dt>${t('Idle timeout')}</dt><dd data-terminal-fact="idle">${t('Pending')}</dd></div>
+            <div><dt>${t('Session limit')}</dt><dd data-terminal-fact="absolute">${t('Pending')}</dd></div>
           </dl>
           <ul class="xp-term__list">
             <li>${t('Only root, in the signed-in interactive session. API tokens cannot open a terminal.')}</li>
@@ -132,7 +134,7 @@ export function renderAccountTerminalWorkspace(input: { locale: Locale; account:
     ${unavailableBanner(t)}
     <section class="xp-term__session" aria-labelledby="terminal-account-heading" data-terminal-session>
       <div class="xp-term__head">
-        <div style="display:flex;flex-direction:column;gap:4px;min-inline-size:0">
+        <div class="xp-term__heading">
           <h2 id="terminal-account-heading">${t('Terminal session')}</h2>
           <p>${t('Running as UID {uid} inside systemd cgroup v2 unit {slice} with private /tmp and only your home directory visible.', { uid: input.account.uid, slice })}</p>
         </div>

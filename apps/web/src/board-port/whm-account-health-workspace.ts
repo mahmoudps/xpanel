@@ -4,7 +4,7 @@ import { classicWhmDiagnosticTemplates } from './whm-diagnostic-client-templates
 export function renderWhmAccountHealthWorkspace(input: { locale: Locale; canRead: boolean; root: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.locale)(message, values)
   const disabled = input.canRead ? '' : ' disabled'
-  const fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-health-${key}>${t('Not read')}</bdi></dd></div>`
+  const fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-health-${key}>${t('Pending')}</bdi></dd></div>`
   const option = (value: string, message: string): string => `<option value="${value}">${t(message)}</option>`
   return `<div class="xp-whm-health" data-whm-health-workspace data-health-can-read="${input.canRead}" data-health-root="${input.root}" lang="${input.locale}" dir="${localeDirection(input.locale)}">
     ${classicWhmDiagnosticTemplates()}

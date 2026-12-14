@@ -72,6 +72,10 @@ export const HOST_PAGES_CSS = `.v2-host,.v2-host__stack{display:flex;flex-direct
 .v2-host .v2-tabs>[role=tab]{flex:none;white-space:nowrap;margin-block-end:0}
 .v2-host .v2-tabs>[role=tab]:disabled{opacity:.6;cursor:not-allowed}
 .v2-host :is(h2,h3)[id]{scroll-margin-block-start:96px}
+.v2-host__disclosure{border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
+.v2-host__disclosure>summary{display:flex;align-items:center;min-block-size:var(--target);padding-inline:var(--space-2);font-size:14px;font-weight:600;cursor:pointer}
+.v2-host__disclosure[open]>summary{border-block-end:1px solid var(--line)}
+.v2-host__disclosure>:not(summary){padding:var(--space-2)}
 .v2-host .v2-kpi-row{grid-template-columns:repeat(4,minmax(0,1fr))}
 .v2-host__table-wrap{min-inline-size:0;overflow-x:auto}
 .v2-host__summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:var(--space-2)}

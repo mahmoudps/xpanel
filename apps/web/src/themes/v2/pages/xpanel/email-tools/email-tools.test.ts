@@ -33,6 +33,11 @@ const assertUnknownWorkspace = (html: string): void => {
   const controls = live.filter(node => ['input', 'select', 'textarea', 'button'].includes(node.tag))
   if (controls.length) expect(live.some(node => node.attrs.get('data-readonly') === 'true')).toBe(true)
   for (const node of live.filter(node => ['input', 'select', 'textarea', 'button'].includes(node.tag))) {
+    if (node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab')) {
+      expect(node.attrs.get('type')).toBe('button')
+      expect(node.attrs.has('data-action')).toBe(false)
+      continue
+    }
     let current: typeof node | undefined = node
     let blocked = node.attrs.has('disabled')
     while (current && !blocked) {

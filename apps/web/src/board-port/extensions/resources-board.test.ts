@@ -33,7 +33,7 @@ describe('account resources presentation', () => {
   it('does not convert unread, null, negative or nonfinite observations to zero', () => {
     const unread = renderResourcesBoard({ context })
     assert.match(unread, /data-resource-reading="unread"/)
-    assert.match(metric(unread, 'disk'), /data-resource-value>Not read/)
+    assert.match(metric(unread, 'disk'), /data-resource-value>Pending/)
     for (const value of [null, -1, Number.NaN, Number.POSITIVE_INFINITY, 0.5]) {
       const sample = reading()
       if (sample.available) sample.snapshot.diskBytes = value
@@ -67,7 +67,7 @@ describe('account resources presentation', () => {
     assert.doesNotMatch(denied, /MiB|20042|Resource readings/)
     const wrongPlan = renderResourcesBoard({ context: { ...context, plan: { ...context.plan!, id: 'neighbor-plan', resources: { ...context.plan!.resources, diskMb: 987654 } } }, reading: reading() })
     assert.doesNotMatch(wrongPlan, /987654/)
-    assert.match(metric(wrongPlan, 'disk'), />Not read</)
+    assert.match(metric(wrongPlan, 'disk'), />Pending</)
   })
   it('keeps Arabic labels human, values isolated beneath labels and all digits ASCII', () => {
     const html = renderResourcesBoard({ context: { ...context, locale: 'ar' }, reading: reading() })

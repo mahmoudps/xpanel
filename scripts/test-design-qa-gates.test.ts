@@ -22,15 +22,26 @@ describe('design-qa-gates static compliance & scale checks', () => {
     expect(res.gates).toEqual({ G1: true, G2: true, G4: true, G6: true, G8: true })
   })
 
-  it('tracks repo-wide ratchet ceilings cleanly without regressions', () => {
-    const res = scanStaticDesignCompliance({ scope: 'ratchet' })
-    expect(res.passed).toBe(true)
-    expect(res.gates.G1).toBe(true)
-    expect(res.gates.G2).toBe(true)
-    expect(res.metrics.notReadCount).toBeLessThanOrEqual(301)
-    expect(res.metrics.notObservedCount).toBeLessThanOrEqual(2)
-    expect(res.metrics.importantCount).toBeLessThanOrEqual(339)
-    expect(res.metrics.inlineStyleCount).toBeLessThanOrEqual(812)
+  it('enforces zero-debt ratchet ceilings identical to strict scope across apps/web/src', () => {
+    const ratchet = scanStaticDesignCompliance({ scope: 'ratchet' })
+    const strict = scanStaticDesignCompliance({ scope: 'strict' })
+    expect(ratchet.passed).toBe(true)
+    expect(strict.passed).toBe(true)
+    expect(ratchet.gates).toEqual({ G1: true, G2: true, G4: true, G6: true, G8: true })
+    expect(strict.gates).toEqual(ratchet.gates)
+    expect(ratchet.metrics).toEqual({
+      notReadCount: 0,
+      notObservedCount: 0,
+      importantCount: 0,
+      inlineStyleCount: 0,
+      rawHexCount: 0,
+      physicalCssViolations: 0,
+      namingViolations: 0,
+      rawSecondsConcatCount: 0,
+    })
+    expect(strict.metrics).toEqual(ratchet.metrics)
+    expect(ratchet.violations).toEqual([])
+    expect(strict.violations).toEqual([])
   })
 
   it('enforces zero Not read, Not observed, and inline styles across themes/v2/pages and browser G1-G16 coverage', () => {

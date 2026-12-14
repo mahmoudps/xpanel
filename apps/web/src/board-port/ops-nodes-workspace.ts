@@ -13,9 +13,9 @@ export function renderOpsNodesWorkspace(input: { locale: Locale; canRead: boolea
       <h2 id="ops-nodes-state">${t('Managed nodes')}</h2>
       <p class="xp-whm-detail-status" data-ops-nodes-status data-state="${input.canRead ? 'unread' : 'unavailable'}" role="status">${input.canRead ? t('No node registry has been read.') : t('Server nodes require an authorized root administrator. Nothing was read or changed.')}</p>
       <dl class="xp-ops-nodes__facts">
-        <div><dt>${t('This server')}</dt><dd><bdi dir="ltr" data-ops-nodes-fact="this">${t('Not read')}</bdi></dd></div>
-        <div><dt>${t('Registered nodes')}</dt><dd><bdi dir="ltr" data-ops-nodes-fact="count">${t('Not read')}</bdi></dd></div>
-        <div><dt>${t('Channel verification')}</dt><dd><span data-ops-nodes-fact="channel">${t('Not read')}</span></dd></div>
+        <div><dt>${t('This server')}</dt><dd><bdi dir="ltr" data-ops-nodes-fact="this">${t('Pending')}</bdi></dd></div>
+        <div><dt>${t('Registered nodes')}</dt><dd><bdi dir="ltr" data-ops-nodes-fact="count">${t('Pending')}</bdi></dd></div>
+        <div><dt>${t('Channel verification')}</dt><dd><span data-ops-nodes-fact="channel">${t('Pending')}</span></dd></div>
       </dl>
       <div class="xp-whm-detail-actions"><button type="button" class="xp-btn xp-btn--primary" data-ops-nodes-action="read"${input.canRead ? '' : ' disabled'}>${t('Read nodes')}</button></div>
       <p class="xp-ops-nodes__single" data-ops-nodes-single hidden>${t('This is the only managed server. Link another server to move accounts to it or push settings to it.')}</p>

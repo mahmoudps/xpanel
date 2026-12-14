@@ -7,7 +7,7 @@ const STYLE = '<style>.xp-rp{gap:var(--xp-space-section)}.xp-rp .xp-acct-tool__c
 
 /** Owner page over the saved domain workspace: switch a domain between a loopback reverse proxy and file serving. */
 export function renderAccountReverseProxyWorkspace(input: { lang: Locale; accountId: string; home: string; canManage: boolean }): string {
-  const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.lang)(message, values)), unread = t(msgctxt('account-reverse-proxy-workspace', 'Not read'))
+  const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.lang)(message, values)), unread = t(msgid('Pending'))
   return `<div class="xp-acct-tool xp-rp" data-reverse-proxy data-rp-account="${escapeHtml(input.accountId)}" data-rp-home="${escapeHtml(input.home)}" data-rp-manage="${input.canManage}" lang="${input.lang}" dir="${localeDirection(input.lang)}">${ACCOUNT_TOOL_STYLE}${STYLE}
     <section class="xp-acct-tool__card" aria-labelledby="rp-sites"><h2 id="rp-sites">${t('Your sites')}</h2>
       <p>${t('Choose a domain to forward its requests to an application running on this server, or to serve its files again.')}</p>

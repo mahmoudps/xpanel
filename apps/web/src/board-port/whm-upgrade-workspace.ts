@@ -2,7 +2,7 @@ import { type Locale, translator, localeDirection } from '../i18n.ts'
 import { escapeHtml } from '../tokens.ts'
 
 type Copy = string
-const notRead = msgid('Not read')
+const notRead = msgid('Pending')
 const notRun = msgid('Not run')
 
 /** Preflight checks in the order the upgrade machine's pure preflight reports them. */
@@ -25,7 +25,7 @@ export function renderWhmUpgradeWorkspace(input: { locale: Locale; canManage: bo
   const t = (copy: Copy): string => escapeHtml(translator(input.locale)(copy))
   const card = (key: string, title: Copy, body: string): string => `<section class="xp-whm-detail-card" data-whm-detail-section="${key}" aria-labelledby="whm-detail-${key}"><h2 id="whm-detail-${key}">${t(title)}</h2>${body}</section>`
   const status = (copy: Copy, attribute: string, role = 'status'): string => `<p class="xp-whm-detail-status" ${attribute} role="${role}">${t(copy)}</p>`
-  const fact = (key: string, label: Copy): string => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd><bdi dir="ltr" style="overflow-wrap: anywhere" data-upgrade-fact="${key}">${t(notRead)}</bdi></dd></div>`
+  const fact = (key: string, label: Copy): string => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd><bdi dir="ltr" data-upgrade-fact="${key}">${t(notRead)}</bdi></dd></div>`
   const button = (copy: Copy, attribute: string, primary = false): string => `<button type="button" class="xp-btn${primary ? ' xp-btn--primary' : ''}" ${attribute} disabled>${t(copy)}</button>`
   const table = (title: Copy, headers: readonly Copy[], body: string, attribute: string): string => `<div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${t(title)}"><table class="xp-whm-detail-table"><caption class="sr-only">${t(title)}</caption><thead><tr>${headers.map(h => `<th scope="col">${t(h)}</th>`).join('')}</tr></thead><tbody ${attribute}>${body}</tbody></table></div>`
   const empty = (columns: number, copy: Copy): string => `<tr><td colspan="${columns}">${t(copy)}</td></tr>`

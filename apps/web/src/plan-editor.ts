@@ -74,7 +74,7 @@ export function renderPlanEditor(input: PlanEditorInput): string {
     return `<div class="xp-field"><label class="xp-label" for="${id}">${escapeHtml(translator(input.locale)(field.label))}</label><input class="xp-input xp-mono" type="number" id="${id}" name="${fieldName}" dir="ltr" inputmode="decimal" min="${field.min / field.scale}" max="${field.max / field.scale}" step="${1 / field.scale}"${unlimited ? ' disabled' : ' required'} value="${unlimited ? '' : value / field.scale}" /><label class="xp-plan-cap-option" for="${id}-unlimited"><input id="${id}-unlimited" type="checkbox" name="unlimited.${fieldName}" data-plan-unlimited="${fieldName}"${unlimited ? ' checked' : ''}${input.allowUnlimited ? '' : ' disabled'} /><span>${text('Unlimited')}</span></label></div>`
   }
   // An in-card heading names the group; a native border legend would sit outside the card's 24px content edge.
-  const heading = (id: string, title: string) => `<h3 id="${id}" class="xp-section-title" style="margin:0 0 calc(var(--xp-space-group,24px) - var(--xp-space-field,16px))">${escapeHtml(title)}</h3>`
+  const heading = (id: string, title: string) => `<h3 id="${id}" class="xp-section-title xp-plan-group-title">${escapeHtml(title)}</h3>`
   const group = (title: Copy, fields: readonly Field[], value: (key: string) => Limit) => {
     const id = `plan-group-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`
     return `<fieldset class="xp-card xp-form-group" aria-labelledby="${id}">${heading(id, translator(input.locale)(title))}${fields.map(field => number(field, value(field.key))).join('')}</fieldset>`
@@ -83,8 +83,8 @@ export function renderPlanEditor(input: PlanEditorInput): string {
   return `<form class="xp-form-group" action="/api/plans" method="post" data-native-plan-editor data-plan-owner="${escapeHtml(ownerId ?? '')}" data-plan-editable="${disabled ? 'false' : 'true'}"${planId}>
     <h2 class="xp-section-title">${(input.plan ? text('Edit plan') : text('Create plan'))}</h2>
     ${disabled ? `<p class="xp-help">${(!input.canManage ? text('This plan is read only.') : text('The feature list is unavailable. Saving is disabled.'))}</p>` : ''}
-    <fieldset class="xp-form-group" style="gap:var(--xp-space-card)"${disabled ? ' disabled' : ''}>
-      <div class="xp-form-group" style="min-inline-size:0">
+    <fieldset class="xp-form-group xp-plan-editor-fieldset"${disabled ? ' disabled' : ''}>
+      <div class="xp-form-group xp-plan-identity-group">
       <div class="xp-field"><label class="xp-label" for="plan-name">${text('Plan Name')}</label><input id="plan-name" name="name" type="text" class="xp-input" required maxlength="64" pattern="${escapeHtml(PLAN_NAME_PATTERN)}" value="${input.plan ? escapeHtml(seed.name) : ''}"${input.plan ? ' readonly' : ''} /></div>
       <div class="xp-field"><label class="xp-label" for="plan-feature-list">${text('Feature list')}</label><select id="plan-feature-list" name="featureListId" class="xp-select" required>${available ? '' : `<option value="" selected>${text('Unavailable')}</option>`}${input.featureLists.map(list => `<option value="${escapeHtml(list.id)}"${list.id === seed.featureListId ? ' selected' : ''}>${escapeHtml(formatDisplayName(list.name))}</option>`).join('')}</select></div>
       </div>
@@ -173,7 +173,7 @@ function bindPlanEditorForms(): void {
           for (const [slot, source] of [['from', from], ['to', to]] as const) {
             const cell = row.querySelector<HTMLElement>('[data-plan-review-' + slot + ']')!
             const value = source?.[key]
-            cell.textContent = value === undefined ? copy(readable ? proposed ? 'Not read' : 'Unavailable' : 'Not read') : display(key, value)
+            cell.textContent = value === undefined ? copy(readable && proposed ? 'Pending' : 'Unavailable') : display(key, value)
             cell.dir = typeof value === 'number' ? 'ltr' : 'auto'
           }
           if (changed) changes++
@@ -181,7 +181,7 @@ function bindPlanEditorForms(): void {
         const state = !readable ? 'unread' : !proposed ? 'invalid' : reviewRequired ? 'unverified' : busy ? 'loading' : dirty ? 'draft' : current ? 'saved' : 'draft'
         review.dataset.state = state; review.dataset.dirty = String(dirty)
         count!.textContent = String(changes); empty!.hidden = changes !== 0
-        const message = state === 'unread' ? copy('Not read') : state === 'invalid' ? copy('Check the plan values. No changes were sent.') : state === 'unverified' ? copy('The result could not be verified. Review plans before retrying.') : state === 'loading' ? copy('Saving…') : dirty ? copy('Unsaved changes') : current ? copy('Saved') : copy('Draft')
+        const message = state === 'unread' ? copy('Pending') : state === 'invalid' ? copy('Check the plan values. No changes were sent.') : state === 'unverified' ? copy('The result could not be verified. Review plans before retrying.') : state === 'loading' ? copy('Saving…') : dirty ? copy('Unsaved changes') : current ? copy('Saved') : copy('Draft')
         reviewStatus!.textContent = message; empty!.textContent = message; summary!.textContent = message
         editor!.hidden = reviewing; review.hidden = !reviewing
         openWrap!.hidden = reviewing; backWrap!.hidden = !reviewing; saveWrap!.hidden = !reviewing

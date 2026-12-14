@@ -382,7 +382,7 @@ export function renderReconcileBanner(
 
   const metaSummary =
     reconcile.stateChecksum && reconcile.durationMs !== null
-      ? `<span class="xp-reconcile-meta xp-tabular xp-mono" style="min-inline-size:0;overflow-wrap:anywhere;white-space:normal">${escapeHtml(
+      ? `<span class="xp-reconcile-meta xp-tabular xp-mono">${escapeHtml(
           translator(locale)('{filesCount} files · {durationMs} ms · sha256 {checksum}', {
             filesCount: reconcile.filesCount,
             durationMs: reconcile.durationMs,
@@ -408,7 +408,7 @@ export function renderReconcileBanner(
   return (
     `<section id="xp-reconcile-banner" class="xp-reconcile-banner" data-reconcile-banner="true" data-generation-id="${reconcile.generationId}" data-reconcile-status="${reconcile.status}" dir="${dir}" aria-label="${escapeHtml(translator(locale)('Declarative State Reconciler Pipeline'))}">` +
     `<div class="xp-card__header">` +
-    `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">` +
+    `<div class="xp-reconcile-lead">` +
     `<strong class="xp-reconcile-title">${escapeHtml(translator(locale)('Declarative State Reconciler Pipeline'))}</strong>` +
     generationBadge +
     metaSummary +
@@ -665,7 +665,7 @@ ${SHELL_MOTION_CLIENT_SCRIPT}
       region.id = 'xp-toast-region';
       region.setAttribute('role', 'status');
       region.setAttribute('aria-live', 'polite');
-      region.style.cssText = 'position:fixed;inset-block-end:20px;inset-inline-end:20px;z-index:95;display:flex;flex-direction:column;gap:10px;max-inline-size:420px;';
+      region.className = 'xp-toast-region';
       document.body.appendChild(region);
     }
     var noticePosition = document.documentElement.getAttribute('data-notice-position');

@@ -164,7 +164,7 @@ export const classicTheme: UiTheme = Object.freeze<UiTheme>({
   slots: Object.freeze<UiTheme['slots']>({
     activityDrawer: ({ live, locale }) => renderActivityDrawer(live, locale),
     commandPalette: ({ surface, locale, entries }) => renderCommandPaletteEntries(surface, locale, entries),
-    reconcileBanner: ({ live, locale }) => `<div class="xp-global-reconcile-wrap" style="padding: 12px var(--xp-space-card) 0;">${renderReconcileBanner(live, locale)}</div>`,
+    reconcileBanner: ({ live, locale }) => `<div class="xp-global-reconcile-wrap">${renderReconcileBanner(live, locale)}</div>`,
     accountSecurity: ({ bodyHtml, security }) => {
       const card = renderAccountSecurityCard(security) + renderClassicIdentityCards(security)
       const nodes = parseMarkup(bodyHtml)

@@ -4,7 +4,7 @@ import { escapeHtml } from '../tokens.ts'
 /** /mail/tools/connect-devices: settings from trusted server configuration for the sealed mailbox; never a password. */
 export function renderMailConnectDevices(input: { locale: Locale; mailbox: string; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.locale)(message, values)
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const columns = [t('Service'), t('Server'), t('Port'), t('Security'), t('Username')]
   const download = (kind: string, label: string): string => `<a class="xp-btn" data-mail-devices-download="${kind}" hidden aria-disabled="true" download>${label}</a>`
   return `<section class="xp-card xp-mail-devices" data-mail-connect-devices data-devices-mailbox="${escapeHtml(input.mailbox)}" data-devices-can-read="${input.canManage}" lang="${input.locale}" dir="${localeDirection(input.locale)}" aria-labelledby="mail-devices-heading">

@@ -90,7 +90,7 @@ describe('design board routes', () => {
     expect(system).not.toMatch(/alice|3\.2/)
     const components = withDesignPages(() => renderDesignMain('/design/components', 'en'))
     expect(components).toContain('xp-meter__fill')
-    expect(components).toContain('style="width:0%"')
+    expect(components).toContain('data-meter-pct="0"')
     expect(components).toContain('xp-meter__indet')
     expect(components).toContain('xp-status-icon--spin')
     expect(components).toContain('xp-skeleton')

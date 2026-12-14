@@ -85,9 +85,9 @@ const panelSettingsStylesheet = page('xpanel', 'panel-settings', [
 export const v2SharedStylesheets = Object.freeze([createV2Stylesheet('shared-slots', [V2_SLOTS_CSS])])
 
 export const v2ViewStylesheets = Object.freeze({
-  login: createV2Stylesheet('login', [V2_LOGIN_CSS]),
-  status: createV2Stylesheet('status', [V2_STATUS_CSS]),
-  unavailable: createV2Stylesheet('unavailable', [V2_UNAVAILABLE_CSS]),
+  login: createV2Stylesheet('login', [V2_LOGIN_CSS, DESIGN_SYSTEM_SCOPED_OVERLAYS_CSS, DESIGN_SYSTEM_INTERACTIVE_CSS]),
+  status: createV2Stylesheet('status', [V2_STATUS_CSS, WORKSPACE_INTERACTIONS_CSS, DESIGN_SYSTEM_SCOPED_OVERLAYS_CSS, DESIGN_SYSTEM_INTERACTIVE_CSS]),
+  unavailable: createV2Stylesheet('unavailable', [V2_UNAVAILABLE_CSS, WORKSPACE_INTERACTIONS_CSS, DESIGN_SYSTEM_SCOPED_OVERLAYS_CSS, DESIGN_SYSTEM_INTERACTIVE_CSS]),
 })
 
 /** Shared dynamic fragments load only where the exact selected document owns those fragments. */

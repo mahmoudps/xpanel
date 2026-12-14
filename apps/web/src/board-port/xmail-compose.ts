@@ -15,29 +15,149 @@ const PORT_CSS = `.xp-board-port{line-height:normal;font-size:16px;font-kerning:
 .xp-board-port a{color:light-dark(#1D5BD6,var(--xp-accent))}.xp-board-port a:hover{color:light-dark(#1546A8,var(--xp-accent-hover))}
 .xp-board-port :focus-visible{outline:2px solid light-dark(#1D5BD6,var(--xp-accent));outline-offset:2px}
 .xp-board-port :is([data-mail-format],[data-mail-action],nav a){transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out}
-.xp-board-port [data-mail-format]:hover:not([aria-pressed="true"]){background:light-dark(#EEF0F3,var(--xp-bg-surface))!important}
+.xp-board-port[data-board-port="xmail-compose"] [data-mail-format]:hover:not([aria-pressed="true"]){background:light-dark(#EEF0F3,var(--xp-bg-surface))}
 .xp-board-port nav a:not([aria-current="page"]):hover{background:light-dark(#F3F7FE,var(--xp-bg-elevated))}
 @media(prefers-reduced-motion:reduce){.xp-board-port :is([data-mail-format],[data-mail-action],nav a){transition:none}}
 .xp-board-port p{max-inline-size:none}
-@media(min-width:960px){.xp-board-port[data-mail-layout="reference"] [data-xp-sidebar]{flex:0 0 200px!important;inline-size:200px;position:static;block-size:auto;overflow:visible}}
-.xp-board-port [data-mail-recip-box] > ul:empty{display:none!important}
+:where(.xp-mc-shell){min-height:100vh;display:flex;flex-direction:column;background:light-dark(#F5F6F8,var(--xp-bg-canvas));font-family:${FONT_EN};color:light-dark(#101828,var(--xp-text-primary))}
+:where(.xp-mc-shell[dir="rtl"]){font-family:${FONT_AR}}
+:where(.xp-mc-header){display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;padding:12px 24px;background:light-dark(#FFFFFF,var(--xp-bg-surface));border-bottom:1px solid light-dark(#E2E6EC,var(--xp-border))}
+:where(.xp-mc-brand){display:flex;align-items:center;gap:10px;min-height:44px;text-decoration:none}
+:where(.xp-mc-brand__mark){width:36px;height:36px;border-radius:8px;background:light-dark(#0E7A4E,var(--xp-status-ok-fg));color:light-dark(#FFFFFF,var(--xp-text-on-accent));display:flex;align-items:center;justify-content:center;font-family:${MONO};font-size:18px;font-weight:600}
+:where(.xp-mc-brand__name){font-family:${MONO};font-size:17px;font-weight:500;color:light-dark(#0E7A4E,var(--xp-status-ok-fg))}
+:where(.xp-mc-search){flex:1 1 280px;max-width:520px;position:relative;display:flex;align-items:center;margin:0}
+:where(.xp-mc-search svg){position:absolute;inset-inline-start:12px}
+:where(.xp-mc-search input[type="search"]){width:100%;min-height:44px;padding-inline:38px 12px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-text-muted));background:light-dark(#FFFFFF,var(--xp-bg-surface));font-family:inherit;font-size:14px;color:light-dark(#101828,var(--xp-text-primary))}
+:where(.xp-mc-spacer){flex:1 1 0;min-width:0}
+:where(.xp-mc-mailbox){display:flex;align-items:center;gap:8px;min-width:0}
+:where(.xp-mc-mailbox__addr){font-family:${MONO};font-size:13px;color:light-dark(#101828,var(--xp-text-primary))}
+:where(.xp-mc-quota-head){display:flex;flex-direction:column;gap:4px;min-width:150px}
+:where(.xp-mc-quota-head__meta){display:flex;flex-direction:column;gap:4px;font-size:12px}
+:where(.xp-mc-quota-head__label){font-weight:600;color:light-dark(#344054,var(--xp-text-secondary))}
+:where(.xp-mc-quota-head__val){color:light-dark(#475467,var(--xp-text-secondary));font-variant-numeric:tabular-nums}
+:where(.xp-mc-bar){height:6px;border-radius:3px;background:light-dark(#E9ECF1,var(--xp-bg-elevated));overflow:hidden}
+:where(.xp-mc-bar__fill){height:6px;background:light-dark(#1D5BD6,var(--xp-accent));border-radius:3px}
+:where(.xp-mc-bar--sm){display:block;height:4px;border-radius:2px;background:light-dark(#E9ECF1,var(--xp-bg-elevated));overflow:hidden;max-width:320px}
+:where(.xp-mc-bar--sm .xp-mc-bar__fill){display:block;height:4px;border-radius:2px}
+:where(.xp-mc-header-link){display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0 10px;color:light-dark(#1D5BD6,var(--xp-accent));text-decoration:none}
+:where(.xp-mc-signout){min-height:44px;padding:0 14px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-text-muted));background:light-dark(#FFFFFF,var(--xp-bg-surface));color:light-dark(#101828,var(--xp-text-primary));font-family:inherit;font-size:14px;font-weight:600}
+:where(.xp-mc-body){flex:1 1 auto;display:flex;flex-wrap:wrap;align-items:stretch}
+:where(.xp-mc-sidebar){flex:1 1 200px;max-width:100%;background:light-dark(#FFFFFF,var(--xp-bg-surface));border-inline-end:1px solid light-dark(#E2E6EC,var(--xp-border));padding:16px 12px;display:flex;flex-direction:column;gap:18px}
+:where(.xp-mc-compose-cta){min-height:44px;display:flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;border-radius:8px;border:1px solid light-dark(#1D5BD6,var(--xp-accent));background:light-dark(#1546A8,var(--xp-accent-hover));color:light-dark(#FFFFFF,var(--xp-text-on-accent));font-size:14px;font-weight:600;text-decoration:none}
+:where(.xp-mc-nav-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+:where(.xp-mc-nav-section){display:flex;flex-direction:column;gap:2px}
+:where(.xp-mc-nav-section--sep){padding-top:14px;border-top:1px solid light-dark(#EEF0F3,var(--xp-border))}
+:where(.xp-mc-nav-label){font-size:11px;font-weight:600;color:light-dark(#5D6B7E,var(--xp-text-muted));padding:0 12px 4px}
+:where(.xp-mc-nav-link){display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border-radius:8px;font-size:14px;color:light-dark(#344054,var(--xp-text-secondary));text-decoration:none}
+:where(.xp-mc-nav-link--current){font-weight:600;color:light-dark(#1D5BD6,var(--xp-accent));background:light-dark(#E8EFFD,var(--xp-accent-soft))}
+:where(.xp-mc-nav-link--setting){justify-content:space-between}
+:where(.xp-mc-nav-link__text){flex:1 1 auto}
+:where(.xp-mc-nav-meta){font-size:12px;color:light-dark(#475467,var(--xp-text-secondary))}
+:where(.xp-mc-count-pill){min-width:24px;padding:1px 8px;border-radius:999px;background:light-dark(#1D5BD6,var(--xp-accent));color:light-dark(#FFFFFF,var(--xp-text-on-accent));font-size:12px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
+:where(.xp-mc-count-muted){font-size:12px;color:light-dark(#475467,var(--xp-text-secondary));font-variant-numeric:tabular-nums}
+:where(.xp-mc-count-strong){font-size:12px;font-weight:600;color:light-dark(#344054,var(--xp-text-secondary));font-variant-numeric:tabular-nums}
+:where(.xp-mc-main){flex:4.236 1 740px;min-width:0;padding:24px 24px 52px;display:flex;flex-wrap:wrap;gap:26px;align-items:stretch;container-type:inline-size}
+:where(.xp-mc-card-editor){flex:1.618 1 0;min-width:min(100%,460px);display:flex;flex-direction:column;border-radius:12px;border:1px solid light-dark(#E2E6EC,var(--xp-border));background:light-dark(#FFFFFF,var(--xp-bg-surface))}
+:where(.xp-mc-editor-head){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:16px 24px;border-bottom:1px solid light-dark(#EEF0F3,var(--xp-border))}
+:where(.xp-mc-editor-head__title-group){display:flex;flex-direction:column;gap:2px}
+:where(.xp-mc-breadcrumb){display:inline-flex;align-items:center;min-height:44px;min-width:44px;font-size:12px;color:light-dark(#475467,var(--xp-text-secondary))}
+:where(.xp-mc-editor-title){margin:0;font-size:20px;font-weight:600}
+:where(.xp-mc-saved-status){display:inline-flex;align-items:center;gap:6px;font-size:12px;color:light-dark(#475467,var(--xp-text-secondary))}
+:where(.xp-mc-fields){display:flex;flex-direction:column;padding:8px 24px 0}
+:where(.xp-mc-field-row){display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid light-dark(#EEF0F3,var(--xp-border))}
+:where(.xp-mc-field-label){display:block;padding-inline:13px;font-size:13px;font-weight:600;color:light-dark(#344054,var(--xp-text-secondary))}
+:where(.xp-mc-field-label--body){margin-bottom:8px}
+:where(.xp-mc-select){text-align:left;flex:1 1 260px;min-width:0;min-height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--xp-control-edge,#808b9c);background-color:light-dark(#FFFFFF,var(--xp-bg-surface));font-family:inherit;font-size:14px;color:light-dark(#101828,var(--xp-text-primary))}
+:where(.xp-mc-input){text-align:left;flex:1 1 260px;min-width:0;min-height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--xp-control-edge,#808b9c);background:light-dark(#FFFFFF,var(--xp-bg-surface));font-family:inherit;font-size:14px;color:light-dark(#101828,var(--xp-text-primary))}
+:where(.xp-mc-id-tools){display:flex;flex-direction:column;gap:var(--xp-space-group,24px);padding-block:16px}
+:where(.xp-mc-id-tools__btns){display:flex;flex-wrap:wrap;gap:var(--xp-space-field,16px)}
+:where(.xp-mc-id-tools__status){margin:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+:where(.xp-mc-recip-pair){display:flex;flex-wrap:wrap;column-gap:16px}
+:where(.xp-mc-recip-box){min-width:0;display:flex;flex-direction:column;gap:8px}
+:where(.xp-mc-recip-list){list-style:none;margin:0;padding:0;display:flex;order:1;flex-wrap:wrap;gap:6px}
+:where(.xp-mc-recip-input){order:0;inline-size:100%;box-sizing:border-box;min-width:0;min-height:44px;padding:0 12px;text-align:left;border:1px solid var(--xp-control-edge,#808b9c);border-radius:8px;background:light-dark(#FFFFFF,var(--xp-bg-surface));font-family:${MONO};font-size:13px;color:light-dark(#101828,var(--xp-text-primary))}
+:where([dir="rtl"] .xp-mc-select,[dir="rtl"] .xp-mc-input,[dir="rtl"] .xp-mc-recip-input,[dir="rtl"] .xp-mc-body-input){text-align:right}
+:where(.xp-mc-recips-help){padding:6px 13px 0;font-size:12px;font-weight:500;color:light-dark(#5D6B7E,var(--xp-text-muted))}
+:where(.xp-mc-toolbar){display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:16px 24px 0;padding:4px;border-radius:10px;border:1px solid light-dark(#E2E6EC,var(--xp-border));background:light-dark(#F8F9FB,var(--xp-bg-elevated))}
+:where(.xp-mc-toolbar-sep){width:1px;height:24px;margin:0 4px;background:light-dark(#D0D5DD,var(--xp-border-strong))}
+:where(.xp-mc-body-wrap){flex:1 1 auto;display:flex;flex-direction:column;padding:12px 24px 0}
+:where(.xp-mc-body-input){flex:1 1 auto;min-height:300px;padding:16px 12px;text-align:left;border-radius:10px;border:1px solid var(--xp-control-edge,#808b9c);background:light-dark(#FFFFFF,var(--xp-bg-surface));font-size:14px;line-height:1.6;color:light-dark(#101828,var(--xp-text-primary));display:flex;flex-direction:column;gap:12px}
+:where(.xp-mc-attach){display:flex;flex-direction:column;gap:10px;padding:20px 24px 0}
+:where(.xp-mc-attach--product){gap:var(--xp-space-group,24px);padding:24px 24px 0}
+:where(.xp-mc-attach__head){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px}
+:where(.xp-mc-attach__title){margin:0;font-size:14px;font-weight:600}
+:where(.xp-mc-attach__sum){font-weight:400;color:light-dark(#475467,var(--xp-text-secondary));font-variant-numeric:tabular-nums}
+:where(.xp-mc-attach__btn-wrap){display:inline-flex;align-items:center;gap:8px}
+:where(.xp-mc-btn-outline){display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-text-muted));background:light-dark(#FFFFFF,var(--xp-bg-surface));color:light-dark(#101828,var(--xp-text-primary));font-family:inherit;font-size:14px;font-weight:600;text-decoration:none}
+:where(.xp-mc-btn-attach){gap:8px}
+:where(.xp-mc-btn-ghost){display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid transparent;background:transparent;color:light-dark(#1D5BD6,var(--xp-accent));font-family:inherit;font-size:14px;font-weight:600;text-decoration:none}
+:where(.xp-mc-attach__list){list-style:none;margin:0;padding:0}
+:where(.xp-mc-attach__list--fixture){display:flex;flex-direction:column;gap:8px}
+:where(.xp-mc-attach__row){display:flex;align-items:center;gap:12px;padding:6px 6px 6px 10px;border-radius:10px;border:1px solid light-dark(#E2E6EC,var(--xp-border));background:light-dark(#FFFFFF,var(--xp-bg-surface))}
+:where(.xp-mc-attach__ext){flex:none;width:34px;height:34px;border-radius:8px;background:light-dark(#EEF0F3,var(--xp-bg-elevated));color:light-dark(#344054,var(--xp-text-secondary));display:flex;align-items:center;justify-content:center;font-family:${MONO};font-size:10px;font-weight:600}
+:where(.xp-mc-attach__meta){flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px}
+:where(.xp-mc-attach__name-row){display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+:where(.xp-mc-attach__name){font-size:13px;font-weight:500;overflow-wrap:anywhere}
+:where(.xp-mc-attach__state){font-size:12px;color:#5D6B7E;font-variant-numeric:tabular-nums}
+:where(.xp-mc-attach__state--uploading){color:#1D5BD6}
+:where(.xp-mc-attach__remove){flex:none;width:44px;height:44px;border-radius:8px;border:1px solid transparent;background:transparent;color:light-dark(#475467,var(--xp-text-secondary));display:flex;align-items:center;justify-content:center}
+:where(.xp-mc-attach__help){font-size:12px;font-weight:500;color:light-dark(#5D6B7E,var(--xp-text-muted));line-height:1.6}
+:where(.xp-mc-footer){display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px;padding:16px 24px;border-top:1px solid light-dark(#EEF0F3,var(--xp-border))}
+:where(.xp-mc-btn-danger-text){min-height:44px;padding:0 14px;border-radius:8px;border:1px solid transparent;background:transparent;color:light-dark(#B42318,var(--xp-status-critical-fg));font-family:inherit;font-size:14px;font-weight:600}
+:where(.xp-mc-draft-wrap){display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
+:where(.xp-mc-btn-draft){min-height:44px;padding:0 18px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-text-muted));background:light-dark(#FFFFFF,var(--xp-bg-surface));color:light-dark(#101828,var(--xp-text-primary));font-family:inherit;font-size:14px;font-weight:600}
+:where(.xp-mc-draft-status){font-size:12px;line-height:1.6;max-inline-size:32ch;overflow-wrap:anywhere}
+:where(.xp-mc-btn-send){min-height:44px;display:inline-flex;align-items:center;gap:8px;padding:0 20px;border-radius:8px;border:1px solid light-dark(#1D5BD6,var(--xp-accent));background:light-dark(#1D5BD6,var(--xp-accent));color:light-dark(#FFFFFF,var(--xp-text-on-accent));font-family:inherit;font-size:14px;font-weight:600}
+:where(.xp-mc-aside){flex:1 1 0;min-width:min(100%,300px);display:flex;flex-direction:column;gap:26px}
+:where(.xp-mc-card){display:flex;flex-direction:column;gap:12px;padding:20px;border-radius:12px;border:1px solid light-dark(#E2E6EC,var(--xp-border));background:light-dark(#FFFFFF,var(--xp-bg-surface))}
+:where(.xp-mc-card__title){margin:0;font-size:16px;font-weight:600}
+:where(.xp-mc-card__head){display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+:where(.xp-mc-card__sub){font-size:12px;color:light-dark(#5D6B7E,var(--xp-text-muted))}
+:where(.xp-mc-identity-dl){margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;font-size:13px;line-height:1.4}
+:where(.xp-mc-identity-row){display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+:where(.xp-mc-identity-row dt){color:light-dark(#475467,var(--xp-text-secondary))}
+:where(.xp-mc-identity-row dd){margin:0}
+:where(.xp-mc-identity-dd-wrap){margin:0;overflow-wrap:anywhere}
+:where(.xp-mc-identity-addr){margin:0;min-width:0;font-family:${MONO};overflow-wrap:anywhere}
+:where(.xp-mc-storage-quota){font-size:13px;color:light-dark(#475467,var(--xp-text-secondary));font-variant-numeric:tabular-nums}
+:where(.xp-mc-end-row){display:flex;justify-content:flex-end}
+:where(.xp-mc-end-row--wrap){gap:8px;flex-wrap:wrap}
+:where(.xp-mc-muted-note){margin:0;font-size:13px;line-height:1.4;color:light-dark(#5D6B7E,var(--xp-text-muted))}
+:where(.xp-mc-rules-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+:where(.xp-mc-rule-item){display:flex;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid light-dark(#E2E6EC,var(--xp-border));font-size:13px;line-height:1.4}
+:where(.xp-mc-rule-num){flex:none;width:22px;height:22px;border-radius:50%;background:light-dark(#EEF0F3,var(--xp-bg-elevated));color:light-dark(#344054,var(--xp-text-secondary));display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+:where(.xp-mc-rule-code){font-family:${MONO}}
+:where(.xp-mc-rule-strong){font-weight:600}
+:where(.xp-mc-draft-p){margin:0;max-width:68ch}
+:where(.xp-mc-draft-p--pre){white-space:pre-wrap}
+:where([dir="rtl"] .xp-mc-draft-p){margin:0 0 0 auto}
+:where(.xp-mc-fixture-ol){margin:0;padding-inline-start:22px;max-width:68ch;display:flex;flex-direction:column;gap:4px}
+:where(.xp-mc-fixture-sig){margin:0;color:#475467;font-size:13px}
+:where(.xp-mc-fixture-quote){margin:4px 0 0;padding-inline-start:14px;border-inline-start:3px solid #D0D5DD;color:#475467;font-size:13px;max-width:68ch}
+:where(.xp-mc-fixture-quote__hdr){margin:0 0 6px}
+:where(.xp-mc-fixture-quote__p){margin:0}
+:where(.xp-mc-spf-pill){display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;background:#E7F5EE;color:#0E7A4E;font-size:12px;font-weight:600}
+:where(.xp-mc-spf-dot){width:6px;height:6px;border-radius:50%;background:#0E7A4E}
+${Array.from({ length: 101 }, (_, i) => `:where(.xp-bp-pct-${i}){width:${i}%}`).join('')}
+@media(min-width:960px){html body .xp-board-port[data-mail-layout="reference"] [data-xp-sidebar]{flex:0 0 200px;inline-size:200px;position:static;block-size:auto;overflow:visible}}
+html body .xp-board-port [data-mail-recip-box] > ul:empty{display:none}
 .xp-board-port[data-board-port="xmail-compose"] [data-compose-attachment-list]{display:flex;flex-direction:column;gap:var(--xp-space-field,16px)}
 .xp-board-port[data-board-port="xmail-compose"] [data-compose-attachment-list]:empty{display:none}
 .xp-board-port[data-board-port="xmail-compose"] :is([data-mail-recip="cc"],[data-mail-recip="bcc"]){flex:1 1 240px;min-width:0}
 /* The quota companion only balances the side column; stacked on one column it would repeat the header quota. */
-@container (max-width:785px){.xp-board-port[data-board-port="xmail-compose"] section[aria-labelledby="storage-title"]{display:none!important}}
+@container (max-width:785px){html body .xp-board-port[data-board-port="xmail-compose"] section[aria-labelledby="storage-title"]{display:none}}
 .xp-mail-vacation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:var(--xp-space-field,16px)}
 .xp-mail-vacation-field{display:flex;flex-direction:column;gap:var(--xp-space-label,8px);min-inline-size:0}
 .xp-mail-vacation-field label{font-size:13px;font-weight:600;color:var(--xp-text-secondary,#344054)}
 .xp-mail-vacation-field input{inline-size:100%;min-inline-size:0;min-block-size:44px;box-sizing:border-box;padding:8px 12px;border:1px solid var(--xp-control-edge,#808b9c);border-radius:8px;background:var(--xp-bg-surface,#FFFFFF);color:var(--xp-text-primary,#101828);font:inherit}
 .xp-mail-vacation-preview{margin:0;max-inline-size:100%;white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--xp-space-field,16px);border-radius:8px;background:#0E1726;color:#E6EDF7;font:12px/1.6 'IBM Plex Mono',monospace}
-.xp-board-port[data-board-port="xmail-compose"] [data-mail-recip-input]:read-only{background-color:light-dark(#F2F4F7,var(--xp-bg-subtle))!important}
+html body .xp-board-port[data-board-port="xmail-compose"] [data-mail-recip-input]:read-only{background-color:light-dark(#F2F4F7,var(--xp-bg-subtle))}
 .xp-board-port[data-board-port="xmail-compose"][data-locale="ar"] [data-mail-recip-input]::placeholder{font-family:sans-serif}
-.xp-board-port[data-board-port="xmail-compose"] #compose-from{appearance:none;line-height:24px;padding-inline-end:28px!important;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:right 16px center,right 12px center;background-size:4px 4px;background-repeat:no-repeat}
+html body .xp-board-port[data-board-port="xmail-compose"] #compose-from{appearance:none;line-height:24px;padding-inline-end:28px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:right 16px center,right 12px center;background-size:4px 4px;background-repeat:no-repeat}
 /* The sender follows its option text (an address or a localized sentence); the arrow stays on the left in RTL pages. */
-html[dir="rtl"] .xp-board-port[data-board-port="xmail-compose"] #compose-from{padding-left:28px!important;padding-right:12px!important;background-position:left 12px center,left 16px center}
-@media(forced-colors:active){.xp-board-port[data-board-port="xmail-compose"] #compose-from{appearance:auto;background-image:none;padding-inline:12px!important}}
-@media(max-width:959px){.xp-board-port[data-board-port="xmail-compose"] :is(input:not([type="hidden"]),select,[contenteditable="true"]){font-size:16px!important}}
+html[dir="rtl"] .xp-board-port[data-board-port="xmail-compose"] #compose-from{padding-left:28px;padding-right:12px;background-position:left 12px center,left 16px center}
+@media(forced-colors:active){html body .xp-board-port[data-board-port="xmail-compose"] #compose-from{appearance:auto;background-image:none;padding-inline:12px}}
+@media(max-width:959px){html body .xp-board-port[data-board-port="xmail-compose"] :is(input:not([type="hidden"]),select,[contenteditable="true"]){font-size:16px}}
 .xp-board-port[data-board-port="xmail-compose"] [data-mail-format]{width:44px;height:44px;border-radius:8px;border:1px solid transparent;background:transparent;color:light-dark(#344054,var(--xp-text-secondary));display:flex;align-items:center;justify-content:center}
 .xp-board-port[data-board-port="xmail-compose"] [data-mail-format][aria-pressed="true"]{border-color:light-dark(#C7D7F8,var(--xp-accent-border));background:light-dark(#E8EFFD,var(--xp-accent-soft));color:light-dark(#1D5BD6,var(--xp-accent))}
 .xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 2px 0 10px;border-radius:999px;background:light-dark(#EEF0F3,var(--xp-bg-elevated));border:1px solid light-dark(#EEF0F3,var(--xp-border));font-size:13px;color:light-dark(#101828,var(--xp-text-primary));max-width:100%}
@@ -46,7 +166,7 @@ html[dir="rtl"] .xp-board-port[data-board-port="xmail-compose"] #compose-from{pa
 .xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__addr{font-family:'IBM Plex Mono',monospace;font-size:12px;color:light-dark(#101828,var(--xp-text-primary));overflow-wrap:anywhere}
 .xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip[data-invalid="true"] .xp-mail-chip__addr,.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__warn{color:light-dark(#B42318,var(--xp-status-critical-fg))}
 .xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__warn{font-size:12px;font-weight:600;white-space:nowrap}
-.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__remove{flex:none;width:44px;height:44px;border-radius:50%;border:none;background:transparent;color:light-dark(#475467,var(--xp-text-secondary))}
+.xp-board-port[data-board-port="xmail-compose"] .xp-mail-chip__remove{flex:none;width:44px;height:44px;border-radius:50%;border:none;background:transparent;color:light-dark(#475467,var(--xp-text-secondary));display:flex;align-items:center;justify-content:center}
 .xp-board-port[data-board-port="xmail-compose"] [data-mail-feedback]:not([hidden]){margin:16px 24px 0;display:flex;gap:10px;padding:12px 14px;border-radius:10px;border:1px solid light-dark(#F4B8B2,var(--xp-status-critical-border));background:light-dark(#FEF3F2,var(--xp-status-critical-bg));font-size:13px;line-height:1.6}
 .xp-board-port[data-board-port="xmail-compose"] [data-mail-feedback][data-tone="ok"]{border-color:light-dark(#A6DCC3,var(--xp-status-ok-border));background:light-dark(#F1FAF5,var(--xp-status-ok-bg))}
 .xp-board-port[data-board-port="xmail-compose"] [data-mail-feedback][data-tone="warn"]{border-color:light-dark(#F9C9A0,var(--xp-status-warn-border));background:light-dark(#FFF6EE,var(--xp-status-warn-bg))}
@@ -155,20 +275,24 @@ export interface ComposeModel {
 
 const tech = (value: string, rtl: boolean): string => rtl ? `<bdi dir="ltr">${escapeHtml(value)}</bdi>` : escapeHtml(value)
 
+const pctClass = (value: number | string): string => {
+  const n = typeof value === 'number' ? value : parseFloat(value)
+  const clamped = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0
+  return `xp-bp-pct-${clamped}`
+}
+
 const countSpan = (count: { text: string; kind: CountKind }): string => {
-  if (count.kind === 'pill') return `<span style="min-width: 24px; padding: 1px 8px; border-radius: 999px; background: light-dark(#1D5BD6,var(--xp-accent)); color: light-dark(#FFFFFF,var(--xp-text-on-accent)); font-size: 12px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums">${escapeHtml(count.text)}</span>`
-  if (count.kind === 'muted') return `<span style="font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary)); font-variant-numeric: tabular-nums">${escapeHtml(count.text)}</span>`
-  return `<span style="font-size: 12px; font-weight: 600; color: light-dark(#344054,var(--xp-text-secondary)); font-variant-numeric: tabular-nums">${escapeHtml(count.text)}</span>`
+  if (count.kind === 'pill') return `<span class="xp-mc-count-pill xp-bp-pill xp-bp-fs-12">${escapeHtml(count.text)}</span>`
+  if (count.kind === 'muted') return `<span class="xp-mc-count-muted xp-bp-fs-12">${escapeHtml(count.text)}</span>`
+  return `<span class="xp-mc-count-strong xp-bp-fs-12">${escapeHtml(count.text)}</span>`
 }
 
 const folderLink = (item: FolderLink): string => {
-  const style = item.current
-    ? 'display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: 14px; font-weight: 600; color: light-dark(#1D5BD6,var(--xp-accent)); background: light-dark(#E8EFFD,var(--xp-accent-soft)); text-decoration: none'
-    : 'display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: 14px; color: light-dark(#344054,var(--xp-text-secondary)); text-decoration: none'
+  const cls = item.current ? 'xp-mc-nav-link xp-mc-nav-link--current xp-bp-fs-14' : 'xp-mc-nav-link xp-bp-fs-14'
   const current = item.current ? ' aria-current="page"' : ''
   const observed = item.observed ? ` data-mail-folder="${escapeHtml(item.observed)}"` : ''
   const aria = item.aria ? ` aria-label="${escapeHtml(item.aria)}"` : ''
-  return `<li${observed}><a href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.href)}"${current}${aria} style="${style}">${ICONS[item.icon]}<span style="flex: 1 1 auto">${escapeHtml(item.label)}</span>${item.count ? countSpan(item.count) : ''}</a></li>`
+  return `<li${observed}><a href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.href)}"${current}${aria} class="${cls}">${ICONS[item.icon]}<span class="xp-mc-nav-link__text">${escapeHtml(item.label)}</span>${item.count ? countSpan(item.count) : ''}</a></li>`
 }
 
 const TOOLBAR: Array<{ key: string; label: string; title: string; icon: string; action?: boolean; sep?: boolean }> = [
@@ -185,7 +309,7 @@ const TOOLBAR: Array<{ key: string; label: string; title: string; icon: string; 
 ]
 
 const toolbarHtml = (locale: Locale, numbersOn: boolean): string => TOOLBAR.map(item => {
-  if (item.sep) return '<span aria-hidden="true" style="width: 1px; height: 24px; margin: 0 4px; background: light-dark(#D0D5DD,var(--xp-border-strong))"></span>'
+  if (item.sep) return '<span aria-hidden="true" class="xp-mc-toolbar-sep"></span>'
   const on = !item.action && item.key === 'numbers' && numbersOn
   const label = translator(locale)(item.label)
   const title = translator(locale)(item.title)
@@ -196,109 +320,106 @@ const FIELD_LABELS: Readonly<Record<string, string>> = { to: msgid('To'), cc: ms
 
 const chipHtml = (chip: Chip, locale: Locale): string => {
   const rtl = localeDirection(locale) === 'rtl'
-  const bg = chip.invalid ? 'light-dark(#FEF3F2,var(--xp-status-critical-bg))' : 'light-dark(#EEF0F3,var(--xp-bg-elevated))'
-  const border = chip.invalid ? 'light-dark(#F4B8B2,var(--xp-status-critical-border))' : 'light-dark(#EEF0F3,var(--xp-border))'
-  const addrColor = chip.invalid ? 'light-dark(#B42318,var(--xp-status-critical-fg))' : chip.name ? 'light-dark(#475467,var(--xp-text-secondary))' : 'light-dark(#101828,var(--xp-text-primary))'
   const shown = chip.name ? `<${chip.addr}>` : chip.addr
   const fieldLabel = FIELD_LABELS[chip.field] ? translator(locale)(FIELD_LABELS[chip.field]!) : chip.field
-  const invalid = chip.invalid ? `<span style="font-size: 12px; font-weight: 600; color: light-dark(#B42318,var(--xp-status-critical-fg)); white-space: nowrap">${translator(locale)('· check address')}</span>` : ''
-  return `<li data-mail-chip="${escapeHtml(chip.field)}" data-addr="${escapeHtml(chip.addr)}" data-invalid="${chip.invalid ? 'true' : 'false'}" style="display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 2px 0 10px; border-radius: 999px; background: ${bg}; border: 1px solid ${border}; font-size: 13px; color: light-dark(#101828,var(--xp-text-primary)); max-width: 100%"><span style="font-weight: 500; white-space: nowrap">${escapeHtml(chip.name)}</span><span style="font-family: ${MONO}; font-size: 12px; color: ${addrColor}; overflow-wrap: anywhere">${tech(shown, rtl)}</span>${invalid}<button type="button" data-mail-action="remove-chip" aria-label="${escapeHtml(`${translator(locale)('Remove')} ${chip.addr} ${translator(locale)('from')} ${fieldLabel}`)}" style="flex: none; width: 44px; height: 44px; border-radius: 50%; border: none; background: transparent; color: light-dark(#475467,var(--xp-text-secondary)); display: flex; align-items: center; justify-content: center">${ICONS.close}</button></li>`
+  const invalid = chip.invalid ? `<span class="xp-mail-chip__warn xp-bp-fs-12">${translator(locale)('· check address')}</span>` : ''
+  const addrCls = chip.name ? 'xp-mail-chip__addr xp-bp-mono xp-bp-fs-12 xp-bp-wrap' : 'xp-mail-chip__addr xp-mail-chip__addr--nameless xp-bp-mono xp-bp-fs-12 xp-bp-wrap'
+  return `<li data-mail-chip="${escapeHtml(chip.field)}" data-addr="${escapeHtml(chip.addr)}" data-invalid="${chip.invalid ? 'true' : 'false'}" class="xp-mail-chip xp-bp-pill xp-bp-fs-13"><span class="xp-mail-chip__name">${escapeHtml(chip.name)}</span><span class="${addrCls}">${tech(shown, rtl)}</span>${invalid}<button type="button" data-mail-action="remove-chip" aria-label="${escapeHtml(`${translator(locale)('Remove')} ${chip.addr} ${translator(locale)('from')} ${fieldLabel}`)}" class="xp-mail-chip__remove">${ICONS.close}</button></li>`
 }
 
 const recipientRow = (field: string, label: string, inputId: string, chips: Chip[], locale: Locale): string => {
   const mine = chips.filter(chip => chip.field === field)
   const placeholder = mine.length ? (translator(locale)('Add another')) : (translator(locale)('Add a recipient'))
-  return `<div data-mail-recip="${field}" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px solid light-dark(#EEF0F3,var(--xp-border))"><label for="${inputId}" style="display: block; padding-inline: 13px; font-size: 13px; font-weight: 600; color: light-dark(#344054,var(--xp-text-secondary))">${escapeHtml(label)}</label><div data-mail-recip-box="${field}" style="min-width: 0; display: flex; flex-direction: column; gap: 8px"><ul aria-label="${escapeHtml(`${label} ${translator(locale)('recipients')}`)}" style="list-style: none; margin: 0; padding: 0; display: flex; order: 1; flex-wrap: wrap; gap: 6px">${mine.map(chip => chipHtml(chip, locale)).join('')}</ul><input id="${inputId}" data-mail-recip-input="${field}" type="text" dir="ltr" inputmode="email" autocomplete="email" aria-describedby="recips-help" placeholder="${escapeHtml(placeholder)}" style="order: 0; inline-size: 100%; box-sizing: border-box; min-width: 0; min-height: 44px; padding: 0 12px; text-align: ${localeDirection(locale) === 'rtl' ? 'right' : 'left'}; border: 1px solid var(--xp-control-edge, #808b9c); border-radius: 8px; background: light-dark(#FFFFFF,var(--xp-bg-surface)); font-family: ${MONO}; font-size: 13px; color: light-dark(#101828,var(--xp-text-primary))"></div></div>`
+  return `<div data-mail-recip="${field}" class="xp-mc-field-row"><label for="${inputId}" class="xp-mc-field-label xp-bp-fs-13">${escapeHtml(label)}</label><div data-mail-recip-box="${field}" class="xp-mc-recip-box"><ul aria-label="${escapeHtml(`${label} ${translator(locale)('recipients')}`)}" class="xp-mc-recip-list">${mine.map(chip => chipHtml(chip, locale)).join('')}</ul><input id="${inputId}" data-mail-recip-input="${field}" type="text" dir="ltr" inputmode="email" autocomplete="email" aria-describedby="recips-help" placeholder="${escapeHtml(placeholder)}" class="xp-mc-recip-input xp-bp-mono xp-bp-fs-13"></div></div>`
 }
 
-const attachmentHtml = (file: AttachmentFile): string => `<li data-mail-file="true" style="display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 10px; border-radius: 10px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); background: light-dark(#FFFFFF,var(--xp-bg-surface))"><span aria-hidden="true" style="flex: none; width: 34px; height: 34px; border-radius: 8px; background: light-dark(#EEF0F3,var(--xp-bg-elevated)); color: light-dark(#344054,var(--xp-text-secondary)); display: flex; align-items: center; justify-content: center; font-family: ${MONO}; font-size: 10px; font-weight: 600">${escapeHtml(file.ext)}</span><span style="flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px"><span style="display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline"><span style="font-size: 13px; font-weight: 500; overflow-wrap: anywhere">${escapeHtml(file.name)}</span><span data-mail-file-state="true" style="font-size: 12px; color: ${file.stateColor}; font-variant-numeric: tabular-nums">${escapeHtml(file.state)}</span></span>${file.uploading ? `<span aria-hidden="true" style="display: block; height: 4px; border-radius: 2px; background: light-dark(#E9ECF1,var(--xp-bg-elevated)); overflow: hidden; max-width: 320px"><span style="display: block; height: 4px; width: ${escapeHtml(file.pct)}; background: light-dark(#1D5BD6,var(--xp-accent)); border-radius: 2px"></span></span>` : ''}</span><button type="button" data-mail-action="remove-file" aria-label="${escapeHtml(file.removeLabel)}" style="flex: none; width: 44px; height: 44px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: light-dark(#475467,var(--xp-text-secondary)); display: flex; align-items: center; justify-content: center">${ICONS.closeLg}</button></li>`
+const attachmentHtml = (file: AttachmentFile): string => `<li data-mail-file="true" class="xp-mc-attach__row"><span aria-hidden="true" class="xp-mc-attach__ext xp-bp-mono">${escapeHtml(file.ext)}</span><span class="xp-mc-attach__meta"><span class="xp-mc-attach__name-row"><span class="xp-mc-attach__name xp-bp-fs-13 xp-bp-wrap">${escapeHtml(file.name)}</span><span data-mail-file-state="true" class="xp-mc-attach__state${file.uploading ? ' xp-mc-attach__state--uploading' : ''} xp-bp-fs-12">${escapeHtml(file.state)}</span></span>${file.uploading ? `<span aria-hidden="true" class="xp-mc-bar--sm"><span class="xp-mc-bar__fill ${pctClass(file.pct)}"></span></span>` : ''}</span><button type="button" data-mail-action="remove-file" aria-label="${escapeHtml(file.removeLabel)}" class="xp-mc-attach__remove">${ICONS.closeLg}</button></li>`
 
 
 export const renderCompose = (model: ComposeModel): string => {
   const rtl = localeDirection(model.locale) === 'rtl'
-  const font = rtl ? FONT_AR : FONT_EN
   const t = (message: string, values?: MessageValues): string => translator(model.locale)(message, values)
   const mailbox = `<bdi dir="ltr">${escapeHtml(model.mailbox)}</bdi>`
   const quota = tech(model.quotaText, rtl)
   // the side column is shorter than the editor; quota and its cleanup action fill it with real data
   const storage = model.product
-    ? `<section aria-labelledby="storage-title" style="display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 12px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); background: light-dark(#FFFFFF,var(--xp-bg-surface))"><h2 id="storage-title" style="margin: 0; font-size: 16px; font-weight: 600">${t('Mailbox quota')}</h2><span style="font-size: 13px; color: light-dark(#475467,var(--xp-text-secondary)); font-variant-numeric: tabular-nums">${quota}</span><div data-quota-ratio="${model.quotaMeasured ? 'measured' : 'unknown'}" aria-hidden="true" style="height: 6px; border-radius: 3px; background: light-dark(#E9ECF1,var(--xp-bg-elevated)); overflow: hidden"><div style="height: 6px; width: ${model.quotaPct}%; background: light-dark(#1D5BD6,var(--xp-accent)); border-radius: 3px"></div></div>${model.diskUsageCanManage === true
-      ? `<div style="display: flex; justify-content: flex-end"><a href="/mail/tools/disk-usage" style="display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-text-muted)); background: light-dark(#FFFFFF,var(--xp-bg-surface)); color: light-dark(#101828,var(--xp-text-primary)); font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none">${t('Manage disk usage')}</a></div>`
-      : `<p role="status" style="margin: 0; font-size: 13px; line-height: 1.4; color: light-dark(#5D6B7E,var(--xp-text-muted))">${t('Disk usage tools are not available for this mailbox.')}</p>`}</section>`
+    ? `<section aria-labelledby="storage-title" class="xp-mc-card"><h2 id="storage-title" class="xp-mc-card__title xp-bp-fs-16">${t('Mailbox quota')}</h2><span class="xp-mc-storage-quota xp-bp-fs-13">${quota}</span><div data-quota-ratio="${model.quotaMeasured ? 'measured' : 'unknown'}" aria-hidden="true" class="xp-mc-bar"><div class="xp-mc-bar__fill ${pctClass(model.quotaPct)}"></div></div>${model.diskUsageCanManage === true
+      ? `<div class="xp-mc-end-row"><a href="/mail/tools/disk-usage" class="xp-mc-btn-outline xp-bp-fs-14">${t('Manage disk usage')}</a></div>`
+      : `<p role="status" class="xp-mc-muted-note xp-bp-fs-13">${t('Disk usage tools are not available for this mailbox.')}</p>`}</section>`
     : ''
   // the filter page reads and writes the rules; compose only leads there
   const filterControls = model.filtersCanManage === true
-    ? `<div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap"><a href="${FILTERS_ROUTE}#new-filter" style="display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: light-dark(#1D5BD6,var(--xp-accent)); font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none">${t('Add filter')}</a><a href="${FILTERS_ROUTE}" style="display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-text-muted)); background: light-dark(#FFFFFF,var(--xp-bg-surface)); color: light-dark(#101828,var(--xp-text-primary)); font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none">${t('Manage filters')}</a></div>`
-    : `<p role="status" style="margin: 0; font-size: 13px; line-height: 1.4; color: light-dark(#5D6B7E,var(--xp-text-muted))">${t('Filters are not available for this mailbox.')}</p>`
+    ? `<div class="xp-mc-end-row xp-mc-end-row--wrap"><a href="${FILTERS_ROUTE}#new-filter" class="xp-mc-btn-ghost xp-bp-fs-14">${t('Add filter')}</a><a href="${FILTERS_ROUTE}" class="xp-mc-btn-outline xp-bp-fs-14">${t('Manage filters')}</a></div>`
+    : `<p role="status" class="xp-mc-muted-note xp-bp-fs-13">${t('Filters are not available for this mailbox.')}</p>`
   const copy = mailComposeEditorCopy(t, model.inboxHref, model.feedback)
-  return `<div class="xp-board-port xp-shell" data-board-port="xmail-compose" data-surface="xmail" data-mail-layout="reference" data-mailbox="${escapeHtml(model.mailbox)}" data-locale="${model.locale}" data-product="${model.product ? 'true' : 'false'}"${copy}${rtl ? ' dir="rtl"' : ''} style="min-height: 100vh; display: flex; flex-direction: column; background: light-dark(#F5F6F8,var(--xp-bg-canvas)); font-family: ${font}; color: light-dark(#101828,var(--xp-text-primary))">
+  return `<div class="xp-board-port xp-shell xp-mc-shell" data-board-port="xmail-compose" data-surface="xmail" data-mail-layout="reference" data-mailbox="${escapeHtml(model.mailbox)}" data-locale="${model.locale}" data-product="${model.product ? 'true' : 'false'}"${copy}${rtl ? ' dir="rtl"' : ''}>
 <style>${PORT_CSS}</style>
 <a class="xp-skip-link" href="#main-content">${translator(model.locale)('Skip to content')}</a>
-<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 12px 24px; background: light-dark(#FFFFFF,var(--xp-bg-surface)); border-bottom: 1px solid light-dark(#E2E6EC,var(--xp-border))">${renderMobileNavToggle(model.locale)}
-  <a href="${escapeHtml(model.inboxHref)}" style="display: flex; align-items: center; gap: 10px; min-height: 44px; text-decoration: none"><span aria-hidden="true" style="width: 36px; height: 36px; border-radius: 8px; background: light-dark(#0E7A4E,var(--xp-status-ok-fg)); color: light-dark(#FFFFFF,var(--xp-text-on-accent)); display: flex; align-items: center; justify-content: center; font-family: ${MONO}; font-size: 18px; font-weight: 600">x</span><span style="font-family: ${MONO}; font-size: 17px; font-weight: 500; color: light-dark(#0E7A4E,var(--xp-status-ok-fg))">${rtl ? '<bdi dir="ltr">xMail</bdi>' : 'xMail'}</span></a>
-  <form role="search" action="${escapeHtml(model.inboxHref)}" method="get" aria-label="${t('Search mail')}" style="flex: 1 1 280px; max-width: 520px; position: relative; display: flex; align-items: center; margin: 0"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#5D6B7E,var(--xp-text-muted))" stroke-width="2" stroke-linecap="round" style="position: absolute; inset-inline-start: 12px"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input type="hidden" name="lang" value="${model.locale}"><input type="hidden" name="theme" value="${model.theme ?? 'light'}"><input type="search" name="q" aria-label="${t('Search mail')}" placeholder="${t('Search sender, subject or text')}" style="width: 100%; min-height: 44px; padding-inline: 38px 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-text-muted)); background: light-dark(#FFFFFF,var(--xp-bg-surface)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary))"></form>
-  <span style="flex: 1 1 0; min-width: 0"></span>
-  <div style="display: flex; align-items: center; gap: 8px; min-width: 0"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#475467,var(--xp-text-secondary))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path></svg><span style="font-family: ${MONO}; font-size: 13px; color: light-dark(#101828,var(--xp-text-primary))">${mailbox}</span></div>
-  <div data-mail-quota style="display: flex; flex-direction: column; gap: 4px; min-width: 150px"><div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px"><span data-mail-quota-label style="font-weight: 600; color: light-dark(#344054,var(--xp-text-secondary))">${t('Mailbox')}</span><span data-mail-quota-value style="color: light-dark(#475467,var(--xp-text-secondary)); font-variant-numeric: tabular-nums">${quota}</span></div><div data-quota-ratio="${model.quotaMeasured ? 'measured' : 'unknown'}" aria-hidden="true" style="height: 6px; border-radius: 3px; background: light-dark(#E9ECF1,var(--xp-bg-elevated)); overflow: hidden"><div style="height: 6px; width: ${model.quotaPct}%; background: light-dark(#1D5BD6,var(--xp-accent)); border-radius: 3px"></div></div></div>
+<header class="xp-mc-header">${renderMobileNavToggle(model.locale)}
+  <a href="${escapeHtml(model.inboxHref)}" class="xp-mc-brand"><span aria-hidden="true" class="xp-mc-brand__mark xp-bp-mono">x</span><span class="xp-mc-brand__name xp-bp-mono">${rtl ? '<bdi dir="ltr">xMail</bdi>' : 'xMail'}</span></a>
+  <form role="search" action="${escapeHtml(model.inboxHref)}" method="get" aria-label="${t('Search mail')}" class="xp-mc-search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#5D6B7E,var(--xp-text-muted))" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input type="hidden" name="lang" value="${model.locale}"><input type="hidden" name="theme" value="${model.theme ?? 'light'}"><input type="search" name="q" aria-label="${t('Search mail')}" placeholder="${t('Search sender, subject or text')}" class="xp-bp-fs-14"></form>
+  <span class="xp-mc-spacer"></span>
+  <div class="xp-mc-mailbox"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="light-dark(#475467,var(--xp-text-secondary))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path></svg><span class="xp-mc-mailbox__addr xp-bp-mono xp-bp-fs-13">${mailbox}</span></div>
+  <div data-mail-quota class="xp-mc-quota-head"><div class="xp-mc-quota-head__meta xp-bp-fs-12"><span data-mail-quota-label class="xp-mc-quota-head__label">${t('Mailbox')}</span><span data-mail-quota-value class="xp-mc-quota-head__val">${quota}</span></div><div data-quota-ratio="${model.quotaMeasured ? 'measured' : 'unknown'}" aria-hidden="true" class="xp-mc-bar"><div class="xp-mc-bar__fill ${pctClass(model.quotaPct)}"></div></div></div>
   ${renderPageSearchButton(model.locale)}
-  ${LOCALES.filter(info => info.tag !== model.locale).map(info => `<a href="?lang=${info.tag}" data-lang-switch="${info.tag}" lang="${info.tag}" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 10px; color: light-dark(#1D5BD6,var(--xp-accent)); text-decoration: none">${escapeHtml(info.nativeName)}</a>`).join('')}
-  <a href="?theme=${model.theme === 'dark' ? 'light' : 'dark'}" data-theme-toggle="${model.theme === 'dark' ? 'light' : 'dark'}" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 10px; color: light-dark(#1D5BD6,var(--xp-accent)); text-decoration: none">${model.theme === 'dark' ? (translator(model.locale)('Light theme')) : (translator(model.locale)('Dark theme'))}</a>
+  ${LOCALES.filter(info => info.tag !== model.locale).map(info => `<a href="?lang=${info.tag}" data-lang-switch="${info.tag}" lang="${info.tag}" class="xp-mc-header-link">${escapeHtml(info.nativeName)}</a>`).join('')}
+  <a href="?theme=${model.theme === 'dark' ? 'light' : 'dark'}" data-theme-toggle="${model.theme === 'dark' ? 'light' : 'dark'}" class="xp-mc-header-link">${model.theme === 'dark' ? (translator(model.locale)('Light theme')) : (translator(model.locale)('Dark theme'))}</a>
   ${model.wsHtml}
-  <button type="button"${model.logoutAttr} style="min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-text-muted)); background: light-dark(#FFFFFF,var(--xp-bg-surface)); color: light-dark(#101828,var(--xp-text-primary)); font-family: inherit; font-size: 14px; font-weight: 600">${t('Sign out')}</button>
+  <button type="button"${model.logoutAttr} class="xp-mc-signout xp-bp-fs-14">${t('Sign out')}</button>
 </header>
-<div data-xp-shell-content="true" style="flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: stretch">
-  <nav aria-label="${t('Mail folders')}" class="xp-sidebar" id="xp-sidebar" tabindex="-1" data-xp-sidebar data-mail-pane="folders" style="flex: 1 1 200px; max-width: 100%; background: light-dark(#FFFFFF,var(--xp-bg-surface)); border-inline-end: 1px solid light-dark(#E2E6EC,var(--xp-border)); padding: 16px 12px; display: flex; flex-direction: column; gap: 18px">${renderMobileNavClose(model.locale)}
-    <a href="${escapeHtml(model.composeHref)}" aria-current="page"${model.routeAttr} style="min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border-radius: 8px; border: 1px solid light-dark(#1D5BD6,var(--xp-accent)); background: light-dark(#1546A8,var(--xp-accent-hover)); color: light-dark(#FFFFFF,var(--xp-text-on-accent)); font-size: 14px; font-weight: 600; text-decoration: none">${ICONS.compose}${t('Compose')}</a>
-    <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px">${model.folders.map(folderLink).join('')}</ul>
-    <div style="display: flex; flex-direction: column; gap: 2px"><span id="my-folders" style="font-size: 11px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted)); padding: 0 12px 4px">${t('Your folders')}</span><ul aria-labelledby="my-folders" style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px">${model.custom.map(folderLink).join('')}</ul></div>
-    <div style="display: flex; flex-direction: column; gap: 2px; padding-top: 14px; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border))"><span id="mbx-settings" style="font-size: 11px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted)); padding: 0 12px 4px">${t('Mailbox settings')}</span><ul aria-labelledby="mbx-settings" style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px"><li><a href="${escapeHtml(model.vacationHref)}" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: 14px; color: light-dark(#344054,var(--xp-text-secondary)); text-decoration: none"><span>${t('Vacation responder')}</span><span style="font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary))">${escapeHtml(model.vacationShort)}</span></a></li><li><a href="${escapeHtml(model.filtersHref)}" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: 14px; color: light-dark(#344054,var(--xp-text-secondary)); text-decoration: none"><span>${t('Filters')}</span><span style="font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary))">${escapeHtml(model.filtersShort)}</span></a></li></ul></div>
+<div data-xp-shell-content="true" class="xp-mc-body">
+  <nav aria-label="${t('Mail folders')}" class="xp-sidebar xp-mc-sidebar" id="xp-sidebar" tabindex="-1" data-xp-sidebar data-mail-pane="folders">${renderMobileNavClose(model.locale)}
+    <a href="${escapeHtml(model.composeHref)}" aria-current="page"${model.routeAttr} class="xp-mc-compose-cta xp-bp-fs-14">${ICONS.compose}${t('Compose')}</a>
+    <ul class="xp-mc-nav-list">${model.folders.map(folderLink).join('')}</ul>
+    <div class="xp-mc-nav-section"><span id="my-folders" class="xp-mc-nav-label xp-bp-fs-11">${t('Your folders')}</span><ul aria-labelledby="my-folders" class="xp-mc-nav-list">${model.custom.map(folderLink).join('')}</ul></div>
+    <div class="xp-mc-nav-section xp-mc-nav-section--sep"><span id="mbx-settings" class="xp-mc-nav-label xp-bp-fs-11">${t('Mailbox settings')}</span><ul aria-labelledby="mbx-settings" class="xp-mc-nav-list"><li><a href="${escapeHtml(model.vacationHref)}" class="xp-mc-nav-link xp-mc-nav-link--setting xp-bp-fs-14"><span>${t('Vacation responder')}</span><span class="xp-mc-nav-meta xp-bp-fs-12">${escapeHtml(model.vacationShort)}</span></a></li><li><a href="${escapeHtml(model.filtersHref)}" class="xp-mc-nav-link xp-mc-nav-link--setting xp-bp-fs-14"><span>${t('Filters')}</span><span class="xp-mc-nav-meta xp-bp-fs-12">${escapeHtml(model.filtersShort)}</span></a></li></ul></div>
   </nav>${renderMobileNavBackdrop(model.locale)}
-  <main id="main-content" tabindex="-1" data-section="compose-drawer" style="flex: 4.236 1 740px; min-width: 0; padding: 24px 24px 52px; display: flex; flex-wrap: wrap; gap: 26px; align-items: stretch; container-type: inline-size">
+  <main id="main-content" tabindex="-1" data-section="compose-drawer" class="xp-mc-main">
     ${model.actionHtml}
-    <div role="group" aria-labelledby="compose-title" data-compose-form="true" data-mail-send-availability="available"${model.product ? ` data-compose-identities="true" data-compose-identities-can-read="true" data-compose-identities-manage="true" data-compose-mailbox="${escapeHtml(model.mailbox)}" data-compose-identities-state="unread" data-compose-send-enabled="${model.canSend === true}" data-compose-draft-enabled="${model.canSaveDraft === true}"` : ''} style="flex: 1.618 1 0; min-width: min(100%, 460px); display: flex; flex-direction: column; border-radius: 12px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); background: light-dark(#FFFFFF,var(--xp-bg-surface))">
-      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px; border-bottom: 1px solid light-dark(#EEF0F3,var(--xp-border))">
-        <div style="display: flex; flex-direction: column; gap: 2px"><nav aria-label="${t('Breadcrumb')}"><a href="${escapeHtml(model.inboxHref)}" style="display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary))">${t('Inbox')}</a></nav><h1 id="compose-title" style="margin: 0; font-size: 20px; font-weight: 600">${t('New message')}</h1></div>
-        <span id="mail-send-status" role="status" style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary))">${ICONS.check}${escapeHtml(model.savedText)}</span>
+    <div role="group" aria-labelledby="compose-title" data-compose-form="true" data-mail-send-availability="available"${model.product ? ` data-compose-identities="true" data-compose-identities-can-read="true" data-compose-identities-manage="true" data-compose-mailbox="${escapeHtml(model.mailbox)}" data-compose-identities-state="unread" data-compose-send-enabled="${model.canSend === true}" data-compose-draft-enabled="${model.canSaveDraft === true}"` : ''} class="xp-mc-card-editor">
+      <div class="xp-mc-editor-head">
+        <div class="xp-mc-editor-head__title-group"><nav aria-label="${t('Breadcrumb')}"><a href="${escapeHtml(model.inboxHref)}" class="xp-mc-breadcrumb xp-bp-fs-12">${t('Inbox')}</a></nav><h1 id="compose-title" class="xp-mc-editor-title xp-bp-fs-20">${t('New message')}</h1></div>
+        <span id="mail-send-status" role="status" class="xp-mc-saved-status xp-bp-fs-12">${ICONS.check}${escapeHtml(model.savedText)}</span>
       </div>
-      <div style="display: flex; flex-direction: column; padding: 8px 24px 0">
-        <div style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px solid light-dark(#EEF0F3,var(--xp-border))"><label for="compose-from" style="display: block; padding-inline: 13px; font-size: 13px; font-weight: 600; color: light-dark(#344054,var(--xp-text-secondary))">${t('From')}</label><select id="compose-from" dir="auto"${model.product ? ' disabled aria-describedby="compose-identities-status"' : ''} style="text-align: ${rtl ? 'right' : 'left'}; flex: 1 1 260px; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--xp-control-edge, #808b9c); background-color: light-dark(#FFFFFF,var(--xp-bg-surface)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary))">${model.fromOptions.map(option => `<option value="${escapeHtml(option.value)}" data-addr="${escapeHtml(option.value)}"${option.value === model.fromValue ? ' selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}</select></div>
-        ${model.product ? `<div data-compose-identities-tools style="display:flex;flex-direction:column;gap:var(--xp-space-group,24px);padding-block:16px"><div style="display:flex;flex-wrap:wrap;gap:var(--xp-space-field,16px)"><button type="button" class="xp-btn" data-compose-identities-refresh disabled>${t('Read sender identities')}</button><button type="button" class="xp-btn" data-compose-signature-insert disabled>${t('Insert signature')}</button></div><p id="compose-identities-status" data-compose-identities-status role="status" style="margin:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere">${t('Saved sender identities have not been read.')}</p></div>` : ''}
+      <div class="xp-mc-fields">
+        <div class="xp-mc-field-row"><label for="compose-from" class="xp-mc-field-label xp-bp-fs-13">${t('From')}</label><select id="compose-from" dir="auto"${model.product ? ' disabled aria-describedby="compose-identities-status"' : ''} class="xp-mc-select xp-bp-fs-14">${model.fromOptions.map(option => `<option value="${escapeHtml(option.value)}" data-addr="${escapeHtml(option.value)}"${option.value === model.fromValue ? ' selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}</select></div>
+        ${model.product ? `<div data-compose-identities-tools class="xp-mc-id-tools"><div class="xp-mc-id-tools__btns"><button type="button" class="xp-btn" data-compose-identities-refresh disabled>${t('Read sender identities')}</button><button type="button" class="xp-btn" data-compose-signature-insert disabled>${t('Insert signature')}</button></div><p id="compose-identities-status" data-compose-identities-status role="status" class="xp-mc-id-tools__status xp-bp-fs-13 xp-bp-wrap">${t('Saved sender identities have not been read.')}</p></div>` : ''}
         ${recipientRow('to', t('To'), 'compose-to', model.chips, model.locale)}
-        <div style="display: flex; flex-wrap: wrap; column-gap: 16px">${recipientRow('cc', t('Cc'), 'compose-cc', model.chips, model.locale)}${recipientRow('bcc', t('Bcc'), 'compose-bcc', model.chips, model.locale)}</div>
-        <span id="recips-help" style="padding: 6px 13px 0; font-size: 12px; font-weight: 500; color: light-dark(#5D6B7E,var(--xp-text-muted))">${t('Press Enter or type a comma after each address. Bcc recipients are hidden from everyone else.')}</span>
-        <div style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px solid light-dark(#EEF0F3,var(--xp-border))"><label for="compose-subject" style="display: block; padding-inline: 13px; font-size: 13px; font-weight: 600; color: light-dark(#344054,var(--xp-text-secondary))">${t('Subject')}</label><input id="compose-subject" type="text" dir="auto" value="${escapeHtml(model.subject)}" style="text-align: ${rtl ? 'right' : 'left'}; flex: 1 1 260px; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--xp-control-edge, #808b9c); background: light-dark(#FFFFFF,var(--xp-bg-surface)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary))"></div>
+        <div class="xp-mc-recip-pair">${recipientRow('cc', t('Cc'), 'compose-cc', model.chips, model.locale)}${recipientRow('bcc', t('Bcc'), 'compose-bcc', model.chips, model.locale)}</div>
+        <span id="recips-help" class="xp-mc-recips-help xp-bp-fs-12">${t('Press Enter or type a comma after each address. Bcc recipients are hidden from everyone else.')}</span>
+        <div class="xp-mc-field-row"><label for="compose-subject" class="xp-mc-field-label xp-bp-fs-13">${t('Subject')}</label><input id="compose-subject" type="text" dir="auto" value="${escapeHtml(model.subject)}" class="xp-mc-input xp-bp-fs-14"></div>
       </div>
-      <div role="toolbar" aria-label="${t('Formatting')}" aria-controls="compose-body" style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 16px 24px 0; padding: 4px; border-radius: 10px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); background: light-dark(#F8F9FB,var(--xp-bg-elevated))">${toolbarHtml(model.locale, model.numbersOn)}</div>
-      <div style="flex: 1 1 auto; display: flex; flex-direction: column; padding: 12px 24px 0"><label id="compose-body-label" for="compose-body" style="display: block; margin-bottom: 8px; padding-inline: 13px; font-size: 13px; font-weight: 600; color: light-dark(#344054,var(--xp-text-secondary))">${t('Message body')}</label><div id="compose-body" role="textbox" dir="auto" aria-labelledby="compose-body-label" aria-multiline="true" aria-label="${t('Message body')}" contenteditable="true" spellcheck="true" style="flex: 1 1 auto; min-height: 300px; padding: 16px 12px; text-align: ${rtl ? 'right' : 'left'}; border-radius: 10px; border: 1px solid var(--xp-control-edge, #808b9c); background: light-dark(#FFFFFF,var(--xp-bg-surface)); font-size: 14px; line-height: 1.6; color: light-dark(#101828,var(--xp-text-primary)); display: flex; flex-direction: column; gap: 12px">${model.bodyHtml}</div></div>
-      <section aria-labelledby="att-title"${model.product ? ` data-compose-attachments data-compose-attachment-enabled="${model.canUseAttachments === true}"` : ''} style="display: flex; flex-direction: column; gap: ${model.product ? 'var(--xp-space-group,24px)' : '10px'}; padding: ${model.product ? '24px' : '20px'} 24px 0">${classicMailClientTemplates('compose-attachments')}
-        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px"><h2 id="att-title" style="margin: 0; font-size: 14px; font-weight: 600">${t('Attachments')} <span${model.product ? ' data-compose-attachment-summary' : ''} style="font-weight: 400; color: light-dark(#475467,var(--xp-text-secondary)); font-variant-numeric: tabular-nums">· ${escapeHtml(model.attachSummary)}</span></h2><span style="display: inline-flex; align-items: center; gap: 8px"><button type="button"${model.product ? ' data-compose-attachment-open disabled aria-controls="compose-file-input" aria-describedby="compose-attachment-status"' : ''} style="min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-text-muted)); background: light-dark(#FFFFFF,var(--xp-bg-surface)); color: light-dark(#101828,var(--xp-text-primary)); font-family: inherit; font-size: 14px; font-weight: 600">${ICONS.attach}${t('Attach files')}</button></span></div>
+      <div role="toolbar" aria-label="${t('Formatting')}" aria-controls="compose-body" class="xp-mc-toolbar">${toolbarHtml(model.locale, model.numbersOn)}</div>
+      <div class="xp-mc-body-wrap"><label id="compose-body-label" for="compose-body" class="xp-mc-field-label xp-mc-field-label--body xp-bp-fs-13">${t('Message body')}</label><div id="compose-body" role="textbox" dir="auto" aria-labelledby="compose-body-label" aria-multiline="true" aria-label="${t('Message body')}" contenteditable="true" spellcheck="true" class="xp-mc-body-input xp-bp-fs-14">${model.bodyHtml}</div></div>
+      <section aria-labelledby="att-title"${model.product ? ` data-compose-attachments data-compose-attachment-enabled="${model.canUseAttachments === true}"` : ''} class="xp-mc-attach${model.product ? ' xp-mc-attach--product' : ''}">${classicMailClientTemplates('compose-attachments')}
+        <div class="xp-mc-attach__head"><h2 id="att-title" class="xp-mc-attach__title xp-bp-fs-14">${t('Attachments')} <span${model.product ? ' data-compose-attachment-summary' : ''} class="xp-mc-attach__sum">· ${escapeHtml(model.attachSummary)}</span></h2><span class="xp-mc-attach__btn-wrap"><button type="button"${model.product ? ' data-compose-attachment-open disabled aria-controls="compose-file-input" aria-describedby="compose-attachment-status"' : ''} class="xp-mc-btn-outline xp-mc-btn-attach xp-bp-fs-14">${ICONS.attach}${t('Attach files')}</button></span></div>
         ${model.product ? '<input id="compose-file-input" data-compose-attachment-input type="file" multiple hidden disabled>' : ''}
-        <ul${model.product ? ' data-compose-attachment-list' : ''} style="list-style: none; margin: 0; padding: 0;${model.product ? '' : ' display: flex; flex-direction: column; gap: 8px'}">${model.product ? '' : model.attachments.map(attachmentHtml).join('')}</ul>
-        <span${model.product ? ' id="compose-attachment-status" data-compose-attachment-status role="status"' : ''} style="font-size: 12px; font-weight: 500; color: light-dark(#5D6B7E,var(--xp-text-muted)); line-height: 1.6">${model.product ? t('Choose up to 10 files, with a combined limit of 512 KiB. Files have not been read.') : escapeHtml(model.attachHelp)}</span>
+        <ul${model.product ? ' data-compose-attachment-list' : ''} class="xp-mc-attach__list${model.product ? '' : ' xp-mc-attach__list--fixture'}">${model.product ? '' : model.attachments.map(attachmentHtml).join('')}</ul>
+        <span${model.product ? ' id="compose-attachment-status" data-compose-attachment-status role="status"' : ''} class="xp-mc-attach__help xp-bp-fs-12">${model.product ? t('Choose up to 10 files, with a combined limit of 512 KiB. Files have not been read.') : escapeHtml(model.attachHelp)}</span>
       </section>
       <div data-mail-feedback="true" hidden></div>
-      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; padding: 16px 24px; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border))">
-        <div data-mail-discard="true" role="group" aria-label="${t('Discard draft')}"><button type="button" data-mail-action="discard-ask" style="min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: light-dark(#B42318,var(--xp-status-critical-fg)); font-family: inherit; font-size: 14px; font-weight: 600">${t('Discard')}</button></div>
-        <span style="flex: 1 1 0"></span>
-        <span style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px"><button type="button" data-mail-action="save-draft"${model.product ? ' disabled aria-describedby="mail-draft-status"' : ''} style="min-height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-text-muted)); background: light-dark(#FFFFFF,var(--xp-bg-surface)); color: light-dark(#101828,var(--xp-text-primary)); font-family: inherit; font-size: 14px; font-weight: 600">${t('Save draft')}</button>${model.product ? `<span id="mail-draft-status" data-mail-draft-status role="status" style="font-size:12px;line-height:1.6;max-inline-size:32ch;overflow-wrap:anywhere">${t('Draft saving has not been checked.')}</span>` : ''}</span>
-        <button type="button" data-mail-send="true"${model.product ? ' disabled' : ''} aria-describedby="mail-send-status${model.product ? ' compose-identities-status' : ''}" style="min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 20px; border-radius: 8px; border: 1px solid light-dark(#1D5BD6,var(--xp-accent)); background: light-dark(#1D5BD6,var(--xp-accent)); color: light-dark(#FFFFFF,var(--xp-text-on-accent)); font-family: inherit; font-size: 14px; font-weight: 600">${ICONS.sent}${t('Send')}</button>
+      <div class="xp-mc-footer">
+        <div data-mail-discard="true" role="group" aria-label="${t('Discard draft')}"><button type="button" data-mail-action="discard-ask" class="xp-mc-btn-danger-text xp-bp-fs-14">${t('Discard')}</button></div>
+        <span class="xp-mc-spacer"></span>
+        <span class="xp-mc-draft-wrap"><button type="button" data-mail-action="save-draft"${model.product ? ' disabled aria-describedby="mail-draft-status"' : ''} class="xp-mc-btn-draft xp-bp-fs-14">${t('Save draft')}</button>${model.product ? `<span id="mail-draft-status" data-mail-draft-status role="status" class="xp-mc-draft-status xp-bp-fs-12 xp-bp-wrap">${t('Draft saving has not been checked.')}</span>` : ''}</span>
+        <button type="button" data-mail-send="true"${model.product ? ' disabled' : ''} aria-describedby="mail-send-status${model.product ? ' compose-identities-status' : ''}" class="xp-mc-btn-send xp-bp-fs-14">${ICONS.sent}${t('Send')}</button>
       </div>
     </div>
-    <aside aria-label="${t('Mailbox settings')}" style="flex: 1 1 0; min-width: min(100%, 300px); display: flex; flex-direction: column; gap: 26px">
-      <section aria-labelledby="identity-title" style="display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 12px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); background: light-dark(#FFFFFF,var(--xp-bg-surface))">
-        <h2 id="identity-title" style="margin: 0; font-size: 16px; font-weight: 600">${t('Sending as')}</h2>
-        <dl style="margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; font-size: 13px; line-height: 1.4">
-          <div data-mail-identity-field style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0"><dt style="color: light-dark(#475467,var(--xp-text-secondary))">${t('Address')}</dt><dd data-mail-from-addr="true" style="margin: 0; min-width: 0; font-family: ${MONO}; overflow-wrap: anywhere">${rtl ? `<bdi dir="ltr" style="overflow-wrap: anywhere">${escapeHtml(model.fromAddr)}</bdi>` : escapeHtml(model.fromAddr)}</dd></div>
-          ${model.product ? `<div data-mail-identity-field style="display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0"><dt style="color:light-dark(#475467,var(--xp-text-secondary))">${t('Sender name')}</dt><dd data-compose-identity-label style="margin:0;overflow-wrap:anywhere">${t(msgctxt('xmail-compose', 'Not read'))}</dd></div><div data-mail-identity-field style="display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0"><dt style="color:light-dark(#475467,var(--xp-text-secondary))">${t('Reply-To')}</dt><dd data-compose-reply-to style="margin:0;overflow-wrap:anywhere">${t(msgctxt('xmail-compose', 'Not read'))}</dd></div>` : ''}
-          <div data-mail-identity-field style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0"><dt style="color: light-dark(#475467,var(--xp-text-secondary))">DKIM</dt><dd style="margin: 0">${model.identityDkim}</dd></div>
-          <div data-mail-identity-field style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0"><dt style="color: light-dark(#475467,var(--xp-text-secondary))">SPF, DMARC</dt><dd style="margin: 0">${model.identitySpf}</dd></div>
-          <div data-mail-identity-field style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0"><dt style="color: light-dark(#475467,var(--xp-text-secondary))">${t('Size limit')}</dt><dd style="margin: 0">${model.identitySize}</dd></div>
+    <aside aria-label="${t('Mailbox settings')}" class="xp-mc-aside">
+      <section aria-labelledby="identity-title" class="xp-mc-card">
+        <h2 id="identity-title" class="xp-mc-card__title xp-bp-fs-16">${t('Sending as')}</h2>
+        <dl class="xp-mc-identity-dl xp-bp-fs-13">
+          <div data-mail-identity-field class="xp-mc-identity-row"><dt>${t('Address')}</dt><dd data-mail-from-addr="true" class="xp-mc-identity-addr xp-bp-mono xp-bp-wrap">${rtl ? `<bdi dir="ltr" class="xp-bp-wrap">${escapeHtml(model.fromAddr)}</bdi>` : escapeHtml(model.fromAddr)}</dd></div>
+          ${model.product ? `<div data-mail-identity-field class="xp-mc-identity-row"><dt>${t('Sender name')}</dt><dd data-compose-identity-label class="xp-mc-identity-dd-wrap">${t('Pending')}</dd></div><div data-mail-identity-field class="xp-mc-identity-row"><dt>${t('Reply-To')}</dt><dd data-compose-reply-to class="xp-mc-identity-dd-wrap">${t('Pending')}</dd></div>` : ''}
+          <div data-mail-identity-field class="xp-mc-identity-row"><dt>DKIM</dt><dd>${model.identityDkim}</dd></div>
+          <div data-mail-identity-field class="xp-mc-identity-row"><dt>SPF, DMARC</dt><dd>${model.identitySpf}</dd></div>
+          <div data-mail-identity-field class="xp-mc-identity-row"><dt>${t('Size limit')}</dt><dd>${model.identitySize}</dd></div>
         </dl>
       </section>
       ${renderMailVacationWorkspace({locale:model.locale,mailbox:model.mailbox,canManage:model.vacationCanManage===true,compact:true})}
-      <section id="filters" aria-labelledby="filters-title" style="display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 12px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); background: light-dark(#FFFFFF,var(--xp-bg-surface))">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap"><h2 id="filters-title" style="margin: 0; font-size: 16px; font-weight: 600">${t('Filters')}</h2><span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted))">${escapeHtml(model.filterCount)}</span></div>
-        <ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px">${model.filterRules}</ol>
+      <section id="filters" aria-labelledby="filters-title" class="xp-mc-card">
+        <div class="xp-mc-card__head"><h2 id="filters-title" class="xp-mc-card__title xp-bp-fs-16">${t('Filters')}</h2><span class="xp-mc-card__sub xp-bp-fs-12">${escapeHtml(model.filterCount)}</span></div>
+        <ol class="xp-mc-rules-list">${model.filterRules}</ol>
         ${filterControls}
       </section>
       ${storage}
@@ -387,7 +508,7 @@ export const xmailComposeFromProps = (props: XmailComposeProps): ComposeModel =>
   const activeRules = rules.filter(rule => rule.enabled !== false).length
   const ruleHtml = rules.map((rule, index) => {
     const paused = rule.enabled === false ? ' · ' + translator(locale)('paused') : ''
-    return `<li style="display: flex; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid light-dark(#E2E6EC,var(--xp-border)); font-size: 13px; line-height: 1.4"><span aria-hidden="true" style="flex: none; width: 22px; height: 22px; border-radius: 50%; background: light-dark(#EEF0F3,var(--xp-bg-elevated)); color: light-dark(#344054,var(--xp-text-secondary)); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600">${index + 1}</span><span>${escapeHtml(rule.name)}${escapeHtml(paused)} <code style="font-family: ${MONO}">${rtl ? `<bdi dir="ltr">${escapeHtml(rule.condition)}</bdi>` : escapeHtml(rule.condition)}</code> ${rtl ? `<bdi dir="ltr">${escapeHtml(rule.action)}</bdi>` : escapeHtml(rule.action)}</span></li>`
+    return `<li class="xp-mc-rule-item xp-bp-fs-13"><span aria-hidden="true" class="xp-mc-rule-num xp-bp-fs-12">${index + 1}</span><span>${escapeHtml(rule.name)}${escapeHtml(paused)} <code class="xp-mc-rule-code xp-bp-mono">${rtl ? `<bdi dir="ltr">${escapeHtml(rule.condition)}</bdi>` : escapeHtml(rule.condition)}</code> ${rtl ? `<bdi dir="ltr">${escapeHtml(rule.action)}</bdi>` : escapeHtml(rule.action)}</span></li>`
   }).join('')
   const shownIdentity = (value: string | undefined): string => value ? `<bdi dir="auto">${escapeHtml(value)}</bdi>` : '—'
   const vacationKnown = props.vacationEnabled !== undefined
@@ -422,8 +543,8 @@ export const xmailComposeFromProps = (props: XmailComposeProps): ComposeModel =>
     ],
     subject: props.draft?.subject ?? '',
     bodyHtml: props.draft?.body
-      ? `<p dir="auto" style="margin: ${rtl ? '0 0 0 auto' : '0'}; max-width: 68ch; white-space: pre-wrap"><bdi dir="auto">${escapeHtml(props.draft.body)}</bdi></p>`
-      : `<p dir="auto" style="margin: ${rtl ? '0 0 0 auto' : '0'}; max-width: 68ch"></p>`,
+      ? `<p dir="auto" class="xp-mc-draft-p xp-mc-draft-p--pre"><bdi dir="auto">${escapeHtml(props.draft.body)}</bdi></p>`
+      : '<p dir="auto" class="xp-mc-draft-p"></p>',
     numbersOn: false,
     attachments: [],
     attachSummary: translator(locale)(FILES, { count: 0 }),
@@ -431,7 +552,7 @@ export const xmailComposeFromProps = (props: XmailComposeProps): ComposeModel =>
     identityDkim: shownIdentity(props.identityDkim),
     identitySpf: shownIdentity(props.identitySpf),
     identitySize: shownIdentity(props.identitySize),
-    vacationStatus: vacationKnown ? (vacationOn ? translator(locale)(msgctxt('vacation-state', 'On')) : translator(locale)(msgctxt('vacation-state', 'Off'))) : translator(locale)(msgctxt('xmail-compose', 'Not read')),
+    vacationStatus: vacationKnown ? (vacationOn ? translator(locale)(msgctxt('vacation-state', 'On')) : translator(locale)(msgctxt('vacation-state', 'Off'))) : translator(locale)('Pending'),
     vacationOn,
     vacationCanManage: props.vacationCanManage===true,
     filtersCanManage: props.filtersCanManage === true,

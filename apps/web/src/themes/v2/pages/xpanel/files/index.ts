@@ -1,3 +1,4 @@
+import { formatBytes, formatDateTime } from '../../../../../design-system/formatters.ts'
 import { v2FileToolsCards } from '../operations/owner-tools.ts'
 import type { SurfaceAuthority } from '../../../../../models/theme-surface.ts'
 import { scopePrimaryPanelFacts } from '../home.ts'
@@ -42,7 +43,7 @@ function fileRows(t: Translate, props: V2FilesPageProps, trash: boolean): string
   return files.map(file => {
     const kindIcon = file.kind === 'folder' ? 'folder' : 'file'
     const kindLabel = t(file.kind === 'folder' ? msgctxt('files', 'Folder') : msgctxt('files', 'File'))
-    return `<tr data-file-path="${escapeHtml(file.path)}"><td><label><input type="checkbox" disabled aria-label="${escapeHtml(file.name)}"></label></td><td><span class="v2-file-entry"><span class="v2-file-tile" data-file-tile="${kindIcon}" aria-hidden="true">${fileIcon(kindIcon, 16)}</span><span class="v2-file-entry__text"><bdi dir="ltr" class="v2-mono" data-xp-slot="name">${escapeHtml(file.name)}</bdi><span class="v2-file-entry__kind">${escapeHtml(kindLabel)}</span></span></span></td><td>${technical(`${file.sizeBytes} B`)}</td><td${label(trash ? msgid('Deleted') : msgid('Modified'))}>${trash ? escapeHtml(t('Not recorded')) : `<time datetime="${escapeHtml(file.modifiedAt)}">${technical(file.modifiedAt)}</time>`}</td><td${label('Permissions')}>${technical(file.modeOctal)}</td><td${label('Owner')}>—</td><td><span class="v2-muted">${escapeHtml(t('Refresh files'))}</span></td></tr>`
+    return `<tr data-file-path="${escapeHtml(file.path)}"><td><label><input type="checkbox" disabled aria-label="${escapeHtml(file.name)}"></label></td><td><span class="v2-file-entry"><span class="v2-file-tile" data-file-tile="${kindIcon}" aria-hidden="true">${fileIcon(kindIcon, 16)}</span><span class="v2-file-entry__text"><bdi dir="ltr" class="v2-mono" data-xp-slot="name">${escapeHtml(file.name)}</bdi><span class="v2-file-entry__kind">${escapeHtml(kindLabel)}</span></span></span></td><td>${technical(formatBytes(file.sizeBytes, t.locale))}</td><td${label(trash ? msgid('Deleted') : msgid('Modified'))}>${trash ? escapeHtml(t('Not recorded')) : `<time datetime="${escapeHtml(file.modifiedAt)}">${technical(formatDateTime(file.modifiedAt, { locale: t.locale }))}</time>`}</td><td${label('Permissions')}>${technical(file.modeOctal)}</td><td${label('Owner')}>—</td><td><span class="v2-muted">${escapeHtml(t('Refresh files'))}</span></td></tr>`
   }).join('')
 }
 
@@ -124,9 +125,9 @@ export function renderV2FilesPage(t: Translate, props: V2FilesPageProps): string
   const dropzone = trash || disabled ? '' : `<div class="v2-dropzone" data-file-dropzone role="button" tabindex="0"><span class="v2-dropzone__title">${escapeHtml(t(msgid('Drop files here to upload into this folder')))}</span><span class="v2-dropzone__hint">${escapeHtml(t('Files up to 2 MiB. The upload stays inside this account.'))}</span></div>`
   const fileTools = !trash && !disabled && account ? v2FileToolsCards(t, account.username) : ''
 
-  const explorerHead = `<div class="v2-file-ribbon">${disabled ? notice(t, { tone: 'warn', text: t('File operations are unavailable.') }) : ''}<div class="v2-file-ribbon__row">${navControls ? `<div class="v2-file-nav-group">${navControls}</div>` : ''}<div class="v2-file-toolbar">${actions}</div>${filePresentation(t, 'controls')}${viewToggle}</div>${bulkBar}${clipboardBar}</div>`
+  const explorerHead = `<div class="v2-file-ribbon"><div class="v2-file-ribbon__row">${navControls ? `<div class="v2-file-nav-group">${navControls}</div>` : ''}<div class="v2-file-toolbar">${actions}</div>${filePresentation(t, 'controls')}${viewToggle}</div>${bulkBar}${clipboardBar}</div>`
 
-  const statusFooter = `<div class="v2-file-statusbar"><p data-file-status role="status" aria-live="polite" hidden></p><progress data-file-archive-progress aria-label="${escapeHtml(t(msgid('Archive in progress')))}" hidden></progress></div>`
+  const statusFooter = `<div class="v2-file-statusbar">${disabled ? notice(t, { tone: 'warn', text: t('File operations are unavailable.') }) : ''}<p data-file-status role="status" aria-live="polite" hidden></p><progress data-file-archive-progress aria-label="${escapeHtml(t(msgid('Archive in progress')))}" hidden></progress></div>`
 
   const canvasFooter = trash ? '' : `<div class="v2-file-canvas__foot"><span class="v2-num" data-file-canvas-summary>${escapeHtml(t('Ready'))}</span><span class="v2-muted v2-file-canvas__hint">${escapeHtml(t('Double-click to open · Right-click for menu · F2 rename · Drag folders to move'))}</span></div>`
 

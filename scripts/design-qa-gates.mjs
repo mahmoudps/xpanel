@@ -9,16 +9,25 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
 
 const RATCHET_LIMITS = {
-  notReadMax: 301,
-  notObservedMax: 2,
-  importantMax: 339,
-  inlineStyleMax: 812,
+  notReadMax: 0,
+  notObservedMax: 0,
+  importantMax: 0,
+  inlineStyleMax: 0,
 }
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i
 const HEX_COLOR_RE = /(?<!&)#[0-9a-fA-F]{3,8}\b/g
-const FORBIDDEN_PLACEHOLDER_RE = /\bNot (?:read|observed)\b/g
+const FORBIDDEN_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot (?:read|observed)\b/gi
+const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot read\b/gi
+const NOT_OBSERVED_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot observed\b/gi
 const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|v[0-9]+)(?:$|[_-])/i
+
+function stripComments(source) {
+  return source.replace(
+    /`(?:\\[\s\S]|[^`\\])*`|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g,
+    match => (match.startsWith('/') ? '' : match),
+  )
+}
 
 function walkFiles(dir, predicate) {
   if (!existsSync(dir)) return []
@@ -78,10 +87,11 @@ export function scanStaticDesignCompliance(options = {}) {
       findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden identifier/filename: ${base}` })
     }
 
-    const notRead = (text.match(/\bNot read\b/g) ?? []).length
-    const notObs = (text.match(/\bNot observed\b/g) ?? []).length
+    const cleanText = stripComments(text)
+    const notRead = (cleanText.match(NOT_READ_PLACEHOLDER_RE) ?? []).length
+    const notObs = (cleanText.match(NOT_OBSERVED_PLACEHOLDER_RE) ?? []).length
     const imp = (text.match(/!important/g) ?? []).length
-    const inStyle = (text.match(/\bstyle="/g) ?? []).length
+    const inStyle = (text.match(/\bstyle\s*=\s*["']/g) ?? []).length
     const rawSec = (text.match(/\$\{[^}]+\}\s+seconds\b/g) ?? []).length
     findings.metrics.notReadCount += notRead
     findings.metrics.notObservedCount += notObs

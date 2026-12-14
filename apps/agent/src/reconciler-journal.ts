@@ -1,6 +1,7 @@
 import { ACCOUNT_PROBE_ASSET } from '../../../packages/render/src/system/account-probe.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fail } from '@xpanel/core'
 import { claimStateOwnership, fsyncDir } from '@xpanel/state'
@@ -461,7 +462,7 @@ export const detectHostDrift = async (
 }
 
 const fsyncWriteJson = async (filePath: string, data: unknown): Promise<void> => {
-  await mkdir(dirname(filePath), { recursive: true })
+  await mkdir(dirname(filePath), { recursive: true, mode: 0o750 })
   await claimStateOwnership(dirname(filePath))
   const tmp = `${filePath}.${randomUUID()}.tmp`
   const fh = await open(tmp, 'w', 0o600)
@@ -547,7 +548,7 @@ export class ReconcilerJournal {
    */
   private async prepareJournalDirectoryDurably(): Promise<void> {
     for (const directory of [this.baseDir, dirname(this.activePreparationPath)]) {
-      try { await mkdir(directory) }
+      try { await mkdir(directory, { mode: 0o750 }) }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
       await claimStateOwnership(directory)
       await fsyncDir(dirname(directory))
@@ -652,19 +653,49 @@ export class ReconcilerJournal {
   }
 
   private retirementPath(accountId: string): string {
-    if (!/^[A-Za-z0-9-]{1,64}$/.test(accountId)) fail('VALIDATION', 'account retirement records need a plain account id')
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(accountId)) fail('VALIDATION', 'account retirement records need a plain account id', { stateChanged: false })
     return join(this.baseDir, 'journal', `retirement-${accountId}.json`)
   }
 
   /** Recorded user-removal progress of the terminating accounts; a record that names another identity fails closed. */
   async readRetirements(accounts: readonly { id: string; username: string; uid: number }[]): Promise<Map<string, AccountRetirementRecord['user']>> {
+    const failClosed = (): never => fail(
+      'PRECONDITION_FAILED',
+      'an account retirement record does not match its terminating account',
+      { stateChanged: false, verificationRequired: true },
+    )
     const progress = new Map<string, AccountRetirementRecord['user']>()
     for (const account of accounts) {
-      const record = await readJsonSafe<AccountRetirementRecord>(this.retirementPath(account.id))
-      if (!record) continue
+      const path = this.retirementPath(account.id)
+      let raw: string
+      try {
+        const info = await lstat(path)
+        if (info.isSymbolicLink() || !info.isFile()) return failClosed()
+        const fh = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))
+        try {
+          const opened = await fh.stat()
+          if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) return failClosed()
+          raw = await fh.readFile({ encoding: 'utf8' })
+        } finally {
+          await fh.close()
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+        return failClosed()
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        return failClosed()
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.getPrototypeOf(parsed) !== Object.prototype) {
+        return failClosed()
+      }
+      const record = parsed as Partial<AccountRetirementRecord>
       if (record.schemaVersion !== 1 || record.accountId !== account.id || record.username !== account.username
         || record.uid !== account.uid || (record.user !== 'removing' && record.user !== 'removed')) {
-        fail('PRECONDITION_FAILED', 'an account retirement record does not match its terminating account', { stateChanged: false, verificationRequired: true })
+        return failClosed()
       }
       progress.set(account.id, record.user)
     }
@@ -710,7 +741,7 @@ export class ReconcilerJournal {
   ): Promise<void> {
     const stageDir = this.stagingDirFor(generationId)
     await rm(stageDir, { recursive: true, force: true })
-    await mkdir(stageDir, { recursive: true })
+    await mkdir(stageDir, { recursive: true, mode: 0o750 })
     await claimStateOwnership(stageDir)
 
     for (const file of files) {

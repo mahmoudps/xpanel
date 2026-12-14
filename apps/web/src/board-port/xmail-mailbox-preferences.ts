@@ -23,7 +23,7 @@ export function renderMailPreferences(input: { locale: Locale; mailbox: string; 
         ${select('replyIdentityId', t('Default reply identity'), [['', t('This mailbox address')]], t('Choose from your saved identities.'))}
         ${select('dateFormat', t('Date format'), [['utc', t('UTC, the same for everyone')], ['local', t('Local time of this browser')]])}
       </div>
-      <p class="xp-help" data-preferences-record>${t('Saved record not read.')}</p>
+      <p class="xp-help" data-preferences-record>${t('Pending')}</p>
       <div class="xp-mail-preferences__actions"><button type="button" class="xp-btn" data-preferences-refresh disabled>${t('Reload saved preferences')}</button><button type="button" class="xp-btn" data-preferences-discard disabled>${t('Discard changes')}</button><button type="button" class="xp-btn xp-btn--primary" data-preferences-save disabled>${t('Save preferences')}</button></div>
     </div>
     <section class="xp-mail-preferences__group" aria-labelledby="mail-preferences-plus-heading">

@@ -26,7 +26,7 @@ describe('WHM monitoring alerts renderer', () => {
   it('explains delivery, leaves its facts unread until the API answers, and links the notification settings', () => {
     const en = renderWhmMonitoringAlertsWorkspace({ locale: 'en', canManage: true }), ar = renderWhmMonitoringAlertsWorkspace({ locale: 'ar', canManage: true })
     expect(en).toContain('A firing alert is sent once when it starts and once when it clears')
-    for (const key of ['notifications', 'scheduler', 'pending']) expect(en).toContain(`<dd data-whm-alerts-fact="${key}">Not read</dd>`)
+    for (const key of ['notifications', 'scheduler', 'pending']) expect(en).toContain(`<dd data-whm-alerts-fact="${key}">Pending</dd>`)
     expect(en).toContain('<tbody data-whm-alerts-log><tr><td colspan="5" class="xp-help">No delivery has been read.</td></tr></tbody>')
     expect(ar).not.toContain('No delivery has been read.')
     for (const html of [en, ar]) for (const href of ['/whm/panel/notifications', '/whm/monitoring/health']) expect(html).toContain(`href="${href}"`)

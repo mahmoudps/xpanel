@@ -62,6 +62,7 @@ import { ENTRY_POINTS, entryPointAdmitsPrincipal, isMailboxPrincipalUsername, ty
 import { assertStateWritable } from './state-access.ts'
 import { LiveEventHub, WS_AUTHORIZATION_UNAVAILABLE } from './ws.ts'
 import type { ApiApp } from './server.ts'
+import { applyApiSecurityHeaders } from './security-headers.ts'
 import { projectBandwidthReport } from './metering-workspace.ts'
 import { accountUsage, readQuotaUsageReply, resellerUsage } from './reseller-usage.ts'
 import { readRemoteServiceIps } from '../../agent/src/remote-service-ips.ts'
@@ -109,7 +110,13 @@ export const createQuarantinedApiApp = (): ApiApp => ({
       ? { ok: true, lifecycle: 'quarantined', writable: false }
       : { error: 'Lifecycle maintenance requires attention before this request can run.' }), {
       status: health ? 200 : 503,
-      headers: { 'content-type': health ? 'application/json' : 'application/problem+json', 'cache-control': 'no-store', ...(health ? {} : { 'retry-after': '5' }) },
+      headers: {
+        'content-type': health ? 'application/json' : 'application/problem+json',
+        'cache-control': health ? 'no-store' : 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'same-origin',
+        ...(health ? {} : { 'retry-after': '5' }),
+      },
     })
   },
   authenticateUpgrade: async () => WS_AUTHORIZATION_UNAVAILABLE,
@@ -295,9 +302,9 @@ export const createDefaultWebRenderer = async (deps: {
       return null
     }
   }
-  return async (req) => {
+  const render = async (req: Request): Promise<Response> => {
     const url = new URL(req.url)
-    const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+    const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' }
     // Every authenticated document of a handed-off session carries the identity banner.
     let impersonation: { target: string; issuer: string } | undefined
     let personalUiTheme: string | undefined
@@ -882,6 +889,8 @@ export const createDefaultWebRenderer = async (deps: {
     ])
     const active = await latestActive(deps.db)
     const dashboardRoute = surface === 'xwhm' && documentRoute.activeRoute === '/whm' && principal.kind === 'root'
+    const servicesRoute = surface === 'xwhm' && principal.kind === 'root'
+      && (documentRoute.activeRoute === '/whm/services/web' || documentRoute.activeRoute === '/whm/software/composer')
     const AUDIT_PAGE_SIZE = 50
     const typedActor = auditFilters.actor ?? ''
     const typedAction = auditFilters.action ?? ''
@@ -912,7 +921,11 @@ export const createDefaultWebRenderer = async (deps: {
       return [...found.values()].sort((a, b) => Number(b.id) - Number(a.id))
     }
     const readAgentJson = async (path: string): Promise<unknown> => {
-      const allowed = path === '/host/info' ? dashboardRoute || auditRoute : dashboardRoute
+      const allowed = path === '/host/info'
+        ? dashboardRoute || auditRoute
+        : path === '/host/services'
+          ? dashboardRoute || servicesRoute
+          : dashboardRoute
       if (!allowed || !deps.agent) return null
       try {
         const response = await deps.agent.fetch(new Request(`http://agent.local${path}`, {
@@ -1017,7 +1030,7 @@ export const createDefaultWebRenderer = async (deps: {
     }
     const [hostInfo, hostServices, hostDrift, overviewAudit, rollbackGeneration, auditListed, auditChain, panelAccessSummary, autoSslSummary, hostPerformance, generationRows, whmSshSessions, panelSshSessions, phpFpmRecord, firewallStagedDraft, firewallPending] = await Promise.all([
       dashboardRoute || auditRoute ? readAgentJson('/host/info') : null,
-      dashboardRoute ? readAgentJson('/host/services') : null,
+      dashboardRoute || servicesRoute ? readAgentJson('/host/services') : null,
       dashboardRoute ? readAgentJson('/host/drift') : null,
       dashboardRoute ? listAudit(deps.db, { limit: 8 }).catch(() => []) : [],
       dashboardRoute ? previousGeneration(deps.db).catch(() => null) : null,
@@ -1141,6 +1154,7 @@ export const createDefaultWebRenderer = async (deps: {
         ...(panelAccessSummary ? { panelAccessSummary } : {}),
         ...(generationsRoute ? { generations: generationRows } : {}),
         ...(whmSshSessions ? { sshOpenSessions: whmSshSessions } : {}),
+        ...(serviceRows && (dashboardRoute || servicesRoute) ? { services: serviceRows } : {}),
         ...(auditRoute ? {
           auditEntries: auditRows,
           ...(auditChain ? { auditChain } : {}),
@@ -1168,7 +1182,6 @@ export const createDefaultWebRenderer = async (deps: {
           ...(hostSample ? { hostSample } : {}),
           ...(hostPerformance?.state === 'read' && hostPerformance.samples > 0 ? { performanceHistory: { from: hostPerformance.from, to: hostPerformance.to,
             cpuPercent: hostPerformance.points.map(point => point.values.cpuPercent?.avg ?? null), memoryMb: hostPerformance.points.map(point => point.values.memoryMb?.avg ?? null) } } : {}),
-          ...(serviceRows ? { services: serviceRows } : {}),
         } : {}),
       } } : {}),
       ...(surface === 'xpanel' ? { panel: {
@@ -1288,6 +1301,7 @@ export const createDefaultWebRenderer = async (deps: {
       })() } : {}),
     }))
   }
+  return async req => applyApiSecurityHeaders(await render(req), req)
 }
 
 export interface PanelEntryPointConfig {
@@ -1436,8 +1450,8 @@ export const startPanelEntrypoints = async (opts: PanelEntrypointsOptions = {}) 
     // An upgrade finishing or release retention can hold EX past one lock wait: startup waits for it, it does not exit.
     const handle = await withLifecycleWriterAdmission(async () => {
       if (!opts.agentApp) await protectInstalledStateParent({ dbPath, stateDir })
-      if (dbPath !== ':memory:') await mkdir(dirname(dbPath), { recursive: true })
-      await mkdir(stateDir, { recursive: true })
+      if (dbPath !== ':memory:') await mkdir(dirname(dbPath), { recursive: true, mode: 0o750 })
+      await mkdir(stateDir, { recursive: true, mode: 0o750 })
       await assertStateWritable(stateDir)
       const opened = createDb(dbPath, lifecycle.managed ? { durability: 'strict' } : {})
       dbHandle = opened

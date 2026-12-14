@@ -274,7 +274,7 @@ export const renderPanelSurface = (props: PanelSurfaceProps = {}): string => {
       ? actionBannerHtml + renderAccountDatabases({ lang: locale, expectedAccountId: account.id, username: account.username, home: account.home,
         canManage: account.status === 'active' && visibleNavigation(props.visibility, props.catalog).some(surface => surface.sections.some(group => group.pages.some(page => page.route === '/databases/mariadb'))) })
     : extensionHtml !== undefined ? actionBannerHtml + extensionHtml : composedHtml !== undefined ? actionBannerHtml + composedHtml : `      ${actionBannerHtml}
-${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0">${renderResourcesSection(props, { locale, account, plan, route: activeRoute })}</div>` : ''}
+${section === 'resources' ? `<div class="xp-grid-section">${renderResourcesSection(props, { locale, account, plan, route: activeRoute })}</div>` : ''}
       ${section === 'domains' ? `      <!-- 2. Domains & Multi-IP Binding Table -->
       <section class="xp-card" id="xpanel-domains" data-section="domains-multi-ip" aria-labelledby="xpanel-domains-heading">
         <div class="xp-card__header">
@@ -354,11 +354,11 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
         </div>
 
         <!-- Isolation & Forbidden Directive Guard Notice -->
-        <div class="xp-reconcile-banner" style="margin-block-end: var(--xp-space-field);" data-userdata-guard-notice="true">
-          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+        <div class="xp-reconcile-banner xp-userdata-guard" data-userdata-guard-notice="true">
+          <div class="xp-userdata-guard__row">
             <div>
               <strong>${translator(locale)('Configuration checks before applying')}</strong>
-              <p style="margin: 4px 0 0; font-size: 0.85rem; color: var(--xp-text-secondary);">
+              <p class="xp-userdata-guard__note">
                 ${translator(locale)('Privilege and isolation directives are blocked: user, pid, root, alias, include, SuexecUserGroup, AssignUserId, LoadModule, Listen. Failed checks keep the previous configuration active.')}
               </p>
             </div>
@@ -373,7 +373,7 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
               <label class="xp-label" for="userdata-nginx-include">
                 1. ${escapeHtml(translator(locale)("Custom Nginx server '{}' directives"))}
               </label>
-              <div class="xp-mono" style="font-size: 0.78rem; color: var(--xp-text-muted); margin-block: 4px;">
+              <div class="xp-mono xp-userdata-path">
                 <bdi dir="ltr">/etc/xpanel/userdata/${escapeHtml(account.username)}/${escapeHtml(customConfig.domainName)}/nginx.conf</bdi>
               </div>
               <textarea id="userdata-nginx-include" name="nginxInclude" rows="6" class="xp-textarea xp-mono" dir="ltr">${escapeHtml(customConfig.nginxInclude)}</textarea>
@@ -384,7 +384,7 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
               <label class="xp-label" for="userdata-apache-include">
                 2. ${escapeHtml(translator(locale)('Custom Apache <VirtualHost> directives'))}
               </label>
-              <div class="xp-mono" style="font-size: 0.78rem; color: var(--xp-text-muted); margin-block: 4px;">
+              <div class="xp-mono xp-userdata-path">
                 <bdi dir="ltr">/etc/xpanel/userdata/${escapeHtml(account.username)}/${escapeHtml(customConfig.domainName)}/apache.conf</bdi>
               </div>
               <textarea id="userdata-apache-include" name="apacheInclude" rows="6" class="xp-textarea xp-mono" dir="ltr">${escapeHtml(customConfig.apacheInclude)}</textarea>
@@ -397,7 +397,7 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
               </label>
               <textarea id="userdata-user-ini" name="userIni" rows="4" class="xp-textarea xp-mono" dir="ltr">${escapeHtml(userIniLines)}</textarea>
 
-              <label class="xp-label" for="userdata-custom-headers" style="display: block; margin-block-start: 10px;">
+              <label class="xp-label xp-userdata-headers-label" for="userdata-custom-headers">
                 ${escapeHtml(translator(locale)('Structured HTTP response headers'))} &amp; ${escapeHtml(translator(locale)('Nginx proxy cache bypass URI prefixes'))}
               </label>
               <textarea id="userdata-custom-headers" name="customHeaders" rows="3" class="xp-textarea xp-mono" dir="ltr">${escapeHtml(customHeaderLines)}\nBypass: ${escapeHtml(customConfig.cacheBypassPaths.join(', '))}</textarea>
@@ -405,8 +405,8 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
           </div>
 
           <!-- Save Bar: Review changes -> Reconciling -> Applied in generation #N -->
-          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-block-start: 8px;" data-userdata-save-bar="true">
-            <div style="display: flex; align-items: center; gap: 10px;">
+          <div class="xp-userdata-save-bar" data-userdata-save-bar="true">
+            <div class="xp-userdata-save-bar__status">
               ${renderStatusBadge('suspended', translator(locale)('Review changes before applying'))}
             </div>
             <button type="button" class="xp-btn xp-btn--primary" data-action="apply-userdata">
@@ -421,7 +421,7 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
 ` : ''}
       ${section === 'analytics' && analyticsReading ? `      <!-- 4. Real-Time Website Analytics -->
       <section class="xp-card" id="xpanel-analytics" data-section="website-analytics" aria-labelledby="xpanel-analytics-heading">
-        <div class="xp-card__header" style="margin-block-end:var(--xp-space-group)">
+        <div class="xp-card__header xp-card__header--group">
           <div>
             <h1 id="xpanel-analytics-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1>
           </div>
@@ -446,17 +446,17 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
             <p class="xp-prose">${escapeHtml(translator(locale)('Chroot enforced inside account home directory (0750 home, 0640 files, symlink traversal blocked).'))}</p>
             <p class="xp-help">${escapeHtml(translator(locale)('Files up to 2 MB. The upload stays inside this account.'))}</p>
           </div>
-          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+          <div class="xp-row-wrap">
           </div>
         </div>
 
         <!-- File Manager Toolbar & Breadcrumb -->
-        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--xp-space-group); margin-block-end: var(--xp-space-group);">
+        <div class="xp-file-toolbar">
           ${activeRoute === '/files/manager' ? `<nav aria-label="File manager breadcrumb" class="xp-breadcrumb xp-mono">
             <button type="button" class="xp-btn" data-action="parent-directory" disabled>${translator(locale)('Parent folder')}</button>
             <span class="xp-file-location" dir="ltr" tabindex="0" aria-label="${translator(locale)('Current directory')}"><bdi dir="ltr" data-file-home-path>${escapeHtml(account.home)}</bdi><span aria-hidden="true">/</span><bdi dir="ltr" data-file-current-path></bdi></span>
           </nav>` : ''}
-          <div style="display: flex; flex-wrap: wrap; gap: var(--xp-space-field);">
+          <div class="xp-file-toolbar__actions">
             <button type="button" class="xp-btn" data-action="refresh-files">${translator(locale)('Refresh files')}</button>
             ${activeRoute === '/files/manager' ? `<button type="button" class="xp-btn xp-btn--primary" data-action="upload-file">${escapeHtml(translator(locale)('Upload File'))}</button>
             <input id="jailed-file-upload" type="file" data-file-upload hidden />
@@ -486,13 +486,13 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
                 <tr data-file-path="${escapeHtml(f.path)}">
                   <td><label><input type="checkbox" disabled aria-label="${escapeHtml(f.name)}"></label></td><td>
                     <strong class="xp-mono"><bdi dir="ltr">${escapeHtml(f.name)}</bdi></strong>
-                    <div class="xp-mono" style="font-size: 0.78rem; color: var(--xp-text-muted);"><bdi dir="ltr">${escapeHtml(f.path)}</bdi></div>
+                    <div class="xp-mono xp-file-subpath"><bdi dir="ltr">${escapeHtml(f.path)}</bdi></div>
                                     <span>${renderStatusBadge(f.trashed ? 'warn' : 'ok', f.trashed ? '.trash' : translator(locale)(f.kind === 'folder' ? msgctxt('files', 'Folder') : msgctxt('files', 'File')))}</span>
                   </td>
                   <td class="xp-mono xp-tabular" data-numeric="true">${escapeHtml(formatBytes(f.sizeBytes))}</td>
                   <td class="xp-mono xp-tabular">${f.trashed ? translator(locale)('Not recorded') : `<time datetime="${escapeHtml(f.modifiedAt)}">${escapeHtml(formatDisplayDateTime(f.modifiedAt))}</time>`}</td>
                   <td class="xp-mono xp-tabular"><code>${escapeHtml(f.modeOctal)}</code></td>
-                  <td>${translator(locale)('Not read')}</td>
+                  <td>${translator(locale)('Unavailable')}</td>
                   <td>
                     ${
                       f.trashed
@@ -515,12 +515,12 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
         </div>` : ''}
 
         <!-- In-Browser Code Editor (<= 1 MiB) + Chmod Isolation Policy Card (browse page only) -->
-        ${activeRoute === '/files/manager' ? `<div class="xp-golden-grid" style="margin-block-start: var(--xp-space-card);">
+        ${activeRoute === '/files/manager' ? `<div class="xp-golden-grid xp-file-editor-grid">
           <div>${renderClassicFilePresentation(locale, 'closed')}<div data-file-editor-panel hidden><div class="xp-card" data-in-browser-editor="true">
             <div class="xp-card__header">
               <h2>${escapeHtml(translator(locale)('Code & Config Editor'))} — <code class="xp-mono"><bdi dir="ltr">${escapeHtml(account.home)}</bdi></code></h2>
             </div>
-            <div class="xp-file-editor-body" style="display:grid;gap:24px;min-inline-size:0">
+            <div class="xp-file-editor-body">
               <p class="xp-help">${translator(locale)('Selected file')}: <bdi dir="ltr" class="xp-mono" data-file-selected-path></bdi></p>
               <div class="xp-field">
                 <label class="xp-label" for="jailed-code-editor">${translator(locale)('File contents')}</label>
@@ -529,10 +529,10 @@ ${section === 'resources' ? `<div style="display:grid;gap:32px;min-inline-size:0
               <div class="xp-field">
                 <label class="xp-label" for="jailed-editor-charset">${translator(locale)('Character set')}</label>
                 <select id="jailed-editor-charset" class="xp-select" dir="ltr" data-editor-charset>${['UTF-8', 'ISO-8859-1', 'US-ASCII'].map(value => `<option value="${value}">${value}</option>`).join('')}</select>
-                <label style="display:flex;align-items:center;gap:8px;min-block-size:44px"><input type="checkbox" data-editor-fallback disabled> ${translator(locale)('Keep UTF-8 if a character does not fit')}</label>
+                <label class="xp-file-fallback-label"><input type="checkbox" data-editor-fallback disabled> ${translator(locale)('Keep UTF-8 if a character does not fit')}</label>
                 <p class="xp-help">${translator(locale)('Choose the encoding the file uses before you edit it. A wrong choice can corrupt the text.')}</p>
               </div>
-              <div style="display:flex;flex-wrap:wrap;gap:var(--xp-space-field)">
+              <div class="xp-row-wrap--field">
                 <button type="button" class="xp-btn xp-btn--primary" data-action="save-file" disabled>${translator(locale)('Save text')}</button>
                 <button type="button" class="xp-btn" data-action="reload-file" disabled>${translator(locale)('Reload file')}</button><button type="button" class="xp-btn" data-file-editor-close>${translator(locale)('Close editor')}</button>
               </div>
@@ -644,7 +644,7 @@ ${section === 'databases' ? `        <section class="xp-card" data-section="mari
 
 </section>` : ''}
       ${section === 'users' ? `          <section class="xp-card" data-section="service-users">
-            <div class="xp-card__header" style="margin-block-end:var(--xp-space-group,24px)">
+            <div class="xp-card__header xp-card__header--group">
               <h1 class="xp-page-title">${escapeHtml(pageTitle)}</h1>
               ${renderStatusBadge('ok', translator(locale)('{count} service logins', { count: serviceUsers.length }))}
             </div>
@@ -773,8 +773,8 @@ ${section === 'databases' ? `        <section class="xp-card" data-section="mari
         </aside>
 
 ` : ''}
-      ${section === 'ssl' ? `<section class="xp-card" data-section="ssl-status" style="display:flex;flex-direction:column;gap:var(--xp-space-group)" aria-labelledby="xpanel-ssl-heading">
-        <div class="xp-card__header" style="margin:0">
+      ${section === 'ssl' ? `<section class="xp-card xp-card-stack" data-section="ssl-status" aria-labelledby="xpanel-ssl-heading">
+        <div class="xp-card__header xp-card__header--flush">
           <div>
             <h1 id="xpanel-ssl-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1>
             <p class="xp-prose">${translator(locale)('Issue or renew a certificate for a domain on this account. The server answers the HTTP-01 check on port 80.')}</p>
@@ -798,7 +798,7 @@ ${section === 'databases' ? `        <section class="xp-card" data-section="mari
         </form>
         <p class="xp-help">${translator(locale)('A failed check stays on this page with the certificate authority message.')}</p>` : `<p class="xp-help">${translator(locale)('Add a domain before issuing a certificate.')}</p>`}
       </section>` : ''}
-            ${section === 'security' ? `<section class="xp-card" data-section="account-security" style="display:flex;flex-direction:column;gap:var(--xp-space-group)"><h1 id="xpanel-security-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1></section>` : ''}
+            ${section === 'security' ? `<section class="xp-card xp-card-stack" data-section="account-security"><h1 id="xpanel-security-heading" class="xp-page-title">${escapeHtml(pageTitle)}</h1></section>` : ''}
             ${section === 'design' ? renderDesignMain(activeRoute, locale) : ''}
             ${section === undefined || (section === 'config' && !customConfig) || (section === 'analytics' && !analyticsReading && !analyticsUnavailable) ? renderSurfaceUnavailable(locale, '/home') : ''}`
 
@@ -814,8 +814,8 @@ ${section === 'databases' ? `        <section class="xp-card" data-section="mari
     </div>
 
     <!-- Account summary -->
-    <div class="xp-card" style="padding: 12px; margin-block-end: 12px;" data-account-summary-card="true">
-      <div style="display: flex; justify-content: space-between; align-items: center;">
+    <div class="xp-card xp-account-summary-card" data-account-summary-card="true">
+      <div class="xp-account-summary-card__row">
         <strong class="xp-mono"><bdi dir="ltr">${escapeHtml(account.username)}</bdi></strong>
         ${plan ? renderStatusBadge('ok', formatDisplayName(plan.name)) : ''}
       </div>
@@ -826,7 +826,7 @@ ${section === 'databases' ? `        <section class="xp-card" data-section="mari
         ${renderPageSearchButton(locale)}
 
         <label class="xp-sr-only" for="xpanel-domain-switcher">${translator(locale)('Active domain')}</label>
-        <select id="xpanel-domain-switcher" class="xp-select xp-mono" style="width: auto;" data-domain-switcher="true">
+        <select id="xpanel-domain-switcher" class="xp-select xp-mono xp-domain-switcher" data-domain-switcher="true">
           ${domains
             .map(
               (d) => `<option value="${escapeHtml(d.name)}" ${d.name === activeDomain ? 'selected' : ''}>${escapeHtml(d.name)} (${escapeHtml(translator(locale)(msgctxt('domain-kind', d.kind)))})</option>`,

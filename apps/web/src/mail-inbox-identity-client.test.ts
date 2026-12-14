@@ -73,7 +73,9 @@ describe('existing inline Inbox actual-read producer', () => {
     expect(article().querySelector('img,script')).toBeNull()
     expect(article().querySelector('[data-mail-detail-subject]')!.textContent).toContain('<img')
     expect(article().querySelector('[data-mail-detail-body]')!.textContent).toBe('<script>body</script>')
-    expect(article().querySelector<HTMLElement>('[data-mail-detail-cc]')!.parentElement!.style.display).toBe('grid')
+    const ccRow = article().querySelector<HTMLElement>('[data-mail-detail-cc]')!.parentElement!
+    expect(ccRow.hidden).toBe(false)
+    expect(ccRow.classList.contains('xp-mi-field--hidden')).toBe(false)
     expect(article().querySelectorAll('[data-mail-reply]')).toHaveLength(3)
   })
   it('sends source validity and keeps Undo tied to mapped destination validity', async () => {

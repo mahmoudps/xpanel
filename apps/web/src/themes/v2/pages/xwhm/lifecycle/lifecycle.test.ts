@@ -141,8 +141,14 @@ describe('v2 backup workspace', () => {
 describe('v2 upgrade workspace', () => {
   it('cannot claim a release, preflight or accepted upgrade before a host read', () => {
     const html = renderV2UpgradePage(admitted)
-    expect(controlTags(html).every(control => /\sdisabled(?:\s|>)/.test(control))).toBe(true)
-    expect(html).toContain('Awaiting read')
+    const controls = controlTags(html)
+    const tabs = controls.filter(tag => tag.includes('role="tab"') && tag.includes('data-presentation-tab='))
+    const operationalControls = controls.filter(tag => !(tag.includes('role="tab"') && tag.includes('data-presentation-tab=')))
+    expect(tabs.length).toBeGreaterThan(0)
+    expect(tabs.every(tag => tag.includes('type="button"') && !tag.includes('data-action='))).toBe(true)
+    expect(operationalControls.length).toBeGreaterThan(0)
+    expect(operationalControls.every(control => /\sdisabled(?:\s|>)/.test(control))).toBe(true)
+    expect(html).toContain('>Pending<')
     expect(html).toContain('No upgrade has been requested from this page.')
     expect(html).not.toContain('has not been read')
     expect(html.slice(0, html.indexOf('class="v2-server-ops"'))).not.toContain('Loading...')

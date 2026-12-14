@@ -6,7 +6,7 @@ import { virusScanClientTemplates } from './account-utility-client-templates.ts'
 /** ClamAV scan of the owner's own home as a host job; results come from the job log, nothing is quarantined. */
 export function renderAccountVirusScanWorkspace(input: { lang: Locale; accountId: string; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values), off = input.canManage ? '' : ' disabled'
-  const unread = t(msgctxt('account-virus-scan-workspace', 'Not read'))
+  const unread = t(msgid('Pending'))
   const fact = (key: string, label: string, technical = false) => `<div><dt>${label}</dt><dd>${technical ? `<bdi dir="ltr" data-vscan-${key}>${unread}</bdi>` : `<span data-vscan-${key}>${unread}</span>`}</dd></div>`
   const manager = input.canManage ? `<a class="xp-btn" href="/files/manager" data-vscan-files>${t('Open File manager')}</a>` : `<span>${t('File manager')}</span>`
   return `<div class="xp-acct-tool" data-account-virus-scan data-account="${escapeHtml(input.accountId)}" data-vscan-manage="${input.canManage}" lang="${input.lang}" dir="${localeDirection(input.lang)}">${virusScanClientTemplates()}${ACCOUNT_TOOL_STYLE}

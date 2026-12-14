@@ -61,7 +61,8 @@ describe('V2 WHM database documents', () => {
     for (const value of ['in-sync', 'saved-only', 'server-only', 'system', 'unverified']) expect(users).toContain(`value="${value}"`)
     const processes = render('/whm/databases/processes')
     expect(node(processes, 'data-whm-db-rows', 'processes').attrs.get('data-columns')).toBe('9')
-    expect(processes).toContain('Query text is not read.')
+    expect(processes).toContain('Query text is hidden for privacy.')
+    expect(processes).not.toContain('not read')
     expect(processes).not.toContain('data-whm-db-drift-filter')
   })
 

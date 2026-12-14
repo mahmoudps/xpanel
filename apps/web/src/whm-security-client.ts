@@ -69,7 +69,7 @@ function bindWhmSecurity(): void {
         // Optional count slots: a theme may show the totals of the painted findings as text.
         for (const slot of root.closest('[data-whm-detail-route]')?.querySelectorAll<HTMLElement>('[data-whm-security-count]') ?? []) {
           slot.textContent = String(checks.filter(check => slot.dataset.whmSecurityCount === 'all' || check.state === slot.dataset.whmSecurityCount).length)
-          // A v2 tile drops its text styling and its "Not read" note once it holds a count.
+          // A v2 tile drops its text styling and its unread note once it holds a count.
           const tile = slot.parentElement
           if (tile?.classList.contains('v2-kpi__value')) { tile.classList.remove('v2-kpi__value--text'); for (const node of Array.from(tile.parentElement?.children ?? [])) if (node.classList.contains('v2-kpi__note')) node.remove() }
         }

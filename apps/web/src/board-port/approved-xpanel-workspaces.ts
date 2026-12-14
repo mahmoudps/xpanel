@@ -64,7 +64,7 @@ export interface ApprovedXpanelWorkspaceProps extends Omit<PanelSurfaceProps, 'l
 export const approvedXpanelWorkspaceRoutes: ReadonlySet<string> = new Set(['/domains/reverse-proxy', '/resources', '/email/accounts', '/files/manager', '/files/trash', '/files/directory-privacy', '/domains/site-settings', '/files/backup', '/databases/mariadb', '/domains', '/domains/zone-editor', '/metrics/traffic', '/metrics/web-stats', '/security/ssl', '/security/account', '/software/php', '/software/htaccess', '/advanced/cron', '/advanced/error-pages', '/advanced/indexes', '/advanced/mime-types', '/advanced/handlers', '/security/hotlink', '/security/ip-blocker', '/domains/redirects', '/security/ssh', '/metrics/logs', '/health', '/security/virus-scanner', '/advanced/network-tools', '/databases/insights', '/domains/dynamic-dns', '/domains/site-publisher', '/files/git', '/files/web-disk', '/email/encryption', '/software/packages', '/databases/remote-access', '/email/calendars-contacts', '/advanced/api-shell', '/email/archive', '/domains/staging', '/preferences/team', '/databases/phpmyadmin', '/databases/postgresql', '/databases/phppgadmin', '/software/apps', '/software/containers', '/software/cache', '/software/optimize', '/security/waf', '/domains/cloudflare', '/security/ssl/files']);
 const copy = (p: ApprovedXpanelWorkspaceProps, x: Copy): string => escapeHtml(translator(p.locale)(x));
 const value = (x: unknown): string => escapeHtml(normalizeAsciiDigits(x == null ? '' : String(x)));
-const unread: Copy = msgctxt('approved-xpanel-workspaces', 'Not read');
+const unread: Copy = msgid('Pending');
 interface Field {
     label: Copy;
     key?: string;
@@ -400,7 +400,7 @@ const personalSecurityStyles = '<style id="classic-personal-security-styles">' +
     '.xp-personal-security-page [data-account-password] h3,.xp-personal-security-page [data-account-api-tokens] h3{font-size:16px;font-weight:600}',
     '.xp-personal-security-page .xp-personal-security-nav{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0}',
     '.xp-personal-security-page .xp-personal-security-nav a{display:inline-flex;align-items:center;min-block-size:44px;padding:0 14px;border:1px solid var(--xp-border-strong,#D0D5DD);border-radius:999px;background:var(--xp-bg-surface,#FFFFFF);color:inherit;font-size:13px;font-weight:500;text-decoration:none}',
-    '.xp-personal-security-page [hidden]{display:none!important}',
+    '.xp-personal-security-page [hidden][hidden]{display:none}',
     ".xp-personal-security-page [data-account-api-tokens] :is([data-xp-slot=name],[data-xp-slot=scopes],[data-xp-slot=addresses],[data-xp-slot=created],[data-xp-slot=expires],[data-xp-slot=used]){font-family:'IBM Plex Mono',monospace;font-variant-numeric:tabular-nums}",
     '.xp-personal-security-page .xp-personal-security-form,.xp-personal-security-page .xp-personal-security-field{display:flex;flex-direction:column;min-inline-size:0}',
     '.xp-personal-security-page .xp-personal-security-form{gap:16px}',

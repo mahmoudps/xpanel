@@ -17,8 +17,8 @@ export function renderAccountIpBlockerWorkspace(input: { lang: Locale; accountId
     <p data-ipb-status role="status" data-state="unread">${t('The blocked addresses have not been read.')}</p>
   </section>
   <section class="xp-acct-tool__card" aria-labelledby="ipb-list"><h2 id="ipb-list">${t('Currently blocked addresses')}</h2>
-    <p data-ipb-count>${t('Not read')}</p>
-    <div class="xp-acct-tool__table" role="region" tabindex="0" aria-labelledby="ipb-list"><table class="xp-table"><thead><tr><th scope="col">${t('Server setting')}</th><th scope="col">${t('First address')}</th><th scope="col">${t('Last address')}</th><th scope="col">${t('Actions')}</th></tr></thead><tbody data-ipb-rows><tr><td colspan="4">${t('Not read.')}</td></tr></tbody></table></div>
+    <p data-ipb-count>${t('Pending')}</p>
+    <div class="xp-acct-tool__table" role="region" tabindex="0" aria-labelledby="ipb-list"><table class="xp-table"><thead><tr><th scope="col">${t('Server setting')}</th><th scope="col">${t('First address')}</th><th scope="col">${t('Last address')}</th><th scope="col">${t('Actions')}</th></tr></thead><tbody data-ipb-rows><tr><td colspan="4">${t('Pending')}</td></tr></tbody></table></div>
   </section>
   <section class="xp-acct-tool__card" role="note" aria-labelledby="ipb-notes"><h2 id="ipb-notes">${t('Limits of this page')}</h2><ul><li>${t('At most 1000 blocks per account. Loopback addresses that the server uses to reach its own sites cannot be blocked.')}</li><li>${t('Behind a CDN or another proxy, the edge sees the visitor address only when the server trusts that proxy (Trusted proxies). Otherwise the proxy address is what is blocked.')}</li><li>${t('A host name is resolved once, when it is added. Later changes to its addresses are not followed.')}</li></ul></section>
 ${classicAccountEdgeTemplates()}</div>`
@@ -29,7 +29,7 @@ export function renderAccountEdgeCacheCard(input: { lang: Locale; accountId: str
   const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.lang)(message, values))
   return `<section class="xp-acct-tool__card" data-edge-cache data-ec-account="${escapeHtml(input.accountId)}" data-ec-manage="${input.canManage}" aria-labelledby="ec-title"><h2 id="ec-title">${t('Response cache for your sites')}</h2>
     <p>${t('Purging drops every cached response of your sites at once: the next visit to each page asks your site again. Turning the cache off sends every request to your sites.')}</p>
-    <dl class="xp-acct-tool__facts"><div><dt>${t('Cache')}</dt><dd data-edge-cache-state>${t('Not read')}</dd></div><div><dt>${t('Last purge')}</dt><dd><bdi dir="ltr" data-edge-cache-purged>${t('Not read')}</bdi></dd></div></dl>
+    <dl class="xp-acct-tool__facts"><div><dt>${t('Cache')}</dt><dd data-edge-cache-state>${t('Pending')}</dd></div><div><dt>${t('Last purge')}</dt><dd><bdi dir="ltr" data-edge-cache-purged>${t('Pending')}</bdi></dd></div></dl>
     <div class="xp-acct-tool__actions"><button type="button" class="xp-btn xp-btn--primary" data-edge-cache-purge disabled>${t('Purge cache')}</button><button type="button" class="xp-btn" data-edge-cache-toggle disabled>${t('Turn the cache off')}</button></div>
     <p data-edge-cache-status role="status" data-state="unread">${t('The cache settings have not been read.')}</p>
   </section>`

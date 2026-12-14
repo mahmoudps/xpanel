@@ -44,7 +44,7 @@ export const TABS_CSS = `.v2-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bot
 .v2-tabs .v2-count{padding:1px 7px;border-radius:var(--radius-pill);background:var(--sunken);color:var(--text-2);font-size:12px;font-weight:600}
 .v2-tabs>[aria-selected="true"] .v2-count{background:var(--accent-soft);color:var(--accent)}
 .v2-tabs .v2-count:empty{display:none}
-@media(max-width:600px){.v2-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding-inline:var(--space-2);padding-inline-end:32px;mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent)}.v2-tabs:dir(rtl){mask-image:linear-gradient(to left,#000 calc(100% - 32px),transparent)}.v2-tabs>[role=tab]{flex:none;white-space:nowrap;scroll-snap-align:start}}
+@media(max-width:600px){.v2-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding-inline:var(--space-2);padding-inline-end:32px;mask-image:linear-gradient(to right,rgb(0 0 0) calc(100% - 32px),transparent)}.v2-tabs:dir(rtl){mask-image:linear-gradient(to left,rgb(0 0 0) calc(100% - 32px),transparent)}.v2-tabs>[role=tab]{flex:none;white-space:nowrap;scroll-snap-align:start}}
 .v2-tabpanel{display:flex;flex-direction:column;gap:14px;padding-top:14px}
 .v2-tabpanel--sections{gap:var(--space-4);padding-top:0}
 `

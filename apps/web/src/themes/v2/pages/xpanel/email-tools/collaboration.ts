@@ -1,6 +1,8 @@
 import { mailxCollectionsClientTemplates } from './mailx-collection-client-templates.ts'
 import { accountCollaborationClientTemplates } from './routing-client-templates.ts'
 import type { PanelSurfaceProps } from '../../../../contract.ts'
+import { DESIGN_TOKENS } from '../../../../../design-system/tokens.ts'
+import { tabPanel, tabs } from '../../../components/tabs.ts'
 import { v2DavConnection } from '../files/dav-connection.ts'
 import { actions, button, emailContext, esc, field, fields, header, input, missingAccount, page, section, select, state, table, unread, type PanelEmailAuthority } from './common.ts'
 
@@ -17,7 +19,7 @@ export function renderV2PanelCalendarsContacts(props: PanelSurfaceProps, authori
     fields(field('collaboration-mailbox', t(msgid('Owner mailbox')), select('collaboration-mailbox', [['', t(msgid('Read mailboxes first'))]], { 'data-collaboration-mailbox': true }, true, ' dir="ltr"'))
       + field('collaboration-type', t(msgid('Collection type')), select('collaboration-type', [['calendar', t(msgctxt('account-collaboration-workspace', 'Calendar'))]]))
       + field('collaboration-name', t(msgid('Calendar name')), input('collaboration-name', { 'data-collaboration-name': true }, ' type="text" maxlength="200" autocomplete="off"'))
-      + field('collaboration-color', t(msgid('Color (HEX)')), input('collaboration-color', { 'data-collaboration-color': true }, ' type="text" dir="ltr" maxlength="7" value="#4f6bed" autocomplete="off" spellcheck="false"'))
+      + field('collaboration-color', t(msgid('Color (HEX)')), input('collaboration-color', { 'data-collaboration-color': true }, ` type="text" dir="ltr" maxlength="7" value="${esc(DESIGN_TOKENS.colors.light.accent)}" autocomplete="off" spellcheck="false"`))
       + field('collaboration-timezone', t(msgid('Time zone')), input('collaboration-timezone', { 'data-collaboration-timezone': true }, ' type="text" dir="ltr" maxlength="100" value="UTC" autocomplete="off" spellcheck="false"')))
     + `<p>${esc(t(msgid('Creates a real saved calendar for the selected mailbox using its existing writer and current ownership. Calendar edit and delete, defaults, descriptions, address books and task lists are in Collection settings below.')))}</p>`
     + actions(button(t(msgid('Create calendar')), { 'data-collaboration-create': true }, true, true)))
@@ -52,7 +54,12 @@ export function renderV2PanelCalendarsContacts(props: PanelSurfaceProps, authori
   const davReadable = canManage && props.catalog?.some(tool => tool.id === 'calendars-contacts-config' && tool.status === 'verified') === true
   const dav = section('v2-mailx-dav', t(msgid('Calendar and contact sync (CalDAV and CardDAV)')), v2DavConnection({ t, factsClass: 'v2-panel-extra__facts', actionsClass: 'v2-panel-extra__actions', accountId: account?.id ?? '', canRead: davReadable,
     table: (columns, body) => table('v2-dav-principals', t(msgid('Device connection')), columns, body, { 'data-dav-rows': true }) }))
-  return page(locale, route, header(t, route, title, t(msgctxt('theme:v2', 'Manage saved mailbox collections and open their independent xMail workflows.')))
-    + `<div class="v2-panel-extra__groups"${!authority?.canRead || authority.presentation === 'read-only' || !account ? ' data-readonly="true"' : ''} data-account-collaboration data-collaboration-enabled="${canManage}">${owned}${creation}${sharing}${clients}${accountCollaborationClientTemplates()}</div>`
-    + `<div class="v2-panel-extra__groups"${!authority?.canRead || authority.presentation === 'read-only' || !account ? ' data-readonly="true"' : ''} data-mailx-collections data-mailx-collections-can-read="${canManage}" data-mailx-can-manage="${canManage}">${calendarEditor}${settings}${dav}${mailxCollectionsClientTemplates()}</div>`)
+  const ro = !authority?.canRead || authority.presentation === 'read-only' || !account ? ' data-readonly="true"' : ''
+  const collabTabs: readonly (readonly [string, string, string])[] = [
+    ['collections', t(msgid('Mailbox collections')), `<div class="v2-panel-extra__groups"${ro} data-account-collaboration data-collaboration-enabled="${canManage}">${owned}${creation}${sharing}${clients}${accountCollaborationClientTemplates()}</div>`],
+    ['settings', t(msgid('Collection settings')), `<div class="v2-panel-extra__groups"${ro} data-mailx-collections data-mailx-collections-can-read="${canManage}" data-mailx-can-manage="${canManage}">${calendarEditor}${settings}${mailxCollectionsClientTemplates()}</div>`],
+    ['sync', t(msgid('Calendar and contact sync (CalDAV and CardDAV)')), dav],
+  ]
+  const workspaceTabs = `<div class="v2-panel-extra__groups" data-presentation-tabs="panels">${tabs({ label: title, tabs: collabTabs.map(([key, label], index) => ({ id: `v2-collab-tab-${key}`, label, panelId: `v2-collab-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${collabTabs.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-collab-panel-${key}`, tabId: `v2-collab-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
+  return page(locale, route, header(t, route, title, t(msgctxt('theme:v2', 'Manage saved mailbox collections and open their independent xMail workflows.'))) + workspaceTabs)
 }

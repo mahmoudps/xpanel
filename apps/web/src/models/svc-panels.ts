@@ -146,7 +146,7 @@ const sourceBuilds: SvcPanel = { id: 'source-builds', tool: 'tweak-software', re
   buttons: [refresh] }] }
 
 /** Copy both themes draw around the schema. */
-export const SVC_COPY = { notRead: msgid('Not read'), actions: msgid('Actions'), unread: msgid('Nothing has been read yet.') }
+export const SVC_COPY = { notRead: msgid('Pending'), actions: msgid('Actions'), unread: msgid('Nothing has been read yet.') }
 
 /** Panels per route, in page order. A route without an entry draws nothing. */
 export const SVC_PANELS: Readonly<Record<string, readonly SvcPanel[]>> = {

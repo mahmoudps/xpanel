@@ -6,7 +6,7 @@ import { ACCOUNT_TOOL_STYLE } from './account-ssh-workspace.ts'
 /** The account's static page draft, isolated server preview and recoverable publish. */
 export function renderAccountSitePublisherWorkspace(input: { lang: Locale; accountId: string; domains: readonly { id: string; name: string }[]; canManage: boolean }): string {
   const rtl = localeDirection(input.lang) === 'rtl', t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values)
-  const off = input.canManage && input.domains.length ? '' : ' disabled', unread = t(msgctxt('account-site-publisher-workspace', 'Not read'))
+  const off = input.canManage && input.domains.length ? '' : ' disabled', unread = t(msgid('Pending'))
   const safe = (value: string): string => escapeHtml(normalizeAsciiDigits(value))
   const field = (key: string, label: string, length: number, technical = false): string => `<div class="xp-field"><label for="sitepub-${key}">${label}</label><input id="sitepub-${key}" class="xp-input${technical ? ' xp-mono' : ''}"${technical ? ' dir="ltr"' : ''} maxlength="${length}" data-sitepub-${key}${off}></div>`
   return `<div class="xp-acct-tool xp-sitepub" data-account-site-publisher data-account="${escapeHtml(input.accountId)}" data-sitepub-can-read="${input.canManage}" data-sitepub-manage="${input.canManage}" lang="${input.lang}" dir="${localeDirection(input.lang)}">${ACCOUNT_TOOL_STYLE}

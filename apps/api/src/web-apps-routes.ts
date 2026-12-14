@@ -13,7 +13,7 @@ export interface WebAppsRoutePorts {
   readApps: (accountId: string) => Promise<InstalledAppRecord[]>
 }
 
-const json = (body: unknown): Response => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+const json = (body: unknown): Response => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' } })
 const readBody = async <T>(req: Request): Promise<T> => {
   if (req.body === null) return {} as T
   let body: unknown

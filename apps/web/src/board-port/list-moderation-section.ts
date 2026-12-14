@@ -38,6 +38,6 @@ export function renderClassicListModerationSection(locale: Locale, connected: bo
     + `<p class="xp-help">${t(msgid('Sender rules take one address per line, where * and ? match any text, and apply to non-members. A moderator mailbox of this account opens the queue from webmail with its own sign-in.'))}</p>`
     + `<div class="xp-list-moderation__grid">${check('list-moderation-notify-moderators', 'data-moderation-notify-moderators', t(msgid('Tell moderators about each held message')))}${check('list-moderation-notify-sender', 'data-moderation-notify-sender', t(msgid('Tell senders their message is held')))}</div>`
     + `<div class="xp-mailing-lists__actions"><button type="button" class="xp-btn xp-btn--primary" data-moderation-save${dis}>${t(msgid('Save posting policy'))}</button></div>`
-    + `<dl class="xp-extension__facts"><div class="xp-extension__fact"><dt>${t(msgid('Moderation queue'))}</dt><dd data-moderation-state>${t(msgid('Not read'))}</dd></div><div class="xp-extension__fact"><dt>${t(msgid('Held messages'))}</dt><dd data-moderation-held>${t(msgid('Not read'))}</dd></div></dl>`
+    + `<dl class="xp-extension__facts"><div class="xp-extension__fact"><dt>${t(msgid('Moderation queue'))}</dt><dd data-moderation-state>${t(msgid('Pending'))}</dd></div><div class="xp-extension__fact"><dt>${t(msgid('Held messages'))}</dt><dd data-moderation-held>${t(msgid('Pending'))}</dd></div></dl>`
     + `${renderClassicModerationQueue(locale)}</section>`
 }

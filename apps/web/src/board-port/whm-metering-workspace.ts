@@ -9,7 +9,7 @@ const STYLE = `<style>.xp-whm-metering{display:flex;flex-direction:column;gap:32
 const helpers = (locale: Locale) => {
   const t = (copy: Copy): string => escapeHtml(translator(locale)(copy))
   const card = (key: string, title: Copy, body: string): string => `<section class="xp-whm-detail-card" aria-labelledby="whm-metering-${key}"><h2 id="whm-metering-${key}">${t(title)}</h2>${body}</section>`
-  const facts = (rows: readonly (readonly [string, Copy])[]): string => `<dl class="xp-whm-detail-fields">${rows.map(([key, label]) => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd><bdi dir="ltr" data-whm-metering-fact="${key}">${t(msgid('Not read'))}</bdi></dd></div>`).join('')}</dl>`
+  const facts = (rows: readonly (readonly [string, Copy])[]): string => `<dl class="xp-whm-detail-fields">${rows.map(([key, label]) => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd><bdi dir="ltr" data-whm-metering-fact="${key}">${t(msgid('Pending'))}</bdi></dd></div>`).join('')}</dl>`
   const table = (kind: string, label: Copy, headers: readonly (readonly [Copy, boolean?])[], empty: Copy): string => `<div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${t(label)}"><table class="xp-whm-detail-table xp-table xp-whm-metering__table--${kind}"><caption class="xp-sr-only">${t(label)}</caption><thead><tr>${headers.map(([header, numeric]) => `<th scope="col"${numeric ? ' data-numeric' : ''}>${t(header)}</th>`).join('')}</tr></thead><tbody data-whm-metering-rows="${kind}"><tr><td colspan="${headers.length}">${t(empty)}</td></tr></tbody></table></div>`
   const controls = (button: Copy, unread: Copy, enabled: boolean): string => `<div class="xp-whm-detail-actions"><button type="button" class="xp-btn" data-whm-metering-refresh${enabled ? '' : ' disabled'}>${t(button)}</button></div><p class="xp-whm-detail-status" data-whm-metering-status data-state="${enabled ? 'unread' : 'unavailable'}" role="status">${t(enabled ? unread : msgid('Metering requires an authorized root administrator on a qualified host.'))}</p>`
   return { t, card, facts, table, controls }
@@ -26,7 +26,7 @@ export function renderWhmIoWorkspace(input: WhmMeteringPageInput): string {
     + h.card('history', msgid('Read and write history'), `<p class="xp-help">${h.t(msgid('Account IO history is not recorded. Each read shows the latest sample; host history is in Performance history.'))}</p><a class="xp-btn" href="/whm/monitoring/performance">${h.t(msgid('Open performance history'))}</a>`)
     + h.card('devices', msgid('Disk devices'), `<p class="xp-help">${h.t(msgid('Average wait per completed operation and busy time over the last host sample interval, from /proc/diskstats.'))}</p>`
       + h.table('devices', msgid('Disk devices'), [[msgid('Device')], [msgid('Read wait'), true], [msgid('Write wait'), true], [msgid('Busy'), true]], msgid('No disk devices have been read.')))
-    + h.card('accounts', msgid('Account resources'), `<p class="xp-help" data-whm-metering-count>${h.t(msgid('Not read'))}</p>`
+    + h.card('accounts', msgid('Account resources'), `<p class="xp-help" data-whm-metering-count>${h.t(msgid('Pending'))}</p>`
       + h.table('io', msgid('Account resources'), [[msgid('Account')], [msgid('Read / write'), true], ['IOPS', true], [msgid('Memory'), true], [msgid('CPU (% of 1 core)'), true], [msgid('Processes'), true]], msgid('No account resources have been read.'))))
 }
 

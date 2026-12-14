@@ -8,7 +8,7 @@ export function renderServiceUsersManager(input: { locale: Locale; canManage: bo
   const field = (id: string, label: string, control: string): string => `<div class="xp-field"><label for="${id}">${t(label)}</label>${control}</div>`
   const check = (hook: string, label: string): string => `<label class="xp-check"><input type="checkbox" ${hook} disabled> ${t(label)}</label>`
   const heads = [msgid('Login'), msgid('Email enabled'), 'FTP', msgid('Web Disk'), msgid('Actions')]
-  return `${ACCOUNT_TOOL_STYLE}<div style="min-inline-size:0" data-service-users data-service-users-can-manage="${input.canManage}" data-service-users-owner="${escapeHtml(input.owner)}">
+  return `${ACCOUNT_TOOL_STYLE}<div data-service-users data-service-users-can-manage="${input.canManage}" data-service-users-owner="${escapeHtml(input.owner)}"><style>[data-service-users]{min-inline-size:0}</style>
 <template data-xp-template="service-user-action"><button type="button" class="xp-btn"><span data-xp-slot="label"></span></button></template>
 <p data-service-users-status data-state="unread" role="status">${t(input.canManage ? msgid('Service users have not been read.') : msgid('Service users can only be changed by the account owner.'))}</p>
 <div class="xp-acct-tool__table" role="region" tabindex="0" aria-label="${t(msgid('Service users'))}"><table class="xp-table"><thead><tr>${heads.map(head => `<th scope="col">${t(head)}</th>`).join('')}</tr></thead><tbody data-service-users-rows><tr><td colspan="5">${t(msgid('Service users have not been read.'))}</td></tr></tbody></table></div>

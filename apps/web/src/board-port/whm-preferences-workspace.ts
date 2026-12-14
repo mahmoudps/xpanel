@@ -1,14 +1,14 @@
 import { LOCALES, languageName, localeDirection, translator, type Locale, type MessageValues } from '../i18n.ts'
 import { escapeHtml } from '../tokens.ts'
 
-const styles = `<style>.xp-whm-preferences :is(p,h2,dl,dd){margin:0}.xp-whm-preferences__form{display:flex;flex-direction:column;gap:24px;min-inline-size:0}.xp-whm-preferences__values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.xp-whm-preferences__fields{grid-template-columns:repeat(3,minmax(0,1fr))}.xp-whm-preferences__fields .xp-whm-detail-field>label{padding-inline:13px}.xp-whm-preferences__loading{display:flex;flex-direction:column;gap:8px}.xp-whm-preferences [hidden]{display:none!important}@media(max-width:700px){.xp-whm-preferences__values,.xp-whm-preferences__fields{grid-template-columns:minmax(0,1fr)}}</style>`
+const styles = `<style>.xp-whm-preferences :is(p,h2,dl,dd){margin:0}.xp-whm-preferences__form{display:flex;flex-direction:column;gap:24px;min-inline-size:0}.xp-whm-preferences__values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.xp-whm-preferences__fields{grid-template-columns:repeat(3,minmax(0,1fr))}.xp-whm-preferences__fields .xp-whm-detail-field>label{padding-inline:13px}.xp-whm-preferences__loading{display:flex;flex-direction:column;gap:8px}.xp-whm-preferences [hidden][hidden]{display:none}@media(max-width:700px){.xp-whm-preferences__values,.xp-whm-preferences__fields{grid-template-columns:minmax(0,1fr)}}</style>`
 
 /** Personal display settings: this page never edits server-wide settings or sign-in policy. */
 export function renderWhmPreferencesWorkspace(input: { locale: Locale; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.locale)(message, values))
   const disabled = ' disabled', container = input.canManage ? 'form' : 'div'
   const choice = (key: string, label: string, options: readonly (readonly [string, string])[]): string => `<div class="xp-whm-detail-field"><label for="whm-preferences-${key}">${label}</label><select id="whm-preferences-${key}" name="${key}" data-whm-preferences-input="${key}"${disabled}>${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></div>`
-  const fact = (key: string, label: string): string => `<div class="xp-whm-detail-field"><dt>${label}</dt><dd data-whm-preferences-field="${key}">${t('Not read')}</dd></div>`
+  const fact = (key: string, label: string): string => `<div class="xp-whm-detail-field"><dt>${label}</dt><dd data-whm-preferences-field="${key}">${t('Pending')}</dd></div>`
   return `${styles}<section class="xp-whm-detail xp-whm-preferences" data-whm-detail-route="/whm/preferences" data-whm-preferences-workspace data-preferences-can-manage="${input.canManage}" data-capability-state="${input.canManage ? 'authorized' : 'unavailable'}" lang="${input.locale}" dir="${localeDirection(input.locale)}">
   <header class="xp-whm-detail-heading"><h1>${t('My preferences')}</h1><p>${t('Choose the language, appearance and table spacing for your own administrator account.')}</p></header>
   <div class="xp-whm-detail-column">

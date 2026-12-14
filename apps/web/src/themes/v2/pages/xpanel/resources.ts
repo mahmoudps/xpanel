@@ -1,9 +1,9 @@
 import { projectConfiguredAccountSlice, type SurfaceAuthority } from '../../../../models/theme-surface.ts'
 import type { Limit } from '@xpanel/core'
 import type { Translate } from '../../../../i18n.ts'
-import { card, kpiCard, notice, pageHeader, statusPill } from '../../components/index.ts'
+import { card, kpiCard, notice, pageHeader, statusPill, tabPanel, tabs } from '../../components/index.ts'
 import { escapeHtml } from '../../html.ts'
-import { formatAsciiBytes, formatDisplayDateTime } from '../../../../display-format.ts'
+import { formatBytes, formatDateTime, formatNumber } from '../../../../design-system/formatters.ts'
 import { v2Messages } from '../../messages.ts'
 import { panelCount, panelFact, panelHomeMeters, panelLimit, panelMib, panelRate, selectedPanelPlan, scopePrimaryPanelFacts, type PanelPageProps } from './home.ts'
 
@@ -23,7 +23,7 @@ function limitRows(props: PanelPageProps, t: Translate): LimitRow[] {
   const unread = '—'
   const measured = (value: unknown, bytes = false): string => {
     const reading = panelCount(value)
-    return reading === undefined ? unknown : bytes ? formatAsciiBytes(reading) : String(reading)
+    return reading === undefined ? unknown : bytes ? formatBytes(reading, t.locale) : formatNumber(reading, t.locale)
   }
   const state = (value: unknown): LimitRow['state'] => panelCount(value) !== undefined ? 'measured' : props.usage === undefined ? 'unread' : 'unavailable'
   const row = (name: string, limit: Limit | undefined, unit: string, value?: unknown, bytes = false, key?: string): LimitRow => ({
@@ -82,7 +82,7 @@ function observations(props: PanelPageProps, t: Translate): string {
   const verification = t(props.usage?.ioEnforced === true ? msgid('Verified for this sample')
     : props.usage?.ioEnforced === false ? msgid('Observed mismatch') : msgid('Pending'))
   const observedHtml = props.usageObservedAt
-    ? `<bdi dir="ltr" data-resource-observed-at><time datetime="${escapeHtml(props.usageObservedAt)}">${escapeHtml(formatDisplayDateTime(props.usageObservedAt))}</time></bdi>`
+    ? `<bdi dir="ltr" data-resource-observed-at><time datetime="${escapeHtml(props.usageObservedAt)}">${escapeHtml(formatDateTime(props.usageObservedAt, { locale: t.locale }))}</time></bdi>`
     : `<span data-resource-observed-at>${escapeHtml(t(msgid('Unavailable')))}</span>`
   return card({ title: t('Resource readings'), titleId: 'v2-resource-reading-title',
     description: t('Stored plan limits are desired configuration. Readings and IO verification are separate observations; no process or service readings are invented.'),
@@ -102,9 +102,9 @@ export function renderV2PanelResources(props: PanelPageProps, authority?: Surfac
   const liveReader = Boolean(account && props.liveResourcesAvailable === true && authority?.presentation !== 'read-only')
   const kpis = [
     { label: t('CPU'), value: '—', unit: `/ ${panelLimit(plan?.resources.cpuPercent, t, '%')}`, icon: 'cpu' as const, note: unavailable, valueHooks: { 'data-resource-kpi': 'cpu' } },
-    { label: t('Memory'), value: panelCount(props.usage?.memoryBytes) === undefined ? '—' : formatAsciiBytes(props.usage!.memoryBytes!), icon: 'memory' as const, note: meters[3]!.valueText, valueHooks: { 'data-resource-kpi': 'memory' } },
-    { label: t('Disk'), value: panelCount(props.usage?.diskBytes) === undefined ? '—' : formatAsciiBytes(props.usage!.diskBytes!), icon: 'disk' as const, note: meters[0]!.valueText, valueHooks: { 'data-resource-kpi': 'disk' } },
-    { label: t('Processes'), value: panelCount(props.usage?.processCount) === undefined ? '—' : String(props.usage!.processCount), icon: 'activity' as const, note: meters[4]!.valueText, valueHooks: { 'data-resource-kpi': 'processes' } },
+    { label: t('Memory'), value: panelCount(props.usage?.memoryBytes) === undefined ? '—' : formatBytes(props.usage!.memoryBytes!, t.locale), icon: 'memory' as const, note: meters[3]!.valueText, valueHooks: { 'data-resource-kpi': 'memory' } },
+    { label: t('Disk'), value: panelCount(props.usage?.diskBytes) === undefined ? '—' : formatBytes(props.usage!.diskBytes!, t.locale), icon: 'disk' as const, note: meters[0]!.valueText, valueHooks: { 'data-resource-kpi': 'disk' } },
+    { label: t('Processes'), value: panelCount(props.usage?.processCount) === undefined ? '—' : formatNumber(props.usage!.processCount!, t.locale), icon: 'activity' as const, note: meters[4]!.valueText, valueHooks: { 'data-resource-kpi': 'processes' } },
     { label: t('Disk write rate'), value: '—', unit: `/ ${panelRate(plan?.resources.ioWriteBps, t)}`, icon: 'activity' as const, note: unavailable, valueHooks: { 'data-resource-kpi': 'ioWrite' } },
   ]
   const rows = limitRows(props, t)
@@ -116,26 +116,29 @@ export function renderV2PanelResources(props: PanelPageProps, authority?: Surfac
   const missingProcesses = t(msgctxt('theme:v2', 'An account process list was not supplied. The task count does not identify processes or grant a process action.'))
   const unread = '—'
   const slice = card({ title: t(msgctxt('resources-board', 'Account isolation slice')), titleId: 'v2-resource-slice-title', bodyHtml: `<p class="v2-muted">${escapeHtml(t(msgctxt('resources-board', 'Stored configuration is not a running-unit or applied-limit observation.')))}</p><dl class="v2-panel-facts">${panelFact(t(msgctxt('resources-board', 'Configured isolation slice')), configuredSlice ?? unread, !!account)}${panelFact(t(msgctxt('resources-board', 'Observed unit state')), t(msgid('Pending')))}</dl><details class="v2-resource-unit"><summary>${escapeHtml(t(msgctxt('resources-board', 'Service unit details')))}</summary><pre class="v2-resource-code-unread">${escapeHtml(t(msgid('Pending')))}</pre></details>` })
-  const history = `<div class="v2-resource-charts">${historyPanel(t, t(msgctxt('theme:v2', 'CPU usage')), 'v2-resource-cpu-title', missingHistory, unread, panelLimit(plan?.resources.cpuPercent, t, '%'))}${historyPanel(t, t(msgctxt('theme:v2', 'Memory usage')), 'v2-resource-memory-title', missingHistory, panelCount(props.usage?.memoryBytes) === undefined ? unread : formatAsciiBytes(props.usage!.memoryBytes!), panelMib(plan?.resources.memoryMb, t))}</div>`
+  const history = `<div class="v2-resource-charts">${historyPanel(t, t(msgctxt('theme:v2', 'CPU usage')), 'v2-resource-cpu-title', missingHistory, unread, panelLimit(plan?.resources.cpuPercent, t, '%'))}${historyPanel(t, t(msgctxt('theme:v2', 'Memory usage')), 'v2-resource-memory-title', missingHistory, panelCount(props.usage?.memoryBytes) === undefined ? unread : formatBytes(props.usage!.memoryBytes!, t.locale), panelMib(plan?.resources.memoryMb, t))}</div>`
   const io = card({ title: t(msgctxt('theme:v2', 'Disk IO history')), titleId: 'v2-resource-io-title', bodyHtml: `<div class="v2-resource-ranges" role="group" aria-label="${escapeHtml(t(msgctxt('resources-board', 'IO direction')))}"><button type="button" class="v2-btn" aria-pressed="false" data-wc-resource-io-dir="read"${liveReader ? '' : ' disabled'}>${escapeHtml(t('Read'))}</button><button type="button" class="v2-btn" aria-pressed="true" data-wc-resource-io-dir="write"${liveReader ? '' : ' disabled'}>${escapeHtml(t('Write'))}</button></div><div class="v2-resource-plot" data-resource-observation="unread" data-wc-resource-io-panel><p role="status" data-wc-resource-io-status>${escapeHtml(missingHistory)}</p></div>` + resourceFacts([[t(msgctxt('resources-board', 'Average')), unread], [t(msgctxt('resources-board', 'Peak')), unread], [t(msgctxt('resources-board', 'Configured read cap')), panelRate(plan?.resources.ioReadBps, t), typeof plan?.resources.ioReadBps === 'number'], [t(msgctxt('resources-board', 'Configured write cap')), panelRate(plan?.resources.ioWriteBps, t), typeof plan?.resources.ioWriteBps === 'number']]) })
   const events = card({ title: t(msgctxt('theme:v2', 'Limit events')), titleId: 'v2-resource-events-title', bodyHtml: `<p class="v2-muted">${escapeHtml(t(msgid('Pending')))}</p><ol class="v2-resource-list" data-resource-observation="unread">${[msgctxt('resources-board', 'Memory events'), msgctxt('resources-board', 'Process limit events'), msgctxt('resources-board', 'IO throttling'), msgctxt('resources-board', 'Bandwidth limit events')].map(label => `<li><strong>${escapeHtml(t(label))}</strong>${resourceFacts([[t('State'), t(msgid('Pending'))], [t(msgctxt('resources-board', 'Last observed')), unread]])}</li>`).join('')}</ol>` })
   const service = card({ title: t(msgctxt('theme:v2', 'Site service configuration')), titleId: 'v2-resource-service-title', bodyHtml: `<dl class="v2-panel-facts">${panelFact(t('Primary domain'), account?.primaryDomain ?? unread, true)}${panelFact(t(msgctxt('resources-board', 'Configured isolation slice')), configuredSlice ?? unread, true)}${panelFact(t('Default PHP'), props.usage?.phpVersion ?? unavailable, !!props.usage?.phpVersion)}${panelFact(t('State'), unavailable)}</dl><p class="v2-muted">${escapeHtml(t(msgctxt('theme:v2', 'A service-unit readback was not supplied. The saved configuration does not establish a running worker or its unit file.')))}</p><ol class="v2-resource-list" aria-label="${escapeHtml(t(msgctxt('resources-board', 'Request path')))}" data-resource-observation="unread">${[msgctxt('resources-board', 'Web proxy'), msgctxt('resources-board', 'Account web worker'), msgctxt('resources-board', 'PHP worker')].map(label => `<li><strong>${escapeHtml(t(label))}</strong><span>${escapeHtml(t(msgid('Pending')))}</span></li>`).join('')}</ol><h3>${escapeHtml(t(msgctxt('resources-board', 'Virtual host')))}</h3><pre class="v2-resource-code-unread">${escapeHtml(t(msgid('Pending')))}</pre>` + resourceFacts([[t(msgctxt('resources-board', 'Runtime identity')), unread], [t(msgctxt('resources-board', 'Home permissions')), unread], [t(msgctxt('resources-board', 'Private temporary directory')), unread], [t(msgctxt('resources-board', 'Database access')), unread]]) })
   const processes = card({ title: t(msgctxt('theme:v2', 'Processes in your slice')), titleId: 'v2-resource-processes-title', bodyHtml: `<p class="v2-muted" data-wc-resource-processes-status>${escapeHtml(missingProcesses)}</p>` + unreadTable('v2-resource-processes-title', [t(msgctxt('resources-board', 'Command and unit')), 'PID', t('User'), t('CPU'), t('Memory'), t('Started')], t(msgid('Pending')), 'data-wc-resource-processes-rows') })
   const folders = card({ title: t(msgctxt('theme:v2', 'Disk usage by folder')), titleId: 'v2-resource-folders-title', actionsHtml: `${liveReader ? `<button type="button" class="v2-btn" data-wc-resource-folders-refresh>${escapeHtml(t('Scan folders'))}</button>` : ''}<a class="v2-btn" href="/files/manager">${escapeHtml(t('File manager'))}</a>`, bodyHtml: `<p class="v2-muted" id="v2-resource-folder-navigation-note" data-wc-resource-folders-status>${escapeHtml(t(msgctxt('resources-board', 'Use the authorized workspace navigation to open the file manager.')))}</p>` + unreadTable('v2-resource-folders-title', [t('Path'), t('Size'), t('Share')], t(msgctxt('resources-board', 'No directory-size observation was supplied. A file listing is not a recursive quota measurement.')), 'data-wc-resource-folders-rows') })
   const refreshAction = liveReader ? `<button type="button" class="v2-btn" data-resource-refresh>${escapeHtml(t('Refresh'))}</button>` : undefined
-  const refreshNotice = liveReader
+  const refreshNote = liveReader
     ? '<p class="v2-muted" data-resource-live-status role="status" aria-live="polite" hidden></p>'
-    : `${notice(t, { tone: 'info', text: t(msgctxt('theme:v2', 'This is the supplied account sample. Refresh and detailed host observations require an available reader.')), hooks: { 'data-resource-refresh-note': true } })}<p class="v2-sr" id="v2-resource-refresh-note">${escapeHtml(t(msgctxt('theme:v2', 'An on-demand account resource reader is unavailable.')))}</p>`
+    : `<p class="v2-muted v2-resource-reader-note" data-resource-refresh-note id="v2-resource-refresh-note">${escapeHtml(t(msgctxt('theme:v2', 'An on-demand account resource reader is unavailable.')))}</p>`
+  const sections: readonly (readonly [string, string, string])[] = [
+    ['limits', t(msgid('Plan limits & readings')), `<div class="v2-resource-pair">${observations(props, t)}${slice}</div>${limitTable}`],
+    ['history', t(msgid('Usage & IO history')), `${history}<div class="v2-resource-workspace"><div class="v2-resource-main">${io}</div><aside class="v2-resource-service">${events}</aside></div>`],
+    ['processes', t(msgid('Processes & service')), `${processes}${service}`],
+    ['folders', t(msgctxt('theme:v2', 'Disk usage by folder')), folders],
+  ]
+  const workspaceTabs = `<div class="v2-resource-tabs" data-presentation-tabs="panels">${tabs({ label: t(msgid('Resource sections')), tabs: sections.map(([key, label], index) => ({ id: `v2-resource-tab-${key}`, label, panelId: `v2-resource-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${sections.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-resource-panel-${key}`, tabId: `v2-resource-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
   return `<div class="v2-layout v2-panel-resources" ${account ? `data-account="${escapeHtml(account.id)}" data-uid="${account.uid}"` : ''} data-resource-reading="${props.usage === undefined ? 'unread' : 'read'}"${liveReader ? ' data-panel-resources-live="true"' : ''}>
 ${pageHeader(t, { breadcrumb: [{ label: t('Home'), href: '/home' }, { label: t('Resources & quotas') }], route: '/resources', title: t('Resources & quotas'),
     description: t('What this plan allows, what this host applies to the slice, and what is in use right now.'), ...(refreshAction ? { actionsHtml: refreshAction } : {}) })}
-${refreshNotice}
 ${props.usage?.bandwidthMonth?.limited === true ? notice(t, { tone: 'warn', lead: t('Limit page served'), text: t(msgctxt('theme:v2', 'The account is over its enforced monthly bandwidth limit.')) }) : ''}
 <section class="v2-kpi-row" aria-label="${escapeHtml(t('Resource usage'))}">${kpis.map(kpi => kpiCard({ headingLevel: 2, ...kpi })).join('')}</section>
-<div class="v2-resource-pair">${observations(props, t)}${slice}</div>
-${history}${limitTable}
-<div class="v2-resource-workspace"><div class="v2-resource-main">${io}${events}</div><aside class="v2-resource-service">${service}</aside></div>
-${processes}${folders}
+${workspaceTabs}${refreshNote}
 </div>`
 }
 
@@ -147,9 +150,10 @@ export const V2_PANEL_RESOURCES_CSS = `.v2-panel-resources{gap:var(--space-4)}
 .v2-panel-resources .v2-kpi__value>:first-child{font-size:26px;font-variant-numeric:tabular-nums}.v2-panel-resources .v2-kpi__unit{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .v2-panel-resources .v2-resource-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);align-items:stretch;min-inline-size:0}
 .v2-panel-resources .v2-panel-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:var(--space-2);margin:0;min-inline-size:0}
+.v2-panel-resources .v2-resource-tabs{display:flex;flex-direction:column;gap:var(--space-3);min-inline-size:0}
+.v2-panel-resources .v2-resource-reader-note{margin:0;font-size:13px}
 .v2-panel-resources .v2-panel-facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0;text-align:start}
-.v2-panel-resources .v2-panel-facts dt,.v2-panel-resources .v2-resource-stats dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-panel-resources .v2-panel-facts dd,.v2-panel-resources .v2-resource-stats dd{text-box-trim:trim-start;text-box-edge:text;font-variant-numeric:tabular-nums}
+.v2-panel-resources .v2-panel-facts dd,.v2-panel-resources .v2-resource-stats dd{font-variant-numeric:tabular-nums}
 .v2-panel-resources .v2-panel-facts dt{font-size:12px;color:var(--muted)}.v2-panel-resources .v2-panel-facts dd{margin:0;font-size:13px;min-inline-size:0;overflow-wrap:anywhere;text-align:start}
 .v2-panel-resources .v2-card h3{font-size:14px}.v2-panel-resources .v2-card p.v2-muted{font-size:13px;line-height:1.6}
 .v2-resource-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);align-items:stretch}

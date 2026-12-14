@@ -8,7 +8,7 @@ export const ACCOUNT_TOOL_STYLE = '<style>.xp-acct-tool{display:grid;gap:32px;mi
 /** ~/.ssh/authorized_keys over the confined account file runner. */
 export function renderAccountSshWorkspace(input: { lang: Locale; accountId: string; username: string; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values), off = input.canManage ? '' : ' disabled'
-  const unread = t(msgctxt('account-ssh-workspace', 'Not read'))
+  const unread = t(msgid('Pending'))
   return `<div class="xp-acct-tool" data-account-ssh data-account="${escapeHtml(input.accountId)}" data-ssh-manage="${input.canManage}" lang="${input.lang}" dir="${localeDirection(input.lang)}">${sshKeyClientTemplates()}${ACCOUNT_TOOL_STYLE}
     <style>@media(min-width:601px){[data-account-ssh] .xp-acct-tool__card{padding:var(--xp-space-card)}}</style>
     <section class="xp-acct-tool__card" aria-labelledby="account-ssh-login"><h2 id="account-ssh-login">${t('SSH login')}</h2>

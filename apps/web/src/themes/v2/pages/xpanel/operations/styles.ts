@@ -20,7 +20,8 @@ export const PANEL_OPERATIONS_CSS = `.v2-panel-operations{display:flex;flex-dire
 .v2-panel-operation-facts{margin:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr))}
 .v2-panel-operations .v2-card__body>:is(button,a.v2-btn),.v2-panel-operations [role=tabpanel]>:is(button,a.v2-btn){align-self:flex-start}
 .v2-panel-operations .v2-field>p,.v2-panel-operations .v2-field__help{font-size:13px;line-height:1.5;color:var(--muted)}
-.v2-panel-operations [role=tabpanel]:not(.v2-tabpanel){display:flex;flex-direction:column;gap:var(--space-2);min-inline-size:0}
+.v2-panel-operations [role=tabpanel]:not(.v2-tabpanel,[hidden]){display:flex;flex-direction:column;gap:var(--space-2);min-inline-size:0}
+.v2-panel-operation-disclosure>summary{display:flex;align-items:center;min-inline-size:44px;min-block-size:44px;font-size:15px;font-weight:600;color:var(--text);cursor:pointer}
 .v2-panel-operations [role=tabpanel][hidden]{display:none}
 .v2-panel-operations [data-runtime-setup]>[role=tablist]{gap:4px;border-block-end:1px solid var(--line)}
 .v2-panel-operations [data-runtime-setup]>[role=tablist]>[role=tab]{margin-block-end:-1px;border:0;border-block-end:2px solid transparent;border-radius:0;background:transparent;color:var(--muted);font-weight:500}

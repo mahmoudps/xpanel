@@ -223,7 +223,7 @@ describe('v2 plan local tabs and canonical draft review', () => {
   it('keeps unread data out of the comparison and prevents a forced save', async () => {
     const send = vi.fn<Request>(); request(send); bootV2Plan({ ...plan, name: 'PRIVATE-SAVED-PLAN' }, 'en', false, false)
     expect(document.body.textContent).not.toContain('PRIVATE-SAVED-PLAN'); expect(review().dataset.state).toBe('unread')
-    expect(summary().textContent).toBe('Not read'); expect(reviewValue('ioReadBps', 'from')).toBe('Not read')
+    expect(summary().textContent).toBe('Pending'); expect(reviewValue('ioReadBps', 'from')).toBe('Unavailable')
     save().disabled = false; submit(); await tick(); expect(send).not.toHaveBeenCalled()
   })
   it('invalidates an approved review when the current draft changes and preserves the exact PATCH payload', async () => {
@@ -279,7 +279,7 @@ describe('v2 plan local tabs and canonical draft review', () => {
   it('compares a new draft against unread Current values, then uses the acknowledged identity for later edits', async () => {
     const send = vi.fn<Request>(async (_method, _path, body) => ({ plan: { ...plan, ...(body as ReturnType<typeof planEditorPayload>) } }))
     request(send); bootV2Plan(null); edit('name', 'New plan'); reviewOpen().click()
-    expect(reviewValue('name', 'from')).toBe('Not read'); expect(reviewValue('name', 'to')).toBe('New plan')
+    expect(reviewValue('name', 'from')).toBe('Pending'); expect(reviewValue('name', 'to')).toBe('New plan')
     submit(); await tick(); expect(send.mock.calls[0]!.slice(0, 2)).toEqual(['POST', '/api/plans']); expect(send.mock.calls[0]![2]).not.toHaveProperty('id')
     edit('name', 'Renamed'); reviewOpen().click(); submit(); await tick(); expect(send.mock.calls[1]!.slice(0, 2)).toEqual(['PATCH', '/api/plans/' + id])
   })

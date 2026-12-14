@@ -68,6 +68,17 @@ describe('Signature theme design system', { tags: ['unit'] }, () => {
     expect(css).toContain('prefers-reduced-motion:reduce')
     expect(gzipSync(css).byteLength).toBeLessThanOrEqual(12 * 1024)
 
+    for (const dsSelector of [
+      '.ds-dialog', '.ds-drawer', '.ds-toast', '.ds-table-card', '.ds-btn--primary', '.ds-btn--danger',
+      '.ds-tab[aria-selected="true"]', '.ds-switch', '.ds-metric', '.ds-badge--ok', '.ds-badge--warn',
+      '.ds-badge--bad', '.ds-stepper__item', '.ds-menu__panel', '.ds-combobox__list', '.ds-radio-card', '.ds-skeleton',
+    ]) {
+      expect(css, dsSelector).toContain(dsSelector)
+    }
+    for (const tokenVar of ['var(--accent)', 'var(--accent-fill)', 'var(--accent-soft)', 'var(--on-accent)', 'var(--nav)', 'var(--ok)', 'var(--warn)', 'var(--bad)']) {
+      expect(css, tokenVar).toContain(tokenVar)
+    }
+
     const stylesSource = readFileSync(resolve(import.meta.dirname, 'styles.ts'), 'utf8')
     expect(stylesSource).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
     expect(SIGNATURE_CSS).toContain('var(--sig-brand-start)')

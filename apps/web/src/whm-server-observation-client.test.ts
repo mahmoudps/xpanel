@@ -121,7 +121,7 @@ describe('server observation client binding', () => {
   it('reports refused or malformed reads without painting values', async () => {
     mount('network'); boot(async () => { throw Object.assign(new Error('refused'), { status: 412 }) }); await tick()
     expect(status().dataset.state).toBe('failed')
-    expect(fact('static-hostname')).toBe('Not read')
+    expect(fact('static-hostname')).toBe('Pending')
     mount('timers'); boot(async () => ({ ...timers(), timers: { state: 'read', reason: null, truncated: false, items: [{ unit: 'x.timer' }] } })); await tick()
     expect(status().dataset.state).toBe('failed')
     expect(rows('timer-rows')[0]!.textContent).toBe('No timers have been read.')

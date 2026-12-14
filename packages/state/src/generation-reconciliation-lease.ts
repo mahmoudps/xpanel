@@ -11,12 +11,12 @@ export const generationReconciliationMutexPath = (stateRoot: string): string => 
 export async function withGenerationReconciliationLease<T>(stateRoot: string, operation: () => Promise<T>): Promise<T> {
   await mkdir(stateRoot, { recursive: true, mode: 0o750 })
   const root = await lstat(stateRoot)
-  if (!root.isDirectory() || root.isSymbolicLink() || process.platform !== 'win32' && (root.mode & 0o022) !== 0) return fail('PRECONDITION_FAILED', 'generation operations require a protected real state directory')
+  if (!root.isDirectory() || root.isSymbolicLink() || process.platform !== 'win32' && (root.mode & 0o022) !== 0) return fail('PRECONDITION_FAILED', 'generation operations require a protected real state directory', { stateChanged: false })
   await claimStateOwnership(stateRoot)
   const directory = join(stateRoot, 'generations')
   await mkdir(directory, { recursive: true, mode: 0o750 })
   const parent = await lstat(directory)
-  if (!parent.isDirectory() || parent.isSymbolicLink() || process.platform !== 'win32' && (parent.mode & 0o022) !== 0) return fail('PRECONDITION_FAILED', 'generation operations require a real protected generations directory')
+  if (!parent.isDirectory() || parent.isSymbolicLink() || process.platform !== 'win32' && (parent.mode & 0o022) !== 0) return fail('PRECONDITION_FAILED', 'generation operations require a real protected generations directory', { stateChanged: false })
   await claimStateOwnership(directory)
   const lease = await acquireWriterMutex(generationReconciliationMutexPath(stateRoot), 15000, 15)
   try { await lease.assertStable(); const result = await operation(); await lease.assertStable(); return result }

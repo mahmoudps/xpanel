@@ -28,11 +28,11 @@ describe('v2 server overview observations', () => {
   it('shows only measured host and service states, with escaped technical values', () => {
     const html = renderV2WhmOverview(t, { ...base, generationId: 4, driftCount: 0, hostSample: { hostname: '<bad>', memory: { totalBytes: 8 * 1024 ** 3, availableBytes: 6 * 1024 ** 3 }, load1: 0.25, cores: 4 }, services: [{ name: 'nginx', unit: 'nginx.service', version: '1', active: false, enabled: true, rssMb: 0, role: 'web' }, { name: 'redis', unit: 'redis.service', version: '', active: false, enabled: false, rssMb: 0, role: 'cache', checked: false }] })
     expect(html).toContain('>In sync<')
-    expect(html).toContain('>2 GiB<')
+    expect(html).toContain('>2.00 GiB<')
     expect(html).toContain('&lt;bad&gt;')
     expect(html).toContain('>Stopped<')
     expect(html).toContain('>Not checked<')
-    expect(renderV2WhmOverview(t, { ...base, hostSample: { hostname: 'h', uptimeSeconds: 90_000 } })).toContain('1 d 1 h')
+    expect(renderV2WhmOverview(t, { ...base, hostSample: { hostname: 'h', uptimeSeconds: 90_000 } })).toContain('1d 1h')
   })
 
   it('draws stored performance history and leaves out intervals without a sample', () => {

@@ -11,7 +11,7 @@ export function renderMailFolders(input: { locale: Locale; mailbox: string; canM
     <h2 id="mail-folders-heading">${t('Mail folders')}</h2>
     <p class="xp-help">${t('Create, rename, show or hide and delete your own folders. Inbox, Sent, Drafts, Junk, Trash, Archive and other system folders cannot be renamed or deleted.')}</p>
     <p class="xp-help" data-mail-folders-status data-state="unread" role="status">${input.canManage ? t('Folders have not been read.') : t('Folder management is unavailable for this mailbox session. Nothing was read.')}</p>
-    <dl class="xp-mail-folders__facts"><div><dt>${t('Mailbox')}</dt><dd><bdi dir="ltr">${escapeHtml(input.mailbox)}</bdi></dd></div><div><dt>${t('Observed at (UTC)')}</dt><dd><bdi dir="ltr" data-mail-folders-fact="observed">${t('Not read')}</bdi></dd></div><div><dt>${t('Folders')}</dt><dd><bdi dir="ltr" data-mail-folders-fact="count">${t('Not read')}</bdi></dd></div></dl>
+    <dl class="xp-mail-folders__facts"><div><dt>${t('Mailbox')}</dt><dd><bdi dir="ltr">${escapeHtml(input.mailbox)}</bdi></dd></div><div><dt>${t('Observed at (UTC)')}</dt><dd><bdi dir="ltr" data-mail-folders-fact="observed">${t('Pending')}</bdi></dd></div><div><dt>${t('Folders')}</dt><dd><bdi dir="ltr" data-mail-folders-fact="count">${t('Pending')}</bdi></dd></div></dl>
     <form data-mail-folders-create aria-labelledby="mail-folders-create-heading">
       <h3 id="mail-folders-create-heading">${t('Create folder')}</h3>
       <div class="xp-mail-folders__fields">
@@ -20,7 +20,7 @@ export function renderMailFolders(input: { locale: Locale; mailbox: string; canM
       </div>
       <div class="xp-mail-folders__actions"><button type="submit" class="xp-btn xp-btn--primary" data-mail-folders-submit disabled>${t('Create folder')}</button><button type="button" class="xp-btn" data-mail-folders-reload disabled>${t('Read folders again')}</button></div>
     </form>
-    <p class="xp-help" data-mail-folders-incomplete hidden role="note">${t('Some message counts could not be read. They are shown as not read.')}</p>
+    <p class="xp-help" data-mail-folders-incomplete hidden role="note">${t('Some message counts could not be read. They are shown as pending.')}</p>
     <div class="xp-table-wrap" role="region" tabindex="0" aria-label="${t('Folders')}"><table class="xp-table"><caption class="sr-only">${t('Mail folders')}</caption><thead><tr>${columns.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-mail-folders-rows><tr><td colspan="${columns.length}">${t('Folders have not been read.')}</td></tr></tbody></table></div>
     <form class="xp-mail-folders__editor" data-mail-folders-editor hidden tabindex="-1" aria-labelledby="mail-folders-editor-heading">
       <h3 id="mail-folders-editor-heading" data-mail-folders-editor-heading></h3>

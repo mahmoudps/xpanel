@@ -6,7 +6,7 @@ export interface WhmMailboxMaintenanceWorkspaceInput { locale: Locale; canRead: 
 export function renderWhmMailboxMaintenanceWorkspace({ locale, canRead, canManage }: WhmMailboxMaintenanceWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values)
   const off = canRead ? '' : ' disabled'
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const facts = (items: [string, string][]): string => `<dl class="xp-whm-mailbox-maintenance__facts">${items.map(([key, label]) => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-mailbox-maintenance-fact="${key}">${notRead}</bdi></dd></div>`).join('')}</dl>`
   const table = (caption: string, headers: string[], rows: string, empty: string): string => `<div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${caption}"><table class="xp-whm-detail-table xp-table"><caption class="xp-sr-only">${caption}</caption><thead><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-whm-mailbox-maintenance-rows="${rows}"><tr><td colspan="${headers.length}">${empty}</td></tr></tbody></table></div>`
   const card = (key: string, title: string, body: string, extra = ''): string => `<section class="xp-whm-mailbox-maintenance__card" aria-labelledby="whm-mailbox-maintenance-${key}-heading"><div class="xp-whm-mailbox-maintenance__heading"><h2 id="whm-mailbox-maintenance-${key}-heading">${title}</h2>${extra}</div>${body}</section>`

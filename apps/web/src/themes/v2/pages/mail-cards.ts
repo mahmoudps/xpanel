@@ -10,9 +10,8 @@ export const V2_MAIL_CARD_CSS = `.v2-mail-cards{display:flex;flex-direction:colu
 .v2-mail-card>p{font-size:13px;line-height:1.6;color:var(--muted)}
 .v2-mail-card__fields,.v2-mail-card__facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:var(--space-2);min-inline-size:0}
 .v2-mail-card__facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0}
-.v2-mail-card .v2-field>label,.v2-mail-card__facts dt{text-box-trim:trim-end;text-box-edge:text}
 .v2-mail-card__facts dt{font-size:12px;font-weight:500;color:var(--muted)}
-.v2-mail-card__facts dd{font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;text-box-trim:trim-start;text-box-edge:text}
+.v2-mail-card__facts dd{font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .v2-mail-card__actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
 .v2-mail-card__scroll{overflow-x:auto;min-inline-size:0;border:1px solid var(--line);border-radius:12px;font-variant-numeric:tabular-nums}
 .v2-mail-card__list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:var(--space-1)}

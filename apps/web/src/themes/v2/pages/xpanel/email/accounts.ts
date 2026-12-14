@@ -192,9 +192,8 @@ export const EMAIL_ACCOUNTS_CSS = `.v2-email-accounts{min-inline-size:0}
 .v2-email-accounts .v2-field__help,.v2-email-dialog .v2-field__help{font-size:13px;line-height:1.5;color:var(--muted)}
 .v2-email-accounts .v2-email-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:var(--space-2)}
 .v2-email-facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0}
-.v2-email-accounts .v2-field>label,.v2-email-facts dt{text-box-trim:trim-end;text-box-edge:text}
 .v2-email-facts dt{font-size:12px;color:var(--muted)}
-.v2-email-facts dd{margin:0;font-size:13px;overflow-wrap:anywhere;text-box-trim:trim-start;text-box-edge:text}
+.v2-email-facts dd{margin:0;font-size:13px;overflow-wrap:anywhere}
 .v2-email-accounts :is(.v2-num,.v2-kpi__value,.v2-kpi__unit,.v2-email-facts dd,#v2-email-users td,.v2-count){font-variant-numeric:tabular-nums}
 .v2-email-accounts .v2-btn,.v2-email-dialog .v2-btn{min-inline-size:44px;min-block-size:44px;transition-property:background-color,border-color,color,box-shadow,opacity,transform;transition-duration:140ms;transition-timing-function:ease-out}
 @media(min-width:601px){.v2-email-accounts #v2-email-users{min-inline-size:880px}.v2-email-accounts #v2-email-users th{white-space:normal}.v2-email-accounts #v2-email-users :is(th,td):not(:first-child){padding-inline-start:8px}.v2-email-accounts #v2-email-users :is(th,td):not(:last-child){padding-inline-end:8px}.v2-email-accounts .v2-email-row-actions .v2-btn{padding-inline:10px;font-size:13px}}

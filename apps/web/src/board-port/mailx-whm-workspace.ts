@@ -9,7 +9,7 @@ export const MAILX_STYLE = `<style>.xp-mailx{display:flex;flex-direction:column;
 
 export function renderMailxWhmWorkspace({ locale, page, canRead, canManage }: MailxWhmWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values), id = (name: string): string => `mailx-${page}-${name}`
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const fact = (label: string, key: string): string => `<div><dt>${label}</dt><dd data-mailx-fact="${key}">${notRead}</dd></div>`
   const fields: Record<MailxWhmPage, Field[]> = {
     spam: [

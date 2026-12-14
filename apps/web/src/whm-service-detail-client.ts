@@ -175,7 +175,7 @@ function bindWhmServiceDetail(askDialog: Ask | undefined): void {
       if (current.kind === 'dns') {
         fact('control', controlStates[current.control.state]!); fact('version', current.control.version ?? t(msgctxt('whm-service-detail-client', 'Not reported')))
         fact('zone-dir', current.zoneDir + (current.directory === 'read' ? '' : ' · ' + (current.directory === 'missing' ? t('Missing') : t('Unreadable'))))
-        fact('rendered', current.savedState === 'read' ? String(current.zones.filter(zone => zone.desired === true).length) : t('Saved state not read'))
+        fact('rendered', current.savedState === 'read' ? String(current.zones.filter(zone => zone.desired === true).length) : t('Saved state pending'))
         fact('present', current.directory === 'read' ? String(current.zones.filter(zone => !['missing', 'not-read'].includes(zone.file)).length) : notRead)
         const truncated = root.querySelector<HTMLElement>('[data-whm-service-detail-truncated]'); if (truncated) truncated.hidden = !current.truncated
         const shown = zonesShown(current)
@@ -185,7 +185,7 @@ function bindWhmServiceDetail(askDialog: Ask | undefined): void {
             const button = whmClientNode(root, 'whm-service-check-zone', 'button', t('Check zone')); button.dataset.whmServiceDetailCheckZone = zone.zone
             button.setAttribute('aria-label', t('Check zone {zone}', { zone: zone.zone })); action.push(button)
           } else action.push(t('Not rendered by xPanel'))
-          row([[technical(zone.zone)], [zone.desired === null ? t('Saved state not read') : zone.desired ? t(msgctxt('whm-service-detail-client', 'Rendered by xPanel')) : t('Not in saved state')],
+          row([[technical(zone.zone)], [zone.desired === null ? t('Saved state pending') : zone.desired ? t(msgctxt('whm-service-detail-client', 'Rendered by xPanel')) : t('Not in saved state')],
             [fileStates[zone.file]!], [zone.stateSerial === null ? none : technical(String(zone.stateSerial))], [zone.fileSerial === null ? none : technical(String(zone.fileSerial))], [zone.sizeBytes === null ? none : technical(size(zone.sizeBytes))], action])
         }
         if (!shown.length) empty(7, current.zones.length ? t('No zones match the filters.') : current.directory === 'read' || current.savedState === 'read' ? t('No zones are rendered or present.') : t('Zones could not be read.'))
@@ -194,7 +194,7 @@ function bindWhmServiceDetail(askDialog: Ask | undefined): void {
         const tls = setting('TLS'), passive = setting('PassivePortRange'), range = (value: string): string => value.trim().replace(/\s+/, '-')
         fact('tls', tls ? (tlsModes[tls.desired] ?? tls.desired) + ' / ' + (tls.observed === null ? settingStates[tls.state]! : tlsModes[tls.observed] ?? tls.observed) : notRead)
         fact('passive', passive ? range(passive.desired) + ' / ' + (passive.observed === null ? settingStates[passive.state]! : range(passive.observed)) : notRead)
-        fact('accounts', current.ftpAccounts === null ? t('Saved state not read') : String(current.ftpAccounts)); fact('conf-dir', current.confDir)
+        fact('accounts', current.ftpAccounts === null ? t('Saved state pending') : String(current.ftpAccounts)); fact('conf-dir', current.confDir)
         for (const item of current.settings) { const shown = (value: string): string | Node => item.name === 'TLS' && tlsModes[value] ? tlsModes[value]! : technical(value); row([[technical(item.name)], [shown(item.desired)], [item.observed === null ? settingStates[item.state]! : shown(item.observed)], [settingStates[item.state]!]]) }
         if (!current.settings.length) empty(4, t('No settings were read.'))
       } else {
@@ -208,7 +208,7 @@ function bindWhmServiceDetail(askDialog: Ask | undefined): void {
           const covered = !cert || cert.coversHostname === null ? (cert ? t('Hostname not set') : none) : cert.coversHostname ? t('Covered') : t('Not covered')
           row([[endpoints[endpoint.id] ?? endpoint.id], [endpoint.ports.length ? technical(endpoint.ports.join(', ')) : none], file, [cert ? technical(cert.names.join(', ')) : none], [cert ? technical(cert.issuer) : none],
             [cert ? technical(formatDisplayDateTime(cert.notAfter)) : none], [cert ? technical(String(cert.daysLeft)) : none], [covered],
-            [endpoint.keyPresent === null ? (endpoint.keyPath ? t('Not checked') : none) : endpoint.keyPresent ? t('Present (not read)') : t('Missing')],
+            [endpoint.keyPresent === null ? (endpoint.keyPath ? t('Not checked') : none) : endpoint.keyPresent ? t('Present (pending)') : t('Missing')],
             [endpoint.warnings.length ? endpoint.warnings.map(item => warnings[item] ?? item).join('; ') : endpoint.state === 'observed' ? t('None') : none]]).dataset.endpoint = endpoint.id
         }
         if (!current.endpoints.length) empty(10, t('No endpoints were reported.'))

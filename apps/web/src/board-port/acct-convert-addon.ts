@@ -9,7 +9,7 @@ export function renderAcctConvertAddonWorkspace(input: { locale: Locale; canMana
   const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.locale)(message, values))
   const disabled = input.canManage ? '' : ' disabled'
   const container = input.canManage ? 'form' : 'div'
-  const table = (key: string, caption: string, headers: string[]): string => `<h3 id="acct-convert-${key}-heading">${caption}</h3><div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-labelledby="acct-convert-${key}-heading"><table class="xp-whm-detail-table"><caption class="sr-only">${caption}</caption><thead><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-acct-convert-rows="${key}"><tr><td colspan="${headers.length}">${t('Not read')}</td></tr></tbody></table></div>`
+  const table = (key: string, caption: string, headers: string[]): string => `<h3 id="acct-convert-${key}-heading">${caption}</h3><div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-labelledby="acct-convert-${key}-heading"><table class="xp-whm-detail-table"><caption class="sr-only">${caption}</caption><thead><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-acct-convert-rows="${key}"><tr><td colspan="${headers.length}">${t('Pending')}</td></tr></tbody></table></div>`
   const field = (key: string, label: string, control: string, help = ''): string => `<div class="xp-whm-detail-field"><label for="acct-convert-${key}">${label}</label>${control}${help ? `<p class="xp-help" id="acct-convert-${key}-help">${help}</p>` : ''}</div>`
   return `${styles}<div class="xp-acct-convert-addon" data-acct-convert-addon data-can-manage="${input.canManage}" lang="${input.locale}" dir="${localeDirection(input.locale)}">
   <ol class="xp-whm-detail-steps" aria-label="${t('Conversion steps')}">${[t('Addon domain'), t('New account'), t('Review'), t('Convert')].map((step, index) => `<li><strong>${index + 1}</strong>${step}</li>`).join('')}</ol>
@@ -20,9 +20,9 @@ export function renderAcctConvertAddonWorkspace(input: { locale: Locale; canMana
     <h2 id="acct-convert-choice-heading">${t('Addon domain and new account')}</h2>
     <${container} class="xp-acct-convert-addon__group" data-acct-convert-form${input.canManage ? ' novalidate' : ''}>
       <div class="xp-whm-detail-fields">
-        ${field('domain', t('Addon domain'), `<select class="xp-select" id="acct-convert-domain" dir="ltr" data-acct-convert-input="domainId"${disabled}><option value="">${t('Not read')}</option></select>`)}
+        ${field('domain', t('Addon domain'), `<select class="xp-select" id="acct-convert-domain" dir="ltr" data-acct-convert-input="domainId"${disabled}><option value="">${t('Pending')}</option></select>`)}
         ${field('username', t('New account username'), `<input class="xp-input" id="acct-convert-username" type="text" maxlength="16" autocomplete="off" spellcheck="false" dir="ltr" aria-describedby="acct-convert-username-help" data-acct-convert-input="username"${disabled}>`, t('Lower-case letters and digits, starting with a letter.'))}
-        ${field('plan', t('Plan'), `<select class="xp-select" id="acct-convert-plan" data-acct-convert-input="planId"${disabled}><option value="">${t('Not read')}</option></select>`)}
+        ${field('plan', t('Plan'), `<select class="xp-select" id="acct-convert-plan" data-acct-convert-input="planId"${disabled}><option value="">${t('Pending')}</option></select>`)}
       </div>
       <div class="xp-acct-convert-addon__actions"><button type="${input.canManage ? 'submit' : 'button'}" class="xp-btn xp-btn--primary" data-acct-convert-preview${disabled}>${t('Review conversion')}</button><button type="button" class="xp-btn" data-acct-convert-refresh${disabled}>${t('Refresh')}</button></div>
     </${container}>

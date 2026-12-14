@@ -56,7 +56,8 @@ describe('V2 WHM service-tool documents', () => {
     ] as const) {
       const html = render('/whm/services/web', { serverSettings: { ...saved, engine, apacheMpm } })
       expect(html).toContain(expected)
-      expect(html).toContain('Runtime not observed')
+      expect(html).toContain('>Pending<')
+      expect(html).not.toContain('Runtime not observed')
       expect(html).not.toContain('Running</span>')
     }
   })

@@ -1,10 +1,10 @@
 import { type Locale, type MessageValues, translator, localeDirection } from '../i18n.ts'
 import { escapeHtml } from '../tokens.ts'
 
-const styles = `<style>.xp-whm-trusted-proxies :is(p,dl,dd){margin:0}.xp-whm-trusted-proxies__form{display:flex;flex-direction:column;gap:24px}.xp-whm-trusted-proxies__technical>label{padding-inline:13px}.xp-whm-trusted-proxies__technical :is(input,textarea){direction:ltr;unicode-bidi:isolate;text-align:start}html[dir=rtl] .xp-whm-trusted-proxies__technical :is(input,textarea){text-align:end}.xp-whm-trusted-proxies [hidden]{display:none!important}</style>`
+const styles = `<style>.xp-whm-trusted-proxies :is(p,dl,dd){margin:0}.xp-whm-trusted-proxies__form{display:flex;flex-direction:column;gap:24px}.xp-whm-trusted-proxies__technical>label{padding-inline:13px}.xp-whm-trusted-proxies__technical :is(input,textarea){direction:ltr;unicode-bidi:isolate;text-align:start}html[dir=rtl] .xp-whm-trusted-proxies__technical :is(input,textarea){text-align:end}.xp-whm-trusted-proxies [hidden][hidden]{display:none}</style>`
 export function renderWhmTrustedProxiesWorkspace(input: { locale: Locale; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => escapeHtml(translator(input.locale)(message, values)), container = input.canManage ? 'form' : 'div'
-  const fact = (key: string, message: string): string => `<div class="xp-whm-detail-field"><dt>${t(message)}</dt><dd data-trusted-proxies-field="${key}">${t('Not read')}</dd></div>`
+  const fact = (key: string, message: string): string => `<div class="xp-whm-detail-field"><dt>${t(message)}</dt><dd data-trusted-proxies-field="${key}">${t('Pending')}</dd></div>`
   return `${styles}<section class="xp-whm-detail xp-whm-trusted-proxies" data-whm-detail-route="/whm/server/trusted-proxies" data-whm-trusted-proxies-workspace data-trusted-proxies-can-manage="${input.canManage}" data-capability-state="${input.canManage ? 'authorized' : 'unavailable'}" lang="${input.locale}" dir="${localeDirection(input.locale)}">
   <header class="xp-whm-detail-heading"><h1>${t('Trusted proxies')}</h1><p>${t('Save a bounded list of remote proxy networks. Saving does not change active client-address trust.')}</p></header>
   <div class="xp-whm-detail-column">

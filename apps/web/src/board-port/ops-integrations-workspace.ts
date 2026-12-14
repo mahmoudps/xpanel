@@ -12,9 +12,9 @@ export function renderOpsIntegrationsWorkspace(input: { locale: Locale; canRead:
       <h2 id="ops-int-state">${t('Webhooks')}</h2>
       <p class="xp-whm-detail-status" data-ops-int-status data-state="${input.canRead ? 'unread' : 'unavailable'}" role="status">${input.canRead ? t('No webhook configuration has been read.') : t('Integrations require an authorized root administrator. Nothing was read or changed.')}</p>
       <dl class="xp-ops-integrations__facts">
-        <div><dt>${t('Signature scheme')}</dt><dd><bdi dir="ltr" data-ops-int-fact="scheme">${t('Not read')}</bdi></dd></div>
-        <div><dt>${t('Outbound delivery')}</dt><dd><span data-ops-int-fact="egress">${t('Not read')}</span></dd></div>
-        <div><dt>${t('Signing secrets')}</dt><dd><bdi dir="ltr" data-ops-int-fact="secrets">${t('Not read')}</bdi></dd></div>
+        <div><dt>${t('Signature scheme')}</dt><dd><bdi dir="ltr" data-ops-int-fact="scheme">${t('Pending')}</bdi></dd></div>
+        <div><dt>${t('Outbound delivery')}</dt><dd><span data-ops-int-fact="egress">${t('Pending')}</span></dd></div>
+        <div><dt>${t('Signing secrets')}</dt><dd><bdi dir="ltr" data-ops-int-fact="secrets">${t('Pending')}</bdi></dd></div>
       </dl>
       <div class="xp-whm-detail-actions"><button type="button" class="xp-btn xp-btn--primary" data-ops-int-action="read"${input.canRead ? '' : ' disabled'}>${t('Read webhooks')}</button></div>
       <p class="xp-help">${t('Each endpoint is signed with HMAC-SHA256 over a timestamped body. Secrets are stored on the server and never shown here. Failed deliveries are retried on a fixed schedule and recorded in the delivery log.')}</p>

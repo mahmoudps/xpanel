@@ -3,6 +3,7 @@ import { canOpenRegisteredRoute } from '@xpanel/catalog'
 import type { Translate } from '../../../../../i18n.ts'
 import { auditActionLabel, auditActorLabel, auditOutcomeLabel, auditTargetLabel } from '../../../../../audit-labels.ts'
 import { formatDisplayDateTime } from '../../../../../display-format.ts'
+import { formatBytes, formatDuration, formatNumber } from '../../../../../design-system/formatters.ts'
 import type { WhmSurfaceProps } from '../../../../contract.ts'
 import { card } from '../../../components/card.ts'
 import { lineChart, type LineSeries } from '../../../components/chart.ts'
@@ -17,8 +18,8 @@ import { escapeHtml, type Tone } from '../../../html.ts'
 
 const finite = (value: number | undefined): value is number => value !== undefined && Number.isFinite(value) && value >= 0
 const integer = (value: number | undefined): value is number => finite(value) && Number.isSafeInteger(value)
-const number = (value: number): string => new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value)
-const bytes = (value: number): string => `${number(value / 1024 ** 3)} GiB`
+const number = (value: number, locale: string): string => formatNumber(value, locale)
+const bytes = (value: number, locale: string): string => formatBytes(value, locale)
 const ltr = (value: string): string => `<bdi dir="ltr">${escapeHtml(value)}</bdi>`
 
 /** A presentation of the supplied host sample. An absent observation is never a healthy zero. */
@@ -26,7 +27,7 @@ function resources(t: Translate, props: WhmSurfaceProps): string {
   const host = props.hostSample
   const missing = t('Awaiting metrics')
   const cpu = finite(host?.load1) && integer(host?.cores) && host.cores > 0
-    ? { value: number(host.load1), note: t(msgctxt('theme:v2', 'Load {load} on {cores} cores'), { load: number(host.load1), cores: host.cores }) }
+    ? { value: number(host.load1, t.locale), note: t(msgctxt('theme:v2', 'Load {load} on {cores} cores'), { load: number(host.load1, t.locale), cores: host.cores }) }
     : { value: '—', note: missing }
   const memory = host?.memory
   const validMemory = memory && finite(memory.totalBytes) && memory.totalBytes > 0 && finite(memory.availableBytes) && memory.availableBytes <= memory.totalBytes
@@ -36,13 +37,13 @@ function resources(t: Translate, props: WhmSurfaceProps): string {
   const validInodes = inodes && integer(inodes.total) && inodes.total > 0 && integer(inodes.used) && inodes.used <= inodes.total
   const items: KpiCardProps[] = [
     { label: t(msgctxt('theme:v2', 'CPU load')), icon: 'cpu', value: cpu.value, note: cpu.note },
-    { label: t('Memory'), icon: 'memory', value: validMemory ? bytes(memory.totalBytes - memory.availableBytes) : '—',
-      ...(validMemory ? { unit: `/ ${bytes(memory.totalBytes)}`, meter: { percent: 100 * (memory.totalBytes - memory.availableBytes) / memory.totalBytes } } : {}),
-      note: validMemory ? t(msgctxt('theme:v2', '{value} available'), { value: bytes(memory.availableBytes) }) : missing },
-    { label: disk ? t('Disk on {mount}', { mount: disk.mount }) : t('Disk'), icon: 'disk', value: validDisk ? bytes(disk.usedBytes) : '—',
-      ...(validDisk ? { unit: `/ ${bytes(disk.totalBytes)}`, meter: { percent: 100 * disk.usedBytes / disk.totalBytes } } : { note: missing }) },
-    { label: inodes ? t('Inodes on {mount}', { mount: inodes.mount }) : t(msgctxt('theme:v2', 'Inodes')), icon: 'files', value: validInodes ? number(inodes.used) : '—',
-      ...(validInodes ? { unit: `/ ${number(inodes.total)}`, meter: { percent: 100 * inodes.used / inodes.total } } : { note: missing }) },
+    { label: t('Memory'), icon: 'memory', value: validMemory ? bytes(memory.totalBytes - memory.availableBytes, t.locale) : '—',
+      ...(validMemory ? { unit: `/ ${bytes(memory.totalBytes, t.locale)}`, meter: { percent: 100 * (memory.totalBytes - memory.availableBytes) / memory.totalBytes } } : {}),
+      note: validMemory ? t(msgctxt('theme:v2', '{value} available'), { value: bytes(memory.availableBytes, t.locale) }) : missing },
+    { label: disk ? t('Disk on {mount}', { mount: disk.mount }) : t('Disk'), icon: 'disk', value: validDisk ? bytes(disk.usedBytes, t.locale) : '—',
+      ...(validDisk ? { unit: `/ ${bytes(disk.totalBytes, t.locale)}`, meter: { percent: 100 * disk.usedBytes / disk.totalBytes } } : { note: missing }) },
+    { label: inodes ? t('Inodes on {mount}', { mount: inodes.mount }) : t(msgctxt('theme:v2', 'Inodes')), icon: 'files', value: validInodes ? number(inodes.used, t.locale) : '—',
+      ...(validInodes ? { unit: `/ ${number(inodes.total, t.locale)}`, meter: { percent: 100 * inodes.used / inodes.total } } : { note: missing }) },
   ]
   return `<section class="v2-kpi-row" aria-label="${escapeHtml(t('Server resources'))}">${items.map(item => kpiCard({ ...item, headingLevel: 2 })).join('')}</section>`
 }
@@ -64,7 +65,7 @@ function history(t: Translate, props: WhmSurfaceProps): string {
   })
   const cpu = cpuBuckets.filter(sample)
   const memory = memoryBuckets.filter(sample)
-  const peak = (values: readonly number[]): string => `${number(Math.max(...values))}%`
+  const peak = (values: readonly number[]): string => `${number(Math.max(...values), t.locale)}%`
   const series: LineSeries[] = [
     ...(count > 1 && cpu.length > 0 ? [{ label: t(msgctxt('theme:v2', 'CPU, peak {value}'), { value: peak(cpu) }), values: cpuBuckets }] : []),
     ...(count > 1 && memory.length > 0 ? [{ label: t(msgctxt('theme:v2', 'Memory, peak {value}'), { value: peak(memory) }), values: memoryBuckets, dashed: true }] : []),
@@ -80,7 +81,7 @@ function history(t: Translate, props: WhmSurfaceProps): string {
   return card({ title: t(msgctxt('theme:v2', 'CPU and memory, last 24 hours')), titleId: 'v2-whm-history',
     description: t(msgctxt('theme:v2', '15-minute averages, times in UTC. {read} of {total} intervals have samples.'), { read: sampled, total: count }),
     bodyHtml: lineChart({ label: t(msgctxt('theme:v2', 'CPU and memory use from {from} to {to} UTC'), { from, to }), series, max: top,
-      yTicks: [1, 0.75, 0.5, 0.25, 0].map(part => `${number(top * part)}%`), xTicks: [from, to] }),
+      yTicks: [1, 0.75, 0.5, 0.25, 0].map(part => `${number(top * part, t.locale)}%`), xTicks: [from, to] }),
     footerHtml: link ? `<a href="/whm/monitoring/performance">${escapeHtml(t('Performance history'))}</a>` : undefined,
   })
 }
@@ -122,7 +123,7 @@ function accountsCard(t: Translate, props: WhmSurfaceProps): string {
   const total = accounts ? `<p class="v2-muted">${escapeHtml(t(msgctxt('theme:v2', '{count, plural, one {# account in total.} other {# accounts in total.}}'), { count: accounts.length }))}${root ? ' ' + escapeHtml(t(msgctxt('theme:v2', 'Resellers see only the accounts they own.'))) : ''}</p>` : ''
   const near = props.nearLimits
   const attention = near?.length
-    ? `<ul class="v2-whm-overview__attention">${near.map(item => `<li><strong class="v2-mono">${ltr(item.name)}</strong><span>${escapeHtml(item.note)}</span><a class="v2-btn" href="/whm/accounts" aria-label="${escapeHtml(t(msgctxt('theme:v2', 'Review {account}'), { account: item.name }))}">${escapeHtml(t('Review'))}</a></li>`).join('')}</ul>`
+    ? `<ul class="v2-whm-overview__attention">${near.map(item => `<li><strong class="v2-mono">${ltr(item.name)}</strong><span>${escapeHtml(item.note)}</span><a class="v2-btn" href="/whm/accounts">${escapeHtml(t('Review'))}<span class="v2-sr"> (${ltr(item.name)})</span></a></li>`).join('')}</ul>`
     : `<p class="v2-muted" role="status">${escapeHtml(near === undefined ? t('Pending') : t(msgctxt('theme:v2', 'No accounts are near a limit in the supplied observation.')))}</p>`
   const suspended = count('suspended')
   return card({ title: t('Accounts'), titleId: 'v2-whm-accounts', actionsHtml: `<a href="/whm/accounts">${escapeHtml(t('View accounts'))}</a>`,
@@ -149,7 +150,7 @@ function hostFacts(t: Translate, props: WhmSurfaceProps): string {
     { label: t('Host'), value: sample?.hostname || props.hostname || missing, mono: true },
     { label: t('System'), value: sample?.system || missing },
     { label: t('Kernel'), value: sample?.kernel || missing, mono: true },
-    { label: t('Uptime'), value: finite(sample?.uptimeSeconds) ? t('{days} d {hours} h', { days: Math.floor(sample.uptimeSeconds / 86400), hours: Math.floor(sample.uptimeSeconds % 86400 / 3600) }) : missing },
+    { label: t('Uptime'), value: finite(sample?.uptimeSeconds) ? formatDuration(sample.uptimeSeconds, t) : missing },
     { label: t('CPU'), value: sample?.cpuModel || missing },
     { label: t('Engine'), value: sample?.engine || missing, mono: true },
     { label: 'xPanel', value: sample?.panelVersion || props.version || missing, mono: true },
@@ -262,7 +263,7 @@ export function renderV2WhmOverview(t: Translate, props: WhmSurfaceProps): strin
       ...(open('/whm/jobs') ? { actionHtml: `<a class="v2-btn" href="/whm/jobs">${escapeHtml(t(msgctxt('theme:v2', 'View jobs')))}</a>` } : {}) })}</div>`,
   })
   const audit = open('/whm/audit') ? auditEvents(t, props) : ''
-  return `<div class="v2-layout v2-whm-overview" data-whm-overview>${pageHeader(t, { breadcrumb: [{ label: t('Home') }, { label: t('Server dashboard') }], route: '/whm', title: t('Server dashboard'), description: t(msgctxt('theme:v2', 'Server health, accounts, resources and services.')), actionsHtml: actions })}${attention}${upgrade}${certStrip}${resources(t, props)}<div class="v2-whm-overview__primary">${history(t, props)}${reconciler(t, props)}</div><div class="v2-whm-overview__secondary">${open('/whm/services') ? services(t, props) : ''}<div class="v2-stack">${open('/whm/accounts') ? accountsCard(t, props) : ''}${jobs}</div></div>${renderV2WhmHome(t)}${hostFacts(t, props)}${audit}</div>`
+  return `<div class="v2-layout v2-whm-overview" data-whm-overview>${pageHeader(t, { breadcrumb: [{ label: t('Home') }, { label: t('Server dashboard') }], route: '/whm', title: t('Server dashboard'), description: t(msgctxt('theme:v2', 'Server health, accounts, resources and services.')), actionsHtml: actions })}${resources(t, props)}${attention}${upgrade}${certStrip}<div class="v2-whm-overview__primary">${history(t, props)}${reconciler(t, props)}</div><div class="v2-whm-overview__secondary">${open('/whm/services') ? services(t, props) : ''}<div class="v2-stack">${open('/whm/accounts') ? accountsCard(t, props) : ''}${jobs}</div></div>${renderV2WhmHome(t)}${hostFacts(t, props)}${audit}</div>`
 }
 
 export const WHM_OVERVIEW_CSS = `.v2-whm-overview{gap:var(--space-3)}

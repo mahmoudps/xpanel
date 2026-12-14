@@ -4,7 +4,7 @@ import { actions, button, check, context, esc, facts, help, link, page, section,
 export function renderV2WhmSupport(input: WhmObservationInput): string {
   const { t, canRead } = context(input)
   const list = (key: string, label: string) => `<div class="v2-observation__groups"><h3>${esc(t(label))}</h3><ul class="v2-observation__list" data-whm-support-${key}><li>${esc(t(msgid('Pending')))}</li></ul></div>`
-  const body = section(t, 'support-summary', msgid('Support summary'), help(t, msgid('Facts read from this server for a support request. A value that could not be read is shown as not read or not verified, never assumed.'))
+  const body = section(t, 'support-summary', msgid('Support summary'), help(t, msgid('Facts read from this server for a support request. Pending or unverified values are marked explicitly and never assumed.'))
     + actions(button(t, msgctxt('whm-support-workspace', 'Read again'), { 'data-whm-support-refresh': true }, canRead, true))
     + status(t, canRead ? msgid('Pending') : msgid('Support requires an authorized root administrator on a qualified host. Nothing was read.'), { 'data-whm-support-status': true }, canRead ? 'unread' : 'unavailable')
     + facts(t, [['panel-version', msgid('Panel version')], ['release-path', msgid('Release directory')], ['os', msgid('Operating system')], ['os-profile', msgid('OS profile')], ['uptime', msgid('Uptime')], ['node', msgid('Agent Node.js runtime')], ['observed-at', msgid('Observed at')]], 'data-whm-support-fact'))

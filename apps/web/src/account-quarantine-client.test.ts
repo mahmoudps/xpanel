@@ -44,7 +44,7 @@ describe('quarantine account page mount', () => {
     const { users: _users, ...unread } = pageInput()
     document.body.innerHTML = renderAccountPagesExtension(unread)
     expect(document.querySelectorAll('[data-quarantine-mailbox] option')).toHaveLength(0)
-    expect(document.querySelector('[data-quarantine-total]')!.textContent).toBe('Not read')
+    expect(document.querySelector('[data-quarantine-total]')!.textContent).toBe('Pending')
   })
   it('refuses a foreign account principal before rendering the workspace', () => {
     const input = pageInput()

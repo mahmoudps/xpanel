@@ -10,7 +10,7 @@ export interface SecWorkspaceInput { page: SecPage; locale: Locale; canRead: boo
 export function renderSecWorkspace({ page, locale, canRead, canManage }: SecWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => escapeHtml(translator(locale)(message, values))
   const manage = canRead && canManage, off = ' disabled'
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const fact = (key: string, label: string): string => `<div class="xp-sec__fact"><dt>${label}</dt><dd><bdi dir="ltr" data-sec-field="${key}">${notRead}</bdi></dd></div>`
   const facts = (items: [string, string][]): string => `<dl class="xp-sec__facts">${items.map(([key, label]) => fact(key, label)).join('')}</dl>`
   const field = (id: string, label: string, control: string, help = ''): string => `<div class="xp-sec__field"><label for="sec-${id}">${label}</label>${control}${help ? `<p class="xp-help" id="sec-${id}-help">${help}</p>` : ''}</div>`
@@ -92,7 +92,7 @@ export function renderSecWorkspace({ page, locale, canRead, canManage }: SecWork
     .xp-sec__fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.xp-sec__fields--wide{grid-template-columns:repeat(3,minmax(0,1fr))}.xp-sec :is(input:not([type=checkbox]),select,textarea){box-sizing:border-box;inline-size:100%;min-inline-size:0;min-block-size:44px;margin:0}.xp-sec[dir=rtl] :is(input,textarea)[dir=ltr]{text-align:right}
     .xp-sec__check{display:flex;align-items:center;gap:8px;min-block-size:44px;font-weight:400}.xp-sec__check input{inline-size:20px;block-size:20px;margin:0}.xp-sec__actions{display:flex;flex-wrap:wrap;align-items:center;gap:16px}.xp-sec :is(button,.xp-btn){min-block-size:44px}
     .xp-sec__pill{align-self:flex-start;padding:4px 12px;border-radius:999px;background:var(--xp-bg-muted,#EEF0F3);font-weight:600}.xp-sec__pill[data-tone=good]{color:var(--xp-success,#067647)}.xp-sec__pill[data-tone=warn]{color:var(--xp-warning,#B54708)}
-    .xp-sec [hidden]{display:none!important}.xp-sec :focus-visible{outline:2px solid var(--xp-accent);outline-offset:2px}.xp-sec td bdi{unicode-bidi:isolate;overflow-wrap:anywhere}.xp-sec td .xp-sec__actions{gap:8px}
+    .xp-sec [hidden][hidden]{display:none}.xp-sec :focus-visible{outline:2px solid var(--xp-accent);outline-offset:2px}.xp-sec td bdi{unicode-bidi:isolate;overflow-wrap:anywhere}.xp-sec td .xp-sec__actions{gap:8px}
     @media(min-width:601px){.xp-sec__card{padding:var(--xp-space-card,24px)}}@media(max-width:900px){.xp-sec__fields--wide{grid-template-columns:minmax(0,1fr)}}@media(max-width:639px){.xp-sec__fields{grid-template-columns:minmax(0,1fr)}.xp-sec__actions>:is(button,a){flex:1 1 auto}}
     </style>
     ${['account-waf', 'account-cloudflare', 'dns-providers', 'dns-cluster'].includes(page) ? classicSecClientTemplates() : ''}

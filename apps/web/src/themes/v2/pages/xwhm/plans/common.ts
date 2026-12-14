@@ -85,8 +85,6 @@ export const WHM_PLANS_CSS = `.v2-plan-filter{display:flex;flex-direction:column
 .v2-plan-field>label.v2-plan-choice{font-weight:400;white-space:nowrap}
 .v2-plan-facts dt{font-size:12px;color:var(--muted)}
 .v2-plan-facts dd{margin:0;font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.v2-plan-facts bdi{unicode-bidi:isolate}
-.v2-plan-field>label:not(.v2-plan-choice),.v2-plan-page .v2-field>label,.v2-plan-filter .v2-filter__label,.v2-plan-facts dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-plan-facts dd{text-box-trim:trim-start;text-box-edge:text}
 .v2-plan-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}
 .v2-plan-editor,.v2-plan-section{display:flex;flex-direction:column;gap:var(--space-3);min-inline-size:0}
 .v2-plan-editor{flex:1 1 auto}

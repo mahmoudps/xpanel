@@ -124,19 +124,24 @@ const WORKSPACE_CORE_TOOLS: Readonly<Record<string, string>> = {
   '/mail/settings/calendars': 'webmail-dav-config',
 }
 
-export type CatalogPageDisposition = 'host-gated' | 'unavailable'
+export type CatalogPageDisposition = 'live' | 'host-gated' | 'unavailable'
 
-/** Explicit G1 dispositions for separated optional xWHM catalog entries. */
+/** Explicit G1 dispositions for xWHM catalog pages with conditional, host-gated, or unverified capabilities. */
 export const CATALOG_PAGE_DISPOSITIONS: Readonly<Record<string, CatalogPageDisposition>> = Object.freeze({
-  '/whm/email/bcc': 'unavailable',
-  '/whm/email/marketing': 'unavailable',
-  '/whm/services/ftp-log-analysis': 'unavailable',
+  '/whm/preferences': 'live',
+  '/whm/email/bcc': 'live',
+  '/whm/email/marketing': 'live',
+  '/whm/services/nginx-proxy': 'live',
+  '/whm/services/ftp-log-analysis': 'host-gated',
   '/whm/services/default-index': 'host-gated',
-  '/whm/services/nginx-proxy': 'unavailable',
-  '/whm/software/deployments': 'unavailable',
-  '/whm/software/application-projects': 'unavailable',
+  '/whm/software/deployments': 'host-gated',
+  '/whm/software/application-projects': 'host-gated',
   '/whm/software/composer': 'host-gated',
   '/whm/server/file-sharing': 'host-gated',
+  '/whm/dns/providers': 'unavailable',
+  '/whm/dns/cluster': 'unavailable',
+  '/whm/transfers/server': 'unavailable',
+  '/whm/server/nodes': 'unavailable',
 })
 
 const navCache = new WeakMap<readonly CatalogTool[], Map<string, NavSurface[]>>()

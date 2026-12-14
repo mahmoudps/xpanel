@@ -17,7 +17,7 @@ export function renderV2AccountSshPage(props: PanelSurfaceProps, authority: Pane
     + `<p class="v2-muted" data-ssh-file>${esc(t(msgid('Pending')))}</p>`
     + status(t(msgid('Pending')), { 'data-ssh-status': true }), actions(button(t(msgid('Read keys')), { 'data-ssh-refresh': true }, !c.editable)))
   const add = section('v2-ssh-add', t(msgid('Add a public key')), field('v2-ssh-key', t(msgid('Public key line')), area('v2-ssh-key', '', ' class="v2-mono" dir="ltr" rows="4" maxlength="8192" spellcheck="false" autocomplete="off" data-ssh-key', !c.editable), t(msgctxt('theme:v2', 'Paste one Ed25519, ECDSA or RSA public key line. RSA requires at least 3072 bits. Key option prefixes are refused.'))), actions(button(t(msgid('Add key')), { 'data-ssh-add': true }, !c.editable, true)))
-  return page(props, authority, '/security/ssh', title, description, sshKeyClientTemplates() + login + keys + add, { 'data-account-ssh': true, 'data-ssh-manage': String(c.editable) })
+  return page(props, authority, '/security/ssh', title, description, sshKeyClientTemplates() + keys + pair(add, login), { 'data-account-ssh': true, 'data-ssh-manage': String(c.editable) })
 }
 
 export function renderV2VirusScannerPage(props: PanelSurfaceProps, authority: PanelSettingsAuthority = NO_SETTINGS_AUTHORITY): string {
@@ -43,5 +43,5 @@ export function renderV2AccountWafPage(props: PanelSurfaceProps, authority: Pane
     + note(t(msgid('These limits are set by the server administrator and apply to every site on this server.'))), actions(button(t(msgid('Refresh')), { 'data-sec-action': 'refresh' }, !c.readable)))
   const domains = section('v2-waf-domains', t(msgid('ModSecurity per domain')), table('v2-waf-table', t(msgid('ModSecurity per domain')), [t(msgid('Domain')), t(msgid('ModSecurity')), t(msgid('Actions'))], unreadRow(3, t(msgid('Pending'))), { 'data-sec-rows': 'domains' })
     + note(t(msgid('Turning ModSecurity off for a domain stops rule checks for its sites. The server deny lists and limits still apply.'))) + '<p data-sec-result role="status" hidden></p>')
-  return page(props, authority, '/security/waf', title, description, v2SecClientTemplates('account-waf') + read + domains, { 'data-sec-workspace': true, 'data-sec-page': 'account-waf', 'data-sec-can-read': String(c.readable), 'data-sec-can-manage': String(c.editable) })
+  return page(props, authority, '/security/waf', title, description, v2SecClientTemplates('account-waf') + domains + read, { 'data-sec-workspace': true, 'data-sec-page': 'account-waf', 'data-sec-can-read': String(c.readable), 'data-sec-can-manage': String(c.editable) })
 }

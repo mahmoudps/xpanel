@@ -29,7 +29,7 @@ export function renderAccountBackupWorkspace(input: { lang: Locale; accountId: s
     <section class="xp-account-backup__card" data-workspace-section="backup-diff">
       <h2>${t(msgctxt('account-backup-workspace', 'Review the difference'))}</h2>
       <ol class="xp-account-backup__steps"><li><b>1</b>${t('Select archive')}</li><li><b>2</b>${t('Review changes')}</li><li><b>3</b>${t('Confirm restore')}</li></ol>
-      <dl class="xp-account-backup__fields">${[['add',t('Added')],['replace',t('Changed')],['unchanged',t('Unchanged')],['keep',t('Missing from archive (kept)')]].map(([state,label]) => `<div class="xp-account-backup__fact"><dt>${label}</dt><dd data-account-backup-count="${state}">${t(msgctxt('account-backup-workspace', 'Not read'))}</dd></div>`).join('')}</dl>
+      <dl class="xp-account-backup__fields">${[['add',t('Added')],['replace',t('Changed')],['unchanged',t('Unchanged')],['keep',t('Missing from archive (kept)')]].map(([state,label]) => `<div class="xp-account-backup__fact"><dt>${label}</dt><dd data-account-backup-count="${state}">${t(msgid('Pending'))}</dd></div>`).join('')}</dl>
       <div class="xp-table-wrap" role="region" tabindex="0" aria-label="${t('Restore differences')}"><table class="xp-table"><thead><tr>${[t('Path'),t('Result'),t('In archive (bytes)'),t('Current (bytes)')].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-account-backup-differences data-xp-columns="4"><tr><td colspan="4">${t('No archive has been compared.')}</td></tr></tbody></table></div>
       <p class="xp-help" data-account-backup-diff-limit hidden></p><a class="xp-btn" data-account-backup-csv aria-disabled="true">${t('Download full difference list (CSV)')}</a>
     </section>

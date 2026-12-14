@@ -5,7 +5,7 @@ import { escapeHtml } from '../tokens.ts'
 /** Classic body of the authenticated cluster: members, inbound tokens, conflicts and record synchronisation. */
 export function renderClassicDnsClusterSection({ locale, canRead, canManage }: { locale: Locale; canRead: boolean; canManage: boolean }): string {
   const t = (message: string): string => escapeHtml(translator(locale)(message))
-  const off = ' disabled', notRead = t('Not read')
+  const off = ' disabled', notRead = t('Pending')
   const input = (key: string, label: string, max: number, type = 'text', help = ''): string => `<div class="xp-sec__field"><label for="cluster-${key}">${label}</label><input id="cluster-${key}" class="xp-input" type="${type}" dir="ltr" maxlength="${max}" autocomplete="off" spellcheck="false" data-sec-input="${key}"${off}>${help ? `<p class="xp-help">${help}</p>` : ''}</div>`
   const number = (key: string, label: string, min: number, max: number, value: number): string => `<div class="xp-sec__field"><label for="cluster-${key}">${label}</label><input id="cluster-${key}" class="xp-input" type="number" inputmode="numeric" dir="ltr" min="${min}" max="${max}" step="1" value="${value}" data-sec-input="${key}"${off}></div>`
   const select = (key: string, label: string, options: [string, string][]): string => `<div class="xp-sec__field"><label for="cluster-${key}">${label}</label><select id="cluster-${key}" class="xp-select" data-sec-input="${key}"${off}>${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></div>`

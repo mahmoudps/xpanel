@@ -9,7 +9,7 @@ import { ACCOUNT_TOOL_STYLE } from './account-ssh-workspace.ts'
  */
 export function renderAccountFileRestorationWorkspace(input: { lang: Locale; username: string; canRead: boolean; canRestore: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values)
-  const off = ' disabled', unread = t('Not read')
+  const off = ' disabled', unread = t('Pending')
   const card = (key: string, title: string, body: string): string => `<section class="xp-acct-tool__card" aria-labelledby="file-restoration-${key}"><h2 id="file-restoration-${key}">${title}</h2>${body}</section>`
   const table = (label: string, marker: string, headers: readonly string[], empty: string): string => `<div class="xp-acct-tool__table" role="region" tabindex="0" aria-label="${label}"><table class="xp-table"><caption class="xp-sr-only">${label}</caption><thead><tr>${headers.map(header => `<th scope="col">${header}</th>`).join('')}</tr></thead><tbody data-backup-files-${marker}><tr><td colspan="${headers.length}">${empty}</td></tr></tbody></table></div>`
   const facts = (rows: readonly (readonly [string, string])[]): string => `<dl class="xp-acct-tool__facts">${rows.map(([key, label]) => `<div><dt>${label}</dt><dd data-backup-files-${key}>${unread}</dd></div>`).join('')}</dl>`

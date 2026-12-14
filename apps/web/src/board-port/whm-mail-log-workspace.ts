@@ -5,7 +5,7 @@ const styles = `<style>.xp-whm-mail-log{display:flex;flex-direction:column;align
 const range = (t: T, name: string, custom: boolean): string => `<select class="xp-select" id="${name}" name="${name}" data-mail-log-range disabled>${[['1', t('Last hour')], ['6', t('Last 6 hours')], ['24', t('Last 24 hours')], ['72', t('Last 3 days')], ['168', t('Last 7 days')], ...(custom ? [['custom', t('Custom UTC range')]] : [])].map(([value, label]) => `<option value="${value}"${value === '24' ? ' selected' : ''}>${label}</option>`).join('')}</select>`
 const field = (id: string, label: string, control: string, help = ''): string => `<div class="xp-whm-detail-field"><label for="${id}">${label}</label>${control}${help ? `<p class="xp-help">${help}</p>` : ''}</div>`
 const text = (id: string, name: string, extra = ''): string => `<input class="xp-input" id="${id}" name="${name}" type="text" dir="ltr" autocomplete="off" spellcheck="false" maxlength="254"${extra} disabled>`
-const fact = (label: string, key: string, t: T): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-mail-log-fact="${key}">${t('Not read')}</bdi></dd></div>`
+const fact = (label: string, key: string, t: T): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-mail-log-fact="${key}">${t('Pending')}</bdi></dd></div>`
 const integrity = (t: T): string => `<p class="xp-help" data-mail-log-integrity hidden></p><p class="xp-help" data-mail-log-limit hidden role="note">${t('The bounded read reached its line or size limit, so this view may be incomplete. Narrow the time range.')}</p>`
 const head = (labels: readonly string[]): string => `<thead><tr>${labels.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>`
 
@@ -58,7 +58,7 @@ export function renderWhmMailDelivery(input: { locale: Locale; canRead: boolean 
 export function renderWhmMailMonitor(input: { locale: Locale; canRead: boolean }): string {
   const t = translator(input.locale)
   const tiles = [['sent', t('Delivered')], ['deferred', t('Deferred')], ['bounced', t('Bounced')], ['rejected', t('Rejected')], ['expired', t('Expired')], ['queued', t('Still queued')]]
-  const table = (key: string, label: string, columns: readonly string[]): string => `<section class="xp-whm-detail-card" aria-labelledby="whm-mail-monitor-${key}"><h2 id="whm-mail-monitor-${key}">${label}</h2><div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${label}"><table class="xp-whm-detail-table xp-table">${head(columns)}<tbody data-mail-monitor-table="${key}"><tr><td colspan="${columns.length}">${t('Not read')}</td></tr></tbody></table></div></section>`
+  const table = (key: string, label: string, columns: readonly string[]): string => `<section class="xp-whm-detail-card" aria-labelledby="whm-mail-monitor-${key}"><h2 id="whm-mail-monitor-${key}">${label}</h2><div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${label}"><table class="xp-whm-detail-table xp-table">${head(columns)}<tbody data-mail-monitor-table="${key}"><tr><td colspan="${columns.length}">${t('Pending')}</td></tr></tbody></table></div></section>`
   return `${styles}<div class="xp-whm-mail-log" data-whm-mail-log="monitor" data-mail-log-can-read="${input.canRead}" lang="${input.locale}" dir="${localeDirection(input.locale)}">${classicWhmClientTemplates('mail-log')}
   <section class="xp-whm-detail-card" aria-labelledby="whm-mail-monitor-window"><h2 id="whm-mail-monitor-window">${t('Mail flow')}</h2>
     <${input.canRead ? 'form' : 'div'} data-mail-log-form aria-labelledby="whm-mail-monitor-window"><div class="xp-whm-detail-fields">${field('whm-mail-monitor-range', t('Time range'), range(t, 'whm-mail-monitor-range', false))}</div>
@@ -66,7 +66,7 @@ export function renderWhmMailMonitor(input: { locale: Locale; canRead: boolean }
     <p class="xp-whm-detail-status" data-mail-log-status data-state="unread" role="status">${input.canRead ? t('Mail flow has not been read.') : t('The mail monitor is unavailable here. Nothing was read.')}</p>
     <dl class="xp-whm-mail-log__facts">${fact(t('Observed at (UTC)'), 'observed', t)}${fact(t('Window (UTC)'), 'window', t)}${fact(t('Messages'), 'messages', t)}${fact(t('Journal records'), 'records', t)}</dl>
     ${integrity(t)}
-    <dl class="xp-whm-mail-log__facts" aria-label="${t('Messages by final status')}">${tiles.map(([key, label]) => `<div class="xp-whm-mail-log__tile"><dt>${label}</dt><dd data-mail-monitor-count="${key}">${t('Not read')}</dd></div>`).join('')}</dl>
+    <dl class="xp-whm-mail-log__facts" aria-label="${t('Messages by final status')}">${tiles.map(([key, label]) => `<div class="xp-whm-mail-log__tile"><dt>${label}</dt><dd data-mail-monitor-count="${key}">${t('Pending')}</dd></div>`).join('')}</dl>
     <p class="xp-help">${t('Counts are messages by their latest observed state inside the window; a deferred message may still be delivered later.')}</p>
   </section>
   ${table('senders', t('Top senders'), [t('Sender'), t('Messages')])}

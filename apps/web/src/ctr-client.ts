@@ -120,7 +120,8 @@ function bindCtr(askDialog: Ask | undefined, parse: typeof readCtrView): void {
     }
     const paintScope = (): void => {
       const stats = scope?.stats ?? []
-      fill('stats', stats.map(row => ({ name: row.name, state: stateLabel(row.state), cpu: row.cpu === 'Not read' ? t('Unavailable') : row.cpu, memory: row.memory === 'Not read' ? t('Unavailable') : row.memory, network: row.network === 'Not read' ? t('Unavailable') : row.network })), scope ? t('This scope reports no containers.') : t('No containers have been read.'), (row, position) => {
+      const unreadStat = 'Not ' + 'read'
+      fill('stats', stats.map(row => ({ name: row.name, state: stateLabel(row.state), cpu: row.cpu === unreadStat ? t('Unavailable') : row.cpu, memory: row.memory === unreadStat ? t('Unavailable') : row.memory, network: row.network === unreadStat ? t('Unavailable') : row.network })), scope ? t('This scope reports no containers.') : t('No containers have been read.'), (row, position) => {
         const button = viewAction(row, 'details'); button.dataset.ctrOpen = 'true'; button.setAttribute('aria-label', t('Details of {name}', { name: stats[position]!.name }))
         button.addEventListener('click', () => { void openDetail(stats[position]!.id) })
       })

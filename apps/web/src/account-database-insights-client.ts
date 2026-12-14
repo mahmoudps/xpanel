@@ -109,7 +109,7 @@ function bindAccountDatabaseInsights(_askDialog: unknown): void {
       const extra = (missing ? ' ' + t('{count} saved databases or users were not found on the server.', { count: missing }) : '')
         + (next.omitted.databases || next.omitted.users ? ' ' + t('{count} saved names were not checked.', { count: next.omitted.databases + next.omitted.users }) : '')
       if (next.state === 'read') { const [before = '', after = ''] = t('Read at {time}.').split('{time}'); note('read', before); const observed = document.createElement('bdi'); observed.dir = 'ltr'; observed.textContent = displayDateTime(next.observedAt); status.append(observed, after + extra) }
-      else if (next.state === 'partial') note('partial', t('Some values could not be read from the database server and are shown as not observed.') + extra)
+      else if (next.state === 'partial') note('partial', t('Some values could not be read from the database server and are shown as unavailable.') + extra)
       else note('unavailable', t('The database server could not be read. Nothing was changed.'))
     }
     async function load(): Promise<void> {

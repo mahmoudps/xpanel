@@ -423,7 +423,7 @@ function bindWhmTransfer(askDialog: ((options: Record<string, unknown>) => Promi
     const paint = (target: string): void => {
       selected = entries.find(entry => entry.session.id === target) ?? entries[0] ?? null
       sessionSelect.textContent = ''
-      for (const entry of entries) { const option = document.createElement('option'); option.value = String(entry.session.id); const created = typeof entry.session.createdAt === 'string' && Number.isFinite(Date.parse(entry.session.createdAt)) ? displayDateTime(entry.session.createdAt) : t('Date not read'); option.textContent = t('Unnumbered session · {source} · {created} · {state}', { source: sourceLabel(entry.session), created, state: stateLabel(String(entry.session.state)) }); sessionSelect.append(option) }
+      for (const entry of entries) { const option = document.createElement('option'); option.value = String(entry.session.id); const created = typeof entry.session.createdAt === 'string' && Number.isFinite(Date.parse(entry.session.createdAt)) ? displayDateTime(entry.session.createdAt) : t('Pending'); option.textContent = t('Unnumbered session · {source} · {created} · {state}', { source: sourceLabel(entry.session), created, state: stateLabel(String(entry.session.state)) }); sessionSelect.append(option) }
       sessionSelect.value = String(selected?.session.id ?? '')
       const sourceFact = root.querySelector<HTMLElement>('[data-transfer-source]')!
       sourceFact.textContent = ''

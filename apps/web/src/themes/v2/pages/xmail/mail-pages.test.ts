@@ -229,10 +229,12 @@ describe('v2 mailbox pages', () => {
         { id: 'Trash', label: 'Trash', href: '/mail/trash', current: false },
       ],
     }, {})
-    expect(html).toContain('aria-label="Inbox" data-mail-folder="INBOX" title="Inbox"')
-    expect(html).toContain('aria-label="Sent" data-mail-folder="Sent" title="Sent"')
-    expect(html).toContain('aria-label="Compose" title="Compose"')
+    expect(html).toContain('data-mail-folder="INBOX" title="Inbox"')
+    expect(html).toContain('data-mail-folder="Sent" title="Sent"')
+    expect(html).toContain('href="/mail/compose" data-nav-route="/mail/compose" title="Compose"')
+    expect(html).toContain('<span class="v2-mail-compose__label">Compose</span>')
     expect(html).toContain('<span class="v2-mail-folder__label">Inbox</span>')
+    expect(html).not.toMatch(/data-mail-folder="[^"]+"[^>]*aria-label=/)
     const icons = [...html.matchAll(/data-mail-folder="(?:INBOX|Sent|Drafts|Trash)"[^>]*><svg[^>]*><path d="([^"]+)"/g)].map(m => m[1])
     expect(new Set(icons).size).toBe(4)
   })

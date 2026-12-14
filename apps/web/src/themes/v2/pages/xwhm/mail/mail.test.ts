@@ -173,6 +173,21 @@ describe('v2 xWHM mail documents', () => {
     expect(node(items, 'data-whm-mailbox-maintenance-fts-note').attrs.has('hidden')).toBe(true)
   })
 
+  it('places select-all inside table headers and hides empty queue and quality bulk bars via CSS', () => {
+    for (const [route, selectAllAttr] of [
+      ['/whm/email/queue', 'data-whm-mail-queue-select-all'],
+      ['/whm/email/quality', 'data-whm-mail-quality-select-all'],
+    ] as const) {
+      const items = nodes(route)
+      const checkbox = node(items, selectAllAttr)
+      const ancestors: string[] = []
+      for (let p = checkbox.parent; p >= 0; p = items[p]!.parent) ancestors.push(items[p]!.tag)
+      expect(ancestors, route).toContain('thead')
+    }
+    expect(WHM_MAIL_CSS).toContain('.v2-whm-mail:not(:has(:is([data-whm-mail-queue-select],[data-whm-mail-queue-select-all]):checked)) [data-whm-mail-queue-bulk-bar]')
+    expect(WHM_MAIL_CSS).toContain('.v2-whm-mail:not(:has(:is([data-whm-mail-quality-select],[data-whm-mail-quality-select-all]):checked)) [data-whm-mail-quality-bulk-bar]{display:none}')
+  })
+
   it('uses logical scoped CSS and preserves ASCII output in Arabic', () => {
     expect(WHM_MAIL_CSS).not.toMatch(/\.xp-|(?:text-align|float|clear)\s*:\s*(?:left|right)|(?:margin|padding|border)-(?:left|right)/)
     const html = render('/whm/email/queue', { locale: 'ar' })

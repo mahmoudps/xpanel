@@ -81,7 +81,7 @@ describe('database tuning workspace', () => {
     const request = vi.fn(() => new Promise<unknown>(done => { resolve = done }))
     bindWhmDatabaseTuning(mount(), request)
     root().dataset.canRead = 'false'; resolve(reply()); await settle()
-    expect(document.querySelector('[data-db-tuning-fact="version"]')?.textContent).toBe('Not observed'); expect(read().disabled).toBe(true)
+    expect(document.querySelector('[data-db-tuning-fact="version"]')?.textContent).toBe('Pending'); expect(read().disabled).toBe(true)
   })
 
   it('serializes all browser dependencies and preserves Arabic copy with LTR values', async () => {

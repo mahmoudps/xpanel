@@ -104,7 +104,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/account-database-insights-client.ts",
-    "sha256": "b1bdd8fb0ae0aad76c0c0a7dc1fbfcbe99b04e96eb234ea134bc85ec1985fdc6",
+    "sha256": "1d538e2ed0bc6c107734286ce5160ee32217598aed3f79f56ba7133e54b0dcc7",
     "sites": [
       {
         "line": 62,
@@ -454,7 +454,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/account-list.ts",
-    "sha256": "eb73309670cf808e5f713b6881f6a99afb1f8ab00d2a516def4a12fb84dd01f4",
+    "sha256": "8b47ec58a0d45420ecdce40fecfd10067bd801eda06ec9af12ad9d59c10a4ce2",
     "sites": [
       {
         "line": 48,
@@ -1036,10 +1036,10 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/board-port/xmail-inbox.ts",
-    "sha256": "186d9a607055f3f65232230522e7d787fcbcc969b2fa97ea006ea0f297454834",
+    "sha256": "e03da5c4da9922b2b782e7a3a9d3184ebbd7dd6550d709202066a8b4823f0572",
     "sites": [
       {
-        "line": 435,
+        "line": 569,
         "column": 44,
         "method": "querySelector",
         "argument": "'[data-reading-id=\"' + id + '\"]'",
@@ -1049,7 +1049,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 439,
+        "line": 573,
         "column": 45,
         "method": "querySelector",
         "argument": "'[data-mail-open=\"' + id + '\"]'",
@@ -1059,7 +1059,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 451,
+        "line": 585,
         "column": 44,
         "method": "querySelector",
         "argument": "selector",
@@ -1069,7 +1069,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 667,
+        "line": 801,
         "column": 53,
         "method": "querySelector",
         "argument": "'[data-mail-open=\"' + id + '\"]'",
@@ -1079,7 +1079,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 670,
+        "line": 804,
         "column": 61,
         "method": "querySelector",
         "argument": "'[data-reading-id=\"' + id + '\"]'",
@@ -1089,7 +1089,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 804,
+        "line": 938,
         "column": 53,
         "method": "querySelector",
         "argument": "'[data-mail-open=\"' + id + '\"]'",
@@ -1099,7 +1099,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 807,
+        "line": 941,
         "column": 57,
         "method": "querySelector",
         "argument": "'[data-reading-id=\"' + id + '\"]'",
@@ -1109,7 +1109,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 808,
+        "line": 942,
         "column": 56,
         "method": "querySelector",
         "argument": "'[data-reading-id=\"' + id + '\"]'",
@@ -1119,7 +1119,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 825,
+        "line": 959,
         "column": 50,
         "method": "querySelector",
         "argument": "'[data-mail-count=\"' + counts[c].getAttribute('data-mail-count') + '\"]'",
@@ -1129,7 +1129,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 832,
+        "line": 966,
         "column": 32,
         "method": "querySelector",
         "argument": "'[data-mail-count=\"' + observedCounts[n].getAttribute('data-mail-count') + '\"]'",
@@ -1139,7 +1139,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 839,
+        "line": 973,
         "column": 53,
         "method": "querySelector",
         "argument": "'[data-mail-open=\"' + focus + '\"]'",
@@ -1152,10 +1152,10 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/board-port/xpanel-home.ts",
-    "sha256": "4f60ef3df8ace62cadeb6904379668fa3800d16c8a04a2170ded6991caf42c6c",
+    "sha256": "644f8c56ddbee813b75ace02137784695ecfce8e0cbce012a00215f23dced1a2",
     "sites": [
       {
-        "line": 1088,
+        "line": 1207,
         "column": 41,
         "method": "getElementById",
         "argument": "inputId",
@@ -1166,7 +1166,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 1089,
+        "line": 1208,
         "column": 49,
         "method": "getElementById",
         "argument": "peerId",
@@ -1177,7 +1177,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 1090,
+        "line": 1209,
         "column": 41,
         "method": "getElementById",
         "argument": "countId",
@@ -1188,7 +1188,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 1091,
+        "line": 1210,
         "column": 39,
         "method": "querySelector",
         "argument": "rootSel",
@@ -1199,7 +1199,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 1204,
+        "line": 1319,
         "column": 64,
         "method": "querySelectorAll",
         "argument": "homeFocusSelector",
@@ -1210,7 +1210,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
         ]
       },
       {
-        "line": 1322,
+        "line": 1435,
         "column": 43,
         "method": "getElementById",
         "argument": "button.getAttribute('aria-controls') || ''",
@@ -1707,7 +1707,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/ctr-client.ts",
-    "sha256": "3b0ec4cc145e7a61231c6aa8858b63186d77323a6a3fc71e39c6b112592cb937",
+    "sha256": "43271e669e74a204164b8726f01d0b68ffc03542891fb8b4c215b32573bd2f4b",
     "sites": [
       {
         "line": 36,
@@ -2406,7 +2406,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/mail-vacation-workspace-client.ts",
-    "sha256": "3e3f0e2358f89c98aded9aa6555be3231a4d4deccfccc459e73f0cc2c0295cd1",
+    "sha256": "587f0dbab2eac89257c0e9b5377d65e84d51bb5c29e95dffbbc6f4a37e986944",
     "sites": [
       {
         "line": 85,
@@ -2874,7 +2874,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/plan-editor.ts",
-    "sha256": "8e7c378c3bce8a9e97f3d5fee3640ad2fb0a373cae87ab7ead420d035bdf469f",
+    "sha256": "773f0230992d2d862fcd394e78534a1d5c33ce551f08ad1a3123394451e81ef5",
     "sites": [
       {
         "line": 143,
@@ -2972,7 +2972,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/sec-security-client.ts",
-    "sha256": "82d3a2e25f10988eb314ba47c3c2cbdff56700a275cb8632b0bc1180500f86f1",
+    "sha256": "02c5dc45ad1abf88956b25fc7fbc325b4da17977cb7ab4bf134396f2abbf21c8",
     "sites": [
       {
         "line": 49,
@@ -3557,7 +3557,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-dns-tools-client.ts",
-    "sha256": "1f5a5d1caa72fbb054f7dbd7240018bf77d1def88891530152e2e93c0c70fbf1",
+    "sha256": "59d4206c3d387e75bd78cdd8a8db58cc9c07218e7009b6f1e2cffc6964335a35",
     "sites": [
       {
         "line": 140,
@@ -3903,7 +3903,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-mail-server-client.ts",
-    "sha256": "cf66e4b65ef8421650a8c6ced0ead369183ed7c00ea8649e75bf514594c8a4ca",
+    "sha256": "8ceb0d166112c7b77835457f828cd3be60c60f1e6ececf9c4e22c65536bf595e",
     "sites": [
       {
         "line": 127,
@@ -3991,7 +3991,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-monitoring-alerts-client.ts",
-    "sha256": "9a5013c39b4c05edddaff56b842f1ce886b55fc622a52bb3fc738cc4cfa7c9f3",
+    "sha256": "53b2072dacd50094d76cc1509da0211f0f88555359217f5dd2246bdd272745d9",
     "sites": [
       {
         "line": 118,
@@ -4198,7 +4198,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-php-client.ts",
-    "sha256": "dd1c0ab2ce139f9ca57d3809a74f65e6969c34a046cfe2c3fc059a578e47d8ed",
+    "sha256": "2de3ce04bef7f25f777f602ccb970bb4afada3e6d564af3abe1ac714a929c81d",
     "sites": [
       {
         "line": 143,
@@ -4380,7 +4380,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-security-client.ts",
-    "sha256": "94189ca730caa3703d9c7e7e6d744747f7f5c29bcf581bb856f896dd89fd64d4",
+    "sha256": "4dd55f579ae7ccc3378f49fb98de78d482b1c4a1c9368d87d9440a078d889d11",
     "sites": [
       {
         "line": 25,
@@ -4476,7 +4476,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-service-detail-client.ts",
-    "sha256": "deda3dcf3d8e3a0154b79c0d95c9268f73e68b07d1aedda5eefa8bb5070246d6",
+    "sha256": "5e79f237510bcd2ab2886147f902ca2264545c50c534d26ebf48814b180d61a4",
     "sites": [
       {
         "line": 114,
@@ -4554,7 +4554,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-ssh-client.ts",
-    "sha256": "b5d3170f8f12200071b9b82c825bf4928ac55eeb5db05fe640623ea4c64561f0",
+    "sha256": "9aa9b73ae1a5e4c67dc765e1d830ad1fc6361bd740b965866f13c3a7630abbc4",
     "sites": [
       {
         "line": 44,
@@ -4710,7 +4710,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/whm-transfer-client.ts",
-    "sha256": "a751db340281e21cd9cb6551e815bbab04db02a9bfb2b34cc484bac0514e3719",
+    "sha256": "ef1521a11045f85cb7f9f0f131e3a199e733cf98979d41f3be2b7e7752b634a6",
     "sites": [
       {
         "line": 45,
@@ -4990,7 +4990,7 @@ export const SELECTOR_SOURCE_REVIEWS: readonly SelectorSourceReview[] = [
   },
   {
     "path": "apps/web/src/ws-client.ts",
-    "sha256": "e3d66fdfefafa0c5866e00dfca6283769cc38b6bd4dd4f6f61ab6a4f02b2b904",
+    "sha256": "89a1e9744c1af128491db721bfe5dc7affa56a6d0bbdb0d6cd7aeb1365342ea4",
     "sites": [
       {
         "line": 505,

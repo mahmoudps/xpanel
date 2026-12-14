@@ -21,7 +21,7 @@ const block = (t: Text, item: ToolBlock): string => {
   switch (item.kind) {
     case 'note': return `<p class="xp-help">${t(item.text)}</p>`
     case 'warning': return `<p class="xp-whm-detail-status" data-state="failed" role="note">${t(item.text)}</p>`
-    case 'facts': return `<dl class="xp-whm-detail-fields">${item.rows.map(row => `<div class="xp-whm-detail-field"><dt>${t(row.label)}</dt><dd${hooks(row.hooks)}${row.technical ? ' dir="ltr"' : ''}>${t('Not read')}</dd></div>`).join('')}</dl>`
+    case 'facts': return `<dl class="xp-whm-detail-fields">${item.rows.map(row => `<div class="xp-whm-detail-field"><dt>${t(row.label)}</dt><dd${hooks(row.hooks)}${row.technical ? ' dir="ltr"' : ''}>${t('Pending')}</dd></div>`).join('')}</dl>`
     case 'fields': return `<div class="xp-whm-detail-fields">${item.fields.map(entry => field(t, entry)).join('')}</div>`
     case 'table': return `<div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${t(item.label)}"><table class="xp-whm-detail-table xp-table"><caption class="xp-sr-only">${t(item.label)}</caption><thead><tr>${item.columns.map(name => `<th scope="col">${t(name)}</th>`).join('')}</tr></thead><tbody${hooks(item.hooks)}><tr><td colspan="${item.columns.length}">${t(item.empty)}</td></tr></tbody></table></div>`
     case 'actions': return `<div class="xp-whm-detail-actions">${item.buttons.map(button => `<button type="button" class="xp-btn${button.primary ? ' xp-btn--primary' : ''}${button.danger ? ' xp-btn--danger' : ''}"${hooks(button.hooks)} disabled>${t(button.label)}</button>`).join('')}</div>`

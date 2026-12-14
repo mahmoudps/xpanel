@@ -4302,8 +4302,8 @@ export class StateStore {
     for (const name of restoreEntries) {
       await lease.assertFencingToken()
       // routing entries sit below extended/; their parents must exist on both sides of each rename
-      if (await restorePathExists(this.path(name))) { await mkdir(dirname(join(backup, name)), { recursive: true }); await rename(this.path(name), join(backup, name)) }
-      if (await restorePathExists(join(stage, name))) { await mkdir(dirname(this.path(name)), { recursive: true }); await rename(join(stage, name), this.path(name)) }
+      if (await restorePathExists(this.path(name))) { await mkdir(dirname(join(backup, name)), { recursive: true, mode: 0o750 }); await rename(this.path(name), join(backup, name)) }
+      if (await restorePathExists(join(stage, name))) { await mkdir(dirname(this.path(name)), { recursive: true, mode: 0o750 }); await rename(join(stage, name), this.path(name)) }
     }
     // The restore journal, stage and backup survive until the outer authority commit is proven.
     // WriterLease.release performs validated committed cleanup under the same writer guard.

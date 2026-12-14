@@ -182,11 +182,14 @@ export const WORKSPACE_RUNTIME_SCRIPT = /* js */ String.raw`(function () {
       return '<div class="v2-ops-item" data-ops-id="' + esc(op.id) + '" data-ops-state="' + esc(op.state || 'running') + '">'
         + '<div class="v2-ops-item__head"><span class="v2-ops-item__title">' + esc(op.title) + '</span>'
         + '<button type="button" class="v2-btn v2-btn--ghost" data-ops-dismiss="' + esc(op.id) + '" aria-label="' + esc(t('Dismiss')) + '">&times;</button></div>'
-        + '<div class="v2-ops-item__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><span class="v2-ops-item__fill" style="inline-size:' + pct + '%"></span></div>'
+        + '<div class="v2-ops-item__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><span class="v2-ops-item__fill" data-ops-progress="' + pct + '"></span></div>'
         + '<div class="v2-ops-item__meta"><span>' + esc(op.stage || '') + '</span><span class="v2-num">' + esc(badge) + '</span></div>'
         + (op.log ? '<pre class="v2-ops-item__log" dir="ltr">' + esc(op.log) + '</pre>' : '')
         + '</div>';
     }).join('');
+    dock.querySelectorAll('[data-ops-progress]').forEach(function (el) {
+      el.style.inlineSize = (el.getAttribute('data-ops-progress') || '0') + '%';
+    });
   }
   var operationsDock = {
     upsert: function (entry) {

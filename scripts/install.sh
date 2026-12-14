@@ -1508,8 +1508,17 @@ fi
 # xuapi / xwhmapi resolve the current release themselves, like xpanel-ctl; the API service authorizes every call.
 assert_root_owned_path /usr/local/bin
 for cli in "${CLI_API_COMMANDS[@]}"; do
-  install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/bin/$cli" "/opt/xpanel/bin/$cli"
-  ln -sfnT "/opt/xpanel/bin/$cli" "/usr/local/bin/$cli"
+  if [[ ! -e "/opt/xpanel/bin/$cli" && ! -L "/opt/xpanel/bin/$cli" ]]; then
+    install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/bin/$cli" "/opt/xpanel/bin/$cli"
+  else
+    assert_root_file "/opt/xpanel/bin/$cli"
+    cmp -s "$INSTALL_SOURCE_ROOT/bin/$cli" "/opt/xpanel/bin/$cli" || die "Existing CLI wrapper differs; preserved for review."
+  fi
+  if [[ ! -e "/usr/local/bin/$cli" && ! -L "/usr/local/bin/$cli" ]]; then
+    ln -s "/opt/xpanel/bin/$cli" "/usr/local/bin/$cli"
+  else
+    [[ -L "/usr/local/bin/$cli" && "$(readlink "/usr/local/bin/$cli")" == "/opt/xpanel/bin/$cli" ]] || die "Existing CLI entrypoint was preserved for review."
+  fi
 done
 
 echo "[5b/6] Enforcing user disk quota on the filesystem that holds /home..."

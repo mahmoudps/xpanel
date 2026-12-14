@@ -3,7 +3,7 @@ import { type Locale, type MessageValues, translator, localeDirection } from '..
 /** System update plan, package selection and job hand-off for /whm/software/updates. Host data is filled by the client binding. */
 export function renderWhmUpdatesWorkspace(input: { locale: Locale; canRead: boolean; canApply: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.locale)(message, values)
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const fact = (key: string, label: string, technical = false): string => `<div><dt>${label}</dt><dd>${technical ? `<bdi dir="ltr" data-whm-updates-fact="${key}">${notRead}</bdi>` : `<span data-whm-updates-fact="${key}">${notRead}</span>`}</dd></div>`
   const action = (key: string, label: string, primary = false, enabled = false): string => `<button type="button" class="xp-btn${primary ? ' xp-btn--primary' : ''}" data-whm-updates-action="${key}"${enabled ? '' : ' disabled'}>${label}</button>`
   const headers = [t('Select'), t('Package'), t('Installed'), t('Candidate'), t('Origin'), t('Type'), t('State')]

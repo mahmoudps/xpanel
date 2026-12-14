@@ -410,12 +410,13 @@ export function renderWebApp(state: WebAppRenderState): string {
       : ''
 
   const realtime = state.surface !== 'login' && !state.error
+  const shellRuntime = realtime || Boolean(state.surface !== 'login' && state.visibility?.principal)
   const handoffControls = hasVerifiedSurface && (state.surface === 'xwhm' || state.surface === 'xpanel') && surfaceBodyHtml.includes('data-handoff=')
   const clientScriptsHtml = `  ${pageScriptTag(LOGIN_PAGE_SCRIPT, 'xpanel-login-client')}
   ${state.surface === 'login' ? pageScriptTag(TEAM_PASSWORD_PAGE_SCRIPT, 'xpanel-team-password-client') : ''}
   ${handoffControls ? pageScriptTag(HANDOFF_PAGE_SCRIPT, 'xpanel-handoff-client') : ''}
-  ${realtime ? `${pageScriptTag(WORKSPACE_RUNTIME_PAGE_SCRIPT, 'xpanel-workspace-runtime')}
-  <script id="xpanel-i18n-realtime" src="/assets/i18n-${locale}.js?v=${I18N_ASSETS().version}"></script>
+  ${shellRuntime ? pageScriptTag(WORKSPACE_RUNTIME_PAGE_SCRIPT, 'xpanel-workspace-runtime') : ''}
+  ${realtime ? `<script id="xpanel-i18n-realtime" src="/assets/i18n-${locale}.js?v=${I18N_ASSETS().version}"></script>
   <script id="xpanel-realtime-client" src="/assets/ws-client.js?v=${REALTIME_SCRIPT_VERSION}"></script>
   ${routeClientChunkTags(state.surface, surfaceBodyHtml)}` : ''}
 `

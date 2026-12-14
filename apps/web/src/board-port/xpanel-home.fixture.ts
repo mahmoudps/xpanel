@@ -1,7 +1,7 @@
 // Board sample data for tests and the local fidelity script only.
 // Product code must not import this module; xpanel-home.test.ts enforces that.
 import {
-  HOME_SCRIPT, MONO, groupViews, homeLede, infoRows, mono, monoSpan, navViews, num, plain, renderDesktop, renderPhone,
+  HOME_SCRIPT, groupViews, homeLede, infoRows, mono, monoSpan, navViews, num, plain, renderDesktop, renderPhone,
   renderXpanelHome, totalCount, xpanelHomeFromProps,
   type Hint, type HomeChange, type HomeDesktopModel, type HomeMeter, type HomePhoneModel, type ToolDef,
 } from './xpanel-home.ts'
@@ -58,20 +58,20 @@ const sampleHints = (locale: Locale, phone: boolean) => {
 }
 
 /** Wraps an LTR value in an isolate on RTL pages; on LTR pages it keeps the plain styled span. */
-const isolator = (locale: Locale) => (html: string, style = ''): string => localeDirection(locale) === 'rtl'
-  ? `<bdi dir="ltr"${style ? ` style="${style}"` : ''}>${html}</bdi>`
-  : style ? `<span style="${style}">${html}</span>` : html
+const isolator = (locale: Locale) => (html: string, cls = ''): string => localeDirection(locale) === 'rtl'
+  ? `<bdi dir="ltr"${cls ? ` class="${cls}"` : ''}>${html}</bdi>`
+  : cls ? `<span class="${cls}">${html}</span>` : html
 
 const signInSample = (locale: Locale): string => {
   const iso = isolator(locale)
-  return `${iso('2026-10-22 13:41 UTC', 'font-size: 13px; font-variant-numeric: tabular-nums')}<span style="font-size: 12px; color: #5D6B7E">${translator(locale)('from {address}', { address: iso('198.51.100.24', `font-family: ${MONO}`) })}</span>`
+  return `${iso('2026-10-22 13:41 UTC', 'xp-bp-fs-13 xp-bp-num')}<span class="xp-bp-fs-12 xp-xh-color-muted">${translator(locale)('from {address}', { address: iso('198.51.100.24', 'xp-bp-mono') })}</span>`
 }
 
 const sampleChanges = (locale: Locale): HomeChange[] => {
   const t = translator(locale)
   const iso = isolator(locale)
-  const name = (value: string): string => iso(value, `font-family: ${MONO}; font-size: 13px`)
-  const configtest = `<code style="font-family: ${MONO}">apachectl configtest</code>`
+  const name = (value: string): string => iso(value, 'xp-bp-mono xp-bp-fs-13')
+  const configtest = `<code class="xp-bp-mono">apachectl configtest</code>`
   const applied = t(msgctxt('xpanel-home.fixture', 'Applied'))
   return [
     { pill: applied, pillBg: '#E7F5EE', pillFg: '#0E7A4E', titleHtml: t('{php} for {domain}', { php: iso('PHP 8.3'), domain: name('alice-blog.net') }), detailHtml: t('Generation {id} · {command} passed · {time}', { id: 142, command: iso(configtest), time: iso('2026-10-22 13:52 UTC') }) },
@@ -113,8 +113,8 @@ const samplePhoneMeters = (): HomeMeter[] => [
 const generationSample = (locale: Locale): string => {
   const t = translator(locale)
   return localeDirection(locale) === 'rtl'
-    ? `<span>${t('Generation {id} · {time}', { id: 142, time: '<bdi dir="ltr" style="font-variant-numeric: tabular-nums">2026-10-22 13:52 UTC</bdi>' })}</span>`
-    : `<span style="font-variant-numeric: tabular-nums">${t('Generation {id} · {time}', { id: 142, time: '2026-10-22 13:52 UTC' })}</span>`
+    ? `<span>${t('Generation {id} · {time}', { id: 142, time: '<bdi dir="ltr" class="xp-bp-num">2026-10-22 13:52 UTC</bdi>' })}</span>`
+    : `<span class="xp-bp-num">${t('Generation {id} · {time}', { id: 142, time: '2026-10-22 13:52 UTC' })}</span>`
 }
 
 const phoneLedeSample = (): string =>

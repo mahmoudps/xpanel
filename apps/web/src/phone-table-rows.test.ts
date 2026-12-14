@@ -18,11 +18,8 @@ describe('phone table rows keep two columns instead of scrolling sideways', () =
     it(`lays every ${theme} row out as the name opposite its value on a phone`, () => {
       expect(sheet).toContain(block)
       expect(block).toMatch(/^@media ?\(max-width: ?600px\) ?\{/)
-      if (theme === 'classic') expect(block).toMatch(/min-(?:inline-size|width): ?0 ?!important/)
-      else {
-        expect(block).toMatch(/min-(?:inline-size|width): ?0/)
-        expect(block).not.toContain('!important')
-      }
+      expect(block).toMatch(/min-(?:inline-size|width): ?0/)
+      expect(block).not.toContain('!important')
       expect(block).toMatch(/tr(?::not\(\[hidden\]\))? ?\{ ?display: ?grid; ?grid-template-columns: ?minmax\(0, ?1fr\) fit-content\(50%\)/)
     })
   }

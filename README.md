@@ -8,7 +8,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 | **xWHM** | The server administrator (root) and resellers | `2087` |
 | **xMail** | Mailbox users: webmail, calendars and contacts | `2096` |
 
-> **Project status: prelaunch.** A tool goes live only after it passes native qualification on all five supported Linux profiles. No tool has passed yet, and the first native qualification run is in progress. See [Project status](#project-status).
+> **Project status: prelaunch.** A tool goes live only after it passes native qualification on all five supported Linux profiles. Release `0.1.69` seals `516/516` targeted single-server tools in `packages/catalog/src/data/delivery.ts` (leaving `20` multi-server and external-provider tools in `researched` state), while live host admission remains separated per release artifact. See [Project status](#project-status).
 
 ## Contents
 
@@ -36,7 +36,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 
 ## Capabilities by area
 
-The catalog places 536 in-scope tools on 204 pages: 68 in xPanel, 117 in xWHM and 19 in xMail. The source implements the following areas. Each tool still waits for its native qualification before it goes live; see [Project status](#project-status).
+The catalog places 536 in-scope tools across 200 pages (68 in xPanel, 113 in xWHM and 19 in xMail) plus 18 registered document aliases (218 registered documents total). The source implements the following areas, with 516 tools carrying `0.1.69` five-profile qualification evidence in `packages/catalog/src/data/delivery.ts` and 20 multi-server or external-provider tools remaining `researched`; see [Project status](#project-status).
 
 | Area | Implemented in source |
 |---|---|
@@ -147,8 +147,8 @@ node scripts/toolchain.mjs pnpm test:fast
 
 xPanel is **prelaunch**. Production readiness is not claimed.
 
-- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. The evidence is published in `packages/catalog/src/data/delivery.ts`; that file is empty at this commit, so the catalog reports **0 verified tools** and gated write controls stay disabled.
-- **Qualification.** The reviewed drivers, runner and aggregator exist. The first native qualification run on the five profiles is in progress (2026-11-09).
+- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `packages/catalog/src/data/delivery.ts` holds the `0.1.69` qualification seal (**516** verified tools across 15450 evidence rows on `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **20** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
+- **Qualification.** The reviewed drivers, runner and aggregator sealed `516/516` targeted tools on release `0.1.69`. Prelaunch host and production readiness remain gated on release-specific deployment, recovery and pilot acceptance.
 - **What tests prove.** Portable, HTTP and browser tests use synthetic fixtures and a fake host executor where marked. They do not prove live hosting, mail delivery, recovery or capacity.
 
 See [docs/STATUS.md](docs/STATUS.md), [docs/CAPABILITY-BOUNDARIES.md](docs/CAPABILITY-BOUNDARIES.md) and [docs/decisions/qualification.md](docs/decisions/qualification.md).

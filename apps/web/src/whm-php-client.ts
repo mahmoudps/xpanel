@@ -291,8 +291,8 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
       if (body) {
         body.textContent = ''
         const builtIn = current.binary.builtInExtensions ?? []
-        for (const name of builtIn) { const row = document.createElement('tr'); cell(row, name, true); cell(row, t('Unavailable')); cell(row, t('Unavailable')); cell(row, t('Built into the probed binary; FPM not read')); body.append(row) }
-        for (const item of current.packages.filter(item => !['cli', 'fpm', 'cgi', 'common', 'dev', 'dbg', 'embed', 'runtime', 'phpdbg'].includes(item.component))) { const row = document.createElement('tr'); cell(row, item.name, true); cell(row, item.name + ' ' + item.version, true); cell(row, t('Unavailable')); cell(row, t('Package installed; enablement not read')); body.append(row) }
+        for (const name of builtIn) { const row = document.createElement('tr'); cell(row, name, true); cell(row, t('Unavailable')); cell(row, t('Unavailable')); cell(row, t('Built into the probed binary; FPM pending')); body.append(row) }
+        for (const item of current.packages.filter(item => !['cli', 'fpm', 'cgi', 'common', 'dev', 'dbg', 'embed', 'runtime', 'phpdbg'].includes(item.component))) { const row = document.createElement('tr'); cell(row, item.name, true); cell(row, item.name + ' ' + item.version, true); cell(row, t('Unavailable')); cell(row, t('Package installed; enablement pending')); body.append(row) }
         if (!body.childElementCount) empty(body, 4, t('No extension observation was returned; enablement remains unread.'))
       }
       const message = root.querySelector<HTMLElement>('[data-whm-php-binary-status]')
@@ -322,7 +322,7 @@ function bindWhmPhp(askDialog?: (options: Record<string, unknown>) => Promise<un
       const body = root.querySelector<HTMLElement>('[data-whm-php-usage]')
       if (!body) return
       body.textContent = ''
-      for (const item of usage) for (const domain of item.domains) { const row = document.createElement('tr'); cell(row, item.version, true); cell(row, domain.name, true); cell(row, domain.account ?? t('Account not read')); cell(row, domain.handler, true); body.append(row) }
+      for (const item of usage) for (const domain of item.domains) { const row = document.createElement('tr'); cell(row, item.version, true); cell(row, domain.name, true); cell(row, domain.account ?? t('Account pending')); cell(row, domain.handler, true); body.append(row) }
       if (!body.childElementCount) empty(body, 4, t('The saved domain read returned no PHP assignments.'))
     }
     // ---- server-wide writes: every host change is previewed, confirmed and submitted as a tested job

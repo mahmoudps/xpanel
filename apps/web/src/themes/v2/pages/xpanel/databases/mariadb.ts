@@ -24,23 +24,19 @@ export function renderV2MariaDbPage(props: DatabasePageProps, authority: Databas
   const options = (values: readonly string[]): string => values.map(value =>
     `<label class="v2-db-check"><input type="checkbox" name="privileges" value="${escapeHtml(value)}" disabled>${technical(value)}</label>`).join('')
   const readNotice = !canRead && !canReadDatabaseFacts ? notice(t, { tone: 'warn', text: t(msgctxt('theme:v2', 'Database access is unavailable for this session. No saved configuration was read.')) }) : ''
-  const status = dbCard('saved', t('Saved database configuration'), `${readNotice}
-<div class="v2-db-actions">${dbButton(t('Refresh saved configuration'), { 'data-db-refresh': true }, { disabled: !canRead })}${dbButton(t('Discard drafts and reload'), { 'data-db-reload': true }, { disabled: true })}</div>
-<p data-db-status data-state="unread" role="status" aria-live="polite">${escapeHtml(t('Pending'))}</p>
-<p data-db-application>${escapeHtml(t('Database service, grants and connections remain unverified.'))}</p>
-<p class="v2-db-notes">${escapeHtml(t('Plan caps, disk usage and live connection readings have not been loaded; no values are inferred from configuration.'))}</p>`)
-  const summary = dbFacts([
+  const statusBar = `<div class="v2-db-toolbar">${dbButton(t('Refresh saved configuration'), { 'data-db-refresh': true }, { disabled: !canRead })}${dbButton(t('Discard drafts and reload'), { 'data-db-reload': true }, { disabled: true })}<p data-db-status data-state="unread" role="status" aria-live="polite">${escapeHtml(t('Pending'))}</p></div><p class="v2-muted" data-db-application>${escapeHtml(t('Database service, grants and connections remain unverified.'))}</p><details class="v2-db-disclosure"><summary>${escapeHtml(t('Scope & reading notes'))}</summary><p class="v2-db-notes">${escapeHtml(t('Plan caps, disk usage and live connection readings have not been loaded; no values are inferred from configuration.'))}</p>${readNotice}</details>`
+  const summary = `<dl class="v2-db-facts v2-kpi-row" data-db-counts>${[
     { label: t('Databases'), valueHtml: active === undefined ? escapeHtml(unread) : technical(active.length) },
     { label: t('Database users'), valueHtml: users === undefined ? escapeHtml(unread) : technical(users.length) },
     { label: t('Size on disk'), valueHtml: escapeHtml(unread) },
     { label: t(msgctxt('theme:v2', 'In trash')), valueHtml: trash === undefined ? escapeHtml(unread) : technical(trash.length) },
-  ], { 'data-db-counts': true })
+  ].map(item => `<div><dt>${escapeHtml(item.label)}</dt><dd>${item.valueHtml}</dd></div>`).join('')}</dl>`
   const databaseRows = active === undefined ? dbEmptyRow(7, t('Pending')) : active.length === 0
     ? dbEmptyRow(7, t(msgctxt('theme:v2', 'No saved databases. Create a database configuration to begin.')))
     : active.map(database => `<tr data-database-id="${escapeHtml(database.id)}"><td>${technical(database.name)}</td><td>${escapeHtml(unread)}</td><td>${escapeHtml(unread)}</td><td>${users === undefined ? escapeHtml(unread) : technical(users.filter(user => user.grants.some(grant => grant.databaseId === database.id)).map(user => user.name).join(', ') || t('No saved grants'))}</td><td>${escapeHtml(unread)}</td><td>${escapeHtml(unread)}</td><td><div class="v2-db-actions">${dbButton(t('Rename'), undefined, { disabled: true })}${dbButton(t('Move to trash'), { 'data-db-trash-action': database.id }, { disabled: true })}</div></td></tr>`).join('')
-  const list = dbCard('databases', t('Databases'), dbTable('v2-db-databases', t('Saved databases'),
+  const list = dbCard('databases', t('Databases'), `${dbTable('v2-db-databases', t('Saved databases'),
     [t('Database'), t('Size'), t('Tables'), t('Users with access'), t('Collation'), t('Last write'), t('Actions')], databaseRows,
-    { 'data-db-rows': true }, { 'data-database-table': true, 'data-db-table': true }), { flush: true })
+    { 'data-db-rows': true }, { 'data-database-table': true, 'data-db-table': true })}<div class="v2-db-inset">${statusBar}</div>`, { flush: true })
   const createDatabase = dbCard('create', t('Create a database'), `<form data-db-create class="v2-db-form">
 <p>${escapeHtml(t('Fixed account prefix:'))} ${fixedPrefix}</p>
 ${dbField('v2-db-create-name', t('Database name suffix'), '<input id="v2-db-create-name" name="name" type="text" dir="ltr" required maxlength="64" autocomplete="off" spellcheck="false" disabled>')}
@@ -101,7 +97,7 @@ ${dbButton(t('Show {count} advanced privileges', { count: advanced.length }), { 
     ['remote', t('Remote access'), `${remote}`],
   ]
   const body = `<div class="v2-db-workspace" data-database-workspace data-db-account="${escapeHtml(account?.id ?? '')}" data-db-username="${escapeHtml(account?.username ?? '')}" data-db-home="${escapeHtml(account?.home ?? '')}" data-db-manage="${canManage}"${canRead ? '' : ' data-capability-unavailable="true"'} lang="${locale}" dir="${direction}">
-${summary}${status}<p role="status" data-db-row-status hidden></p>
+${summary}<p role="status" data-db-row-status hidden></p>
 <div class="v2-db-stack" data-presentation-tabs="panels">${tabs({ label: t(msgctxt('theme:v2', 'Database sections')), tabs: sections.map(([key, label], index) => ({ id: `v2-db-tab-${key}`, label, panelId: `v2-db-section-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${sections.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-db-section-${key}`, tabId: `v2-db-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>${databaseWorkspaceTemplates(message => escapeHtml(t(message)))}</div>`
   return dbPage(t, '/databases/mariadb', t('MariaDB databases'), t(msgctxt('theme:v2', 'Account database names, users and saved grants. Service observations are shown only after they are read.')), body)
 }

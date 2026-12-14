@@ -105,8 +105,13 @@ export const PANEL_SERVICES_CSS = `.v2-panel-service{display:grid;gap:var(--spac
 .v2-panel-service__columns--drawer{grid-template-columns:minmax(0,1fr) minmax(340px,440px)}
 .v2-panel-service__five{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--space-1);min-inline-size:0}
 .v2-panel-service__five .v2-field>label{padding-inline:4px;font-size:12px}.v2-panel-service__five input{padding-inline:8px;min-inline-size:0;inline-size:100%}
-.v2-panel-service__filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-2);min-inline-size:0}
-.v2-panel-service__filter>.v2-field{flex:0 1 320px;min-inline-size:200px}.v2-panel-service__filter input{inline-size:100%}
+.v2-panel-service__filter{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);min-inline-size:0}
+.v2-panel-service__filter>.v2-field{flex:1 1 240px;min-inline-size:200px}.v2-panel-service__filter input{inline-size:100%}
+@media(min-width:601px){.v2-panel-service__filter>.v2-field{flex-direction:row;align-items:center;gap:var(--space-1)}.v2-panel-service__filter>.v2-field>label{flex:none;white-space:nowrap;padding-inline:0}}
+.v2-panel-service__tabs{display:flex;flex-direction:column;gap:var(--space-3);min-inline-size:0}
+.v2-panel-service__inset{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2) var(--v2-panel-padding)}
+.v2-panel-service__inset--foot{border-block-start:1px solid var(--line)}
+.v2-panel-service__disclosure>summary{display:flex;align-items:center;min-inline-size:44px;min-block-size:44px;font-size:13px;font-weight:600;color:var(--text-2);cursor:pointer}
 .v2-panel-service__segments{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:12px;background:var(--sunken)}
 .v2-panel-service__segments>button{min-block-size:var(--target);min-inline-size:var(--target);padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--muted);font-size:13px;font-weight:600}
 .v2-panel-service__segments>button[aria-pressed=true]{background:var(--surface);color:var(--text-2);box-shadow:var(--shadow)}

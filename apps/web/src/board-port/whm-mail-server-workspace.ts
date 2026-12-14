@@ -33,7 +33,7 @@ export function mailSettingGroups(page: WhmMailServerPage, t: (message: string, 
 /** Postfix/Dovecot comparison for /whm/email/server, /whm/email/routing and /whm/email/outbound, with the saved server mail policy editor. Rows are painted only from an authorized fresh read. */
 export function renderWhmMailServerWorkspace({ locale, page, canRead, canManage = canRead }: WhmMailServerWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values), id = (name: string): string => `whm-mail-server-${page}-${name}`
-  const notRead = t('Not read'), manage = canRead && canManage
+  const notRead = t('Pending'), manage = canRead && canManage
   const fact = (label: string, key: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-mail-server-fact="${key}">${notRead}</bdi></dd></div>`
   const facts = [fact(t('Postfix main.cf'), 'postfix'), ...(page === 'routing' ? [] : [fact(t('Postfix master.cf'), 'master')]),
     ...(page === 'server' ? [fact(t('Dovecot'), 'dovecot')] : []), fact(t('Rendered by xPanel'), 'desired'), fact(t('Observed at (UTC)'), 'observed-at')]

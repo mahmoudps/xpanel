@@ -9,7 +9,7 @@ export function renderV2WhmProcesses(input: WhmObservationInput): string {
   const controls = fields(field(t, 'v2-process-search', msgid('Search PID, user or command'), inputControl('v2-process-search', { 'data-whm-monitoring-search': true }, false, ' dir="ltr" autocomplete="off"', 'search'))
     + field(t, 'v2-process-account', msgid('Account'), select(t, 'v2-process-account', { 'data-whm-monitoring-account': true }, [['', msgid('All processes')], ['-', msgid('Not an account')]]))
     + field(t, 'v2-process-sort', msgid('Sort'), select(t, 'v2-process-sort', { 'data-whm-monitoring-sort': true }, [['cpu', msgid('CPU, highest first')], ['memory', msgid('Memory, highest first')], ['elapsed', msgid('Running time, longest first')], ['pid', msgid('PID, ascending')]])))
-  const body = section(t, 'process-list', msgid('Running processes'), help(t, msgid('Command arguments are not read, so secrets passed as arguments are never shown. Root, kernel, panel and core service processes cannot be signalled here.'))
+  const body = section(t, 'process-list', msgid('Running processes'), help(t, msgid('Command arguments are omitted so secrets passed as arguments are never shown. Root, kernel, panel and core service processes cannot be signalled here.'))
     + actions(button(t, msgid('Read processes'), { 'data-whm-monitoring-refresh': true }, canRead, true))
     + status(t, msgid('Pending'), { 'data-whm-monitoring-status': true })
     + markerFacts(t, [['observed-at', msgid('Observed at')], ['total', msgid('Processes on the host')], ['shown', msgid('Rows shown')]], 'whm-monitoring') + controls

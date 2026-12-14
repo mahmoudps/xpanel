@@ -96,7 +96,7 @@ describe('v2 remaining account workspaces', () => {
     expect(tabs.every(node => node.tag === 'button' && node.attrs.get('type') === 'button' && !node.attrs.has('data-action'))).toBe(true)
     expect(nodes(html, '[role="tabpanel"]')[0]!.attrs.get('aria-labelledby')).toBe('v2-security-tab-overview')
     expect(html.split(V2_SECURITY_SLOT)).toHaveLength(2)
-    expect(html).toContain(`data-presentation-tab-visible="overview twofactor">${V2_SECURITY_SLOT}`)
+    expect(html).toContain(`data-presentation-tab-visible="twofactor" hidden>${V2_SECURITY_SLOT}`)
     expect(nodes(html, '[data-presentation-tab-link]')).toHaveLength(6)
     expect(nodes(html, '[data-sessions-revoke-others]')[0]!.attrs.has('disabled')).toBe(true)
   })
@@ -116,11 +116,12 @@ describe('v2 remaining account workspaces', () => {
     expect(html.slice(html.indexOf('id="v2-team-help"'))).toContain('data-cols="3"')
   })
 
-  it('shows every security section on the overview, as the board does, and narrows each other tab to its own area', () => {
+  it('shows summary and team audit on overview and hides each focused security tab until selected', () => {
     const html = render('/security/account', allowed)
     expect(html.indexOf('role="tablist"')).toBeLessThan(html.indexOf('id="v2-team-audit"'))
-    for (const [view, id] of [['overview sessions', 'v2-account-sessions'], ['overview tokens', 'v2-account-tokens'], ['overview signin', 'v2-account-password'], ['overview ssh" data-v2-row="wide', 'v2-account-ssh'], ['overview ssh" data-v2-row="narrow', 'v2-account-shell'], ['overview site" data-v2-row="wide', 'v2-account-ip'], ['overview site" data-v2-row="narrow', 'v2-account-hotlink'], ['overview site', 'v2-account-privacy'], ['overview', 'v2-team-audit']]) {
-      expect(html).toContain(`data-presentation-tab-visible="${view}"><section class="v2-card" id="${id}"`)
+    expect(html).toContain('data-presentation-tab-visible="overview"><section class="v2-card" id="v2-team-audit"')
+    for (const [view, id] of [['sessions', 'v2-account-sessions'], ['tokens', 'v2-account-tokens'], ['signin', 'v2-account-password'], ['ssh" data-v2-row="wide', 'v2-account-ssh'], ['ssh" data-v2-row="narrow', 'v2-account-shell'], ['site" data-v2-row="wide', 'v2-account-ip'], ['site" data-v2-row="narrow', 'v2-account-hotlink'], ['site', 'v2-account-privacy']]) {
+      expect(html).toContain(`data-presentation-tab-visible="${view}" hidden><section class="v2-card" id="${id}"`)
     }
     // The shell card reads the saved account; the header chips and the checks never invent a count.
     expect(html).toContain('data-v2-account-shell><bdi dir="ltr" class="v2-mono">jailed</bdi>')

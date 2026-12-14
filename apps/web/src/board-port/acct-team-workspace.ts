@@ -21,7 +21,7 @@ export function renderAccountTeamWorkspace(input: { lang: Locale; accountId: str
 <style>.xp-acct-team fieldset{display:grid;gap:16px;margin:0;padding:16px;border:1px solid var(--xp-border);border-radius:8px;min-inline-size:0}.xp-acct-team legend{padding-inline:8px;font-weight:600}.xp-acct-team__role{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:start}.xp-acct-team__role input{inline-size:24px;min-block-size:24px;margin:0}.xp-acct-team__role label{font-weight:600}.xp-acct-team__role p{grid-column:2}.xp-acct-team__login{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.xp-acct-team__login input{flex:1 1 160px}.xp-acct-team__loading{display:grid;gap:8px}.xp-acct-team__link{display:grid;gap:16px;padding:16px;border:1px solid var(--xp-border);border-radius:8px}.xp-acct-team__link h3{margin:0}.xp-acct-team__signin{display:grid;gap:8px;justify-items:start}.xp-acct-team label[for="acct-team-username"]{padding-inline:var(--xp-control-content-inset)}@media(min-width:601px){.xp-acct-team .xp-acct-tool__card{padding:var(--xp-space-card)}}</style>
   <section class="xp-acct-tool__card" aria-labelledby="acct-team-signin-heading">
     <h2 id="acct-team-signin-heading">${t('Team sign-in')}</h2>
-    <p data-state-chip="unread" data-acct-team-signin-state>${t('Not read')}</p>
+    <p data-state-chip="unread" data-acct-team-signin-state>${t('Pending')}</p>
     <p class="xp-help" data-acct-team-signin>${t('The team sign-in state has not been read.')}</p>
   </section>
   <section class="xp-acct-tool__card" aria-labelledby="acct-team-list-heading">
@@ -29,7 +29,7 @@ export function renderAccountTeamWorkspace(input: { lang: Locale; accountId: str
     <p role="status" data-acct-team-status data-state="unread">${t('The team has not been read.')}</p>
     <div class="xp-acct-team__loading" data-acct-team-loading aria-busy="true" aria-label="${t('Loading team members')}" hidden><span class="xp-skeleton-line"></span><span class="xp-skeleton-line"></span></div>
     <dl class="xp-acct-tool__facts"><div><dt>${t('Members holding a role')}</dt><dd data-acct-team-usage><bdi dir="ltr">-</bdi></dd></div></dl>
-    <div class="xp-acct-tool__table" role="region" tabindex="0" aria-label="${t('Team members')}"><table><caption class="xp-sr-only">${t('Team members and their roles')}</caption><thead><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-acct-team-rows><tr><td colspan="7">${t('Not read')}</td></tr></tbody></table></div>
+    <div class="xp-acct-tool__table" role="region" tabindex="0" aria-label="${t('Team members')}"><table><caption class="xp-sr-only">${t('Team members and their roles')}</caption><thead><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody data-acct-team-rows><tr><td colspan="7">${t('Pending')}</td></tr></tbody></table></div>
     <div data-acct-team-empty hidden><h3>${t('No team members yet')}</h3><p>${t('Add one below to record who works on this account and with which roles.')}</p></div>
     <p class="xp-help">${t('Up to 7 members can hold a role. Members without a role are not limited and can sign in but reach no account tools. A suspended member still counts toward the limit.')}</p>
     <div class="xp-acct-tool__actions"><button type="button" class="xp-btn" data-acct-team-refresh${off}>${t('Refresh')}</button></div>

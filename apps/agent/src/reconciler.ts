@@ -818,7 +818,7 @@ export const compileDesiredGeneration = (snapshot: StateSnapshot, opts: CompileO
     }
 
     // Cron jobs as systemd timers inside xpanel-<uid>.slice
-    if (new Set(accountCrons.map(cron => cronJobUnitId(cron.id))).size !== accountCrons.length) fail('PRECONDITION_FAILED', 'Saved cron unit identities collide; review configuration before reconciliation')
+    if (new Set(accountCrons.map(cron => cronJobUnitId(cron.id))).size !== accountCrons.length) fail('PRECONDITION_FAILED', 'Saved cron unit identities collide; review configuration before reconciliation', { stateChanged: false })
     if (accountCrons.length > 0) preActions.push(
       { kind: 'ensure-dir', path: system.CRON_COMMAND_ROOT, mode: 0o755, owner: 'root', group: 'root' },
       { kind: 'ensure-dir', path: system.cronCommandDir(account.username), mode: 0o750, owner: 'root', group: account.username },
@@ -2173,7 +2173,7 @@ export class HostReconciler {
     const assertMailForwardingUnchanged = async (): Promise<void> => {
       const fresh = await readMailForwardingConfiguration(this.deps.store.rootDir, snapshot)
       if (JSON.stringify(fresh) !== JSON.stringify(mailForwarding)) {
-        fail('CONFLICT', 'Saved mail forwarding changed during reconciliation; retry the current configuration')
+        fail('CONFLICT', 'Saved mail forwarding changed during reconciliation; retry the current configuration', { stateChanged: false })
       }
     }
     if (opts.expectedRestoredState && (snapshot.revision !== opts.expectedRestoredState.revision || snapshot.checksum !== opts.expectedRestoredState.checksum)) {
@@ -2484,7 +2484,7 @@ export class HostReconciler {
       await assertHostEffectAuthority(this.deps.executor)
       await this.deps.store.saveGenerationSnapshot(pendingGen.id, snapshot)
       if (JSON.stringify(savedRuntimes(await readRuntimeRegistries(this.deps.store.rootDir, snapshot.accounts))) !== runtimeText) {
-        fail('CONFLICT', 'Saved runtime services changed during reconciliation; retry the current configuration')
+        fail('CONFLICT', 'Saved runtime services changed during reconciliation; retry the current configuration', { stateChanged: false })
       }
       await assertHostEffectAuthority(this.deps.executor)
       await saveRuntimeGeneration(this.deps.store.rootDir, pendingGen.id, runtime)

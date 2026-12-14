@@ -12,7 +12,7 @@ export function renderAccountSiteSettingsWorkspace(input: { lang: Locale; accoun
     <section class="xp-acct-tool__card" aria-labelledby="site-choice"><h2 id="site-choice">${t('Site')}</h2>
       <div class="xp-field"><label for="site-selected">${t('Site')}</label><select id="site-selected" class="xp-select" data-site-selector>${input.domains.map(domain => `<option value="${escapeHtml(domain.id)}"${domain.id === input.domainId ? ' selected' : ''}>${escapeHtml(domain.name)}</option>`).join('')}</select></div></section>
     <section class="xp-acct-tool__card" aria-labelledby="site-lifecycle"><h2 id="site-lifecycle">${t('Stop, expiry and path quota')}</h2>
-      <dl class="xp-acct-tool__facts"><div><dt>${t('Status')}</dt><dd data-site-state>${t('Not read')}</dd></div></dl>
+      <dl class="xp-acct-tool__facts"><div><dt>${t('Status')}</dt><dd data-site-state>${t('Pending')}</dd></div></dl>
       <div class="xp-field"><label for="site-stopped-message">${t('Message on the stopped page')}</label><textarea id="site-stopped-message" class="xp-textarea" rows="3" dir="auto" maxlength="1000" data-site-stopped-message disabled></textarea></div>
       <div class="xp-acct-tool__fields">${text('expiry', t('Stop the site on'), 'data-site-expiry', 'date')}${text('quota', t('Path quota (MiB)'), 'data-site-quota min="1"', 'number')}${text('reminder-address', t('Expiry reminder address'), 'data-site-reminder-address', 'email')}${text('reminder-days', t('Reminder days before expiry'), 'data-site-reminder-days min="1" max="90"', 'number')}</div>
       ${box('quota-unlimited', t('Unlimited path quota'), 'data-site-quota-unlimited')}${box('no-expiry', t('No expiry'), 'data-site-no-expiry')}

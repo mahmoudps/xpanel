@@ -5,7 +5,7 @@ export interface MailxArchiveWorkspaceInput { locale: Locale; canManage: boolean
 /** Owner email archive for /email/archive: per-domain copies into one of the owner's own mailboxes, with retention. Rows come only from an authorized read. */
 export function renderMailxArchiveWorkspace({ locale, canManage }: MailxArchiveWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values)
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const fact = (label: string, key: string): string => `<div><dt>${label}</dt><dd data-mailx-archive-fact="${key}">${notRead}</dd></div>`
   const headers = [t('Domain'), t('Archive mailbox'), t('Incoming'), t('Outgoing'), t('Keep for days'), t('State'), t('Retention')]
   return `<section class="xp-mailx-archive" data-mailx-archive data-mailx-can-manage="${canManage}" lang="${locale}" dir="${localeDirection(locale)}" aria-labelledby="mailx-archive-summary">

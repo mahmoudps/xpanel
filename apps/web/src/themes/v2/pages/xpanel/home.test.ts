@@ -52,7 +52,7 @@ describe('v2 account home', () => {
     const input = props({ usage: { phpVersion: null, diskBytes: 0, memoryBytes: 0, processCount: 0, bandwidth: 'unmeasured' } })
     const meters = panelHomeMeters(input, v2Messages.translator('en'))
     // Two numbers are isolated together; a limit of a GiB or more reads in GiB.
-    expect(meters[0]!.valueText).toBe('⁦0 B / 5.00 GiB⁩')
+    expect(meters[0]!.valueText).toBe('⁦0 B / 5.00 GiB⁩')
     expect(meters[0]!.percent).toBe(0)
     expect(meters[4]!.valueText).toBe('⁦0 / 100⁩')
     expect(meters[1]!.valueText).toContain('Unavailable')
@@ -60,7 +60,7 @@ describe('v2 account home', () => {
 
   it('isolates a numeric limit after an unavailable reading so its unit follows its number in Arabic', () => {
     const [disk] = panelHomeMeters(props(), v2Messages.translator('ar'))
-    expect(disk!.valueText).toMatch(/ \/ ⁦[0-9.]+ [MG]iB⁩$/)
+    expect(disk!.valueText).toMatch(/ \/ ⁦[0-9.]+ [MG]iB⁩$/)
     expect(disk!.valueText).not.toMatch(/[٠-٩]/)
   })
 
@@ -195,7 +195,7 @@ describe('v2 account home', () => {
     expect(nodes.find(node => node.attrs.get('data-tool-capability') === 'backup')?.attrs.has('disabled')).toBe(true)
     expect(V2_PANEL_HOME_CSS).toContain('.v2-panel-home .v2-home-tool-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))')
     expect(V2_PANEL_HOME_CSS).toContain('.v2-panel-home .v2-home-tool-group{display:block;min-inline-size:0;padding:var(--space-2) 12px 12px')
-    expect(V2_PANEL_HOME_CSS).toContain('.v2-panel-home .v2-home-tool-grid{display:flex;flex-direction:column')
+    expect(V2_PANEL_HOME_CSS).toContain('.v2-panel-home .v2-home-tool-grid:not([hidden]){display:flex;flex-direction:column')
   })
 
   it('opens the SSL and site log cards from the tools that deliver their pages', () => {
@@ -222,7 +222,7 @@ describe('v2 account home', () => {
     const certificateId = 'owned-domain-certificate-reference'
     const certificate = { id: certificateId, accountId: account.id, names: [domain.name], source: 'acme' as const, challenge: 'http-01' as const, notAfter: '2027-01-12T09:00:00Z', autoRenew: true }
     const html = renderV2PanelHome(props({ domains: [{ ...domain, certificateId }], certificates: [certificate] }))
-    expect(html).toContain('data-home-site-expiry>Expires <bdi dir="ltr">2027-01-12 09:00</bdi>')
+    expect(html).toContain('data-home-site-expiry>Expires <bdi dir="ltr">2027-01-12 09:00 UTC</bdi>')
     expect(renderV2PanelHome(props({ domains: [{ ...domain, certificateId }], certificates: [{ ...certificate, accountId: 'another-account' }] }))).not.toContain('data-home-site-expiry')
     expect(renderV2PanelHome(props())).not.toContain('data-home-site-expiry')
   })

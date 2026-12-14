@@ -267,7 +267,7 @@ function bindWhmDnsTools(askDialog: Ask | undefined): void {
     const fileText: Record<string, string> = { missing: t('File missing'), malformed: t('No valid SOA'), 'too-large': t('File too large'), 'not-regular': t('Not a regular file'), unreadable: t(msgctxt('whm-dns-tools-client', 'Unreadable')), 'not-read': t('Unavailable') }
     const driftText: Record<string, string> = { 'not-answered': t('Not answered by this server'), 'file-not-parsed': t('Zone file not usable'), 'serial-differs-from-file': t('Published serial differs from the zone file'),
       'serial-behind-saved': t('Published serial is behind the saved serial'), 'ns-not-answered': t('NS not answered'), 'ns-differs': t('Published NS differ from saved NS') }
-    const pageLabel = (key: string): void => { const at = pages[key], node = q('[data-whm-dns-tools-page-label="' + key + '"]'); if (node) node.textContent = at ? t('Page {page} / {pages}', { page: at.page, pages: at.pages }) : t('Page: not read') }
+    const pageLabel = (key: string): void => { const at = pages[key], node = q('[data-whm-dns-tools-page-label="' + key + '"]'); if (node) node.textContent = at ? t('Page {page} / {pages}', { page: at.page, pages: at.pages }) : t('Page: pending') }
     const loadCompare = (page: number): Promise<void> => guarded(async () => {
       note('compare', 'reading', t('Comparing published and saved zones…'))
       try {

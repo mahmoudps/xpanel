@@ -934,7 +934,7 @@ export async function establishInstallAdmission() {
   } finally { if (db) await db.close(); await pin.close() }
 }
 
-const OWNED_PATHS = Object.freeze(['/usr/local/bin/xpanel-ctl', '/opt/xpanel/bin/xpanel-ctl', ...OWNED_PANEL_UNITS.map(unit => '/etc/systemd/system/' + unit),
+const OWNED_PATHS = Object.freeze(['/usr/local/bin/xpanel-ctl', '/opt/xpanel/bin/xpanel-ctl', '/usr/local/bin/xuapi', '/opt/xpanel/bin/xuapi', '/usr/local/bin/xwhmapi', '/opt/xpanel/bin/xwhmapi', ...OWNED_PANEL_UNITS.map(unit => '/etc/systemd/system/' + unit),
   '/etc/systemd/system/multi-user.target.wants/xpanel-api.service', '/etc/systemd/system/multi-user.target.wants/xpanel-agent.service', '/etc/systemd/system/timers.target.wants/xpanel-management-tls.timer',
   '/etc/nginx/conf.d/xpanel-management.conf', '/etc/nginx/conf.d/xpanel-management-challenge.conf', '/etc/nginx/xpanel-management/ingress-secret.conf'])
 

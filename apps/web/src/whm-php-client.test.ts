@@ -390,7 +390,7 @@ describe('WHM PHP inventory reader', () => {
     expect(document.querySelector<HTMLSelectElement>('[name="php-selected-version"]')!.disabled).toBe(false)
     expect(document.querySelector<HTMLButtonElement>('[data-native-write]')!.disabled).toBe(true)
     expect(document.querySelector<HTMLTextAreaElement>('[name="php-ini"]')!.disabled).toBe(true)
-    expect(document.querySelector('[data-whm-detail-section="php-extensions"] tbody')!.textContent).toContain('FPM not read')
+    expect(document.querySelector('[data-whm-detail-section="php-extensions"] tbody')!.textContent).toContain('FPM pending')
     expect(document.querySelector('[data-whm-php-usage]')!.textContent).toContain('site.example.test')
     expect(document.querySelector('[data-whm-php-usage]')!.textContent).toContain('alpha')
     expect(WHM_PHP_CLIENT_BINDING).not.toContain('innerHTML')

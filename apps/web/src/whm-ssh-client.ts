@@ -149,7 +149,7 @@ function bindWhmSsh(askDialog: ((options: Record<string, unknown>) => Promise<un
         failures.textContent = ''
         if (value.state === 'unavailable') placeholder(failures, t('Trusted SSH journal observations are unavailable.'), 6)
         else if (!items.length) placeholder(failures, t('No matching trusted sshd failure events were returned within this bounded read.'), 6)
-        else for (const item of items) { const row = document.createElement('tr'); for (const key of ['at', 'address', 'username', 'method']) textCell(row, key === 'at' ? displayDateTime(String(item[key])) : String(item[key]), true); textCell(row, '1', true); textCell(row, t('Observed; ban state not read')); failures.append(row) }
+        else for (const item of items) { const row = document.createElement('tr'); for (const key of ['at', 'address', 'username', 'method']) textCell(row, key === 'at' ? displayDateTime(String(item[key])) : String(item[key]), true); textCell(row, '1', true); textCell(row, t('Observed; ban state pending')); failures.append(row) }
         const notice = root.querySelector<HTMLElement>('[data-whm-ssh-failures-note]')
         if (notice) notice.textContent = value.truncated ? t('Only the latest 500 journal entries were read. Older failures may be outside this result; ban state was not read.') : value.window === '7d' ? t('A bounded 7-day sshd journal read supplies these events. Ban state was not read.') : t('A bounded 24-hour sshd journal read supplies these events. Ban state was not read.')
       }

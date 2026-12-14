@@ -2,7 +2,7 @@ import { localeDirection, translator, type Locale, type MessageValues } from '..
 import { escapeHtml } from '../tokens.ts'
 import { renderWhmThemePackagesCard } from './whm-extend-workspace.ts'
 
-const styles = `<style>.xp-whm-branding :is(p,h2,h3,dl,dd){margin:0}.xp-whm-branding__layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:24px;align-items:start}.xp-whm-branding__block{display:flex;flex-direction:column;gap:16px;padding-block:16px;border-block-start:1px solid var(--xp-border)}.xp-whm-branding__block:first-of-type{border-block-start:0}.xp-whm-branding__block h3{font-size:var(--xp-type-body);font-weight:var(--xp-weight-semibold)}.xp-whm-branding__grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.xp-whm-branding__asset{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.xp-whm-branding__preview{inline-size:96px;block-size:56px;border:1px dashed var(--xp-border);border-radius:8px;display:grid;place-items:center;overflow:hidden}.xp-whm-branding__preview img{max-inline-size:100%;max-block-size:100%}.xp-whm-branding__check{display:flex;gap:8px;align-items:center}.xp-whm-branding [hidden]{display:none!important}@media(max-width:900px){.xp-whm-branding__layout,.xp-whm-branding__grid{grid-template-columns:minmax(0,1fr)}}</style>`
+const styles = `<style>.xp-whm-branding :is(p,h2,h3,dl,dd){margin:0}.xp-whm-branding__layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:24px;align-items:start}.xp-whm-branding__block{display:flex;flex-direction:column;gap:16px;padding-block:16px;border-block-start:1px solid var(--xp-border)}.xp-whm-branding__block:first-of-type{border-block-start:0}.xp-whm-branding__block h3{font-size:var(--xp-type-body);font-weight:var(--xp-weight-semibold)}.xp-whm-branding__grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.xp-whm-branding__asset{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.xp-whm-branding__preview{inline-size:96px;block-size:56px;border:1px dashed var(--xp-border);border-radius:8px;display:grid;place-items:center;overflow:hidden}.xp-whm-branding__preview img{max-inline-size:100%;max-block-size:100%}.xp-whm-branding__check{display:flex;gap:8px;align-items:center}.xp-whm-branding [hidden][hidden]{display:none}@media(max-width:900px){.xp-whm-branding__layout,.xp-whm-branding__grid{grid-template-columns:minmax(0,1fr)}}</style>`
 
 /** Root branding: what users see in the panels, on the sign-in page and in webmail. */
 export function renderWhmPanelBrandingWorkspace(input: { locale: Locale; canManage: boolean }): string {
@@ -10,7 +10,7 @@ export function renderWhmPanelBrandingWorkspace(input: { locale: Locale; canMana
   const text = (key: string, label: string, max: number, technical = false, help = ''): string => `<div class="xp-whm-detail-field"><label for="branding-${key}">${label}</label><input id="branding-${key}" class="xp-input${technical ? ' xp-mono' : ''}"${technical ? ' dir="ltr" spellcheck="false"' : ''} type="text" maxlength="${max}" autocomplete="off" data-branding-input="${key}" disabled>${help ? `<p class="xp-help">${help}</p>` : ''}</div>`
   const asset = (kind: 'logo' | 'favicon', label: string, note: string, accept: string): string => `<div class="xp-whm-branding__asset" data-branding-asset="${kind}">
       <div class="xp-whm-branding__preview" data-branding-preview="${kind}" aria-hidden="true"></div>
-      <div><h3>${label}</h3><p class="xp-help">${note}</p><p data-branding-asset-state="${kind}">${t('Not read')}</p></div>
+      <div><h3>${label}</h3><p class="xp-help">${note}</p><p data-branding-asset-state="${kind}">${t('Pending')}</p></div>
       <input type="file" accept="${accept}" data-branding-file="${kind}" hidden disabled>
       <div class="xp-whm-detail-actions"><button type="button" class="xp-btn" data-branding-upload="${kind}" aria-label="${kind === 'logo' ? t('Upload panel logo') : t('Upload favicon')}" disabled>${t('Upload')}</button><button type="button" class="xp-btn" data-branding-remove="${kind}" aria-label="${kind === 'logo' ? t('Remove panel logo') : t('Remove favicon')}" disabled>${t('Remove')}</button></div></div>`
   const choice = (key: string, label: string, options: readonly (readonly [string, string])[]): string => `<div class="xp-whm-detail-field"><label for="branding-${key}">${label}</label><select id="branding-${key}" data-branding-input="${key}" disabled>${options.map(([value, name]) => `<option value="${value}">${name}</option>`).join('')}</select></div>`
@@ -46,8 +46,8 @@ export function renderWhmPanelBrandingWorkspace(input: { locale: Locale; canMana
     </div>
     <aside class="xp-whm-detail-card" aria-labelledby="branding-about-heading"><h2 id="branding-about-heading">${t('About this page')}</h2>
       <dl class="xp-whm-detail-fields"><div class="xp-whm-detail-field"><dt>${t('Access')}</dt><dd>${t('Root only')}</dd></div>
-        <div class="xp-whm-detail-field"><dt>${t('Configuration')}</dt><dd data-branding-state>${t('Not read')}</dd></div>
-        <div class="xp-whm-detail-field"><dt>${t('Last saved (UTC)')}</dt><dd data-branding-updated>${t('Not read')}</dd></div></dl>
+        <div class="xp-whm-detail-field"><dt>${t('Configuration')}</dt><dd data-branding-state>${t('Pending')}</dd></div>
+        <div class="xp-whm-detail-field"><dt>${t('Last saved (UTC)')}</dt><dd data-branding-updated>${t('Pending')}</dd></div></dl>
       <p class="xp-help">${t('Changes apply to the next page each person opens. Per-reseller branding is not available in this version.')}</p>
     </aside>
   </div>

@@ -29,7 +29,7 @@ const count = (value: unknown): value is number => known(value) && Number.isSafe
 const number = (value: number): string => formatAsciiNumber(value, { useGrouping: false })
 const mib = (bytes: number): string => formatAsciiBytes(bytes)
 const unavailable: Copy = msgid('Unavailable')
-const unread: Copy = msgctxt('resources-board', 'Not read')
+const unread: Copy = msgid('Pending')
 const unmeasured: Copy = msgid('Not measured')
 const notReported: Copy = msgid('Not reported by the agent')
 

@@ -221,7 +221,9 @@ describe('classic home shared matcher integration', () => {
       const input = document.querySelector<HTMLInputElement>('#tool-filter')!
       input.value = '  FILES '; input.dispatchEvent(new Event('input'))
       expect([...document.querySelectorAll<HTMLElement>('[data-tool]')].every(tool => !tool.hidden)).toBe(true)
-      expect(document.querySelector<HTMLElement>('[data-tool-group]')!.style.display).toBe('grid')
+      const group = document.querySelector<HTMLElement>('[data-tool-group]')!
+      expect(group.hidden).toBe(false)
+      expect(group.getAttribute('style')).toBeNull()
       expect(document.querySelector('#tool-filter-count')!.textContent).toBe('2 of 2 tools match')
       expect(document.querySelector<HTMLInputElement>('#home-header-search')!.value).toBe('  FILES ')
       input.value = 'trash'; input.dispatchEvent(new Event('input'))

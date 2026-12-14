@@ -94,7 +94,7 @@ describe('WHM database client binding', () => {
     expect(statusOf().dataset.state).toBe('unavailable'); expect(document.querySelector('[data-whm-db-fact="version"]')!.textContent).toBe('Unavailable')
     expect(document.querySelector('[data-whm-db-rows="databases"]')!.textContent).toContain('Not verified')
     mount('users'); boot(async () => ({ ...users(), ownerPage: '/elsewhere' })); await tick()
-    expect(statusOf().dataset.state).toBe('failed'); expect(document.querySelector('[data-whm-db-rows="users"]')!.textContent).toBe('Not read')
+    expect(statusOf().dataset.state).toBe('failed'); expect(document.querySelector('[data-whm-db-rows="users"]')!.textContent).toBe('Pending')
   })
   it('confirms a kill naming id, user and database, posts the exact identity and re-reads', async () => {
     mount('processes')

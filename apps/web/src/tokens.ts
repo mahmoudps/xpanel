@@ -133,7 +133,7 @@ export function renderThresholdMeter(used: unknown, limit: unknown, options: Res
   const thresholdAttribute = threshold ? ` data-threshold="${threshold}"` : ''
   const icon = threshold && threshold !== 'ok' ? renderStatusSvg(threshold) : ''
   const track = usage.kind === 'bounded'
-    ? `<div class="xp-meter__track" role="meter" aria-label="${escapeHtml(normalizeAsciiDigits(options.label))}" aria-valuemin="0" aria-valuemax="${usage.limitValue}" aria-valuenow="${Math.min(usage.usedValue, usage.limitValue)}" aria-valuetext="${escapeHtml(`${valuesText}${percent ? ` (${percent})` : ''}; ${word}${options.configuredLimit ? `; ${text('Configured limit')}` : ''}`)}"><div class="xp-meter__fill xp-meter__fill--${usage.threshold}" style="width: ${usage.fillPercent}%"></div></div>`
+    ? `<div class="xp-meter__track" role="meter" aria-label="${escapeHtml(normalizeAsciiDigits(options.label))}" aria-valuemin="0" aria-valuemax="${usage.limitValue}" aria-valuenow="${Math.min(usage.usedValue, usage.limitValue)}" aria-valuetext="${escapeHtml(`${valuesText}${percent ? ` (${percent})` : ''}; ${word}${options.configuredLimit ? `; ${text('Configured limit')}` : ''}`)}"><div class="xp-meter__fill xp-meter__fill--${usage.threshold}" data-meter-pct="${Math.max(0, Math.min(100, Math.round(usage.fillPercent)))}"></div></div>`
     : ''
   return `<div class="xp-meter${severity}" data-resource-state="${usage.kind}"${thresholdAttribute} role="group" aria-label="${escapeHtml(normalizeAsciiDigits(options.label))}"><div class="xp-meter__header"><span class="xp-meter__values xp-tabular">${valuesHtml}</span><span class="xp-meter__status">${icon}<span class="xp-meter__word">${escapeHtml(word)}</span></span></div>${track}${configured}</div>`
 }
@@ -210,7 +210,7 @@ export function renderAsyncActionState(props: AsyncActionBannerProps): string {
     `<strong class="xp-action-state__title">${escapeHtml(view.title)}</strong>` +
     (metaParts.length > 0 ? `<div class="xp-action-state__meta">${metaParts.join(' · ')}</div>` : '') +
     `</div>` +
-    `<p class="xp-prose xp-action-state__message" style="margin: 6px 0 0;">${escapeHtml(view.message)}</p>` +
+    `<p class="xp-prose xp-action-state__message">${escapeHtml(view.message)}</p>` +
     `</section>`
   )
 }
@@ -267,21 +267,22 @@ const PHONE_TABLE_CHECKBOX_ROW = 'tr:not([hidden]):has(> :first-child input[type
  * A table that keeps its columns scrolls inside its region, with its first column frozen.
  */
 export const PHONE_TABLE_ROWS_CSS = /* css */ `@media (max-width: 600px) {
-  ${PHONE_TABLE} { position: relative; inline-size: 100% !important; min-inline-size: 0 !important; min-width: 0 !important; }
-  ${PHONE_TABLE}:has(> tbody > tr:not([hidden])) > thead:not(:has(button, a, input, select)) { position: absolute; inset-block-start: 0; inset-inline-start: 0; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  ${PHONE_TABLE} tr:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); gap: var(--xp-space-label) var(--xp-space-field); padding: var(--xp-space-label) var(--xp-space-field); border-block-end: 1px solid var(--xp-border); }
-  ${PHONE_TABLE} tr > * { grid-column: 1 !important; block-size: auto !important; height: auto !important; min-block-size: 0 !important; padding: 0 !important; border: 0 !important; min-inline-size: 0 !important; min-width: 0 !important; white-space: normal !important; text-align: start !important; }
-  ${PHONE_TABLE}:not(.xp-table--value-3) tr > :nth-child(2):not([colspan]), ${PHONE_TABLE}.xp-table--value-3 tr > :nth-child(3):not([colspan]) { grid-column: 2 !important; grid-row: 1; justify-self: end; text-align: end !important; }
-  ${PHONE_TABLE} tr > :is([colspan], :nth-child(n+3):has(button, input, select, textarea)) { grid-column: 1 / -1 !important; }
-  ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} { grid-template-columns: auto minmax(0, 1fr) fit-content(45%); }
-  ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > * { grid-column: 2 !important; }
-  ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :first-child { grid-column: 1 !important; grid-row: 1; }
-  ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :nth-child(2) { grid-column: 2 !important; grid-row: 1; justify-self: stretch; text-align: start !important; }
-  ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :nth-child(3):not([colspan]) { grid-column: 3 !important; grid-row: 1; justify-self: end; text-align: end !important; }
-  ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :is([colspan], :nth-child(n+4):has(button, input, select, textarea)) { grid-column: 2 / -1 !important; }
-  ${PHONE_TABLE} tr > [data-phone-label]::before { content: attr(data-phone-label) " "; color: var(--xp-text-muted); }
-  ${PHONE_MATRIX} tr > :first-child { position: sticky; inset-inline-start: 0; z-index: 1; }
-  ${PHONE_MATRIX} :is(tbody, tfoot) > tr > :first-child { background-color: var(--xp-bg-surface); }
+  :root:root:root body ${PHONE_TABLE} { position: relative; inline-size: 100%; min-inline-size: 0; min-width: 0; }
+  :root:root:root body ${PHONE_TABLE}:has(> tbody > tr:not([hidden])) > thead:not(:has(button, a, input, select)) { position: absolute; inset-block-start: 0; inset-inline-start: 0; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :root:root:root body ${PHONE_TABLE} tr:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); gap: var(--xp-space-label) var(--xp-space-field); padding: var(--xp-space-label) var(--xp-space-field); border-block-end: 1px solid var(--xp-border); }
+  :root:root:root body ${PHONE_TABLE} tr > * { grid-column: 1; block-size: auto; height: auto; min-block-size: 0; padding: 0; border: 0; min-inline-size: 0; min-width: 0; white-space: normal; text-align: start; }
+  :root:root:root body ${PHONE_TABLE} .xp-chart-technical-value { white-space: normal; overflow-wrap: anywhere; }
+  :root:root:root body ${PHONE_TABLE}:not(.xp-table--value-3) tr > :nth-child(2):not([colspan]), :root:root:root body ${PHONE_TABLE}.xp-table--value-3 tr > :nth-child(3):not([colspan]) { grid-column: 2; grid-row: 1; justify-self: end; text-align: end; }
+  :root:root:root body ${PHONE_TABLE} tr > :is([colspan], :nth-child(n+3):has(button, input, select, textarea)) { grid-column: 1 / -1; }
+  :root:root:root body ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} { grid-template-columns: auto minmax(0, 1fr) fit-content(45%); }
+  :root:root:root body ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > * { grid-column: 2; }
+  :root:root:root body ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :first-child { grid-column: 1; grid-row: 1; }
+  :root:root:root body ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :nth-child(2) { grid-column: 2; grid-row: 1; justify-self: stretch; text-align: start; }
+  :root:root:root body ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :nth-child(3):not([colspan]) { grid-column: 3; grid-row: 1; justify-self: end; text-align: end; }
+  :root:root:root body ${PHONE_TABLE} ${PHONE_TABLE_CHECKBOX_ROW} > :is([colspan], :nth-child(n+4):has(button, input, select, textarea)) { grid-column: 2 / -1; }
+  :root:root:root body ${PHONE_TABLE} tr > [data-phone-label]::before { content: attr(data-phone-label) " "; color: var(--xp-text-muted); }
+  :root:root:root body ${PHONE_MATRIX} tr > :first-child { position: sticky; inset-inline-start: 0; z-index: 1; }
+  :root:root:root body ${PHONE_MATRIX} :is(tbody, tfoot) > tr > :first-child { background-color: var(--xp-bg-surface); }
 }`
 
 /**
@@ -492,8 +493,8 @@ a:where(:not([class])):hover {
   color: var(--xp-accent-hover);
 }
 
-[hidden] {
-  display: none !important;
+:root:root:root [hidden], :root:root:root .xp-shell [hidden], :root:root:root .xp-login-shell [hidden] {
+  display: none;
 }
 
 html {
@@ -698,10 +699,10 @@ html[data-surface="xwhm"] .xp-sidebar {
 .xp-sidebar__brand > div .xp-mono[dir="ltr"] {
   min-inline-size: 0;
   max-inline-size: 100%;
-  white-space: normal !important;
-  overflow-wrap: anywhere !important;
-  flex-shrink: 1 !important;
-  overflow: visible !important;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex-shrink: 1;
+  overflow: visible;
   text-overflow: clip;
   text-align: match-parent;
 }
@@ -1373,7 +1374,7 @@ html[dir="rtl"] .xp-nav-item--active {
 }
 
 .xp-alert[hidden] {
-  display: none !important;
+  display: none;
 }
 
 .xp-alert--critical {
@@ -1452,7 +1453,7 @@ html[dir="rtl"] .xp-nav-item--active {
 }
 
 .xp-fieldset[hidden] {
-  display: none !important;
+  display: none;
 }
 
 .xp-login-aside {
@@ -2051,7 +2052,7 @@ html[dir="rtl"] :is(.xp-io-monitor, .xp-website-analytics) .xp-kpi__value {
 
 [data-mail-ip-config-form] .xp-field-value > bdi[data-mail-ip-overrides] {
   text-align: inherit;
-  white-space: pre-wrap !important;
+  white-space: pre-wrap;
 }
 
 #whm-plans [data-plan-name] {
@@ -2686,7 +2687,7 @@ ${PHONE_TABLE_ROWS_CSS}
 
 .xp-modal-backdrop[hidden],
 .xp-drawer-backdrop[hidden] {
-  display: none !important;
+  display: none;
 }
 
 .xp-cmdk-result[aria-selected="true"] {
@@ -2858,7 +2859,7 @@ ${PHONE_TABLE_ROWS_CSS}
 @media (max-width: 960px) {
   .xp-golden-grid,
   .xp-mail-tri-pane {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: 1fr;
   }
   .xp-topbar {
     block-size: auto;
@@ -3068,10 +3069,10 @@ ${PHONE_TABLE_ROWS_CSS}
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
+  :root:root:root *, :root:root:root *::before, :root:root:root *::after {
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
   }
 }
 /* Accounts workspace and row-bound confirmation. */
@@ -3176,4 +3177,72 @@ html[data-brand-logo] .xp-brand__mark svg { visibility: hidden; }
 
 ${MAIL_LAYOUT_CSS}
 ${ARABIC_TYPE_CSS}
+/* Extracted utility & surface classes replacing inline styles */
+.xp-page-search { font-family: var(--xp-font-sans-ltr); }
+.xp-page-search--arab { font-family: var(--xp-font-sans-rtl); }
+.xp-whm-bell-count { color: #ffffff; background: #b3261e; border-radius: 8px; padding-inline: 8px; }
+.xp-global-reconcile-wrap { padding: 12px var(--xp-space-card) 0; }
+.xp-reconcile-lead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.xp-reconcile-meta { min-inline-size: 0; overflow-wrap: anywhere; white-space: normal; }
+.xp-action-state__message { margin: 6px 0 0; }
+.xp-swatch[data-token="canvas"] { background: #F5F6F8; }
+.xp-swatch[data-token="text"] { background: #101828; }
+.xp-swatch[data-token="accent"] { background: #1D5BD6; }
+.xp-swatch[data-token="ok"] { background: #0E7A4E; }
+.xp-swatch[data-token="warn"] { background: #B54708; }
+.xp-swatch[data-token="critical"] { background: #B42318; }
+${Array.from({ length: 101 }, (_, i) => `.xp-meter__fill[data-meter-pct="${i}"]{width:${i}%}`).join('')}
+.xp-plan-group-title { margin: 0 0 calc(var(--xp-space-group, 24px) - var(--xp-space-field, 16px)); }
+.xp-plan-editor-fieldset { gap: var(--xp-space-card); }
+.xp-plan-identity-group { min-inline-size: 0; }
+.xp-plan-preview { gap: var(--xp-space-group, 24px); }
+.xp-plan-preview__title, .xp-plan-preview__list { margin: 0; }
+.xp-cmd-token { white-space: nowrap; }
+.xp-wrap-anywhere { overflow-wrap: anywhere; }
+.xp-card-stack { display: flex; flex-direction: column; gap: var(--xp-space-card); }
+.xp-grid-group { display: grid; gap: var(--xp-space-group, 24px); min-inline-size: 0; }
+.xp-grid-section { display: grid; gap: 32px; min-inline-size: 0; }
+.xp-grid-field { display: grid; gap: var(--xp-space-field, 16px); min-inline-size: 0; }
+.xp-mail-section-title { margin: 0; }
+.xp-mail-overview-list { margin: 8px 0 0; display: grid; gap: 8px; padding-inline-start: 16px; }
+.xp-readonly-form { display: flex; flex-direction: column; gap: 16px; margin: 0; }
+.xp-mail-unavailable-note { padding: var(--xp-space-field, 16px); display: flex; flex-direction: column; gap: 8px; }
+.xp-mail-unavailable-note__text { margin: 0; }
+.xp-userdata-guard { margin-block-end: var(--xp-space-field); }
+.xp-userdata-guard__row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.xp-userdata-guard__note { margin: 4px 0 0; font-size: 0.85rem; color: var(--xp-text-secondary); }
+.xp-userdata-path { font-size: 0.78rem; color: var(--xp-text-muted); margin-block: 4px; }
+.xp-userdata-headers-label { display: block; margin-block-start: 10px; }
+.xp-userdata-save-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-block-start: 8px; }
+.xp-userdata-save-bar__status { display: flex; align-items: center; gap: 10px; }
+.xp-card__header--group { margin-block-end: var(--xp-space-group, 24px); }
+.xp-card__header--flush { margin: 0; }
+.xp-card__header.xp-card__header--compact,
+.xp-form-group > .xp-card__header.xp-card__header--compact { margin-block-end: var(--xp-space-label, 8px); }
+.xp-row-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+.xp-row-wrap--field { display: flex; flex-wrap: wrap; gap: var(--xp-space-field, 16px); }
+.xp-file-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--xp-space-group); margin-block-end: var(--xp-space-group); }
+.xp-file-toolbar__actions { display: flex; flex-wrap: wrap; gap: var(--xp-space-field); }
+.xp-file-subpath { font-size: 0.78rem; color: var(--xp-text-muted); }
+.xp-file-editor-grid { margin-block-start: var(--xp-space-card); }
+.xp-file-editor-body { display: grid; gap: 24px; min-inline-size: 0; }
+.xp-file-fallback-label { display: flex; align-items: center; gap: 8px; min-block-size: 44px; }
+.xp-account-summary-card { padding: 12px; margin-block-end: 12px; }
+.xp-account-summary-card__row { display: flex; justify-content: space-between; align-items: center; }
+.xp-domain-switcher { width: auto; }
+.xp-form-group--card { gap: var(--xp-space-card); }
+.xp-form-group--section { gap: var(--xp-space-section, 32px); }
+.xp-form-group--min0 { min-inline-size: 0; }
+.xp-inline-bdi { display: inline; }
+.xp-btn--start { justify-self: start; }
+.xp-reseller-acl-matrix { margin-block-start: var(--xp-space-field); }
+.xp-reseller-acl-matrix__label { margin-block-end: 8px; }
+.xp-contents { display: contents; }
+.xp-mail-ip-fields { margin-block: calc(var(--xp-space-group, 24px) - var(--xp-space-field, 16px)); }
+.xp-mail-ip-overrides-pre { margin: 0; white-space: pre-wrap; }
+.xp-mt-diff { margin-block-start: calc(var(--xp-space-group, 24px) - var(--xp-space-field, 16px)); }
+.xp-input--ltr-edge { text-align: left; }
+html[dir="rtl"] .xp-input--ltr-edge { text-align: right; }
+.xp-toast-region { position: fixed; inset-block-end: 20px; inset-inline-end: 20px; z-index: 95; display: flex; flex-direction: column; gap: 10px; max-inline-size: 420px; }
+:root:root:root [hidden], :root:root:root .xp-shell [hidden], :root:root:root .xp-login-shell [hidden] { display: none; }
 `

@@ -252,7 +252,7 @@ function bindSecSecurity(askDialog: Ask | undefined): void {
         k.rows('exceptions', granted.map(id => {
           const account = accounts.find(item => item.id === id)
           return [k.technical(account?.username ?? id), !account ? t('Not a current account; it is dropped with the next change') : account.jailedShell ? t('Jailed shell: stays restricted') : !p!.restricted ? t('Not needed while compilers are enabled for all users')
-            : !group ? t('Granted; group membership not read') : group.members.includes(account.username) ? t('In the compiler group') : t('Not in the compiler group yet')]
+            : !group ? t('Granted; group membership pending') : group.members.includes(account.username) ? t('In the compiler group') : t('Not in the compiler group yet')]
         }), p?.restricted ? t('No accounts are granted. Only root can run the compilers.') : t('No accounts are granted.'), 2)
         const select = k.input<HTMLSelectElement>('account')
         if (select) {

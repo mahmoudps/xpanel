@@ -904,13 +904,22 @@ async function paletteNativeInput(page, state, expect, observations) {
 
 async function paletteVisibility(page, state, expect, observations) {
   if (state.kind === 'palette-unqualified') {
-    await expect(page.locator('[data-xp-cmdk],[data-action="open-cmdk"],[data-cmdk-item]')).toHaveCount(0)
     await expect(page.locator('[data-xp-sidebar] a[data-nav-route]')).not.toHaveCount(0)
-    await page.locator('#main-content:visible').first().focus()
-    for (const key of ['Control+k', '/', 'g', 'a', 'g', 'f']) await page.keyboard.press(key)
+    await expect(page.locator('[data-action="open-cmdk"]')).toHaveCount(1)
+    await openPalette(page, expect)
+    const allItems = await page.locator('[data-cmdk-item]').evaluateAll(elements => elements.map(element => element.dataset.cmdkItem).sort())
+    const pageItems = allItems.filter(item => !item.startsWith('action:'))
+    const sidebar = await page.locator('[data-xp-sidebar] a[data-nav-route]').evaluateAll(elements => elements.map(element => element.dataset.navRoute).sort())
+    assert.deepEqual(pageItems, sidebar, 'Signed-in unqualified pages expose only the authorized sidebar routes in the command palette')
+    assert.ok(pageItems.length > 0 && pageItems.every(path => !path.startsWith('/design/')), 'The unqualified command palette must omit design specimen routes')
+    assert.ok(pageItems.every(path => path !== '/whm' && !path.startsWith('/whm/')), 'The signed-in account-owner palette must omit administrator destinations')
+    await page.locator('[data-cmdk-search]').fill('/whm')
+    await expect(page.locator(paletteOptions)).toHaveCount(0)
+    await expect(page.locator('[data-cmdk-empty]')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#main-content:visible').first()).toBeFocused()
     assertContext(page.url(), state)
-    await expect(page.locator('[data-xp-cmdk],[data-cmdk-item]')).toHaveCount(0)
-    observations.push({ check: 'unqualified-palette-absence', synthetic_original_catalog: true, standalone_summary_dto: true, reachable_authenticated_http_path: false, palette_count: 0, enabled_shortcut_destinations: 0, production_authorization_proof: false })
+    observations.push({ check: 'unqualified-palette-authorized-entries', synthetic_original_catalog: true, standalone_summary_dto: true, reachable_authenticated_http_path: false, palette_count: allItems.length, page_count: pageItems.length, navigation_routes_observed: sidebar.length, palette_omits_admin_and_design_routes: true, enabled_admin_destinations: 0, production_authorization_proof: false })
     return
   }
   await openPalette(page, expect)

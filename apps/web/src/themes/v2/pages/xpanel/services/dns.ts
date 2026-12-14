@@ -1,7 +1,7 @@
 import { dnsEditorTemplates } from '../../../client-templates/data-workspaces.ts'
 import type { PanelSurfaceProps } from '../../../../contract.ts'
 import { v2Messages } from '../../../messages.ts'
-import { card, statusPill } from '../../../components/index.ts'
+import { card, statusPill, tabPanel, tabs } from '../../../components/index.ts'
 import { escapeHtml } from '../../../html.ts'
 import { renderV2DnssecCard } from './dnssec.ts'
 import { listFilter, listFilterEmpty, missingServiceAccount, phoneLabels, serviceButton, serviceFacts, serviceField, serviceHeader, serviceSelect, technical, type PanelServiceAuthority } from './common.ts'
@@ -30,10 +30,9 @@ export function renderV2DnsPage(props: PanelSurfaceProps, authority: PanelServic
   const newZone = serviceField('v2-dns-new-name', t('New zone name'), `<input id="v2-dns-new-name" data-dns-new-name dir="ltr" type="text" autocomplete="off" disabled>`)
   const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('DNS records'))}"><table class="v2-table"${phoneLabels(heads)}><thead><tr>${heads.map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-dns-records><tr><td colspan="6">${escapeHtml(t('Pending'))}</td></tr></tbody></table></div>`
   const editor = card({
-    title: t('Records and zone editor'), titleId: 'v2-dns-records-heading',
-    description: t(msgctxt('theme:v2', 'Changes are saved as desired state. Saving does not prove public DNS propagation.')),
+    flush: true,
     hooks: { 'data-list-filter': true },
-    bodyHtml: `${filter}${table}${listFilterEmpty(t('No records match the current filter.'))}<p data-dns-status data-state="unread" role="status">${escapeHtml(canManage ? t('Pending') : t('Zone editing is unavailable here. Saved zone records were not read and no change is possible.'))}</p><div class="v2-panel-service__actions">${serviceButton(t('Save zone'), { 'data-dns-save': true }, true, true)}${serviceButton(t('Delete zone'), { 'data-dns-delete': true }, true)}</div><fieldset><legend>${escapeHtml(t('Add zone'))}</legend><div class="v2-panel-service__fields">${accountPicker}${newZone}</div><div class="v2-panel-service__actions">${serviceButton(t('Add zone'), { 'data-dns-add-zone': true }, true)}</div></fieldset>${dnsEditorTemplates(message => escapeHtml(t(message)))}`,
+    bodyHtml: `<div class="v2-panel-service__inset">${filter}</div>${table}${listFilterEmpty(t('No records match the current filter.'))}<div class="v2-panel-service__inset v2-panel-service__inset--foot"><p data-dns-status data-state="unread" role="status">${escapeHtml(canManage ? t('Pending') : t('Zone editing is unavailable here. Saved zone records were not read and no change is possible.'))}</p><div class="v2-panel-service__actions">${serviceButton(t('Save zone'), { 'data-dns-save': true }, true, true)}${serviceButton(t('Delete zone'), { 'data-dns-delete': true }, true)}</div><details class="v2-panel-service__disclosure"><summary>${escapeHtml(t('Add zone'))}</summary><fieldset><legend>${escapeHtml(t('Add zone'))}</legend><div class="v2-panel-service__fields">${accountPicker}${newZone}</div><div class="v2-panel-service__actions">${serviceButton(t('Add zone'), { 'data-dns-add-zone': true }, true)}</div></fieldset></details></div>${dnsEditorTemplates(message => escapeHtml(t(message)))}`,
   })
   const summary = card({
     title: selected?.name ?? t('Zone'), titleId: 'v2-dns-summary-heading',
@@ -58,5 +57,12 @@ export function renderV2DnsPage(props: PanelSurfaceProps, authority: PanelServic
     title: t(msgctxt('theme:v2', 'Record types')), titleId: 'v2-dns-types-heading',
     bodyHtml: `<div class="v2-panel-service__note"><p>${escapeHtml(t(msgctxt('theme:v2', 'A and AAAA point to addresses. CNAME points to another host name. MX and SRV include a priority; TXT and CAA store their record content.')))}</p><p>${escapeHtml(t(msgctxt('theme:v2', 'The row editor validates the name, type, content, TTL and priority before saving the zone.')))}</p></div>`,
   })
-  return `<section class="v2-panel-service"${readOnly || !account ? ' data-readonly="true"' : ''} data-v2-panel-service="dns"><div class="v2-panel-service__editor" data-dns-editor${canManage ? '' : ' data-readonly="true"'}>${serviceHeader(t, '/domains/zone-editor', t('Zone editor'), t('Review records and check deliverability separately.'), { actionsHtml: zonePicker + serviceButton(t('Add record'), { 'data-dns-add-record': true }, true, true) })}${summary}${delivery}${editor}</div>${account ? renderV2DnssecCard(t, { zones: domains.map(domain => domain.name), ...(selected ? { selected: selected.name } : {}), connected: !readOnly && authority.qualifiedTools?.has('dnssec') === true }) : ''}<aside class="v2-panel-service__pair" aria-label="${escapeHtml(t('Workspace information'))}">${process}${reference}</aside></section>`
+  const dnssecCard = account ? renderV2DnssecCard(t, { zones: domains.map(domain => domain.name), ...(selected ? { selected: selected.name } : {}), connected: !readOnly && authority.qualifiedTools?.has('dnssec') === true }) : ''
+  const dnsTabs: readonly (readonly [string, string, string])[] = [
+    ['summary', t('Zone'), `<div class="v2-panel-service__pair">${summary}${delivery}</div>`],
+    ...(dnssecCard ? [['dnssec', 'DNSSEC', dnssecCard] as const] : []),
+    ['reference', t('Workspace information'), `<div class="v2-panel-service__pair">${process}${reference}</div>`],
+  ]
+  const detailsTabs = `<div class="v2-panel-service__tabs" data-presentation-tabs="panels">${tabs({ label: t('Zone editor'), tabs: dnsTabs.map(([key, label], index) => ({ id: `v2-dns-tab-${key}`, label, panelId: `v2-dns-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${dnsTabs.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-dns-panel-${key}`, tabId: `v2-dns-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
+  return `<section class="v2-panel-service"${readOnly || !account ? ' data-readonly="true"' : ''} data-v2-panel-service="dns"><div class="v2-panel-service__editor" data-dns-editor${canManage ? '' : ' data-readonly="true"'}>${serviceHeader(t, '/domains/zone-editor', t('Zone editor'), t('Review records and check deliverability separately.'), { actionsHtml: zonePicker + serviceButton(t('Add record'), { 'data-dns-add-record': true }, true, true) })}${editor}</div>${detailsTabs}</section>`
 }

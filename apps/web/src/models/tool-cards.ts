@@ -56,7 +56,7 @@ export const configAsCodeCard: ToolCard = { id: 'config-as-code', title: msgid('
 export const panelBackupsCard: ToolCard = { id: 'panel-backups', title: msgid('Panel data backups'), root: { 'data-panel-backups': true }, blocks: [
   { kind: 'note', text: msgid('A snapshot holds the saved desired state and a copy of the index database. A restore copies the desired state back and reconciles the server. Sign-in principals and the audit log stay as they are.') },
   { kind: 'facts', rows: [{ label: msgid('Restore folder'), hooks: { 'data-panel-backup-folder': true }, technical: true }] },
-  { kind: 'table', label: msgid('Panel snapshots'), columns: [msgid('Snapshot'), msgid('Created (UTC)'), msgid('Size')], hooks: { 'data-panel-backup-rows': true }, empty: msgid('Not read') },
+  { kind: 'table', label: msgid('Panel snapshots'), columns: [msgid('Snapshot'), msgid('Created (UTC)'), msgid('Size')], hooks: { 'data-panel-backup-rows': true }, empty: msgid('Pending') },
   { kind: 'fields', fields: [
     { kind: 'select', id: 'panel-backup-select', label: msgid('Snapshot'), hooks: { 'data-panel-backup-select': true }, options: [['', msgid('Select a snapshot')]] },
     { kind: 'file', id: 'panel-backup-file', label: msgid('Upload a snapshot'), hooks: { 'data-panel-backup-file': true }, accept: '.gz,.zst' },
@@ -98,7 +98,7 @@ export const apiShellCard = (surface: 'account' | 'administrator'): ToolCard => 
 
 export const projectsCard: ToolCard = { id: 'application-projects', title: msgid('Go & Java projects'), root: { 'data-sw-projects-manager': true }, blocks: [
   { kind: 'note', text: msgid('Each project is one service in the account slice with the account limits. It listens on a private port only its owner can reach, and Nginx reaches it through a root-owned socket.') },
-  { kind: 'table', label: msgid('Go & Java projects'), columns: [msgid('Project'), msgid('Account'), msgid('Runtime'), msgid('Port'), msgid('Address'), msgid('State')], hooks: { 'data-sw-projects-rows': true }, empty: msgid('Not read') },
+  { kind: 'table', label: msgid('Go & Java projects'), columns: [msgid('Project'), msgid('Account'), msgid('Runtime'), msgid('Port'), msgid('Address'), msgid('State')], hooks: { 'data-sw-projects-rows': true }, empty: msgid('Pending') },
   { kind: 'fields', fields: [{ kind: 'select', id: 'sw-project-select', label: msgid('Project'), hooks: { 'data-sw-project-select': true }, options: [['', msgid('Select a project')]] }] },
   { kind: 'actions', buttons: [
     { label: msgid('Start'), hooks: { 'data-sw-project-action': 'app.start' } }, { label: msgid('Stop'), hooks: { 'data-sw-project-action': 'app.stop' } }, { label: msgid('Restart'), hooks: { 'data-sw-project-action': 'app.restart' } },
@@ -125,8 +125,8 @@ export const projectsCard: ToolCard = { id: 'application-projects', title: msgid
 
 export const pythonRuntimesCard: ToolCard = { id: 'python-runtimes', title: msgid('Python versions and environments'), root: { 'data-python-runtimes': true }, blocks: [
   { kind: 'note', text: msgid('Interpreter versions come from the distribution packages listed on this page. A named environment belongs to one account, under python-envs in its home, and a Python application of that account can run in it.') },
-  { kind: 'table', label: msgid('Interpreters on this server'), columns: [msgid('Version'), msgid('State'), msgid('Installed version')], hooks: { 'data-python-versions': true }, empty: msgid('Not read') },
-  { kind: 'table', label: msgid('Named environments'), columns: [msgid('Environment'), msgid('Account'), msgid('Python'), msgid('State')], hooks: { 'data-python-envs': true }, empty: msgid('Not read') },
+  { kind: 'table', label: msgid('Interpreters on this server'), columns: [msgid('Version'), msgid('State'), msgid('Installed version')], hooks: { 'data-python-versions': true }, empty: msgid('Pending') },
+  { kind: 'table', label: msgid('Named environments'), columns: [msgid('Environment'), msgid('Account'), msgid('Python'), msgid('State')], hooks: { 'data-python-envs': true }, empty: msgid('Pending') },
   { kind: 'fields', fields: [
     { kind: 'select', id: 'python-env-select', label: msgid('Environment'), hooks: { 'data-python-env-select': true }, options: [['', msgid('Select an environment')]] },
     { kind: 'select', id: 'python-env-account', label: msgid('Account'), hooks: { 'data-python-env-account': true }, options: [['', msgid('Read environments first')]] },
@@ -140,7 +140,7 @@ export const pythonRuntimesCard: ToolCard = { id: 'python-runtimes', title: msgi
 export const pearPackagesCard = (accountId: string): ToolCard => ({ id: 'pear-packages', title: msgid('PHP PEAR packages'), root: { 'data-account-packages': true, 'data-account': accountId }, blocks: [
   { kind: 'note', text: msgid('Packages install into your private PEAR library. The installer runs as your account and writes only inside your home directory.') },
   { kind: 'facts', rows: [{ label: msgid('Library path'), hooks: { 'data-packages-library': true }, technical: true }, { label: msgid('PHP version'), hooks: { 'data-packages-php': true }, technical: true }, { label: msgid('Add this line to a PHP script'), hooks: { 'data-packages-snippet': true }, technical: true }] },
-  { kind: 'table', label: msgid('Installed packages'), columns: [msgid('Package'), msgid('Version')], hooks: { 'data-packages-installed': true }, empty: msgid('Not read') },
+  { kind: 'table', label: msgid('Installed packages'), columns: [msgid('Package'), msgid('Version')], hooks: { 'data-packages-installed': true }, empty: msgid('Pending') },
   { kind: 'fields', fields: [{ kind: 'select', id: 'packages-select', label: msgid('Package'), hooks: { 'data-packages-select': true }, options: [['', msgid('Select a package')]] }] },
   { kind: 'actions', buttons: [{ label: msgid('Update'), hooks: { 'data-package-op': 'update' } }, { label: msgid('Reinstall'), hooks: { 'data-package-op': 'reinstall' } }, { label: msgid('Uninstall'), hooks: { 'data-package-op': 'remove' }, danger: true }, { label: msgid('Package documentation'), hooks: { 'data-packages-docs': true } }, { label: msgid('Refresh'), hooks: { 'data-packages-refresh': true } }] },
   { kind: 'fields', fields: [
@@ -149,7 +149,7 @@ export const pearPackagesCard = (accountId: string): ToolCard => ({ id: 'pear-pa
   ] },
   { kind: 'actions', buttons: [{ label: msgid('Install'), hooks: { 'data-package-op': 'install' }, primary: true }, { label: msgid('Search'), hooks: { 'data-packages-search-run': true } }] },
   { kind: 'table', label: msgid('Search results'), columns: [msgid('Package'), msgid('Version'), msgid('Description')], hooks: { 'data-packages-results': true }, empty: msgid('No search has run.') },
-  { kind: 'table', label: msgid('System packages'), columns: [msgid('Package'), msgid('Version')], hooks: { 'data-packages-system': true }, empty: msgid('Not read') },
+  { kind: 'table', label: msgid('System packages'), columns: [msgid('Package'), msgid('Version')], hooks: { 'data-packages-system': true }, empty: msgid('Pending') },
   { kind: 'status', text: msgid('Packages have not been read.'), hooks: { 'data-packages-status': true } },
 ] })
 

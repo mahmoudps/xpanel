@@ -26,7 +26,7 @@ describe('WHM DNS tools renderer', () => {
   it('renders Arabic RTL copy with ASCII digits and technical values isolated left-to-right', () => {
     const html = renderWhmDnsToolsWorkspace({ locale: 'ar', canRead: true, canManage: true })
     expect(html).toContain('dir="rtl"'); expect(html).toContain('lang="ar"')
-    expect(html).toContain('<bdi dir="ltr" data-whm-dns-tools-fact="observed-at">غير مقروء</bdi>')
+    expect(html).toContain('<bdi dir="ltr" data-whm-dns-tools-fact="observed-at">قيد الانتظار</bdi>')
     expect(html).toContain('127.0.0.1'); expect(html).toContain('32')
     expect(html).toContain('type="number" dir="ltr"'); expect(html).toContain('type="search" dir="ltr" maxlength="253"')
     expect(html).toContain('href="/whm/dns?lang=ar"')

@@ -116,7 +116,7 @@ describe('service detail client binding', () => {
     const panel = document.querySelector<HTMLTableRowElement>('tr[data-endpoint="panel"]')!
     expect(panel.textContent).toContain('443, 2083, 2087, 2096')
     expect(panel.textContent).toContain('panel.example.test, whm.panel.example.test')
-    expect(panel.textContent).toContain('Present (not read)')
+    expect(panel.textContent).toContain('Present (pending)')
     expect(panel.textContent).toContain('Expires within 30 days')
     expect(panel.textContent).toContain('2026-11-10 00:00 UTC')
     expect(document.querySelector('tr[data-endpoint="postfix"]')!.textContent).toContain('xPanel does not render a certificate path for this service.')
@@ -152,7 +152,7 @@ describe('service detail client binding', () => {
   it('shows a failed read without inventing values', async () => {
     boot(async () => { throw new Error('down') }); await tick()
     expect(status().dataset.state).toBe('failed'); expect(status().getAttribute('role')).toBe('alert')
-    expect(fact('state')).toBe('Not read')
+    expect(fact('state')).toBe('Pending')
     expect(document.querySelector<HTMLButtonElement>('[data-whm-service-detail-restart]')!.disabled).toBe(true)
     mount(); boot(async () => ({ ...dns(), kind: 'ftp' })); await tick()
     expect(status().dataset.state).toBe('failed')
@@ -163,7 +163,7 @@ describe('service detail client binding', () => {
       expect(status().textContent).toBe('قُرئت من المضيف. لم يُغيّر شيء.')
       expect(document.body.textContent).not.toMatch(/[\u0660-\u0669\u06f0-\u06f9]/)
     }
-    expect(document.querySelector('tr[data-endpoint="panel"]')!.textContent).toContain('موجود (لم يُقرأ)')
+    expect(document.querySelector('tr[data-endpoint="panel"]')!.textContent).toContain('موجود (قيد الانتظار)')
     mount('dns', 'ar'); boot(async (_method: string, path: string) => path.includes('zone-check') ? { zone: 'example.com', observedAt: at, state: 'failed', records: 3, errors: 1, warnings: 0, messages: [] } : dns()); await tick()
     document.querySelector<HTMLButtonElement>('[data-whm-service-detail-check-zone="example.com"]')!.click(); await tick()
     expect(document.querySelector('[data-whm-service-detail-check]')!.textContent).toBe('لم تجتز المنطقة \u2066example.com\u2069 فحص pdnsutil check-zone: السجلات 3، الأخطاء 1، التحذيرات 0.')
@@ -240,7 +240,7 @@ describe.each(['classic', 'v2'] as const)('%s DNS finite button contract', theme
     expect(send).not.toHaveBeenCalled(); expect(ask).not.toHaveBeenCalled()
     expect(status().dataset.state).toBe('unavailable')
     expect([...document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input,select,button')].every(control => control.disabled)).toBe(true)
-    expect(fact('state')).toBe(theme === 'v2' ? '—' : 'Not read')
+    expect(fact('state')).toBe(theme === 'v2' ? '—' : 'Pending')
   })
   it('retains independent read authority without restart authority', async () => {
     mountServiceTheme(theme, 'dns', 'en', true, false)
@@ -260,7 +260,7 @@ describe.each(['classic', 'v2'] as const)('%s DNS finite button contract', theme
     dnsPrototype().remove()
     if (settlement === 'resolved') resolve(dns()); else reject(new Error('unavailable'))
     await tick()
-    expect(status().dataset.state).toBe('unavailable'); expect(fact('state')).toBe(theme === 'v2' ? '—' : 'Not read')
+    expect(status().dataset.state).toBe('unavailable'); expect(fact('state')).toBe(theme === 'v2' ? '—' : 'Pending')
     expect(document.querySelector('[data-whm-service-detail-check-zone]')).toBeNull()
     const refresh = document.querySelector<HTMLButtonElement>('[data-whm-service-detail-refresh]')!
     expect(refresh.disabled).toBe(true); refresh.disabled = false; refresh.click(); await tick()

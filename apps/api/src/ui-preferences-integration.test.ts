@@ -644,7 +644,9 @@ describe('normal saved V2 owner Resources without host qualification', () => {
       expect(ancestors.some(node => node.attrs.get('data-readonly') === 'true' && node.attrs.get('data-qualified') === 'false')).toBe(true)
       const owned = nodes.filter((node, index) => node.namespace === 'html' && node.template < 0 && within(index))
       expect(owned.filter(node => node.tag === 'form')).toHaveLength(0)
-      const controls = owned.filter(node => ['input', 'select', 'textarea', 'button'].includes(node.tag))
+      const tabControls = owned.filter(node => node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab'))
+      expect(tabControls.every(node => node.attrs.get('type') === 'button' && !node.attrs.has('data-action'))).toBe(true)
+      const controls = owned.filter(node => ['input', 'select', 'textarea', 'button'].includes(node.tag) && !(node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab')))
       // No reader, so no control can act: no refresh is drawn, and the approved IO direction stays disabled.
       expect(controls.map(node => [node.tag, node.attrs.has('disabled')])).toEqual([['button', true], ['button', true]])
       const readings = owned.filter(node => node.attrs.has('data-resource-state'))
@@ -654,7 +656,7 @@ describe('normal saved V2 owner Resources without host qualification', () => {
       expect(owned.filter(node => node.attrs.has('data-resource-observation')).every(node => node.attrs.get('data-resource-observation') === 'unread')).toBe(true)
       // The stored 1024 MiB disk limit is shown in the product's binary byte format.
       expect(storedPlan.resources.diskMb).toBe(1024)
-      expect(body).toContain('1.00 GiB')
+      expect(body).toContain('1.00 GiB')
       expect(body).not.toContain(account.contactEmail)
       expect(documentFlow.observations).toHaveLength(1)
       expect(documentFlow.observations[0]).toMatchObject({ uiTheme: 'v2', qualified: false })

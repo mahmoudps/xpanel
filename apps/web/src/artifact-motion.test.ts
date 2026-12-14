@@ -23,8 +23,8 @@ describe('artifact motion values', () => {
 
   it('removes animation and transition when the reader asks for reduced motion', () => {
     expect(DESIGN_TOKENS_CSS).toContain('@media (prefers-reduced-motion: reduce)')
-    expect(DESIGN_TOKENS_CSS).toContain('animation: none !important')
-    expect(DESIGN_TOKENS_CSS).toContain('transition: none !important')
+    expect(DESIGN_TOKENS_CSS).toContain('animation: none;')
+    expect(DESIGN_TOKENS_CSS).toContain('transition: none;')
   })
 
   it('keeps the inbox selection and compose pressed colours from the mail artboards', () => {

@@ -22,16 +22,15 @@ function folderIcon(id: string): string {
 
 function folder(item: MailFolderFacts): string {
   const glyph = folderIcon(item.id)
-  const label = `<span class="v2-mail-folder__label">${escapeHtml(item.label)}</span>${item.count === undefined ? '' : `<span class="v2-num" data-mail-count="${escapeHtml(item.id)}">${item.count}</span>`}`
+  const label = `<span class="v2-mail-folder__label">${escapeHtml(item.label)}</span>${item.count === undefined ? '' : ` <span class="v2-num" data-mail-count="${escapeHtml(item.id)}">${item.count}</span>`}`
   const attrs = ` data-mail-folder="${escapeHtml(item.id)}" title="${escapeHtml(item.label)}"${item.current ? ' aria-current="page"' : ''}`
-  const folderAria = item.count === undefined ? item.label : `${item.label} ${item.count}`
-  return `<li>${item.href ? `<a class="v2-mail-folder" href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.href)}" aria-label="${escapeHtml(folderAria)}"${attrs}>${glyph}${label}</a>` : `<span class="v2-mail-folder"${attrs}>${glyph}${label}</span>`}</li>`
+  return `<li>${item.href ? `<a class="v2-mail-folder" href="${escapeHtml(item.href)}" data-nav-route="${escapeHtml(item.href)}"${attrs}>${glyph}${label}</a>` : `<span class="v2-mail-folder"${attrs}>${glyph}${label}</span>`}</li>`
 }
 
 /** Only core-qualified folder links are interactive; observed names alone never grant folder access. */
 export function renderV2MailSidebar(t: Translate, view: MailPageFacts, access: Pick<MailSurfaceProps, 'visibility' | 'catalog'>): string {
   const composeLabel = escapeHtml(t('Compose'))
-  const compose = view.canCompose ? `<a class="v2-btn v2-btn--primary" href="/mail/compose" data-nav-route="/mail/compose" aria-label="${composeLabel}" title="${composeLabel}"${view.route === '/mail/compose' ? ' aria-current="page"' : ''}>${mailIcon('compose')}<span class="v2-mail-compose__label">${composeLabel}</span></a>` : ''
+  const compose = view.canCompose ? `<a class="v2-btn v2-btn--primary" href="/mail/compose" data-nav-route="/mail/compose" title="${composeLabel}"${view.route === '/mail/compose' ? ' aria-current="page"' : ''}>${mailIcon('compose')}<span class="v2-mail-compose__label">${composeLabel}</span></a>` : ''
   const manage = view.folderManageHref ? `<a class="v2-btn v2-btn--ghost" href="${escapeHtml(view.folderManageHref)}">${escapeHtml(t('Manage'))}</a>` : ''
   const pct = view.quota.percent === null ? null : Math.max(0, Math.min(100, view.quota.percent))
   const quota = pct === null ? '' : `<progress class="v2-mail-storage__track" role="meter" aria-label="${escapeHtml(t('Mailbox quota'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" value="${pct}" max="100"></progress>`

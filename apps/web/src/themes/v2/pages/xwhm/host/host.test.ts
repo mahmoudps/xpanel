@@ -166,15 +166,21 @@ describe('v2 host page authorization and observations', () => {
     expect(html).not.toContain('>8.4<')
   })
 
-  it('lays the firewall out as the board: guard notice, switch beside the ruleset, counted tabs and a review state', () => {
+  it('lays the firewall out without a top notice wall, with inactive tab panels hidden, switch beside ruleset, counted tabs and a review state', () => {
     const rule = { id: 'r1', kind: 'port' as const, action: 'accept' as const, protocol: 'tcp' as const, port: '8443', source: null, forwardTo: null, list: null, comment: '', enabled: true }
     const html = renderV2WhmFirewall({ ...root, firewallRules: [rule] })
-    expect(html).toMatch(/class="v2-notice v2-notice--info"[^>]*>[\s\S]*trusted session address/)
+    expect(html).not.toContain('class="v2-notice v2-notice--info"')
+    expect(html.slice(html.indexOf('data-whm-ops-section="firewall-review"'))).toContain('trusted session address')
     expect(html).toContain('<div class="v2-host__power" data-whm-firewall-policy')
     expect(html).toMatch(/data-whm-firewall-tab="port" disabled>Ports<span class="v2-count v2-num">1<\/span>/)
     expect(html).toMatch(/data-whm-firewall-tab="banned" disabled>Temporary blocks<\/button>/)
     expect(html).toContain('href="#v2-host-firewall-create-heading"')
     expect(html).toContain('id="v2-host-firewall-create-heading"')
+    expect(html).toMatch(/id="v2-firewall-panel-port" role="tabpanel"[^>]*>/)
+    expect(html).not.toMatch(/id="v2-firewall-panel-port" role="tabpanel"[^>]*\shidden\b/)
+    for (const kind of ['ip', 'forward', 'banned', 'icmp', 'prefix-list']) {
+      expect(html).toMatch(new RegExp(`id="v2-firewall-panel-${kind}" role="tabpanel"[^>]*\\shidden\\b`))
+    }
     // Without a qualified read no count is shown on any tab and the review stays unread.
     const unread = renderV2WhmFirewall({ ...root, catalog: [], firewallRules: [rule] })
     expect(unread).not.toContain('v2-count')

@@ -47,7 +47,7 @@ const anchor = (id: string) => 'v2-reseller-' + id.replace(/[^A-Za-z0-9-]/g, cha
 const value = (t: Translate, limit: Limit | undefined, unit = '') => limit === undefined ? '—' : limit === 'unlimited' ? escapeHtml(t('Unlimited')) : technical(`${limit}${unit ? ' ' + unit : ''}`)
 const ratioHtml = (usedHtml: string, limitHtml: string) => `<span class="v2-reseller-ratio" dir="ltr"><bdi>${usedHtml}</bdi> / <bdi>${limitHtml}</bdi></span>`
 
-/** Stored suspension only; the sign-in state itself is not read. */
+/** Stored suspension only; active sign-in state is omitted here. */
 const suspension = (t: Translate, reseller: Reseller): string => statusPill({ tone: reseller.suspended ? 'warn' : 'ok', label: t(reseller.suspended ? msgid('Suspended') : msgid('Active')) })
 
 /** All resellers' measured totals; unavailable when any reseller's source is. */

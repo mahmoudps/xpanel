@@ -13,7 +13,7 @@ export const ACCOUNT_PREFLIGHT_CLIENT_BINDING = /* js */ String.raw`(function ()
 
   function formatMib(value) {
     if (value === 'unlimited') return t('Unlimited');
-    if (typeof value !== 'number' || !Number.isFinite(value)) return t('Candidate not read');
+    if (typeof value !== 'number' || !Number.isFinite(value)) return t('Pending');
     if (value >= 1024) return (value / 1024).toFixed(2) + '\u00a0GiB';
     return String(value) + '\u00a0MiB';
   }
@@ -97,8 +97,8 @@ export const ACCOUNT_PREFLIGHT_CLIENT_BINDING = /* js */ String.raw`(function ()
           setCheck('username', t('Checked when submitted'), '');
           setCheck('primaryDomain', t('Checked when submitted'), '');
           setCheck('capacity', t('Checked when submitted'), '');
-          setOwnerFact('accountsAfter', t('Candidate not read'));
-          setOwnerFact('assignedDiskAfter', t('Candidate not read'));
+          setOwnerFact('accountsAfter', t('Pending'));
+          setOwnerFact('assignedDiskAfter', t('Pending'));
           resetArtifacts();
           return;
         }
@@ -134,8 +134,8 @@ export const ACCOUNT_PREFLIGHT_CLIENT_BINDING = /* js */ String.raw`(function ()
               if (data.capacity.status === 'fits') setCheck('capacity', t('Fits owner capacity'), 'ok');
               else if (data.capacity.status === 'exceeds') setCheck('capacity', t('Exceeds owner capacity'), 'bad');
               else setCheck('capacity', t('Checked when submitted'), '');
-              setOwnerFact('accountsAfter', data.capacity.accountsAfter !== null && data.capacity.accountsAfter !== undefined ? String(data.capacity.accountsAfter) : t('Candidate not read'));
-              setOwnerFact('assignedDiskAfter', data.capacity.assignedDiskMbAfter !== null && data.capacity.assignedDiskMbAfter !== undefined ? formatMib(data.capacity.assignedDiskMbAfter) : t('Candidate not read'));
+              setOwnerFact('accountsAfter', data.capacity.accountsAfter !== null && data.capacity.accountsAfter !== undefined ? String(data.capacity.accountsAfter) : t('Pending'));
+              setOwnerFact('assignedDiskAfter', data.capacity.assignedDiskMbAfter !== null && data.capacity.assignedDiskMbAfter !== undefined ? formatMib(data.capacity.assignedDiskMbAfter) : t('Pending'));
               if (typeof data.capacity.limitsSummary === 'string' && data.capacity.limitsSummary) {
                 setOwnerFact('limitsSummary', data.capacity.limitsSummary);
               }
@@ -178,8 +178,8 @@ export const ACCOUNT_PREFLIGHT_CLIENT_BINDING = /* js */ String.raw`(function ()
         setCheck('username', t('Validating on input...'), '');
         setCheck('primaryDomain', t('Validating on input...'), '');
         setCheck('capacity', t('Validating on input...'), '');
-        setOwnerFact('accountsAfter', t('Candidate not read'));
-        setOwnerFact('assignedDiskAfter', t('Candidate not read'));
+        setOwnerFact('accountsAfter', t('Pending'));
+        setOwnerFact('assignedDiskAfter', t('Pending'));
         resetArtifacts();
       });
       if ((usernameInput && usernameInput.value.trim()) || (domainInput && domainInput.value.trim()) || checkedValue(planInputs)) {

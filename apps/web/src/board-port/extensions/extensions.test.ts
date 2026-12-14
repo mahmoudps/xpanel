@@ -68,7 +68,7 @@ describe('account and store extension presentation boundaries', () => {
     const plan = { ...basePlan, id: 'wrong-plan', name: 'Wrong plan marker', caps: { ...basePlan.caps, mailboxes: 98765 } }
     const html = renderEmailAccountsExtension({ locale: 'en', principal, account, plan })
     assert.doesNotMatch(html, /Wrong plan marker|98765/)
-    assert.match(html, /Not read/)
+    assert.match(html, /Pending/)
     const deliverability = renderAccountPagesExtension({ locale: 'ar', principal, account, route: '/email/deliverability', mutationsQualified: true })
     assert.match(deliverability, /data-mail-card="deliverability"/)
     assert.match(deliverability, /data-mail-card="email-routing"/)

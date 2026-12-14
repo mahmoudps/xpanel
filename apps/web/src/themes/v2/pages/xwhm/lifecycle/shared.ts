@@ -108,6 +108,7 @@ export const LIFECYCLE_PAGES_CSS = `.v2-lifecycle{display:flex;flex-direction:co
 .v2-lifecycle__grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(260px,1fr);gap:24px;align-items:stretch}
 .v2-lifecycle__grid>.v2-lifecycle__column>.v2-card:last-child{flex:1 1 auto}
 .v2-lifecycle__column,.v2-lifecycle__group{display:flex;flex-direction:column;gap:24px;min-inline-size:0}
+.v2-lifecycle [hidden]{display:none}
 .v2-lifecycle__fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:16px;min-inline-size:0}
 .v2-lifecycle dl.v2-lifecycle__fields{grid-template-columns:repeat(auto-fill,minmax(min(200px,calc(50% - 8px)),1fr))}
 .v2-lifecycle dl.v2-lifecycle__fields dd{font-variant-numeric:tabular-nums}

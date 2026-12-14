@@ -19,7 +19,7 @@
 }
 
 :where([data-ui-theme="v2"]) a:hover {
-  color: var(--accent-fill-hover);
+  color: color-mix(in srgb, var(--accent) 75%, var(--text));
   text-decoration: underline;
 }
 
@@ -62,7 +62,7 @@
   transform: scaleX(-1);
 }
 
-[data-ui-theme="v2"] [hidden] {
+[data-ui-theme="v2"] [hidden][hidden] {
   display: none;
 }
 

@@ -47,7 +47,7 @@ export function renderAppShell(props: AppShellProps): string {
   return `<div class="${joinClasses('ds-shell')}" data-surface="${escapeAttr(props.surface)}"${collapsedAttr}>` +
     `<aside class="ds-sidebar" data-xp-sidebar aria-label="${escapeAttr(t('Toggle navigation'))}">` +
       `<div class="ds-sidebar__brand">${props.brandHtml}` +
-        `<button type="button" class="ds-btn ds-btn--ghost" data-action="toggle-sidebar-collapse" aria-label="${escapeAttr(collapseLabel)}" aria-expanded="${props.collapsed ? 'false' : 'true'}"><span aria-hidden="true">&lsaquo;</span></button>` +
+        `<button type="button" class="ds-btn ds-btn--ghost" data-action="toggle-sidebar-collapse" aria-label="${escapeAttr(collapseLabel)}" aria-expanded="${props.collapsed ? 'false' : 'true'}"><span class="ds-icon--dir" aria-hidden="true">&lsaquo;</span></button>` +
       `</div>` +
       `<nav class="ds-sidebar__nav">${groupsHtml}</nav>` +
     `</aside>` +

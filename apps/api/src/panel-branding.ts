@@ -202,13 +202,13 @@ export async function servePanelBrandingAsset(store: Pick<StateStore, 'rootDir' 
   if (!match) return null
   const kind = match[1] as BrandingAssetKind, file = panelBrandingFile(store)
   const asset = (await file.current())[kind]
-  const missing = new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
+  const missing = new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' } })
   if (!asset) return missing
   let body: Buffer
   try { body = await readFile(brandingAssetPath(file, kind, asset)) } catch { return missing }
   if (createHash('sha256').update(body).digest('hex') !== asset.sha256) return missing
   return new Response(new Uint8Array(body), { headers: { 'content-type': asset.contentType, 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff',
-    'content-security-policy': "default-src 'none'", 'cross-origin-resource-policy': 'same-origin', etag: `"${asset.sha256}"` } })
+    'content-security-policy': "default-src 'none'", 'cross-origin-resource-policy': 'same-origin', 'referrer-policy': 'same-origin', etag: `"${asset.sha256}"` } })
 }
 
 /** The branding every rendered page receives; `v` keys the browser cache to the image content. */

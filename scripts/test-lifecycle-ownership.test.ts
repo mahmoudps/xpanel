@@ -49,8 +49,35 @@ describe('root installation receipt syntax and preserving uninstall plan; not op
     expect(plan.removal).toContain('/etc/nginx/xpanel-management/tls-policy.conf')
     // Unpinned paths join the plan only: the receipt an earlier release wrote still parses as it did.
     expect(plan.removal).toContain('/etc/xpanel/management-access.json')
+    for (const cliPath of ['/usr/local/bin/xuapi', '/opt/xpanel/bin/xuapi', '/usr/local/bin/xwhmapi', '/opt/xpanel/bin/xwhmapi']) {
+      expect(isRemovableControlPlanePath(cliPath)).toBe(true)
+      expect(plan.removal).toContain(cliPath)
+    }
     // This plan is intentionally not a complete-uninstall readiness proof. The runtime must
     // additionally demand the full TLS/ingress surface adapter before creating any marker.
+  })
+  it('accepts 16-file receipts with xuapi/xwhmapi links, keeps 12-file compatibility, and rejects partial or tampered API links', () => {
+    const base = receipt()
+    const withApi = {
+      ...base,
+      files: [
+        ...base.files,
+        { path: '/usr/local/bin/xuapi', kind: 'symlink', device: '2049', inode: '104', size: 22, mode: 0o777, sha256: null, target: '/opt/xpanel/bin/xuapi' },
+        { path: '/opt/xpanel/bin/xuapi', kind: 'file', device: '2049', inode: '105', size: 120, mode: 0o755, sha256: sha, target: null },
+        { path: '/usr/local/bin/xwhmapi', kind: 'symlink', device: '2049', inode: '106', size: 24, mode: 0o777, sha256: null, target: '/opt/xpanel/bin/xwhmapi' },
+        { path: '/opt/xpanel/bin/xwhmapi', kind: 'file', device: '2049', inode: '107', size: 120, mode: 0o755, sha256: sha, target: null },
+      ],
+    }
+    const parsed = parseInstallationReceipt(withApi)
+    expect(parsed.files).toHaveLength(16)
+    expect(preservingUninstallPlan(withApi).removal.filter(p => p.endsWith('api'))).toEqual([
+      '/usr/local/bin/xuapi', '/opt/xpanel/bin/xuapi', '/usr/local/bin/xwhmapi', '/opt/xpanel/bin/xwhmapi',
+    ])
+    const partial = { ...base, files: [...base.files, withApi.files[12]!] }
+    expect(() => parseInstallationReceipt(partial)).toThrow(/INSTALLATION_FILES_INVALID|INSTALLATION_FILES_INCOMPLETE/)
+    const tampered = structuredClone(withApi)
+    tampered.files[12]!.target = '/tmp/evil'
+    expect(() => parseInstallationReceipt(tampered)).toThrow('INSTALLATION_LINK_INVALID')
   })
   it.each([
     (v: any) => { v.files.push(structuredClone(v.files[0])) },

@@ -70,7 +70,7 @@ describe('detailed reseller administration', () => {
     expect(first).not.toContain(foreign.primaryDomain)
     expect(first).toContain('Configured plan7')
     expect(first).toContain('Assigned plan limits')
-    expect(first).toContain('Disk use: Not read')
+    expect(first).toContain('Disk use: Unavailable')
     expect(first).toContain('Resolution has not been probed')
     expect(first).not.toContain('Resolves to')
     expect(first).not.toContain('data-host-success')
@@ -80,7 +80,7 @@ describe('detailed reseller administration', () => {
 
   it('keeps missing measurements unknown instead of substituting zero utilization', () => {
     const html = renderApprovedWhmResellers({ ...base(), accounts: undefined, plans: undefined })
-    expect(html).toContain('Not read')
+    expect(html).toContain('Pending')
     expect(html).toContain('Actual disk use and current-month traffic have not been read')
     expect(html).not.toContain('data-reseller-owner-form=')
     expect(html).not.toContain('0 accounts')
@@ -146,7 +146,7 @@ describe('detailed reseller administration', () => {
     expect(html).toMatch(/name="maxAccountsUnlimited"[^>]*checked/)
     expect(html).toMatch(/name="maxAccounts"[^>]*disabled/)
     expect(html).toContain('الصلاحيات')
-    expect(html).toContain('حالة تسجيل الدخول غير مقروءة')
+    expect(html).toContain('قيد الانتظار')
     expect(html).toContain('<bdi dir="ltr">owner7.example.test</bdi>')
     expect(html).not.toMatch(/[٠-٩۰-۹]/)
   })

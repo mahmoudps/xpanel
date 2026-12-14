@@ -16,7 +16,7 @@ export type ReadCollection<T> = { state: 'unread' } | { state: 'read'; items: re
 export const extensionText = (locale: Locale, copy: ExtensionCopy, values?: MessageValues): string => escapeHtml(translator(locale)(copy, values))
 /** A technical value; a table token stays whole (its table region scrolls) also in Arabic. */
 export const extensionTechnical = (value: string | number, tableToken = false): string => `<bdi dir="ltr" class="xp-mono${tableToken ? ' xp-technical-token' : ''}">${escapeHtml(String(value))}</bdi>`
-export const extensionUnread: ExtensionCopy = msgctxt('shared', 'Not read')
+export const extensionUnread: ExtensionCopy = msgid('Pending')
 export const extensionNotChecked: ExtensionCopy = msgid('Not checked')
 
 export const EXTENSION_CSS = `

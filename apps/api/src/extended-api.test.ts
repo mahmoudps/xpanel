@@ -290,7 +290,7 @@ describe('@xpanel/api extended HTTP contracts with explicit fake host execution'
           assert.match(html, /data-tool-availability="unverified"/)
           const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
           const workspace = assertUnqualifiedWorkspaceHasNoLiveActions(html)
-          const controls = workspace.filter(node => ['button', 'input', 'select', 'textarea'].includes(node.tag))
+          const controls = workspace.filter(node => ['button', 'input', 'select', 'textarea'].includes(node.tag) && !(node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab')))
           assert.ok(controls.length > 0, 'The read-only document retains its actual live controls')
           // Inspect every live control, including hidden/disabled elements. Inert
           // finite row/prompt templates and controls outside the body are separate.

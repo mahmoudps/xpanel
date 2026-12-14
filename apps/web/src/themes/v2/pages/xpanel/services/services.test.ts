@@ -37,6 +37,11 @@ describe('v2 xPanel service pages', () => {
           const controls = nodes.filter(node => ['button', 'input', 'select', 'textarea'].includes(node.tag))
           expect(controls.length).toBeGreaterThan(0)
           for (const control of controls) {
+            if (control.tag === 'button' && control.attrs.get('role') === 'tab' && control.attrs.has('data-presentation-tab')) {
+              expect(control.attrs.get('type')).toBe('button')
+              expect(control.attrs.has('data-action')).toBe(false)
+              continue
+            }
             let closed = control.attrs.has('disabled'), throughLegend = false
             for (let at = control.parent; !closed && at >= 0;) {
               const parent = parsed[at]

@@ -638,7 +638,7 @@ describe('production web renderer boundary regressions', () => {
         expect(panel.databases.map(database => database.name)).toEqual(databases.map(database => database.name))
         expect(panel.databaseUsers).toEqual(databaseUsers.map(user => ({ id: user.id, name: user.name, grants: user.grants })))
         const databaseLabel = locale === 'ar' ? 'قواعد البيانات' : 'Databases'
-        const databaseMeter = new RegExp(`#475467[^"]*">${databaseLabel}</span>([\\s\\S]*?)</div>`).exec(html)?.[1]
+        const databaseMeter = new RegExp(`xp-xh-meter-head[^>]*><span[^>]*>${databaseLabel}</span>([\\s\\S]*?)</div>`).exec(html)?.[1]
         expect(databaseMeter?.replace(/<[^>]*>/g, '').trim()).toBe(`${databases.length} / 1`)
         for (const value of [otherDatabase.id, otherDatabase.name, otherDatabaseUser.id, otherDatabaseUser.name, trashedDatabase.id, trashedDatabase.name, PUBLIC_DB_AUTH]) {
           expect(JSON.stringify(panel)).not.toContain(value)

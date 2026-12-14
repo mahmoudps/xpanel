@@ -98,7 +98,7 @@ describe('xWHM dashboard board port', () => {
     assert.equal(html.includes('dir="rtl"'), false)
     assert.match(html, /2026-10-22 14:05 UTC<\/time>\./)
     assert.match(html, /inset 3px 0 0 #6EA0FF/)
-    assert.doesNotMatch(html, /inset -3px/)
+    assert.doesNotMatch(html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ''), /inset -3px|xp-wd-nav-link--active-rtl/)
   })
 
   it('renders Arabic sentences with LTR isolates around numbers, units, and paths', () => {

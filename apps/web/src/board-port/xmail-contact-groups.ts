@@ -12,7 +12,7 @@ export function renderMailContactGroups(input: { locale: Locale; mailbox: string
     <h2 id="mail-contact-groups-heading">${t('Groups and membership')}</h2>
     <p>${t('Manage groups for contacts owned by this mailbox. Shared contacts stay read-only. These changes do not send mail.')}</p>
     <p data-groups-metadata-review>${t('Older mailbox metadata may require verified ownership review before it can be shown. Records are preserved.')}</p>
-    <dl class="xp-contact-groups__capacity"><div><dt>${t('Owned contacts')}</dt><dd data-groups-contact-capacity>${t(msgctxt('xmail-contact-groups', 'Not read'))}</dd></div><div><dt>${t('Groups')}</dt><dd data-groups-capacity>${t(msgctxt('xmail-contact-groups', 'Not read'))}</dd></div><div><dt>${t('Groups per contact')}</dt><dd data-groups-membership-capacity>${t(msgctxt('xmail-contact-groups', 'Not read'))}</dd></div></dl>
+    <dl class="xp-contact-groups__capacity"><div><dt>${t('Owned contacts')}</dt><dd data-groups-contact-capacity>${t(msgid('Pending'))}</dd></div><div><dt>${t('Groups')}</dt><dd data-groups-capacity>${t(msgid('Pending'))}</dd></div><div><dt>${t('Groups per contact')}</dt><dd data-groups-membership-capacity>${t(msgid('Pending'))}</dd></div></dl>
     <div class="xp-contact-groups__actions"><button type="button" class="xp-btn" data-groups-reload disabled>${t('Read groups and contacts')}</button><button type="button" class="xp-btn" data-groups-new disabled>${t('New group')}</button></div>
     <p data-groups-status data-state="unread" role="status" aria-live="polite">${t('Groups and capacity have not been read.')}</p>
     <section class="xp-contact-groups__group" aria-labelledby="contact-group-editor-heading"><h3 id="contact-group-editor-heading">${t('Group editor')}</h3>

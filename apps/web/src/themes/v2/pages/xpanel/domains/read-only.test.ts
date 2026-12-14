@@ -57,6 +57,11 @@ function assertUnknownServiceClosed(html: string, kind: string): void {
     if (node.attrs.has('data-cron-manage')) expect(node.attrs.get('data-cron-manage')).toBe('false')
     if (node.attrs.has('data-ssl-can-manage')) expect(node.attrs.get('data-ssl-can-manage')).toBe('false')
     if (!['input', 'select', 'textarea', 'button'].includes(node.tag)) return
+    if (node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab')) {
+      expect(node.attrs.get('type')).toBe('button')
+      expect(node.attrs.has('data-action')).toBe(false)
+      return
+    }
     let closed = node.attrs.has('disabled')
     for (let at = index; at >= 0; at = nodes[at]?.parent ?? -1) {
       const ancestor = nodes[at]

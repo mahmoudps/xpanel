@@ -140,7 +140,8 @@ export const MAIL_WORKSPACES_CSS = `.v2-mail-workspace{display:flex;flex-directi
 .v2-mail-workspace__table tbody tr:first-child>td{border-block-start:0}
 .v2-mail-workspace .v2-card ol:not(.v2-mail-workspace__list){display:grid;gap:var(--space-1);padding-inline-start:20px;color:var(--text-2)}
 .v2-mail-workspace .v2-card__body>:is(.v2-btn,button){align-self:flex-start}
-.v2-mail-workspace .v2-card__body>:is(div[role=group],[data-preferences-form],[data-identities-form],[data-filter-test-section],[data-account-password]):not(.v2-mail-workspace__actions,.v2-mail-workspace__groups),.v2-mail-workspace :is([data-filter-group],[data-filter-test]):not(.v2-mail-workspace__actions){display:grid;gap:var(--space-2);min-inline-size:0}
+.v2-mail-workspace .v2-card__body>:is(div[role=group],[data-preferences-form],[data-identities-form],[data-filter-test-section],[data-account-password]):not(.v2-mail-workspace__actions,.v2-mail-workspace__groups,[hidden]),.v2-mail-workspace :is([data-filter-group],[data-filter-test]):not(.v2-mail-workspace__actions,[hidden]){display:grid;gap:var(--space-2);min-inline-size:0}
+.v2-mail-workspace__disclosure>summary{display:flex;align-items:center;min-inline-size:44px;min-block-size:44px;font-size:15px;font-weight:600;color:var(--text);cursor:pointer}
 .v2-mail-workspace__fields>label:not(.v2-mail-workspace__check){display:flex;align-items:flex-start;gap:var(--space-1);min-block-size:var(--target);font-size:14px}
 .v2-mail-workspace__fields>label:not(.v2-mail-workspace__check)>input{flex:none;margin-block:2px 0}
 .v2-mail-workspace__fields>:is(p,[role=note]){grid-column:1/-1}

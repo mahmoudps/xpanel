@@ -219,9 +219,13 @@ describe('v2 stored account facts without provider qualification', () => {
 })
 
 describe('v2 account list board regions', () => {
-  it('names the list, counts it, keeps secondary values under their primary cell and folds every detail form', () => {
+  it('counts the list without repeating the page title, hides empty bulk bars via CSS, keeps secondary values under their primary cell and folds every detail form', () => {
     const html = renderV2WhmAccountList(t, props)
-    expect(html).toContain('<h2 id="v2-whm-accounts-list">Account list</h2><p>1 account in total. Newest first.</p>')
+    expect(html).not.toContain('id="v2-whm-accounts-list"')
+    expect(html).toContain('1 account in total. Newest first.')
+    expect(html).toContain('<output data-account-selected-count></output>')
+    expect(html).not.toContain('>0 selected<')
+    expect(WHM_ACCOUNTS_CSS).toContain('.v2-whm-accounts:not(:has(:is([data-account-selection],[data-account-select-all]):checked)) [data-approved-account-bulk]:not(:has([data-account-bulk-status]:not([hidden]),[data-account-bulk-results]:not([hidden]))){display:none}')
     expect(html).toContain('Resellers see only the accounts they own.')
     expect(html).toContain('<a href="/whm/plans" class="v2-btn">Plans</a>')
     expect(html.split('href="/whm/accounts">Clear filters<')).toHaveLength(3)

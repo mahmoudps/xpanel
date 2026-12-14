@@ -12,7 +12,12 @@ export function renderV2WhmWebServer(input: WhmDataPageInput): string {
   const unread = '—'
   const snapshot = note(t(msgctxt('theme:v2', 'Saved configuration when this page opened. Reload after changes to refresh this reference.')))
   const engineName = saved ? saved.engine === 'apache' ? 'Apache' : 'OpenLiteSpeed' : unread
-  const runtime = t(msgctxt('theme:v2', 'Runtime not observed'))
+  const runtime = t(msgid('Pending'))
+  const discoveredPhp = [...new Set([
+    ...(input.services ?? []).map(service => /^php[-_]?(\d+\.\d+)/i.exec(service.name)?.[1] ?? /^php[-_]?(\d+\.\d+)/i.exec(service.unit)?.[1]).filter((value): value is string => Boolean(value)),
+    ...(input.domains ?? []).map(domain => domain.php?.version).filter((value): value is string => Boolean(value)),
+  ])].sort()
+  const stackPhpOptions = discoveredPhp.length ? discoveredPhp : ['8.2', '8.3', '8.4']
   const kpis = `<div class="v2-kpi-row" data-whm-web-kpis>${([
     ['engine', t(msgctxt('theme:v2', 'Saved engine')), engineName, 'server'],
     ['mpm', 'Apache MPM', saved?.apacheMpm ?? unread, 'layers'],
@@ -104,7 +109,7 @@ export function renderV2WhmWebServer(input: WhmDataPageInput): string {
     ['mod_security2', 'mod_security2'],
     ['mod_evasive', 'mod_evasive'],
   ] as const).map(([val, label]) => `<label class="v2-whm-data__check"><input type="checkbox" name="webStackModule" value="${esc(val)}" data-web-stack-module="true"${locked ? ' disabled' : ''}${val !== 'mod_security2' && val !== 'mod_evasive' ? ' checked' : ''}><span><bdi dir="ltr">${esc(label)}</bdi></span></label>`).join('')
-  const stackPhpCheckboxes = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'].map(ver => `<label class="v2-whm-data__check"><input type="checkbox" name="webStackPhp" value="${esc(ver)}" data-web-stack-php="true"${locked ? ' disabled' : ''}${ver === '8.3' ? ' checked' : ''}><span><bdi dir="ltr">PHP ${esc(ver)}</bdi></span></label>`).join('')
+  const stackPhpCheckboxes = stackPhpOptions.map((ver, index) => `<label class="v2-whm-data__check"><input type="checkbox" name="webStackPhp" value="${esc(ver)}" data-web-stack-php="true"${locked ? ' disabled' : ''}${ver === '8.3' || (!stackPhpOptions.includes('8.3') && index === 0) ? ' checked' : ''}><span><bdi dir="ltr">PHP ${esc(ver)}</bdi></span></label>`).join('')
   const webStackBuilder = section('web-stack-builder', t(msgid('Web Stack Builder')), `<div class="v2-whm-data__stack" data-web-stack-builder data-web-stack-can-read="${canRead}" data-web-stack-can-manage="${canManage}">`
     + actions(button(t(msgid('Read web stack')), { 'data-web-stack-refresh': true }, !canRead))
     + status(t(msgid('Pending')), { 'data-web-stack-status': true })
@@ -150,14 +155,15 @@ export function renderV2WhmWebServer(input: WhmDataPageInput): string {
     + `</div>`
     + `<pre class="v2-whm-web__code v2-mono" role="region" tabindex="0" aria-label="${esc(t(msgid('OpenLiteSpeed error log tail')))}" dir="ltr" data-ols-log-tail><code>${esc(unread)}</code></pre>`
     + `</div>`, { 'data-whm-detail-section': 'openlitespeed-manager' })
+  const fold = (label: string, body: string): string => `<details class="v2-whm-data__fold"><summary>${esc(label)}</summary>${body}</details>`
   return page(input, '/whm/services/web', t(msgctxt('theme:v2', 'Web server')), t(msgctxt('theme:v2', 'One reviewed web stack, per-account process identity and tested configuration changes.')),
-    kpis + architecture + split(section('web-settings', t(msgctxt('theme:v2', 'Engine and workers')), form, { 'data-whm-detail-section': 'web-stack' }), section('web-backend', t(msgctxt('theme:v2', 'Backend connection')), `<dl class="v2-whm-data__facts"><div><dt>${esc(t(msgctxt('theme:v2', 'Saved HTTP port')))}</dt><dd>${saved ? technical(saved.backendPort) : '—'}</dd></div><div><dt>${esc(t(msgctxt('theme:v2', 'Saved TLS port')))}</dt><dd>${saved ? technical(saved.backendTlsPort) : '—'}</dd></div></dl>` + readback) + proxy + gate)
-    + section('web-directives', t(msgid('Global configuration and includes')), directives, { 'data-whm-detail-section': 'web-directives' })
-    + comparison
+    kpis + split(section('web-settings', t(msgctxt('theme:v2', 'Engine and workers')), form, { 'data-whm-detail-section': 'web-stack' }), section('web-backend', t(msgctxt('theme:v2', 'Backend connection')), `<dl class="v2-whm-data__facts"><div><dt>${esc(t(msgctxt('theme:v2', 'Saved HTTP port')))}</dt><dd>${saved ? technical(saved.backendPort) : '—'}</dd></div><div><dt>${esc(t(msgctxt('theme:v2', 'Saved TLS port')))}</dt><dd>${saved ? technical(saved.backendTlsPort) : '—'}</dd></div></dl>` + readback) + fold(t(msgctxt('theme:v2', 'Request flow')), architecture) + fold(t(msgctxt('theme:v2', 'Proxy configuration reference')), proxy) + fold(t(msgctxt('theme:v2', 'Test gate')), gate))
     + section('web-pending', t(msgctxt('theme:v2', 'Pending change')), table(t, t(msgctxt('theme:v2', 'Pending configuration difference')), [msgctxt('theme:v2', 'Setting'), msgctxt('theme:v2', 'Current'), msgctxt('theme:v2', 'Proposed'), msgid('State')], {}, t(msgctxt('theme:v2', 'No reviewed configuration difference has been read.'))) + actions(button(t(msgctxt('theme:v2', 'Discard pending change')), { 'data-server-settings-discard': true }, !canManage || !saved)) + note(t(msgctxt('theme:v2', 'The server reads the complete current document, preserves unrelated settings, checks syntax and reports the actual reconcile result.'))), { 'data-whm-detail-section': 'web-pending' })
-    + section('web-generations', t(msgctxt('theme:v2', 'Generations')), generations + field('whm-web-restore-generation', t(msgctxt('theme:v2', 'Generation to restore')), { kind: 'select', name: 'web-restore-generation', dir: 'ltr', disabled: true, hooks: { 'data-whm-web-generation': true }, options: [{ value: '', label: t(msgid('Pending')) }] }) + actions(button(t(msgctxt('theme:v2', 'Restore selected generation')), { 'data-whm-web-rollback': true })) + status(t(msgctxt('theme:v2', 'Guarded generation restore needs qualified server admission. Reading history does not qualify restoration.')), { 'data-whm-web-rollback-admission': true }), { 'data-whm-detail-section': 'web-generations' })
-    + webStackBuilder
-    + openLiteSpeedManager, undefined, `<a class="v2-btn" href="#v2-whm-data-web-pending">${esc(t(msgctxt('theme:v2', 'Review pending change')))}</a>`)
+    + fold(t(msgid('Global configuration and includes')), section('web-directives', t(msgid('Global configuration and includes')), directives, { 'data-whm-detail-section': 'web-directives' }))
+    + fold(t(msgctxt('theme:v2', 'Changes from defaults')), comparison)
+    + fold(t(msgctxt('theme:v2', 'Generations')), section('web-generations', t(msgctxt('theme:v2', 'Generations')), generations + field('whm-web-restore-generation', t(msgctxt('theme:v2', 'Generation to restore')), { kind: 'select', name: 'web-restore-generation', dir: 'ltr', disabled: true, hooks: { 'data-whm-web-generation': true }, options: [{ value: '', label: t(msgid('Pending')) }] }) + actions(button(t(msgctxt('theme:v2', 'Restore selected generation')), { 'data-whm-web-rollback': true })) + status(t(msgctxt('theme:v2', 'Guarded generation restore needs qualified server admission. Reading history does not qualify restoration.')), { 'data-whm-web-rollback-admission': true }), { 'data-whm-detail-section': 'web-generations' }))
+    + fold(t(msgid('Web Stack Builder')), webStackBuilder)
+    + fold(t(msgid('OpenLiteSpeed Manager')), openLiteSpeedManager), undefined, `<a class="v2-btn" href="#v2-whm-data-web-pending">${esc(t(msgctxt('theme:v2', 'Review pending change')))}</a>`)
 }
 
 

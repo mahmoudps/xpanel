@@ -135,20 +135,26 @@ describe('v2 account domain workflows', () => {
   it('names the plan and the active generation only from supplied facts and labels each phone cell', () => {
     const plan = defaultPlan({ id: account.planId, name: 'Business' })
     const html = renderV2DomainsPage({ ...props, plan, generationId: 142 }, authority)
-    expect(html).toContain('data-domain-plan-name>Business<')
+    expect(html).toContain('>Business<')
     expect(html).toMatch(/data-domain-generation>.*Applied in generation #142/)
     expect(html).toContain('<td data-label="Type">Primary</td>')
     expect(html).toContain('<td data-xp-slot="kind" data-label="Type"></td>')
     const bare = renderV2DomainsPage(props, authority)
-    expect(bare).not.toContain('data-domain-plan-name')
+    expect(bare).not.toContain('>Business<')
     expect(bare).not.toContain('data-domain-generation')
     expect(renderV2DomainsPage({ ...props, generationId: 0 }, authority)).not.toContain('data-domain-generation')
   })
 
-  it('keeps the create form in the side column beside rename and the save rules', () => {
+  it('keeps domain management and create form in the first tab and rename with save rules in the second tab', () => {
     const html = renderV2DomainsPage(props, authority)
-    expect(html.indexOf('v2-domain-rename-heading')).toBeLessThan(html.indexOf('<aside'))
-    expect(html.indexOf('<aside')).toBeLessThan(html.indexOf('data-domain-create '))
+    const nodes = parseMarkup(html)
+    const managePanel = nodes.find(node => node.attrs.get('id') === 'v2-domain-panel-manage')
+    const primaryPanel = nodes.find(node => node.attrs.get('id') === 'v2-domain-panel-primary')
+    expect(managePanel).toBeDefined()
+    expect(managePanel!.attrs.has('hidden')).toBe(false)
+    expect(primaryPanel?.attrs.has('hidden')).toBe(true)
+    expect(html.indexOf('data-domain-create ')).toBeLessThan(html.indexOf('id="v2-domain-panel-primary"'))
+    expect(html.indexOf('id="v2-domain-panel-primary"')).toBeLessThan(html.indexOf('v2-domain-rename-heading'))
   })
 
   it('groups the site settings sections under 6 presentation tabs and keeps every panel in the document', () => {
@@ -178,7 +184,7 @@ describe('v2 account domain workflows', () => {
     const unqualified = parseMarkup(unqualifiedHtml)
     expect(unqualifiedHtml).not.toContain(account.id)
     expect(unqualified.some(node => node.template < 0 && node.tag === 'form')).toBe(false)
-    expect(unqualified.filter(node => node.template < 0 && ['button', 'input', 'select', 'textarea'].includes(node.tag)).every(node => node.attrs.has('disabled'))).toBe(true)
+    expect(unqualified.filter(node => node.template < 0 && ['button', 'input', 'select', 'textarea'].includes(node.tag) && !(node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab'))).every(node => node.attrs.has('disabled'))).toBe(true)
     expect(renderV2DomainsPage({ ...props, account: { ...account, status: 'suspended' } }, authority)).toContain('data-domain-manage="false"')
   })
 

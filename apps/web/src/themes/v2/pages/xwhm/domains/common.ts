@@ -105,6 +105,8 @@ export const WHM_NETWORK_CSS = `.v2-whm-network,.v2-whm-network__stack{display:f
 .v2-whm-network .v2-kpi[data-state=unread] .v2-kpi__value>:first-child{font-size:18px;line-height:30px;color:var(--muted)}
 .v2-whm-network tr[data-whm-filter-empty]>td{padding:var(--space-3);text-align:center;color:var(--muted)}
 .v2-whm-network .v2-kpi-row{grid-template-columns:repeat(4,minmax(0,1fr))}
+.v2-whm-network__select-all{display:inline-flex;align-items:center;gap:var(--space-1);min-block-size:var(--target);font-size:13px;font-weight:600}
+.v2-whm-network:not(:has(:is([data-domain-select],[data-domain-select-all]):checked)) [data-domain-bulk]:not(:has([data-domain-bulk-status]:not(:empty),[data-domain-bulk-results]:not(:empty))){display:none}
 .v2-whm-network [data-domain-bulk]{flex-direction:row;flex-wrap:wrap;align-items:flex-end;gap:var(--space-2);padding:12px var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
 .v2-whm-network [data-domain-bulk]>label{display:flex;align-items:center;gap:var(--space-1);min-block-size:var(--target);font-size:13px;font-weight:600}
 .v2-whm-network [data-domain-bulk]>output{min-block-size:var(--target);display:flex;align-items:center;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}

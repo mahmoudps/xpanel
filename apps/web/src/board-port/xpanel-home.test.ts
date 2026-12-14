@@ -21,11 +21,11 @@ describe('xPanel home board port', () => {
     assert.equal(html.includes('<bdi'), false)
     const markup = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     assert.equal(markup.includes('dir="rtl"'), false)
-    assert.equal(html.includes('box-shadow'), false)
+    assert.equal(markup.includes('box-shadow'), false)
     assert.match(html, /35 tools in 9 groups/)
     assert.match(html, /Generation 142 · 2026-10-22 13:52 UTC/)
     assert.match(html, /aria-label="xPanel navigation"/)
-    assert.match(html, /<h1 style="margin: 0; font-size: 22px; font-weight: 600">Home<\/h1>/)
+    assert.match(html, /<h1 class="xp-xh-h1 xp-bp-fs-22">Home<\/h1>/)
     assert.match(html, /Your plan’s feature list decides which tools appear here\./)
   })
 
@@ -34,15 +34,16 @@ describe('xPanel home board port', () => {
     for (const marker of [
       'dir="rtl"',
       'تنقل xPanel',
-      '<bdi dir="ltr" style="font-family: \'IBM Plex Mono\', monospace; font-size: 17px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">xPanel</bdi>',
+      '<bdi dir="ltr" class="xp-bp-mono xp-bp-fs-17 xp-xh-fw-500 xp-xh-color-accent">xPanel</bdi>',
       '<bdi dir="ltr">alice · uid 20014</bdi>',
-      '<bdi dir="ltr" style="color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-weight: 500; font-variant-numeric: tabular-nums">3.2 / 10 GB</bdi>',
+      '<bdi dir="ltr" class="xp-xh-color-sec-dark xp-xh-fw-500 xp-bp-num">3.2 / 10 GB</bdi>',
+      'xp-xh-nav-link--current-rtl',
       'inset -3px 0 0 light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6))',
       '35 أداة في 9 مجموعات',
       'الرئيسية',
       'scaleX(-1)',
       'dir="auto"',
-      'font-size: 12px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))',
+      'xp-xh-nav-label xp-bp-fs-12',
     ]) assert.ok(html.includes(marker), marker)
     assert.equal(html.includes('>Home<'), false)
     assert.equal(html.includes('letter-spacing: 0.02em'), false)
@@ -56,8 +57,8 @@ describe('xPanel home board port', () => {
     const bandwidth = html.indexOf('Monthly bandwidth')
     const disk = html.indexOf('>Disk<')
     assert.ok(bandwidth > 0 && bandwidth < disk)
-    assert.match(html, /id="m-group-tools-0" data-tool-panel="true" style="display: flex/)
-    assert.match(html, /id="m-group-tools-1" data-tool-panel="true" style="display: none/)
+    assert.match(html, /id="m-group-tools-0" data-tool-panel="true" class="xp-xh-phone-group-panel xp-xh-phone-group-panel--open"/)
+    assert.match(html, /id="m-group-tools-1" data-tool-panel="true" class="xp-xh-phone-group-panel"/)
     assert.match(html, /<template id="xpanel-home-drawer">/)
     assert.equal((html.match(/<h1\b/g) ?? []).length, 1)
     assert.equal(html.includes('<bdi'), false)

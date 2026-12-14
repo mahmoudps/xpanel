@@ -224,7 +224,7 @@ function bindWhmMonitoringAlerts(): void {
         head.append(element('h3', titleOf(result.id)), badges); item.append(head)
         if (result.state === 'disabled') { item.append(element('p', t('This rule is disabled, so it was not evaluated.'))); return item }
         const measured = element('p')
-        if (view?.bounds[result.id]) measured.append(...(result.value === null ? [t('Measured: not read.')] : result.id === 'certificates' && result.value <= 0 ? [t('Measured: expired.')] : parts(t('Measured: {value} {unit}.'), { '{value}': technical(String(result.value)), '{unit}': unitOf(result.id) })), ' ')
+        if (view?.bounds[result.id]) measured.append(...(result.value === null ? [t('Measured: pending.')] : result.id === 'certificates' && result.value <= 0 ? [t('Measured: expired.')] : parts(t('Measured: {value} {unit}.'), { '{value}': technical(String(result.value)), '{unit}': unitOf(result.id) })), ' ')
         measured.append(condition(result.id, result.threshold))
         item.append(measured)
         if (result.state === 'unavailable') item.append(element('p', result.health === 'unavailable' ? t('The health check could not be read, so this rule could not be verified.')

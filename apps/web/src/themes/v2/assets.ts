@@ -27,8 +27,9 @@ import { LAYOUTS_CSS } from './layouts/index.ts'
 import { OVERLAYS_CSS } from './shell/overlays.ts'
 import { SHELL_CSS } from './shell/shell.ts'
 
-// The filter bar, the bulk bar, stepper, change review and layout families stay out of the shared 12 KB foundation;
-// route-assets bundles them per page where needed. Order matters only where equal selectors meet.
+// The filter bar, the bulk bar, stepper, change review, workspace interactions, and design-system interactive/overlay
+// styles stay out of the shared 12 KB foundation; route-assets bundles them per view/page where needed.
+// Order matters only where equal selectors meet.
 const SOURCES = [
   V2_TOKENS_CSS, V2_BASE_CSS, STATUS_PILL_CSS, PAGE_HEADER_CSS, CARD_CSS, KPI_CARD_CSS, CHART_CSS, NOTICE_CSS,
   DATA_TABLE_CSS, DRAWER_CSS, DIALOG_CSS, ROW_MENU_CSS, TABS_CSS,

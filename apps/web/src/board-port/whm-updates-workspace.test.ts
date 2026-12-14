@@ -11,7 +11,7 @@ describe('WHM system updates workspace renderer', () => {
     for (const key of ['refresh', 'security', 'selected', 'all']) expect(html).toMatch(new RegExp('data-whm-updates-action="' + key + '" disabled'))
     expect(html).toContain('needrestart only lists services')
     expect(html).toContain('data-whm-updates-job hidden')
-    expect(html).toContain('<bdi dir="ltr" data-whm-updates-fact="observed-at">Not read</bdi>')
+    expect(html).toContain('<bdi dir="ltr" data-whm-updates-fact="observed-at">Pending</bdi>')
     expect(html).not.toContain('undefined')
   })
   it('renders Arabic RTL copy with ASCII digits and isolated technical values', () => {
@@ -20,7 +20,7 @@ describe('WHM system updates workspace renderer', () => {
     for (const label of ['خطة التحديث', 'قراءة خطة التحديث', 'تطبيق تحديثات الأمان', 'تطبيق المحدد', 'تطبيق الكل', 'الحزم المحجوزة', 'إعادة التشغيل مطلوبة', 'وقت الرصد (UTC)']) expect(html).toContain(label)
     expect(html).toContain('data-updates-can-apply="false"')
     expect(html).not.toMatch(/[٠-٩۰-۹]/)
-    expect(html).toContain('<bdi dir="ltr" data-whm-updates-fact="source">غير مقروء</bdi>')
+    expect(html).toContain('<bdi dir="ltr" data-whm-updates-fact="source">قيد الانتظار</bdi>')
     expect(html).toContain('href="/whm/jobs?lang=ar"')
   })
   it('keeps every action disabled when reads are not allowed', () => {

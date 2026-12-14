@@ -11,7 +11,7 @@ const DRIFT: readonly (readonly [string, Copy])[] = [['in-sync', msgid('In sync'
 /** Read-only root database workspace for one of the four routes; the client binding fills every value. */
 export function renderWhmDatabasesWorkspace(input: { kind: WhmDatabasesKind; locale: Locale; canRead: boolean; canKill: boolean; canRepair?: boolean; canRootPassword?: boolean; canQuota?: boolean; canPostgresqlService?: boolean; canMap?: boolean; canAccessHosts?: boolean; canSettings?: boolean; canPostgresql?: boolean; canProfiles?: boolean }): string {
   const k = input.kind, t = (copy: Copy): string => translator(input.locale)(copy)
-  const notRead = t(msgid('Not read'))
+  const notRead = t(msgid('Pending'))
   const fact = (key: string, label: Copy): string => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd data-whm-db-fact="${key}">${notRead}</dd></div>`
   const facts = (rows: readonly (readonly [string, Copy])[]): string => `<dl class="xp-whm-detail-fields">${rows.map(([key, label]) => fact(key, label)).join('')}</dl>`
   const card = (key: string, title: Copy, body: string, help?: Copy): string => `<section class="xp-whm-detail-card" data-whm-detail-section="db-${key}" aria-labelledby="whm-db-${key}"><div class="xp-whm-db__heading"><h2 id="whm-db-${key}">${t(title)}</h2>${help ? `<p class="xp-help">${t(help)}</p>` : ''}</div>${body}</section>`

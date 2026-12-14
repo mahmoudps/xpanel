@@ -6,7 +6,7 @@ export interface WhmMailQueueWorkspaceInput { locale: Locale; canRead: boolean; 
 export function renderWhmMailQueueWorkspace({ locale, canRead, canManage }: WhmMailQueueWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values)
   const queues: [string, string][] = [['incoming', t('Incoming')], ['active', t(msgctxt('whm-mail-queue-workspace', 'Active'))], ['deferred', t(msgctxt('whm-mail-queue-workspace', 'Deferred'))], ['hold', t('Hold')], ['maildrop', t('Maildrop')]]
-  const fact = (label: string, attribute: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" ${attribute}>${t('Not read')}</bdi></dd></div>`
+  const fact = (label: string, attribute: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" ${attribute}>${t('Pending')}</bdi></dd></div>`
   const field = (id: string, label: string, control: string): string => `<div class="xp-whm-mail-queue__field"><label for="${id}">${label}</label>${control}</div>`
   const actions: [string, string][] = [['deliver', t('Retry now')], ['hold', t(msgctxt('whm-mail-queue-workspace', 'Hold'))], ['release', t('Release')], ['delete', t('Delete')]]
   const headers = [t('Queue ID'), t('Queue'), t('Arrived (UTC)'), t('Age'), t('Size'), t('Sender'), t('Recipients'), t('Delay reason'), t('Actions')]

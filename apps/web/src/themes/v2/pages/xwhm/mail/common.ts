@@ -57,8 +57,6 @@ export const WHM_MAIL_CSS = `.v2-whm-mail,.v2-whm-mail__stack{display:flex;flex-
 .v2-whm-mail__field>label{padding-inline:13px;font-size:13px;line-height:1.25;font-weight:600}
 .v2-whm-mail__facts dt{font-size:12px;color:var(--muted)}
 .v2-whm-mail__facts dd{margin:0;font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;unicode-bidi:plaintext;text-align:var(--v2-control-align,match-parent);overflow-wrap:break-word}
-.v2-whm-mail__field>label,.v2-whm-mail__field>span[id],.v2-whm-mail .v2-field>label,.v2-whm-mail__facts dt{text-box-trim:trim-end;text-box-edge:text}
-.v2-whm-mail__facts dd{text-box-trim:trim-start;text-box-edge:text}
 .v2-whm-mail__field :is(input:not([type=checkbox],[type=radio]),select,textarea){inline-size:100%;min-inline-size:0}
 .v2-whm-mail [dir=ltr]:is(input,select,textarea,pre){text-align:var(--v2-control-align,start)}
 .v2-whm-mail :is(fieldset,form){margin:0;min-inline-size:0;display:flex;flex-direction:column;gap:var(--space-3)}
@@ -69,7 +67,16 @@ export const WHM_MAIL_CSS = `.v2-whm-mail,.v2-whm-mail__stack{display:flex;flex-
 .v2-whm-mail__check{gap:10px;min-block-size:var(--target);cursor:pointer}
 .v2-whm-mail__check-cell{display:inline-flex;align-items:center;justify-content:center;min-inline-size:var(--target);min-block-size:var(--target);cursor:pointer}
 .v2-whm-mail__check>input,.v2-whm-mail__check-cell>input{margin:0}
-.v2-whm-mail [data-whm-mail-queue-bulk-bar]{padding:12px var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
+.v2-whm-mail [data-whm-mail-queue-bulk-bar],.v2-whm-mail [data-whm-mail-quality-bulk-bar],.v2-whm-mail [data-whm-mailbox-maintenance-bulk-bar]{padding:12px var(--space-2);border:1px solid var(--accent-line);border-radius:var(--radius-notice);background:var(--accent-soft)}
+.v2-whm-mail:not(:has(:is([data-whm-mail-queue-select],[data-whm-mail-queue-select-all]):checked)) [data-whm-mail-queue-bulk-bar]:not(:has([data-whm-mail-queue-result]:not([hidden]),[data-whm-mail-queue-results]:not([hidden]))){display:none}
+.v2-whm-mail:not(:has(:is([data-whm-mail-quality-select],[data-whm-mail-quality-select-all]):checked)) [data-whm-mail-quality-bulk-bar]{display:none}
+.v2-whm-mail:not(:has([data-whm-mailbox-maintenance-pick]:checked)) [data-whm-mailbox-maintenance-bulk-bar]:not(:has([data-whm-mailbox-maintenance-job-link]:not([hidden]))){display:none}
+.v2-whm-mail__toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--space-2);padding:12px var(--v2-panel-padding);border-block-end:1px solid var(--line);background:var(--subtle)}
+.v2-whm-mail__toolbar>.v2-whm-mail__fields{flex:1 1 560px}
+.v2-whm-mail__disclosure{border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}
+.v2-whm-mail__disclosure>summary{display:flex;align-items:center;min-block-size:var(--target);padding-inline:var(--space-2);font-size:13px;font-weight:600;cursor:pointer}
+.v2-whm-mail__disclosure[open]>summary{border-block-end:1px solid var(--line)}
+.v2-whm-mail__disclosure>:not(summary){padding:var(--space-2)}
 .v2-whm-mail :is([data-whm-mail-queue-selected],[data-whm-mail-quality-selected],[data-whm-mailbox-maintenance-selected],[data-mail-log-page-label]){font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .v2-whm-mail .v2-card__body ul:not([class]){margin:0;padding-inline-start:var(--space-3);display:flex;flex-direction:column;gap:var(--space-1);font-size:13px;line-height:1.6;color:var(--text-2)}
 .v2-whm-mail [data-whm-mail-settings-preview]:not([hidden]){padding:var(--space-2);border:1px solid var(--line);border-radius:var(--radius-notice);background:var(--subtle)}

@@ -51,8 +51,8 @@ export const startPanelServer = async (opts: PanelServerOptions = {}) => {
     const agentToken = opts.agentToken ?? await loadAgentCredentialFile(opts.agentTokenFile ?? process.env.XPANEL_AGENT_TOKEN_FILE ?? '/etc/xpanel/agent.token')
     const os = opts.os ?? await detectHostOsProfile()
     const handle = await withLifecycleWriterAdmission(async () => {
-      if (dbPath !== ':memory:') await mkdir(dirname(dbPath), { recursive: true })
-      await mkdir(stateDir, { recursive: true })
+      if (dbPath !== ':memory:') await mkdir(dirname(dbPath), { recursive: true, mode: 0o750 })
+      await mkdir(stateDir, { recursive: true, mode: 0o750 })
       await assertStateWritable(stateDir)
       const opened = createDb(dbPath, lifecycle.managed ? { durability: 'strict' } : {})
       dbHandle = opened

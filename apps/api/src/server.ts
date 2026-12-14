@@ -393,6 +393,7 @@ import { authenticateCliPeer, cliApiAllowsRoute, type CliPeer } from './cli-api/
 import type { EntryPoint } from './entry-points.ts'
 import { loadQualifiedCatalog, qualificationModeOn, type HostCatalogSource, type QualifiedCatalogProvider } from './host-catalog.ts'
 import { renderTotpQrSvg } from './totp-qr.ts'
+import { applyApiSecurityHeaders } from './security-headers.ts'
 import { authorizeMailboxSessionBinding, createLocalMailboxTransport, establishMailboxSession, mailFolderName, mailboxAddressIndex, mailboxSessionPassword, openAuthorizedMailboxSession, parseMailboxSend, retireMailboxServiceUser, rewriteMailboxIds } from './mail/inbox.ts'
 import { flagMailboxFolder, listMailboxFolder, readMailboxFolder, moveMailboxFolder, mailboxFolderUid, mailboxUidValidity } from './mail/folder-workspace.ts'
 import type { FolderWorkspaceAuthorization } from './mail/folder-workspace.ts'
@@ -462,6 +463,9 @@ const jsonResponse = (body: unknown, status = 200, extraHeaders?: Record<string,
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'same-origin',
       ...extraHeaders,
     },
   })
@@ -487,7 +491,12 @@ const problemResponse = (err: unknown, instance: string, method = ''): Response 
       }),
       {
         status,
-        headers: { 'content-type': 'application/problem+json; charset=utf-8' },
+        headers: {
+          'content-type': 'application/problem+json; charset=utf-8',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'same-origin',
+        },
       },
     )
   }
@@ -508,12 +517,26 @@ const problemResponse = (err: unknown, instance: string, method = ''): Response 
     }),
     {
       status: 500,
-      headers: { 'content-type': 'application/problem+json; charset=utf-8' },
+      headers: {
+        'content-type': 'application/problem+json; charset=utf-8',
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'same-origin',
+      },
     },
   )
 }
 
-const transportProblem = (status: number, code: string, detail: string, instance: string): Response => new Response(JSON.stringify({ type: 'about:blank', title: code, status, code, detail, instance }), { status, headers: { 'content-type': 'application/problem+json; charset=utf-8' } })
+const transportProblem = (status: number, code: string, detail: string, instance: string): Response =>
+  new Response(JSON.stringify({ type: 'about:blank', title: code, status, code, detail, instance }), {
+    status,
+    headers: {
+      'content-type': 'application/problem+json; charset=utf-8',
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'same-origin',
+    },
+  })
 
 export interface ApiServerDeps {
   /** Shared process-local acceptance and host-readiness provider, supplied only by startup. */
@@ -5678,12 +5701,13 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
     } catch { return WS_AUTHORIZATION_UNAVAILABLE }
   }
   const fetch = async (req: Request, context?: TransportContext): Promise<Response> => {
+    const finish = (response: Response): Response => applyApiSecurityHeaders(response, req)
     const denied = await lifecycleAdmissionResponse(req)
-    if (denied) return denied
+    if (denied) return finish(denied)
     const url = new URL(req.url)
-    if (req.method === 'GET' && url.pathname === '/api/health' && url.search === '') return fetchInner(req, context)
+    if (req.method === 'GET' && url.pathname === '/api/health' && url.search === '') return finish(await fetchInner(req, context))
     try {
-      return await withLifecycleWriterAdmission(async () => {
+      return finish(await withLifecycleWriterAdmission(async () => {
         await recoverAccountContactProjection()
         try { return await fetchInner(req, context) }
         catch (error) {
@@ -5692,8 +5716,8 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
           if (isXpanelError(error)) return problemResponse(error, url.pathname, req.method.toUpperCase())
           throw error
         }
-      })
-    } catch { return new Response(JSON.stringify({ error: 'Lifecycle writer admission is unavailable.' }), { status: 503, headers: { 'content-type': 'application/problem+json', 'retry-after': '5', 'cache-control': 'no-store' } }) }
+      }))
+    } catch { return finish(new Response(JSON.stringify({ error: 'Lifecycle writer admission is unavailable.' }), { status: 503, headers: { 'content-type': 'application/problem+json', 'retry-after': '5', 'cache-control': 'private, no-store' } })) }
   }
 
   // ---- Terminal sessions: tickets from the page routes, PTY over the agent socket, stream over /api/terminal/ws ----

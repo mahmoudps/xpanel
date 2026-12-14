@@ -11,7 +11,7 @@ export function renderWhmSslInstallWorkspace(input: { locale: Locale; canManage:
     <p class="xp-whm-detail-status" data-ssl-install-status data-state="unread" role="status">${t('Hosted domains have not been read. Nothing will be uploaded until you install.')}</p>
     <div class="xp-whm-detail-actions"><button type="button" class="xp-btn" data-ssl-install-refresh disabled>${t('Read hosted domains')}</button></div>
     <fieldset aria-describedby="whm-ssl-install-target-help"><legend>${t('1. Domain and names')}</legend>
-      <div class="xp-whm-ssl-install__field"><label for="whm-ssl-install-domain">${t('Hosted domain')}</label><select id="whm-ssl-install-domain" class="xp-select" dir="ltr" data-ssl-install-domain disabled><option value="">${t('Not read')}</option></select></div>
+      <div class="xp-whm-ssl-install__field"><label for="whm-ssl-install-domain">${t('Hosted domain')}</label><select id="whm-ssl-install-domain" class="xp-select" dir="ltr" data-ssl-install-domain disabled><option value="">${t('Pending')}</option></select></div>
       <fieldset class="xp-whm-ssl-install__names" data-ssl-install-names><legend>${t('Names the certificate must also cover')}</legend><p class="xp-help" data-ssl-install-names-empty>${t('Choose a domain to list its www name and the other domains of its account.')}</p></fieldset>
       <p class="xp-help" id="whm-ssl-install-target-help">${t('The selected domain is always required. Every name the certificate lists must belong to the same account.')}</p>
     </fieldset>

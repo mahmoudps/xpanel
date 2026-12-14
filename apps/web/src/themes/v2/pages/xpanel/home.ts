@@ -6,7 +6,7 @@ import { parseWebsiteAnalyticsSnapshot } from '../../../../models/website-analyt
 import type { PanelSurfaceProps, ThemeViewProps } from '../../../contract.ts'
 import { card, dataTable, emptyState, errorState, kpiCard, meter, notice, pageHeader, rowMenu, statusPill, type MeterProps } from '../../components/index.ts'
 import { escapeHtml, type Tone } from '../../html.ts'
-import { formatAsciiBytes, formatAsciiRate, formatDisplayDateTime } from '../../../../display-format.ts'
+import { formatBytes, formatDateTime, formatNumber, formatRate } from '../../../../design-system/formatters.ts'
 import { icon, type IconName } from '../../icons.ts'
 import { renderV2AccountAnnouncementsBanner, V2_HOME_ANNOUNCEMENTS_CSS } from '../../components/account-announcements.ts'
 import { renderV2AccountPlugins, V2_HOME_PLUGINS_CSS } from '../../components/account-plugins.ts'
@@ -49,12 +49,12 @@ export const panelCount = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 
 /** A stored limit in MiB, or a byte rate, read like a measured size. */
-export const panelMib = (value: Limit | undefined, t: Translate): string => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? formatAsciiBytes(value * 1024 * 1024) : panelLimit(value, t)
-export const panelRate = (value: Limit | undefined, t: Translate): string => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? formatAsciiRate(value) : panelLimit(value, t, 'B/s')
+export const panelMib = (value: Limit | undefined, t: Translate): string => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? formatBytes(value * 1024 * 1024, t.locale) : panelLimit(value, t)
+export const panelRate = (value: Limit | undefined, t: Translate): string => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? formatRate(value, t.locale) : panelLimit(value, t, 'B/s')
 
 export const panelLimit = (value: Limit | undefined, t: Translate, unit = ''): string =>
   value === 'unlimited' ? t('Unlimited') : typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER
-    ? '—' : `${value}${unit ? ` ${unit}` : ''}`
+    ? '—' : `${formatNumber(value, t.locale)}${unit ? ` ${unit}` : ''}`
 
 export const panelFact = (label: string, value: string, technical = false): string =>
   `<div><dt>${escapeHtml(label)}</dt><dd>${technical ? `<bdi dir="ltr" class="v2-mono">${escapeHtml(value)}</bdi>` : escapeHtml(value)}</dd></div>`
@@ -63,8 +63,8 @@ const bytesCap = (value: Limit | undefined): Limit | undefined => typeof value =
 
 function quantity(t: Translate, label: string, used: number | undefined, limit: Limit | undefined, bytes = false): MeterProps {
   const resolved = resolveResourceUsage(used, limit)
-  const usedText = used === undefined ? t('Unavailable') : bytes ? formatAsciiBytes(used) : String(used)
-  const limitText = typeof limit === 'number' && bytes ? formatAsciiBytes(limit) : panelLimit(limit, t)
+  const usedText = used === undefined ? t('Unavailable') : bytes ? formatBytes(used, t.locale) : formatNumber(used, t.locale)
+  const limitText = typeof limit === 'number' && bytes ? formatBytes(limit, t.locale) : panelLimit(limit, t)
   const tone: Tone = resolved.kind === 'bounded' ? resolved.threshold === 'critical' ? 'bad' : resolved.threshold
     : resolved.kind === 'zero-limit' && resolved.exceeded ? 'bad' : 'neutral'
   return {
@@ -111,7 +111,7 @@ function sites(props: PanelPageProps, t: Translate, routes: ReadonlySet<string>)
       ['/security/ssl', t('SSL/TLS')], ['/domains/zone-editor', t('Zone editor')], ['/metrics/traffic', t('Bandwidth')],
     ].filter(([route]) => routes.has(route!)).map(([route, label]) => ({ label: label!, href: domainHref(route!, domain.name) }))
     const storedCertificate = props.certificates?.find(certificate => certificate.id === domain.certificateId && certificate.accountId === account?.id)
-    const expires = storedCertificate && Number.isFinite(Date.parse(storedCertificate.notAfter)) ? new Date(storedCertificate.notAfter).toISOString().slice(0, 16).replace('T', ' ') : undefined
+    const expires = storedCertificate && Number.isFinite(Date.parse(storedCertificate.notAfter)) ? formatDateTime(storedCertificate.notAfter, { locale: t.locale }) : undefined
     const certificateLabel = t(domain.certificateId === null ? msgctxt('theme:v2', 'No stored certificate')
       : storedCertificate ? msgctxt('theme:v2', 'Stored certificate') : msgid('Pending'))
     const name = routes.has('/domains/site-settings')
@@ -236,14 +236,14 @@ function tools(props: PanelPageProps, t: Translate, visitors: number | undefined
   const databases = account ? props.databases?.filter(database => database.accountId === account.id) : undefined
   const hints: Readonly<Record<string, string | undefined>> = {
     home: account?.home, disk: meters[0]!.valueText, bandwidth: meters[1]!.valueText,
-    ftp: users ? String(users.filter(user => user.services.ftp).length) : undefined,
-    databases: databases ? String(databases.filter(database => database.engine === 'mariadb' && database.trashedAt === null).length) : undefined,
-    databaseTrash: databases ? String(databases.filter(database => database.trashedAt !== null).length) : undefined,
-    databaseUsers: props.databaseUsers ? String(props.databaseUsers.length) : undefined,
-    domains: meters[5]!.valueText, sites: domains ? String(domains.length) : undefined,
-    zones: props.dnsRecords && domains ? String(new Set(props.dnsRecords.filter(record => domains.some(domain => domain.name === record.zone)).map(record => record.zone)).size) : undefined,
-    redirects: domains ? String(domains.filter(domain => domain.redirect !== null).length) : undefined,
-    mailboxes: meters[6]!.valueText, visitors: visitors === undefined ? undefined : String(visitors),
+    ftp: users ? formatNumber(users.filter(user => user.services.ftp).length, t.locale) : undefined,
+    databases: databases ? formatNumber(databases.filter(database => database.engine === 'mariadb' && database.trashedAt === null).length, t.locale) : undefined,
+    databaseTrash: databases ? formatNumber(databases.filter(database => database.trashedAt !== null).length, t.locale) : undefined,
+    databaseUsers: props.databaseUsers ? formatNumber(props.databaseUsers.length, t.locale) : undefined,
+    domains: meters[5]!.valueText, sites: domains ? formatNumber(domains.length, t.locale) : undefined,
+    zones: props.dnsRecords && domains ? formatNumber(new Set(props.dnsRecords.filter(record => domains.some(domain => domain.name === record.zone)).map(record => record.zone)).size, t.locale) : undefined,
+    redirects: domains ? formatNumber(domains.filter(domain => domain.redirect !== null).length, t.locale) : undefined,
+    mailboxes: meters[6]!.valueText, visitors: visitors === undefined ? undefined : formatNumber(visitors, t.locale),
     php: props.usage?.phpVersion ?? undefined, processes: meters[4]!.valueText,
   }
   const body = groups.map((group, index) => {
@@ -280,7 +280,7 @@ function information(props: PanelPageProps, t: Translate): string {
       panelFact(t('Plan'), plan?.name ?? t(msgid('Pending'))),
       panelFact(t('Default PHP'), props.usage?.phpVersion ?? t(msgid('Unavailable')), !!props.usage?.phpVersion),
       panelFact(t('Isolation slice'), account ? `xpanel-${account.uid}.slice` : '—', !!account),
-      panelFact(t('Last sign-in'), props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt)) ? new Date(props.lastSignInAt).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC') : t(msgid('Unavailable')), !!props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt))),
+      panelFact(t('Last sign-in'), props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt)) ? formatDateTime(props.lastSignInAt, { locale: t.locale, includeSeconds: true }) : t(msgid('Unavailable')), !!props.lastSignInAt && Number.isFinite(Date.parse(props.lastSignInAt))),
     ].join('')}</dl>`,
   })
 }
@@ -314,7 +314,7 @@ export function renderV2PanelHome(props: PanelPageProps, authority?: SurfaceAuth
   const domainsAuthorized = !!props.visibility && !!domainsDefinition && isToolAuthorized(domainsDefinition, props.visibility)
   const meters = panelHomeMeters(props, t)
   const domains = account ? props.domains?.filter(item => item.accountId === account.id) : undefined
-  const generationTime = props.generationActivatedAt ? formatDisplayDateTime(props.generationActivatedAt) : '—'
+  const generationTime = props.generationActivatedAt ? formatDateTime(props.generationActivatedAt, { locale: t.locale }) : '—'
   const generation = account && Number.isSafeInteger(props.generationId) && props.generationId! > 0
     ? `<span data-home-generation>${statusPill({ tone: 'ok', label: generationTime !== '—'
         ? t(msgctxt('theme:v2', 'Applied in generation #{generationId} · {at}'), { generationId: props.generationId!, at: generationTime })
@@ -340,7 +340,7 @@ export function renderV2PanelHome(props: PanelPageProps, authority?: SurfaceAuth
       : expired > 0 || expiringSoon > 0
         ? t(msgid('{expiring} expiring within 30 days · {healthy} healthy'), { expiring: expired + expiringSoon, healthy })
         : t(msgid('{healthy} TLS certificates healthy (0 expiring within 30 days)'), { healthy })
-    const nextRun = props.autoSsl?.nextRunAt ? formatDisplayDateTime(props.autoSsl.nextRunAt) : '—'
+    const nextRun = props.autoSsl?.nextRunAt ? formatDateTime(props.autoSsl.nextRunAt, { locale: t.locale }) : '—'
     const text = props.autoSsl?.state === 'active' && nextRun !== '—'
       ? t(msgid('Next AutoSSL renewal check: {at}'), { at: nextRun })
       : props.autoSsl?.state === 'disabled'
@@ -359,13 +359,13 @@ export function renderV2PanelHome(props: PanelPageProps, authority?: SurfaceAuth
   const traffic = !account || props.websiteAnalyticsUnavailable === true ? null
     : parseWebsiteAnalyticsSnapshot(props.websiteAnalytics, { accountId: account.id, domain })
   const summary = [
-    { label: t('Domains'), value: domains === undefined ? '—' : String(domains.length), icon: 'globe' as const,
+    { label: t('Domains'), value: domains === undefined ? '—' : formatNumber(domains.length, t.locale), icon: 'globe' as const,
       note: `${t('Addon domains')}: ${meters[5]!.valueText}` },
-    { label: t('Disk'), value: panelCount(props.usage?.diskBytes) === undefined ? '—' : formatAsciiBytes(props.usage!.diskBytes!), icon: 'disk' as const,
+    { label: t('Disk'), value: panelCount(props.usage?.diskBytes) === undefined ? '—' : formatBytes(props.usage!.diskBytes!, t.locale), icon: 'disk' as const,
       note: meters[0]!.valueText, ...(meters[0]!.percent === undefined ? {} : { meter: { percent: meters[0]!.percent!, tone: meters[0]!.tone } }) },
-    { label: t('Bandwidth'), value: panelCount(props.usage?.bandwidthMonth?.totalBytes) === undefined ? '—' : formatAsciiBytes(props.usage!.bandwidthMonth!.totalBytes!), icon: 'activity' as const,
+    { label: t('Bandwidth'), value: panelCount(props.usage?.bandwidthMonth?.totalBytes) === undefined ? '—' : formatBytes(props.usage!.bandwidthMonth!.totalBytes!, t.locale), icon: 'activity' as const,
       note: meters[1]!.valueText, ...(meters[1]!.percent === undefined ? {} : { meter: { percent: meters[1]!.percent!, tone: meters[1]!.tone } }) },
-    { label: t('Visitors'), value: traffic ? String(traffic.totals.uniqueVisitors) : '—', icon: 'users' as const,
+    { label: t('Visitors'), value: traffic ? formatNumber(traffic.totals.uniqueVisitors, t.locale) : '—', icon: 'users' as const,
       note: traffic ? `${props.websiteAnalyticsWindow ?? t(msgctxt('theme:v2', 'Traffic window not reported'))} · ${traffic.domain}`
         : t(msgctxt('theme:v2', 'A validated account traffic observation is required.')) },
   ]
@@ -402,7 +402,7 @@ ${renderV2AccountPlugins(t, canReadAnnouncements)}
 export const V2_PANEL_HOME_CSS = V2_HOME_ANNOUNCEMENTS_CSS + V2_HOME_PLUGINS_CSS + '\n' + V2_HOME_NOTICES_CSS + '\n' + `.v2-panel-home :is(.v2-account-announcements__list,[data-account-plugins-list]):empty{display:none}
 .v2-panel-home .v2-account-plugins__link{min-block-size:64px;padding:12px var(--space-2);border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);font-size:14px;font-weight:600;text-decoration:none;transition:border-color 140ms ease-out,background-color 140ms ease-out}.v2-panel-home .v2-account-plugins__link:hover{border-color:var(--line-strong);background:var(--subtle)}.v2-panel-home .v2-account-plugins__link:focus-visible{outline:2px solid var(--accent-fill);outline-offset:2px}.v2-panel-home .v2-account-plugins__link img{inline-size:40px;block-size:40px;border-radius:var(--radius-control);background:var(--sunken)}
 .v2-panel-home .v2-home-tool__hint:not(:has(.v2-mono)){white-space:nowrap}
-.v2-panel-home .v2-home-columns{display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:stretch}
+.v2-panel-home .v2-home-columns{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(280px,1fr);gap:var(--space-3);align-items:start}
 .v2-panel-home>.v2-kpi-row{grid-template-columns:repeat(4,minmax(0,1fr))}
 .v2-panel-home .v2-kpi__value>:first-child{font-size:26px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .v2-panel-home .v2-kpi__note{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -411,10 +411,9 @@ export const V2_PANEL_HOME_CSS = V2_HOME_ANNOUNCEMENTS_CSS + V2_HOME_PLUGINS_CSS
 .v2-panel-home .v2-home-quick-actions{display:flex;flex-wrap:wrap;gap:var(--space-1)}
 .v2-panel-home .v2-home-quick-actions>a{display:inline-flex;align-items:center;gap:var(--space-1);min-inline-size:var(--target);min-block-size:var(--target);padding:0 14px;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);color:var(--text);font-size:13px;font-weight:600;text-decoration:none;transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out}
 .v2-panel-home .v2-home-quick-actions>a:hover{background:var(--subtle);border-color:var(--line-strong);color:var(--accent)}
-.v2-panel-home .v2-home-columns>.v2-home-tools{flex:1.75 1 560px;min-inline-size:0}
-.v2-panel-home .v2-home-columns>aside{display:flex;flex-direction:column;flex:1 1 300px;min-inline-size:0;gap:var(--space-3)}
-.v2-panel-home .v2-home-columns>aside>.v2-card:last-child{flex:1;display:flex;flex-direction:column}
-.v2-panel-home .v2-home-columns>aside>.v2-card:last-child>.v2-card__body{flex:1;display:flex;flex-direction:column}
+.v2-panel-home .v2-home-columns>.v2-home-tools{min-inline-size:0}
+.v2-panel-home .v2-home-columns>aside{display:flex;flex-direction:column;min-inline-size:0;gap:var(--space-3)}
+@media(max-width:1000px){.v2-panel-home .v2-home-columns{grid-template-columns:minmax(0,1fr)}}
 .v2-panel-home .v2-home-site{display:flex;align-items:center;gap:12px;min-inline-size:0}
 .v2-panel-home .v2-home-site__mark{display:flex;align-items:center;justify-content:center;flex:none;inline-size:34px;block-size:34px;border-radius:8px;background:var(--accent-soft);color:var(--accent)}
 .v2-panel-home .v2-home-site__text{display:flex;flex-direction:column;gap:2px;min-inline-size:0}
@@ -444,7 +443,7 @@ export const V2_PANEL_HOME_CSS = V2_HOME_ANNOUNCEMENTS_CSS + V2_HOME_PLUGINS_CSS
 .v2-panel-home .v2-home-tool-search>.v2-icon{position:absolute;inset-inline-end:14px;inset-block-start:13px;color:var(--muted);pointer-events:none}
 .v2-panel-home .v2-home-tool-search>input{inline-size:100%;padding-inline-start:12px;padding-inline-end:42px;text-align:start}
 .v2-panel-home .v2-home-tool-group:last-child:nth-child(odd){grid-column:1/-1}
-.v2-panel-home .v2-home-tool-group:last-child:nth-child(odd)>.v2-home-tool-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--space-3)}
+.v2-panel-home .v2-home-tool-group:last-child:nth-child(odd)>.v2-home-tool-grid:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--space-3)}
 .v2-panel-home .v2-home-tool-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2);align-items:stretch;min-inline-size:0}
 .v2-panel-home .v2-home-tool-group{display:block;min-inline-size:0;padding:var(--space-2) 12px 12px;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow)}
 .v2-panel-home .v2-home-tool-group:not([open]){align-self:start}
@@ -454,7 +453,7 @@ export const V2_PANEL_HOME_CSS = V2_HOME_ANNOUNCEMENTS_CSS + V2_HOME_PLUGINS_CSS
 .v2-home-tool-heading__title>.v2-icon{display:none;color:var(--muted);transition:transform 140ms ease-out}.v2-home-tool-group[open]>.v2-home-tool-heading>.v2-home-tool-heading__title>.v2-icon{transform:rotate(180deg)}
 .v2-home-group-tile{display:none}
 .v2-home-tool-heading__title>.v2-muted{font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
-.v2-panel-home .v2-home-tool-grid{display:flex;flex-direction:column;margin-block-start:var(--space-1)}
+.v2-panel-home .v2-home-tool-grid:not([hidden]){display:flex;flex-direction:column;margin-block-start:var(--space-1)}
 .v2-panel-home .v2-home-tool{display:flex;align-items:center;gap:12px;inline-size:100%;min-block-size:44px;padding:6px var(--space-1);border:1px solid transparent;border-radius:var(--radius-control);background:transparent;text-align:start;text-decoration:none;color:var(--text);font-size:14px;transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out}
 .v2-home-tool:is(a):hover{background:var(--subtle);color:var(--text)}
 .v2-panel-home .v2-home-tool__tile{inline-size:30px;block-size:30px;border-radius:8px}
@@ -489,13 +488,13 @@ export const V2_PANEL_HOME_CSS = V2_HOME_ANNOUNCEMENTS_CSS + V2_HOME_PLUGINS_CSS
 .v2-panel-home .v2-home-tool-list{grid-template-columns:minmax(0,1fr);gap:var(--space-1)}.v2-panel-home .v2-home-tool-group{padding:0;overflow:hidden}
 .v2-home-tool-heading{min-block-size:52px;padding-inline:var(--space-2);gap:12px;border-radius:0;cursor:pointer}.v2-home-tool-heading__title{gap:12px;font-size:15px}.v2-home-group-tile{display:flex;inline-size:30px;block-size:30px;border-radius:8px}
 .v2-home-tool-heading__title>.v2-icon{display:block}
-.v2-panel-home .v2-home-tool-group>.v2-home-tool-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-1);margin:0;padding:12px;border-block-start:1px solid var(--line)}
+.v2-panel-home .v2-home-tool-group>.v2-home-tool-grid:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-1);margin:0;padding:12px;border-block-start:1px solid var(--line)}
 .v2-panel-home .v2-home-tool{display:grid;grid-template-columns:30px minmax(0,1fr);align-content:center;column-gap:10px;row-gap:2px;min-block-size:64px;padding:10px;border-color:var(--line)}
 .v2-panel-home .v2-home-tool__tile{grid-row:1/span 2;align-self:center}
 .v2-panel-home .v2-home-tool__label{grid-column:2;font-size:13px;font-weight:600;line-height:1.3}
 .v2-panel-home .v2-home-tool__hint{grid-column:2;max-inline-size:none;line-height:1.3;text-align:start}
 .v2-home-columns>aside{display:flex}
 .v2-panel-home .v2-home-tool-filter{flex-basis:100%;min-inline-size:0}.v2-panel-home .v2-home-tool-search>input{font-size:16px}}
-@media(max-width:359px){.v2-panel-home .v2-home-tool-group>.v2-home-tool-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:359px){.v2-panel-home .v2-home-tool-group>.v2-home-tool-grid:not([hidden]){grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.v2-panel-home .v2-account-plugins__link,.v2-panel-home .v2-home-quick-actions>a,.v2-panel-home .v2-home-site__name>a,.v2-home-tool-heading__title>.v2-icon,.v2-panel-home .v2-home-tool{transition:none}}
 `

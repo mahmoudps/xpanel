@@ -158,12 +158,12 @@ html[dir="rtl"] .xp-mail-compose-form :is(input[dir="auto"], textarea[dir="auto"
   .xp-mail-brand-mark { display: none; }
   .xp-mail-main { padding: var(--xp-space-card) var(--xp-space-field) var(--xp-space-section); }
   .xp-mail-main--inbox { padding: 0; }
-  .xp-mail-shell .xp-mail-tri-pane { grid-template-columns: minmax(260px, 1.618fr) minmax(0, 2.618fr) !important; }
+  .xp-mail-shell .xp-mail-tri-pane { grid-template-columns: minmax(260px, 1.618fr) minmax(0, 2.618fr); }
   .xp-mail-message-heading, .xp-mail-message-body { padding-inline: var(--xp-space-field); }
   .xp-mail-auth-results { padding-inline: var(--xp-space-field); }
 }
 @media (width < 640px) {
-  .xp-mail-shell .xp-mail-tri-pane { grid-template-columns: minmax(0, 1fr) !important; }
+  .xp-mail-shell .xp-mail-tri-pane { grid-template-columns: minmax(0, 1fr); }
   .xp-mail-messages { border-inline-end: 0; border-block-end: 1px solid var(--xp-border); }
   .xp-mail-message-meta { grid-template-columns: minmax(0, 1fr); }
   .xp-mail-compose-layout { gap: var(--xp-space-card); }

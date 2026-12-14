@@ -71,7 +71,7 @@ const t = (id: string, title: Copy, columns: Copy[], rows?: string[][], read = f
 const d = (id: string, title: Copy, message: Copy): PanelWorkspaceSection => ({
     id, title, message
 });
-const notRead: Copy = msgctxt('approved-xpanel-pages', 'Not read');
+const notRead: Copy = msgid('Pending');
 const additionalSections = (route: string, shell?: Copy): PanelWorkspaceSection[] => route === '/email/accounts' ? [
     s('service-access', msgid('Create a service user'), [
         f(msgid('Username')), f(msgid('Password'), undefined, 'password'), f(msgid('Mailbox quota (MiB)'), undefined, 'number'), f(msgid('Email access'), undefined, 'checkbox'), f(msgid('FTP access'), undefined, 'checkbox'), f(msgid('Web Disk access'), undefined, 'checkbox'), f(msgid('Unlimited mailbox quota'), undefined, 'checkbox'), f(msgid('FTP and Web Disk directory')), f(msgid('Web Disk access mode'), undefined, undefined, [
@@ -319,7 +319,7 @@ export const buildApprovedPanelPage = (p: ApprovedXpanelWorkspaceProps): PanelWo
             ...s('certificate-targets', msgid('Installation targets'), domains?.length ? domains.map(row => f(row.name, undefined, 'checkbox', undefined, {
                 technicalLabel: true
             })) : [
-                f(msgid('Installation targets not read'), undefined, undefined, [])
+                f(msgid('Pending'), undefined, undefined, [])
             ]), message: msgid('Coverage has not been read from the certificate. No target is assumed to be covered.')
         },
         {
@@ -769,7 +769,7 @@ export const buildApprovedPanelPage = (p: ApprovedXpanelWorkspaceProps): PanelWo
                     [tr(msgid('Location database')), w.geoip.installed ? w.geoip.source : tr(msgid('Not installed; countries are not resolved')), w.geoip.month ?? '']] : undefined, w !== undefined),
                 s('web-stats-schedule', msgid('Schedule'), [
                     f(msgid('Processing interval (hours)'), w?.schedule.intervalHours ?? undefined), f(msgid('Last run'), w ? when(w.schedule.lastRunAt) : undefined), f(msgid('Next run'), w ? when(w.schedule.nextRunAt) : undefined),
-                    f(msgid('Waiting for the next run'), entry ? formatBytes(entry.pendingBytes) : undefined), f(msgid('Lines not processed'), entry?.droppedLines), f(msgid('Log not read'), entry ? formatBytes(entry.lostBytes) : undefined)
+                    f(msgid('Waiting for the next run'), entry ? formatBytes(entry.pendingBytes) : undefined), f(msgid('Lines not processed'), entry?.droppedLines), f(msgid('Pending'), entry ? formatBytes(entry.lostBytes) : undefined)
                 ]),
                 t('web-stats-sites', msgid('Sites'), [msgid('Domain'), msgid('Entry'), 'AWStats', 'Webalizer'], w?.sites.flatMap(row => WEB_STATS_SCHEMES.map(value => [row.site, scheme(value), run(row.schemes[value].awstats), run(row.schemes[value].webalizer)])), w !== undefined),
             ]);

@@ -23,7 +23,7 @@ describe('WHM mailbox maintenance renderer', () => {
   it('renders Arabic RTL copy with ASCII digits and technical values isolated left-to-right', () => {
     const html = renderWhmMailboxMaintenanceWorkspace({ locale: 'ar', canRead: true, canManage: true })
     expect(html).toContain('dir="rtl"'); expect(html).toContain('lang="ar"')
-    expect(html).toContain('<bdi dir="ltr" data-whm-mailbox-maintenance-fact="observed-at">غير مقروء</bdi>')
+    expect(html).toContain('<bdi dir="ltr" data-whm-mailbox-maintenance-fact="observed-at">قيد الانتظار</bdi>')
     expect(html).toContain('لم يُقرأ شيء بعد.')
     expect(html).toContain('32')
     expect(html).toContain('dir="ltr" maxlength="254"')

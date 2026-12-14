@@ -18,7 +18,7 @@ export function renderWhmTransferWorkspace(input: { lang: Locale; canManage: boo
     <p>${t('Resume a saved review, inspect actual source inventory and resolve conflicts. Connection and execution results are accepted only from the trusted server adapter.')}</p></header>
     <div class="xp-transfer-workspace__group">
       <div class="xp-transfer-workspace__fields">${field('transfer-session', t('Saved session'), '<select id="transfer-session" class="xp-select" data-transfer-session disabled></select>')}</div>
-      <dl class="xp-transfer-workspace__facts"><div><dt>${t('Source')}</dt><dd data-transfer-source>${t(msgctxt('whm-transfer-workspace', 'Not read'))}</dd></div><div><dt>${t('State')}</dt><dd data-transfer-state>${t(msgctxt('whm-transfer-workspace', 'Not read'))}</dd></div></dl>
+      <dl class="xp-transfer-workspace__facts"><div><dt>${t('Source')}</dt><dd data-transfer-source>${t(msgid('Pending'))}</dd></div><div><dt>${t('State')}</dt><dd data-transfer-state>${t(msgid('Pending'))}</dd></div></dl>
       <div class="xp-transfer-workspace__actions">${button('refresh', t('Read saved sessions'))}${button('discover', t('Connect and discover'))}${button('cancel', t('Cancel pending session'))}</div>
     </div>
     <div class="xp-transfer-workspace__group"><h3>${t('Create a source review')}</h3><div class="xp-transfer-workspace__fields">

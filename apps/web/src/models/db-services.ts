@@ -24,7 +24,7 @@ const save: DbSectionPart = { kind: 'actions', buttons: [{ label: msgid('Save se
 const editor = (key: string, file: string, title: string, label: string): DbSection => ({ key, title, parts: [{ kind: 'editor', file, label }] })
 const backups = (note: string, upload: readonly DbSectionPart[] = []): DbSection => ({ key: 'backups', title: msgid('Backups'), parts: [{ kind: 'actions', buttons: [{ label: msgid('Create backup'), hook: 'data-dbs-backup', primary: true }] }, ...upload, { kind: 'table', hook: 'data-dbs-rows', value: 'backups', title: msgid('Backups'), headers: [msgid('File'), msgid('Size'), msgid('Created (UTC)'), msgid('Restore'), msgid('Delete')] }, { kind: 'note', text: note }] })
 
-const version = (note: string): DbSection => ({ key: 'version', title: msgid('Version'), parts: [{ kind: 'fields', fields: [{ id: 'db-version-target', label: msgid('Switch to'), hook: 'data-dbs-version-target', options: [['', msgid('Not read')]], dir: 'ltr' }] }, { kind: 'actions', buttons: [{ label: msgid('Switch version'), hook: 'data-dbs-version-switch', primary: true }] }, { kind: 'note', text: note }] })
+const version = (note: string): DbSection => ({ key: 'version', title: msgid('Version'), parts: [{ kind: 'fields', fields: [{ id: 'db-version-target', label: msgid('Switch to'), hook: 'data-dbs-version-target', options: [['', msgid('Pending')]], dir: 'ltr' }] }, { kind: 'actions', buttons: [{ label: msgid('Switch version'), hook: 'data-dbs-version-switch', primary: true }] }, { kind: 'note', text: note }] })
 const POLICIES = ['noeviction', 'allkeys-lru', 'allkeys-lfu', 'allkeys-random', 'volatile-lru', 'volatile-lfu', 'volatile-random', 'volatile-ttl']
 export function dbServiceSections(engine: DbServiceEngine): readonly DbSection[] {
   if (engine === 'redis') return [
@@ -61,14 +61,14 @@ export function dbServiceSections(engine: DbServiceEngine): readonly DbSection[]
 
 export const DB_QUOTA_SECTION: DbSection = { key: 'quota', title: msgid('Database size limits'), parts: [
   { kind: 'table', hook: 'data-db-quota-rows', value: 'quota', title: msgid('Database size limits'), headers: [msgid('Database'), msgid('Account'), msgid('Size'), msgid('Limit'), msgid('State')] },
-  { kind: 'fields', fields: [{ id: 'db-quota-database', label: msgid('Database'), hook: 'data-db-quota-database', options: [['', msgid('Not read')]] }, { id: 'db-quota-limit', label: msgid('Limit in MB'), hook: 'data-db-quota-limit', type: 'number', dir: 'ltr' }] },
+  { kind: 'fields', fields: [{ id: 'db-quota-database', label: msgid('Database'), hook: 'data-db-quota-database', options: [['', msgid('Pending')]] }, { id: 'db-quota-limit', label: msgid('Limit in MB'), hook: 'data-db-quota-limit', type: 'number', dir: 'ltr' }] },
   { kind: 'actions', buttons: [{ label: msgid('Save limit'), hook: 'data-db-quota-save', primary: true }, { label: msgid('Remove limit'), hook: 'data-db-quota-clear' }] },
   { kind: 'status', hook: 'data-db-quota-status', text: msgid('Database limits have not been read.') },
   { kind: 'note', text: msgid('Over its limit, a database keeps SELECT, DELETE and DROP, so its owner can make room, and loses every privilege that adds data until it is under the limit.') } ] }
 
 export const PMA_ACCESS_SECTION: DbSection = { key: 'pma-access', title: msgid('phpMyAdmin access'), parts: [
   { kind: 'check', label: msgid('Allow public access'), hook: 'data-pma-public' },
-  { kind: 'fields', fields: [{ id: 'db-pma-http', label: msgid('HTTP port (empty for off)'), hook: 'data-pma-http', type: 'number', dir: 'ltr' }, { id: 'db-pma-https', label: msgid('HTTPS port'), hook: 'data-pma-https', type: 'number', dir: 'ltr' }, { id: 'db-pma-php', label: msgid('PHP version'), hook: 'data-pma-php', options: [['', msgid('Not read')]] }, { id: 'db-pma-user', label: msgid('Access user (empty for no extra password)'), hook: 'data-pma-user', dir: 'ltr' }, { id: 'db-pma-password', label: msgid('Access password'), hook: 'data-pma-password', type: 'password' }] },
+  { kind: 'fields', fields: [{ id: 'db-pma-http', label: msgid('HTTP port (empty for off)'), hook: 'data-pma-http', type: 'number', dir: 'ltr' }, { id: 'db-pma-https', label: msgid('HTTPS port'), hook: 'data-pma-https', type: 'number', dir: 'ltr' }, { id: 'db-pma-php', label: msgid('PHP version'), hook: 'data-pma-php', options: [['', msgid('Pending')]] }, { id: 'db-pma-user', label: msgid('Access user (empty for no extra password)'), hook: 'data-pma-user', dir: 'ltr' }, { id: 'db-pma-password', label: msgid('Access password'), hook: 'data-pma-password', type: 'password' }] },
   { kind: 'actions', buttons: [{ label: msgid('Save access'), hook: 'data-pma-save', primary: true }] },
   { kind: 'status', hook: 'data-pma-status', text: msgid('phpMyAdmin access has not been read.') },
   { kind: 'note', text: msgid('With public access off, other addresses get 403. The extra password asks every visitor before phpMyAdmin opens; leave its field empty to keep the current one.') } ] }

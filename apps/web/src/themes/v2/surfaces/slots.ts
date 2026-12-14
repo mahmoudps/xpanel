@@ -80,7 +80,8 @@ export function renderV2DocumentBody(props: DocumentBodyProps): string {
   })() : ''
   const qualification = props.qualificationMode ? `<div class="v2-impersonation" role="region" aria-label="${escapeHtml(t('Qualification mode'))}" data-qualification-mode><p>${escapeHtml(t('Qualification mode is on. Unverified tools are open on this lab host and every operation is recorded in the audit log.'))}</p></div>` : ''
   const themePreview = props.themePreviewName ? `<div class="v2-impersonation" role="status" data-theme-preview><p>${escapeHtml(t('Preview of the theme {name}. It was not chosen or saved, and the next page uses your own theme.', { name: props.themePreviewName }))}</p></div>` : ''
-  const body = `${qualification}${themePreview}${impersonation}${props.reconcileHtml}${props.surfaceHtml}${renderBrandingFooter(props.branding, props.locale)}${props.paletteHtml}${props.activityHtml}${V2_PROMPT_TEMPLATE}${props.clientScriptsHtml}`
+  const paletteHtml = props.paletteHtml && props.surfaceHtml.includes('id="xp-cmdk-modal"') ? '' : props.paletteHtml
+  const body = `${qualification}${themePreview}${impersonation}${props.reconcileHtml}${props.surfaceHtml}${renderBrandingFooter(props.branding, props.locale)}${paletteHtml}${props.activityHtml}${V2_PROMPT_TEMPLATE}${props.clientScriptsHtml}`
   return assembleActivityControl(t, body, props.activityHtml)
 }
 

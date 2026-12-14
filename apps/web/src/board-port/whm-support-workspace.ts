@@ -14,13 +14,13 @@ export function renderWhmSupportWorkspace(input: WhmSupportPageInput): string {
   const card = (key: string, title: Copy, body: string): string => `<section class="xp-whm-detail-card" data-whm-support-section="${key}" aria-labelledby="whm-support-${key}"><h2 id="whm-support-${key}">${t(title)}</h2>${body}</section>`
   const help = (copy: Copy): string => `<p class="xp-help">${t(copy)}</p>`
   const status = (marker: string, copy: Copy): string => `<p class="xp-whm-detail-status" data-whm-support-${marker} data-state="${on ? 'unread' : 'unavailable'}" role="status">${t(copy)}</p>`
-  const facts = (rows: readonly (readonly [string, Copy])[]): string => `<dl class="xp-whm-detail-fields">${rows.map(([key, label]) => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd data-whm-support-fact="${key}">${t(msgid('Not read'))}</dd></div>`).join('')}</dl>`
+  const facts = (rows: readonly (readonly [string, Copy])[]): string => `<dl class="xp-whm-detail-fields">${rows.map(([key, label]) => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd data-whm-support-fact="${key}">${t(msgid('Pending'))}</dd></div>`).join('')}</dl>`
   const table = (label: Copy, marker: string, headers: readonly Copy[], empty: Copy): string => `<div class="xp-whm-detail-scroll" role="region" tabindex="0" aria-label="${t(label)}"><table class="xp-whm-detail-table xp-table"><caption class="xp-sr-only">${t(label)}</caption><thead><tr>${headers.map(header => `<th scope="col">${t(header)}</th>`).join('')}</tr></thead><tbody data-whm-support-${marker}><tr><td colspan="${headers.length}">${t(empty)}</td></tr></tbody></table></div>`
   const link = (href: string, copy: Copy): string => `<a class="xp-btn" href="${href}">${t(copy)}</a>`
   const list = (marker: string, title: Copy): string => `<div class="xp-whm-support__group"><h3>${t(title)}</h3><ul class="xp-whm-support__list" data-whm-support-${marker}><li>${t(msgid('The manifest has not been read.'))}</li></ul></div>`
   return `<div class="xp-whm-support" data-whm-support-workspace data-support-can-read="${on}" lang="${input.locale}" dir="${localeDirection(input.locale)}">${classicWhmClientTemplates('support')}${STYLE}`
     + card('summary', msgid('Support summary'),
-      help(msgid('Facts read from this server for a support request. A value that could not be read is shown as not read or not verified, never assumed.'))
+      help(msgid('Facts read from this server for a support request. A value that could not be read is shown as unavailable or not verified, never assumed.'))
       + `<div class="xp-whm-detail-actions"><button type="button" class="xp-btn xp-btn--primary" data-whm-support-refresh${disabled}>${t(msgctxt('whm-support-workspace', 'Read again'))}</button></div>`
       + status('status', on ? msgid('The support summary has not been read.') : msgid('Support requires an authorized root administrator on a qualified host. Nothing was read.'))
       + facts([['panel-version', msgid('Panel version')], ['release-path', msgid('Release directory')], ['os', msgid('Operating system')], ['os-profile', msgid('OS profile')],

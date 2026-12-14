@@ -2,7 +2,7 @@ import { accountSslTemplates } from '../../../client-templates/data-workspaces.t
 import type { PanelSurfaceProps } from '../../../../contract.ts'
 import { formatAsciiDate } from '../../../../../display-format.ts'
 import { v2Messages } from '../../../messages.ts'
-import { card, kpiCard, statusPill, stepper } from '../../../components/index.ts'
+import { card, kpiCard, statusPill, stepper, tabPanel, tabs } from '../../../components/index.ts'
 import { escapeHtml } from '../../../html.ts'
 import { missingServiceAccount, phoneLabels, serviceButton, serviceFacts, serviceField, serviceHeader, serviceSelect, technical, type PanelServiceAuthority } from './common.ts'
 
@@ -30,9 +30,8 @@ export function renderV2TlsPage(props: PanelSurfaceProps, authority: PanelServic
   const summary = `<section class="v2-kpi-row" aria-label="${escapeHtml(t('Certificate summary'))}">${kpiCard({ label: t('Stored certificates'), headingLevel: 2, value: unreadCertificates ? '—' : String(certificates.length), tone: 'neutral', icon: 'shield', ...(unreadCertificates ? { hooks: { 'data-unread': true } } : {}), note: t(msgctxt('theme:v2', 'Stored state does not verify the certificate served by the host.')) })}${kpiCard({ label: t(msgctxt('theme:v2', 'Renewing soon')), headingLevel: 2, value: '—', tone: 'neutral', icon: 'calendar', hooks: { 'data-unread': true }, note: t('Pending') })}${kpiCard({ label: t(msgctxt('theme:v2', 'Host name coverage')), headingLevel: 2, value: '—', tone: 'neutral', icon: 'globe', hooks: { 'data-unread': true }, note: t(msgctxt('theme:v2', 'Certificate coverage and live installation are checked separately.')) })}</section>`
   const table = `<div class="v2-panel-service__table" tabindex="0" role="region" aria-label="${escapeHtml(t('Installed certificates'))}"><table class="v2-table"${phoneLabels([t('Names'), t('Issuer and key'), t('Expires'), t('Auto-renew'), t('Installed on'), t('Actions')])}><thead><tr>${[t('Names'), t('Issuer and key'), t('Expires'), t('Auto-renew'), t('Installed on'), t('Actions')].map(label => `<th scope="col">${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody data-account-ssl-rows>${rows}</tbody></table></div>`
   const installed = card({
-    title: t('Installed certificates'), titleId: 'v2-ssl-installed-heading',
-    actionsHtml: `<span data-account-ssl-autossl-chip>${statusPill({ tone: 'neutral', label: t('Pending') })}</span>`,
-    bodyHtml: `<p data-account-ssl-autossl>${escapeHtml(t('Pending'))}</p>${table}<p data-account-ssl-status data-state="unread" role="status" hidden></p><section data-account-ssl-detail hidden aria-labelledby="v2-ssl-detail-heading"><h3 id="v2-ssl-detail-heading">${escapeHtml(t('Certificate details'))}</h3><dl class="v2-panel-service-facts" data-account-ssl-facts></dl></section>`,
+    flush: true,
+    bodyHtml: `${table}<div class="v2-panel-service__inset v2-panel-service__inset--foot"><span data-account-ssl-autossl-chip>${statusPill({ tone: 'neutral', label: t('Pending') })}</span><p data-account-ssl-autossl>${escapeHtml(t('Pending'))}</p></div><p data-account-ssl-status data-state="unread" role="status" hidden></p><section class="v2-panel-service__inset" data-account-ssl-detail hidden aria-labelledby="v2-ssl-detail-heading"><h3 id="v2-ssl-detail-heading">${escapeHtml(t('Certificate details'))}</h3><dl class="v2-panel-service-facts" data-account-ssl-facts></dl></section>`,
   })
   const issue = card({
     title: t('Issue or renew a certificate'), titleId: 'v2-ssl-issue-heading',
@@ -62,5 +61,11 @@ export function renderV2TlsPage(props: PanelSurfaceProps, authority: PanelServic
     description: t(msgctxt('theme:v2', 'Choose the certificate source and review names, validation and installation before continuing.')),
     bodyHtml: `${stepper({ label: t(msgctxt('theme:v2', 'Certificate steps')), inline: true, steps: [t('Source'), t('Names'), t('Validation'), t('Install'), t('Result')].map((label, index) => ({ label, state: index === 0 ? 'current' as const : 'upcoming' as const })) })}<div class="v2-panel-service__note"><h3>${escapeHtml(t('Use an existing certificate'))}</h3><p>${escapeHtml(t(msgctxt('theme:v2', 'Installing an existing certificate on more names is unavailable from this page.')))}</p></div>`,
   })
-  return `<section class="v2-panel-service"${readOnly || !account ? ' data-readonly="true"' : ''} data-v2-panel-service="tls" data-account-ssl data-ssl-can-manage="${canManage}" data-account-username="${escapeHtml((account?.username ?? ''))}">${serviceHeader(t, '/security/ssl', 'SSL/TLS', t('Choose the certificate, names and validation, then review installation.'), { actionsHtml: `<a class="v2-btn" href="/security/ssl/files">${escapeHtml(t('Certificate files'))}</a><a class="v2-btn v2-btn--primary" href="/security/ssl/issue">${escapeHtml(t('Issue certificate'))}</a>` })}${summary}${installed}${source}<div class="v2-panel-service__pair v2-panel-service__pair--three">${issue}${choices}${wildcard}</div>${upload}${accountSslTemplates()}</section>`
+  const sslTabs: readonly (readonly [string, string, string])[] = [
+    ['installed', t('Installed certificates'), installed],
+    ['issue', t('Issue or renew a certificate'), `${source}<div class="v2-panel-service__pair v2-panel-service__pair--three">${issue}${choices}${wildcard}</div>`],
+    ['upload', t('Upload a private key and certificate'), upload],
+  ]
+  const workspaceTabs = `<div class="v2-panel-service__tabs" data-presentation-tabs="panels">${tabs({ label: 'SSL/TLS', tabs: sslTabs.map(([key, label], index) => ({ id: `v2-ssl-tab-${key}`, label, panelId: `v2-ssl-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${sslTabs.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-ssl-panel-${key}`, tabId: `v2-ssl-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
+  return `<section class="v2-panel-service"${readOnly || !account ? ' data-readonly="true"' : ''} data-v2-panel-service="tls" data-account-ssl data-ssl-can-manage="${canManage}" data-account-username="${escapeHtml((account?.username ?? ''))}">${serviceHeader(t, '/security/ssl', 'SSL/TLS', t('Choose the certificate, names and validation, then review installation.'), { actionsHtml: `<a class="v2-btn" href="/security/ssl/files">${escapeHtml(t('Certificate files'))}</a><a class="v2-btn v2-btn--primary" href="/security/ssl/issue">${escapeHtml(t('Issue certificate'))}</a>` })}${summary}${workspaceTabs}${accountSslTemplates()}</section>`
 }

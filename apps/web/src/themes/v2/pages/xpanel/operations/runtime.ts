@@ -1,4 +1,5 @@
 import type { PanelSurfaceProps } from '../../../../contract.ts'
+import { tabPanel, tabs } from '../../../components/tabs.ts'
 import { escapeHtml } from '../../../html.ts'
 import { deniedOperationAuthority, operationButton, operationCard, operationContext, operationFacts, operationField, operationPage, operationSelect, operationTable, unreadRow, type PanelOperationAuthority } from './common.ts'
 
@@ -63,7 +64,11 @@ function webAppSettings(t: OperationText): string {
 function runtimeApps(t: OperationText, canManage: boolean): string {
   const appList = operationCard('v2-runtime-applications', t(msgid('Node.js, Python and Ruby applications')),
     `<p>${escapeHtml(t(msgid('Apps that sit in your home directory, run as your account inside its slice and are served on a domain path behind Nginx. Nothing listens on a network port.')))}</p>${operationFacts([runtimeFact('node', 'Node.js', '—', true), runtimeFact('python', t(msgid('Python (WSGI)')), '—', true), runtimeFact('ruby', t(msgid('Ruby (Rack)')), '—', true)])}<p data-runtime-status role="status" data-state="unread">${escapeHtml(t(msgid('Pending')))}</p>${operationTable('v2-runtime-apps', t(msgid('Applications')), [t(msgid('Application')), t(msgid('Runtime')), t(msgid('Served at')), t(msgid('State')), t(msgid('Health')), t(msgid('Actions'))], { 'data-runtime-apps': true }, unreadRow(6, t(msgid('Pending'))))}<div class="v2-panel-operation-actions">${operationButton(t(msgid('Read applications')), { 'data-runtime-refresh': true }, !canManage)}${runtimeAction('app-new', t(msgid('Create application')), true)}</div>`)
-  return `${signedApplications(t, canManage)}<div data-runtime-workspace="apps" data-runtime-can-read="${canManage}" data-runtime-can-manage="${canManage}" class="v2-panel-operation-stack">${appList}${webAppSource(t)}${applicationSetup(t)}${runtimeTemplates('apps')}</div>`
+  const appsTabs: readonly (readonly [string, string, string])[] = [
+    ['custom', t(msgid('Node.js, Python and Ruby applications')), `<div data-runtime-workspace="apps" data-runtime-can-read="${canManage}" data-runtime-can-manage="${canManage}" class="v2-panel-operation-stack">${appList}${webAppSource(t)}${applicationSetup(t)}${runtimeTemplates('apps')}</div>`],
+    ['catalog', t(msgid('Application catalog')), signedApplications(t, canManage)],
+  ]
+  return `<div class="v2-panel-operation-stack" data-presentation-tabs="panels">${tabs({ label: t(msgid('Applications')), tabs: appsTabs.map(([key, label], index) => ({ id: `v2-apps-tab-${key}`, label, panelId: `v2-apps-panel-${key}`, selected: index === 0, hooks: { 'data-presentation-tab': key } })) })}${appsTabs.map(([key, , bodyHtml], index) => tabPanel({ id: `v2-apps-panel-${key}`, tabId: `v2-apps-tab-${key}`, hidden: index > 0, sectionSpacing: true, bodyHtml })).join('')}</div>`
 }
 
 function runtimeContainers(t: OperationText, canManage: boolean): string {
@@ -74,7 +79,8 @@ function runtimeContainers(t: OperationText, canManage: boolean): string {
   const stacks = operationCard('v2-runtime-stacks', t(msgid('Stacks from your administrator')),
     `${operationTable('v2-runtime-stacks-table', t(msgid('Stacks from your administrator')), [t(msgid('Stack')), t(msgid('Services')), t(msgid('Ports')), t(msgid('Logs'))], { 'data-runtime-stacks': true }, unreadRow(4, t(msgid('No stacks have been read.'))))}<p>${escapeHtml(t(msgid('These run as your account and count toward its limits. Only the server administrator can change them; their logs are available here.')))}</p>`)
   const log = operationCard('v2-runtime-container-log', t(msgid('Container log')), `<pre data-runtime-log dir="ltr">${escapeHtml(t(msgid('No log has been read.')))}</pre>`)
-  return `<div data-runtime-workspace="containers" data-runtime-can-read="${canManage}" data-runtime-can-manage="${canManage}" class="v2-panel-operation-stack">${list}${create}${stacks}${log}${runtimeTemplates('containers')}</div>`
+  const runDisclosure = `<details class="v2-card v2-panel-operation-disclosure"><summary>${escapeHtml(t(msgid('Run container')))}</summary><div class="v2-panel-operation-stack">${create}${log}</div></details>`
+  return `<div data-runtime-workspace="containers" data-runtime-can-read="${canManage}" data-runtime-can-manage="${canManage}" class="v2-panel-operation-stack">${list}${stacks}${runDisclosure}${runtimeTemplates('containers')}</div>`
 }
 
 function runtimeCache(t: OperationText, canManage: boolean): string {

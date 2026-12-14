@@ -32,7 +32,7 @@ export function renderWhmPanelNotificationsWorkspace(input: { locale: Locale; ca
       <dl class="xp-whm-detail-fields xp-whm-notifications__facts">
         ${fact('events', t('Event delivery'), t('Monitoring alerts are sent when that event is selected below. The other events are written to the audit log, but none of them sends a message yet.'))}
         ${fact('channels', t('Channels'), t('Email through this server\'s own mail transfer agent, and an HTTPS webhook signed with HMAC-SHA256.'))}
-        ${fact('test', t('Test message'), t('Not read'))}
+        ${fact('test', t('Test message'), t('Pending'))}
       </dl>
       <div class="xp-whm-detail-actions"><button type="button" class="xp-btn" data-whm-notifications-test aria-describedby="whm-notifications-test-help" disabled>${t('Send test message')}</button></div>
       <p class="xp-help" id="whm-notifications-test-help">${t('Sends one message to every saved recipient and to the enabled webhook. Each result is shown here and in the alerts delivery log.')}</p>
@@ -42,7 +42,7 @@ export function renderWhmPanelNotificationsWorkspace(input: { locale: Locale; ca
       <h2 id="whm-notifications-settings-heading">${t('Recipients and events')}</h2>
       <p class="xp-whm-detail-status" data-whm-notifications-status data-state="unread" role="status">${t('Notification settings have not been read. No recipient or event is assumed.')}</p>
       <div class="xp-whm-notifications__loading" data-whm-notifications-loading aria-busy="true" aria-label="${t('Loading notification settings')}" hidden><span class="xp-skeleton-line"></span><span class="xp-skeleton-line xp-skeleton-line--short"></span></div>
-      <dl class="xp-whm-detail-fields xp-whm-notifications__facts">${fact('updated', t('Last saved (UTC)'), t('Not read'))}${fact('updatedBy', t('Saved by'), t('Not read'))}</dl>
+      <dl class="xp-whm-detail-fields xp-whm-notifications__facts">${fact('updated', t('Last saved (UTC)'), t('Pending'))}${fact('updatedBy', t('Saved by'), t('Pending'))}</dl>
       <${container} class="xp-whm-notifications__group" data-whm-notifications-form aria-labelledby="whm-notifications-settings-heading"${input.canManage ? ' novalidate' : ''}>
         <div class="xp-whm-detail-fields">
           <div class="xp-whm-detail-field"><label for="whm-notifications-recipients">${t('Recipients')}</label><textarea id="whm-notifications-recipients" name="recipients" dir="ltr" rows="4" maxlength="2600" spellcheck="false" autocomplete="off" placeholder="ops@example.com" aria-describedby="whm-notifications-recipients-help" data-whm-notifications-recipients${disabled}></textarea><p class="xp-help" id="whm-notifications-recipients-help">${t('Email addresses, one per line or comma-separated, up to 10.')}</p></div>
@@ -52,7 +52,7 @@ export function renderWhmPanelNotificationsWorkspace(input: { locale: Locale; ca
           <p class="xp-help" id="whm-notifications-webhook-help">${t('Each message is an HTTPS POST of JSON. The x-xpanel-signature header holds the Unix time t and v1, the HMAC-SHA256 of t, a dot and the body, made with the signing key. Only public HTTPS addresses are accepted.')}</p>
           <label class="xp-whm-detail-choice"><input type="checkbox" data-whm-notifications-webhook-enabled${disabled}><span>${t('Send to the webhook')}</span></label>
           <div class="xp-whm-detail-field"><label for="whm-notifications-webhook-url">${t('Webhook URL')}</label><input id="whm-notifications-webhook-url" class="xp-whm-notifications__url" type="url" dir="ltr" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="https://hooks.example.com/xpanel" data-whm-notifications-webhook-url${disabled}></div>
-          <dl class="xp-whm-detail-fields xp-whm-notifications__facts">${fact('signingKey', t('Signing key'), t('Not read'))}</dl>
+          <dl class="xp-whm-detail-fields xp-whm-notifications__facts">${fact('signingKey', t('Signing key'), t('Pending'))}</dl>
           <div class="xp-whm-detail-actions"><button type="button" class="xp-btn" data-whm-notifications-key${disabled}>${t('Create signing key')}</button></div>
           <p class="xp-whm-detail-status" data-whm-notifications-key-status role="status" hidden></p>
         </fieldset>

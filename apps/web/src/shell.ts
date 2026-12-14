@@ -68,8 +68,8 @@ export const normalizeSurfaceRoute = (surface: SurfaceKind, activeRoute: string)
 
 export const renderPageSearchButton = (locale: Locale): string => {
   const label = translator(locale)(msgctxt('shell', 'Find a page'))
-  const font = localeInfo(locale).script === 'Arab' ? 'sans-serif' : "'IBM Plex Sans', sans-serif"
-  return `<button type="button" class="xp-btn xp-page-search" style="font-family: ${font}" data-action="open-cmdk" aria-keyshortcuts="Control+K Meta+K" aria-label="${label} Ctrl K" title="${label} (Ctrl K)">
+  const arabClass = localeInfo(locale).script === 'Arab' ? ' xp-page-search--arab' : ''
+  return `<button type="button" class="xp-btn xp-page-search${arabClass}" data-action="open-cmdk" aria-keyshortcuts="Control+K Meta+K" aria-label="${label} Ctrl K" title="${label} (Ctrl K)">
     <svg class="xp-page-search__icon" aria-hidden="true" focusable="false" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m12.5 12.5 4 4" /></svg>
     <span class="xp-page-search__label">${label}</span><kbd class="xp-mono">Ctrl K</kbd>
   </button>`
@@ -96,7 +96,7 @@ export const renderSurfaceToolbarEnd = (props: SurfaceToolbarProps): string => {
   const generation = Number.isSafeInteger(props.generationId) && props.generationId! > 0
     ? `<span data-generation-chip="${props.generationId}">${renderStatusBadge('ok', translator(props.locale ?? SOURCE_LOCALE)('Generation {generationId}', { generationId: props.generationId! }))}</span>` : ''
   const version = props.version ? `<span class="xp-toolbar-version xp-mono"><bdi dir="ltr">${escapeHtml(normalizeAsciiDigits(props.version))}</bdi></span>` : ''
-  const bell = props.surface === 'xwhm' ? `<a class="xp-btn xp-btn--quiet" href="/whm#whm-inbox-heading" data-whm-bell data-unread="false">${escapeHtml(translator(props.locale ?? SOURCE_LOCALE)('Notifications'))} <span class="xp-mono" style="color:#fff;background:#b3261e;border-radius:8px;padding-inline:8px" data-whm-bell-count hidden></span></a>` : ''
+  const bell = props.surface === 'xwhm' ? `<a class="xp-btn xp-btn--quiet" href="/whm#whm-inbox-heading" data-whm-bell data-unread="false">${escapeHtml(translator(props.locale ?? SOURCE_LOCALE)('Notifications'))} <span class="xp-mono xp-whm-bell-count" data-whm-bell-count hidden></span></a>` : ''
   return `<div class="xp-topbar__end">${renderLiveUpdatesIndicator(props.locale, props.realtimeEnabled === true)}${generation}${version}${languageLinks}${bell}${renderUserMenu(props)}</div>`
 }
 

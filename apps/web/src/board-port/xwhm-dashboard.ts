@@ -235,7 +235,7 @@ const badChip = (label: string): DashboardChip => ({ label, bg: '#FDECEA', fg: '
 const emptyChip = (label: string): DashboardChip => ({ label, bg: '#EEF0F3', fg: '#344054', dot: 'transparent', borderedDot: true })
 
 const svg = (inner: string, size = 18, flex = true): string =>
-  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${flex ? ' style="flex: none"' : ''}>${inner}</svg>`
+  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${flex ? ' class="xp-wd-flex-none"' : ''}>${inner}</svg>`
 
 const NAV: Array<{ id: string; label: string; items: Array<{ href: string; label: string; icon: string }> }> = [
   { id: 'nav-g-server', label: msgid('Server'), items: [
@@ -446,30 +446,42 @@ const show = (value: string, rtl: boolean): string => {
 }
 
 /** Identifiers stay mono. A whole Arabic sentence uses the sans stack, not a per-glyph fallback. */
-const monoSpan = (plain: string, inner: string, style: string): string => {
-  if (!isArabicSentence(plain)) return `<span style="${style}">${inner}</span>`
-  const sans = style.replace("'IBM Plex Mono', monospace", "sans-serif")
-  return `<span class="xp-ar-sentence" style="${sans}">${inner}</span>`
+const monoSpan = (plain: string, inner: string, cls: string): string => {
+  if (!isArabicSentence(plain)) return `<span class="${cls}">${inner}</span>`
+  const sans = cls.replace(/\bxp-bp-mono\b/g, 'xp-wd-font-sans').trim()
+  return `<span class="xp-ar-sentence ${sans}">${inner}</span>`
+}
+
+const colorTone = (hex: string): 'ok' | 'bad' | 'warn' | 'accent' | 'neutral' | 'transparent' => {
+  switch (hex.toUpperCase()) {
+    case '#E7F5EE':
+    case '#0E7A4E': return 'ok'
+    case '#FDECEA':
+    case '#B42318': return 'bad'
+    case '#FFF6EE':
+    case '#B54708': return 'warn'
+    case '#1D5BD6':
+    case '#E8EFFD': return 'accent'
+    case 'TRANSPARENT': return 'transparent'
+    default: return 'neutral'
+  }
 }
 
 const pill = (chip: DashboardChip, mono = false): string => {
-  const dot = chip.dot ?? chip.fg
-  const border = chip.borderedDot ? `border: 1.5px solid ${themeColor(chip.fg)};` : ''
-  const font = mono ? " font-family: 'IBM Plex Mono', monospace;" : ''
-  return `<span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: ${themeColor(chip.bg, 'surface')}; color: ${themeColor(chip.fg)}; font-size: 12px; font-weight: 600;${font}"><span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: ${themeColor(dot)}; ${border}"></span>${escapeHtml(chip.label)}</span>`
+  const tone = colorTone(chip.fg)
+  const dotTone = colorTone(chip.dot ?? chip.fg)
+  const monoCls = mono ? ' xp-bp-mono' : ''
+  const borderCls = chip.borderedDot ? ` xp-wd-dot-border--${tone}` : ''
+  return `<span class="xp-bp-pill xp-wd-pill xp-wd-pill--${tone}${monoCls}"><span aria-hidden="true" class="xp-wd-pill-dot xp-wd-dot--${dotTone}${borderCls}"></span>${escapeHtml(chip.label)}</span>`
 }
-
-const linkStyle = 'display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; color: light-dark(#C9D3E1,var(--xp-text-secondary,#C9D3E1)); text-decoration: none; font-size: 14px'
-const activeStyle = 'display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; background: #1D2B40; color: #FFFFFF; font-weight: 600; box-shadow: inset 3px 0 0 #6EA0FF; text-decoration: none; font-size: 14px'
 
 const canOpen = (model: WhmDashboardModel, route: string): boolean => canOpenRegisteredRoute(route, model.visibility)
 
 const navHtml = (model: WhmDashboardModel): string => {
   const rtl = localeDirection(model.locale) === 'rtl'
   const t = translator(model.locale)
-  const active = rtl
-    ?'display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 8px; background: #1D2B40; color: #FFFFFF; font-weight: 600; box-shadow: inset -3px 0 0 #6EA0FF; text-decoration: none; font-size: 14px'
-    : activeStyle
+  const activeCls = rtl ? 'xp-wd-nav-link xp-wd-nav-link--active xp-wd-nav-link--active-rtl xp-bp-fs-14' : 'xp-wd-nav-link xp-wd-nav-link--active xp-bp-fs-14'
+  const idleCls = 'xp-wd-nav-link xp-bp-fs-14'
   const groups = NAV.map(group => {
     const admitted = group.items.filter(item => canOpen(model, item.href))
     if (admitted.length === 0) return ''
@@ -477,21 +489,21 @@ const navHtml = (model: WhmDashboardModel): string => {
       const current = item.href === model.activeHref
       const label = show(t(item.label), rtl)
       const labelBody = label.includes('<') ? `<span>${label}</span>` : label
-      return `<li><a href="${item.href}" data-nav-route="${item.href}"${current ? ' aria-current="page"' : ''} style="${current ? active : linkStyle}">${svg(item.icon)}${labelBody}</a></li>`
+      return `<li><a href="${item.href}" data-nav-route="${item.href}"${current ? ' aria-current="page"' : ''} class="${current ? activeCls : idleCls}">${svg(item.icon)}${labelBody}</a></li>`
     }).join('')
-    return `<div style="display: flex; flex-direction: column; gap: 4px">
-      <span id="${group.id}" style="padding: 0 12px; font-size: 11px; font-weight: 600; color: #8A99AF; line-height: 1.6">${show(t(group.label), rtl)}</span>
-      <ul aria-labelledby="${group.id}" style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px">${items}</ul>
+    return `<div class="xp-wd-nav-group">
+      <span id="${group.id}" class="xp-wd-nav-group-label xp-bp-fs-11">${show(t(group.label), rtl)}</span>
+      <ul aria-labelledby="${group.id}" class="xp-wd-nav-list">${items}</ul>
     </div>`
   }).join('')
   const brand = rtl ? '<bdi dir="ltr">xWHM</bdi>' : 'xWHM'
-  return `<nav class="xp-sidebar" id="xp-sidebar" tabindex="-1" data-xp-sidebar aria-label="xWHM navigation" style="flex: 1 1 248px; max-width: 100%; background: #0E1726; color: #C9D3E1; padding: 20px 14px; display: flex; flex-direction: column; gap: 18px">
+  return `<nav class="xp-sidebar xp-wd-sidebar" id="xp-sidebar" tabindex="-1" data-xp-sidebar aria-label="xWHM navigation">
     ${renderMobileNavClose(model.locale)}
-    <div style="display: flex; align-items: center; gap: 10px; padding: 0 6px">
-      <span aria-hidden="true" style="flex: none; width: 36px; height: 36px; border-radius: 8px; background: #1D5BD6; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-family: 'IBM Plex Mono', monospace; font-size: 18px; font-weight: 500">x</span>
-      <div style="display: flex; flex-direction: column; min-width: 0">
-        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 17px; font-weight: 500; color: #FFFFFF; line-height: 1.3">${brand}</span>
-        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #8A99AF; line-height: 1.3">${show(model.hostname, rtl).replaceAll('<bdi dir="ltr">', '<bdi dir="ltr" style="overflow-wrap: anywhere">')}</span>
+    <div class="xp-wd-brand-row">
+      <span aria-hidden="true" class="xp-wd-brand-mark xp-bp-mono xp-bp-fs-18">x</span>
+      <div class="xp-wd-brand-text">
+        <span class="xp-bp-mono xp-bp-fs-17 xp-wd-fw-500 xp-wd-brand-name">${brand}</span>
+        <span class="xp-bp-mono xp-bp-fs-12 xp-wd-brand-host">${show(model.hostname, rtl).replaceAll('<bdi dir="ltr">', '<bdi dir="ltr" class="xp-bp-wrap">')}</span>
       </div>
     </div>
     ${groups}
@@ -500,196 +512,333 @@ const navHtml = (model: WhmDashboardModel): string => {
 
 const headerHtml = (model: WhmDashboardModel): string => {
   const rtl = localeDirection(model.locale) === 'rtl'
-  const genBg = model.generationTone === 'live' ? '#E7F5EE' : '#EEF0F3'
-  const genFg = model.generationTone === 'live' ? '#0E7A4E' : '#344054'
+  const genTone = model.generationTone === 'live' ? 'ok' : 'neutral'
   const initial = escapeHtml((model.username.slice(0, 1) || '—').toLowerCase())
   const generation = show(model.generationLabel, rtl)
   const generationBody = generation.includes('<bdi') ? `<span>${generation}</span>` : generation
   const lang = LOCALES.filter(info => info.tag !== model.locale).map(info =>
-    `<a href="?lang=${info.tag}" data-lang-switch="${info.tag}" lang="${info.tag}" hreflang="${info.tag}" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 10px; border-radius: 8px; font-family: ${info.dir === 'rtl' ? 'sans-serif' : "'IBM Plex Sans', sans-serif"}; font-size: 14px; font-weight: 500; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6)); text-decoration: none">${escapeHtml(info.nativeName)}</a>`).join('')
-  return `<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 32px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border-bottom: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
+    `<a href="?lang=${info.tag}" data-lang-switch="${info.tag}" lang="${info.tag}" hreflang="${info.tag}" class="xp-wd-lang-link ${info.dir === 'rtl' ? 'xp-wd-font-sans' : 'xp-wd-font-sans-ltr'} xp-bp-fs-14">${escapeHtml(info.nativeName)}</a>`).join('')
+  return `<header class="xp-wd-header">
       ${renderMobileNavToggle(model.locale)}
-      <div role="search" style="position: relative; flex: 1 1 260px; max-width: 420px; display: flex; align-items: center">
-        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position: absolute; inset-inline-start: 12px; pointer-events: none"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-        <input type="search" aria-label="${escapeHtml(model.searchLabel)}" placeholder="${escapeHtml(model.searchPlaceholder)}" style="width: 100%; min-height: 44px; padding-inline-start: 36px; padding-inline-end: 40px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB)); font-family: inherit; font-size: 14px; color: light-dark(#101828,var(--xp-text-primary,#101828))">
-        <kbd aria-hidden="true" style="position: absolute; inset-inline-end: 8px; min-width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: light-dark(#475467,var(--xp-text-secondary,#475467))">/</kbd>
+      <div role="search" class="xp-wd-search-wrap">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="xp-wd-search-icon"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+        <input type="search" aria-label="${escapeHtml(model.searchLabel)}" placeholder="${escapeHtml(model.searchPlaceholder)}" class="xp-wd-search-input xp-bp-fs-14">
+        <kbd aria-hidden="true" class="xp-wd-search-kbd xp-bp-mono xp-bp-fs-12">/</kbd>
       </div>
-      <span style="flex: 1 1 0"></span>
-      <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: ${themeColor(genBg, 'surface')}; color: ${themeColor(genFg)}; font-size: 12px; font-weight: 600"><span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: ${themeColor(genFg)}"></span>${generationBody}</span>
-      <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-size: 12px; font-weight: 600; font-family: 'IBM Plex Mono', monospace">${show(model.versionLabel, rtl)}</span>
+      <span class="xp-wd-flex-1-0"></span>
+      <span class="xp-bp-pill xp-wd-pill xp-wd-pill--${genTone}"><span aria-hidden="true" class="xp-wd-pill-dot xp-wd-dot--${genTone}"></span>${generationBody}</span>
+      <span class="xp-bp-pill xp-wd-ver-pill xp-bp-mono">${show(model.versionLabel, rtl)}</span>
       ${renderPageSearchButton(model.locale)}
       ${renderLiveUpdatesIndicator(model.locale, model.realtimeEnabled)}
       ${lang}
-      <a href="?theme=${model.theme === 'dark' ? 'light' : 'dark'}" data-theme-toggle="${model.theme === 'dark' ? 'light' : 'dark'}" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 10px; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6)); text-decoration: none">${model.theme === 'dark' ? (translator(model.locale)('Light theme')) : (translator(model.locale)('Dark theme'))}</a>
-      ${model.signOutLabel ? `<button type="button" data-action="logout" style="min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer">${escapeHtml(model.signOutLabel)}</button>` : ''}
-      <button type="button" aria-label="${escapeHtml(translator(model.locale)('User menu for {username}', { username: model.username }))}" style="display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding-block: 0; padding-inline: 6px 12px; border-radius: 999px; border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#101828,var(--xp-text-primary,#101828)); font-family: 'IBM Plex Mono', monospace; font-size: 13px; font-weight: 500; cursor: pointer"><span aria-hidden="true" style="width: 32px; height: 32px; border-radius: 50%; background: #0E1726; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-size: 13px">${initial}</span>${show(model.username, rtl)}</button>
+      <a href="?theme=${model.theme === 'dark' ? 'light' : 'dark'}" data-theme-toggle="${model.theme === 'dark' ? 'light' : 'dark'}" class="xp-wd-theme-link">${model.theme === 'dark' ? (translator(model.locale)('Light theme')) : (translator(model.locale)('Dark theme'))}</a>
+      ${model.signOutLabel ? `<button type="button" data-action="logout" class="xp-wd-logout xp-bp-fs-14">${escapeHtml(model.signOutLabel)}</button>` : ''}
+      <button type="button" aria-label="${escapeHtml(translator(model.locale)('User menu for {username}', { username: model.username }))}" class="xp-bp-pill xp-wd-user-btn xp-bp-mono xp-bp-fs-13"><span aria-hidden="true" class="xp-wd-user-avatar xp-bp-fs-13">${initial}</span>${show(model.username, rtl)}</button>
     </header>`
 }
 
 const noticeHtml = (notice: DashboardNotice): string => {
   const warn = notice.tone === 'warn'
-  const border = warn ? '#F9C9A0' : '#C7D7F8'
-  const bg = warn ? '#FFF6EE' : '#F3F7FE'
   const stroke = warn ? '#B54708' : '#1D5BD6'
   const icon = warn
     ? '<path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path>'
     : '<circle cx="12" cy="12" r="9"></circle><path d="M12 16V8M8.5 11.5L12 8l3.5 3.5"></path>'
-  return `<div style="flex: 1 1 360px; min-width: 0; display: flex; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid ${themeColor(border, 'border')}; background: ${themeColor(bg, 'surface')}; font-size: 13px; line-height: 1.6"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${themeColor(stroke)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; margin-top: 2px">${icon}</svg>${notice.html}</div>`
+  return `<div class="xp-wd-notice ${warn ? 'xp-wd-notice--warn' : 'xp-wd-notice--info'} xp-bp-fs-13"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="${themeColor(stroke)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="xp-wd-notice-icon">${icon}</svg>${notice.html}</div>`
 }
 
 const tile = (label: string, value: string, note: string, rtl: boolean, chip?: DashboardChip, monoLabel = false): string => {
-  const labelStyle = monoLabel
-    ? "font-size: 12px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); font-family: 'IBM Plex Mono', monospace"
-    : 'font-size: 12px; font-weight: 600; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))'
+  const labelCls = monoLabel ? 'xp-wd-tile-dt xp-bp-fs-12 xp-bp-mono' : 'xp-wd-tile-dt xp-bp-fs-12'
   const valueHtml = chip
     ? pill(chip)
-    : `<dd style="margin: 0; font-family: 'IBM Plex Mono', monospace; font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums">${show(value, rtl)}</dd>`
-  return `<div style="display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3)); background: light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))"><dt style="${labelStyle}">${show(label, rtl)}</dt>${chip ? `<dd style="margin: 0">${valueHtml}</dd>` : valueHtml}<dd style="margin: 0; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(note, rtl)}</dd></div>`
+    : `<dd class="xp-wd-tile-val xp-bp-mono xp-bp-fs-18 xp-bp-num">${show(value, rtl)}</dd>`
+  return `<div class="xp-wd-tile"><dt class="${labelCls}">${show(label, rtl)}</dt>${chip ? `<dd class="xp-wd-m0">${valueHtml}</dd>` : valueHtml}<dd class="xp-wd-tile-note xp-bp-fs-12">${show(note, rtl)}</dd></div>`
+}
+
+const PCT_CSS = Array.from({ length: 101 }, (_, n) => `:where(.xp-bp-pct-${n}){width:${n}%}`).join('')
+
+const meterPctClass = (pct: string): string => {
+  const num = Number.parseInt(pct, 10)
+  const clamped = Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : 0
+  return `xp-bp-pct-${clamped}`
 }
 
 export const renderWhmDashboard = (model: WhmDashboardModel): string => {
   const rtl = localeDirection(model.locale) === 'rtl'
-  const auditRows = model.audit.map(row => `<tr style="border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3)); vertical-align: top">
-    <td style="padding: 10px 16px; font-family: 'IBM Plex Mono', monospace; font-size: 13px; font-variant-numeric: tabular-nums; line-height: 1.4"><time datetime="${escapeHtml(row.datetime)}">${show(row.time, rtl)}</time></td>
-    <td style="padding: 10px 16px; line-height: 1.4"><div style="display: flex; flex-direction: column">${monoSpan(row.actor, show(row.actor, rtl), "font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 13px")}${monoSpan(row.from, show(row.from, rtl), "font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))")}</div></td>
-    <td style="padding: 10px 16px; line-height: 1.4"><div style="display: flex; flex-direction: column"><span>${row.actionHtml ?? show(row.action, rtl)}</span>${row.target ? monoSpan(row.target, show(row.target, rtl), "font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); overflow-wrap: anywhere") : ''}</div></td>
-    <td style="padding: 10px 16px; line-height: 1.4"><div style="display: flex; flex-direction: column; align-items: flex-start; gap: 4px">${pill(row.result)}${row.detail ? `<span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(row.detail, rtl)}</span>` : ''}</div></td>
+  const auditRows = model.audit.map(row => `<tr class="xp-wd-audit-tr">
+    <td class="xp-wd-audit-td xp-bp-mono xp-bp-fs-13 xp-bp-num"><time datetime="${escapeHtml(row.datetime)}">${show(row.time, rtl)}</time></td>
+    <td class="xp-wd-audit-td"><div class="xp-wd-col">${monoSpan(row.actor, show(row.actor, rtl), 'xp-bp-mono xp-wd-fw-600 xp-bp-fs-13')}${monoSpan(row.from, show(row.from, rtl), 'xp-bp-mono xp-bp-fs-12 xp-wd-color-muted')}</div></td>
+    <td class="xp-wd-audit-td"><div class="xp-wd-col"><span>${row.actionHtml ?? show(row.action, rtl)}</span>${row.target ? monoSpan(row.target, show(row.target, rtl), 'xp-bp-mono xp-bp-fs-12 xp-wd-color-muted xp-bp-wrap') : ''}</div></td>
+    <td class="xp-wd-audit-td"><div class="xp-wd-cell-stack xp-bp-cell-stack">${pill(row.result)}${row.detail ? `<span class="xp-bp-fs-12 xp-wd-color-muted">${show(row.detail, rtl)}</span>` : ''}</div></td>
   </tr>`).join('')
-  const meters = model.meters.map(meter => `<div style="display: flex; flex-direction: column; gap: 6px">
-    <div style="display: flex; justify-content: space-between; gap: 8px; font-size: 13px"><span style="font-weight: 600">${show(meter.label, rtl)}</span><span style="color: light-dark(#475467,var(--xp-text-secondary,#475467)); font-variant-numeric: tabular-nums">${show(meter.value, rtl)}</span></div>
-    ${meter.showBar === false ? '' : `<div role="meter" aria-label="${escapeHtml(plain(meter.label))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(meter.now)}" aria-valuetext="${escapeHtml(meter.value)}" style="height: 8px; border-radius: 4px; background: light-dark(#E9ECF1,var(--xp-border,#E9ECF1)); overflow: hidden"><div style="height: 8px; width: ${escapeHtml(meter.pct)}; background: ${escapeHtml(themeColor(meter.color))}; border-radius: 4px"></div></div>`}
-    <span style="font-size: 12px; color: ${escapeHtml(themeColor(meter.noteColor))}">${show(meter.note, rtl)}</span>
+  const meters = model.meters.map(meter => `<div class="xp-wd-meter">
+    <div class="xp-wd-meter-head xp-bp-fs-13"><span class="xp-wd-fw-600">${show(meter.label, rtl)}</span><span class="xp-wd-color-sec xp-bp-num">${show(meter.value, rtl)}</span></div>
+    ${meter.showBar === false ? '' : `<div role="meter" aria-label="${escapeHtml(plain(meter.label))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(meter.now)}" aria-valuetext="${escapeHtml(meter.value)}" class="xp-wd-meter-track"><div class="xp-wd-meter-fill xp-wd-meter-fill--${colorTone(meter.color)} ${meterPctClass(meter.pct)}"></div></div>`}
+    <span class="xp-bp-fs-12 xp-wd-tone-${colorTone(meter.noteColor)}">${show(meter.note, rtl)}</span>
   </div>`).join('')
-  const accountTiles = model.accountTiles.map(item => `<div style="display: flex; flex-direction: column; gap: 8px">
-    <dt style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: light-dark(#475467,var(--xp-text-secondary,#475467))"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; ${item.ring ? `border: 1.5px solid ${themeColor(item.dot)}` : `background: ${themeColor(item.dot)}`}"></span>${show(item.label, rtl)}</dt>
-    <dd style="margin: 0; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums">${show(item.value, rtl)}</dd>
+  const accountTiles = model.accountTiles.map(item => `<div class="xp-wd-acct-tile">
+    <dt class="xp-wd-acct-dt xp-bp-fs-12"><span aria-hidden="true" class="xp-wd-acct-dot xp-wd-acct-dot--${colorTone(item.dot)}${item.ring ? ' xp-wd-acct-dot--ring' : ''}"></span>${show(item.label, rtl)}</dt>
+    <dd class="xp-wd-acct-val xp-bp-fs-26 xp-bp-num">${show(item.value, rtl)}</dd>
   </div>`).join('')
-  const near = model.near.map((item, index) => `<li style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; font-size: 13px;${index ? ' border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))' : ''}">${monoSpan(item.name, show(item.name, rtl), "font-family: 'IBM Plex Mono', monospace")}<span style="color: ${escapeHtml(themeColor(item.color))}; font-weight: 600; font-variant-numeric: tabular-nums">${show(item.note, rtl)}</span></li>`).join('')
+  const near = model.near.map((item, index) => `<li class="${index ? 'xp-wd-near-item xp-wd-near-item--sep xp-bp-fs-13' : 'xp-wd-near-item xp-bp-fs-13'}">${monoSpan(item.name, show(item.name, rtl), 'xp-bp-mono')}<span class="xp-wd-tone-${colorTone(item.color)} xp-wd-fw-600 xp-bp-num">${show(item.note, rtl)}</span></li>`).join('')
   const hostRows = model.hostRows.map(row => {
     let value = show(row.value, rtl)
-    if (rtl && row.ddStyle.includes('overflow-wrap')) {
-      value = value.replaceAll('<bdi dir="ltr">', '<bdi dir="ltr" style="overflow-wrap: anywhere">')
+    if (rtl && row.ddStyle.includes('xp-bp-wrap')) {
+      value = value.replaceAll('<bdi dir="ltr">', '<bdi dir="ltr" class="xp-bp-wrap">')
     }
-    return `<div class="xp-whm-dashboard-host-fact"><dt style="color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(row.label, rtl)}</dt><dd style="${row.ddStyle}">${value}</dd></div>`
+    return `<div class="xp-whm-dashboard-host-fact"><dt class="xp-wd-color-muted">${show(row.label, rtl)}</dt><dd class="${row.ddStyle}">${value}</dd></div>`
   }).join('')
-  const controllers = model.controllers.map(name => `<li style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: light-dark(#E7F5EE,var(--xp-status-ok-bg,#E7F5EE)); color: light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E)); font-size: 12px; font-weight: 600; font-family: 'IBM Plex Mono', monospace"><span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))"></span>${show(name, rtl)}</li>`).join('')
-  const services = model.services.map((row, index) => `<li style="display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 4px 20px; border-top: 1px solid ${themeColor(index === 0 ? 'transparent' : '#EEF0F3', 'border')}">
-    <span style="display: flex; flex-direction: column; min-width: 0; line-height: 1.4"><span style="font-size: 14px; font-weight: 500">${show(row.name, rtl)} <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(row.version, rtl)}</span></span>${row.note ? `<span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(row.note, rtl)}</span>` : ''}</span>
-    <span style="flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: ${themeColor(row.status.bg, 'surface')}; color: ${themeColor(row.status.fg)}; font-size: 12px; font-weight: 600"><span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: ${themeColor(row.status.dot ?? row.status.fg)}; border: 1.5px solid ${themeColor(row.status.fg)}"></span>${escapeHtml(row.status.label)}</span>
-  </li>`).join('')
+  const controllers = model.controllers.map(name => `<li class="xp-bp-pill xp-wd-pill xp-wd-pill--ok xp-bp-mono"><span aria-hidden="true" class="xp-wd-pill-dot xp-wd-dot--ok"></span>${show(name, rtl)}</li>`).join('')
+  const services = model.services.map((row, index) => {
+    const stTone = colorTone(row.status.fg)
+    const dotTone = colorTone(row.status.dot ?? row.status.fg)
+    return `<li class="${index === 0 ? 'xp-wd-svc-item xp-wd-svc-item--first' : 'xp-wd-svc-item'}">
+    <span class="xp-wd-svc-info"><span class="xp-bp-fs-14 xp-wd-fw-500">${show(row.name, rtl)} <span class="xp-bp-mono xp-bp-fs-12 xp-wd-color-muted">${show(row.version, rtl)}</span></span>${row.note ? `<span class="xp-bp-fs-12 xp-wd-color-muted">${show(row.note, rtl)}</span>` : ''}</span>
+    <span class="xp-bp-pill xp-wd-svc-pill xp-wd-pill--${stTone}"><span aria-hidden="true" class="xp-wd-pill-dot xp-wd-dot--${dotTone} xp-wd-dot-border--${stTone}"></span>${escapeHtml(row.status.label)}</span>
+  </li>`
+  }).join('')
   const crumb = rtl
-    ? `<li><a href="/whm" style="color: light-dark(#475467,var(--xp-text-secondary,#475467))"><bdi dir="ltr">${escapeHtml(model.crumbRoot)}</bdi></a></li><li aria-hidden="true">/</li><li aria-current="page">${show(model.crumbPage, true)}</li>`
-    : `<li style="display: flex; gap: 6px"><a href="/whm" style="color: light-dark(#475467,var(--xp-text-secondary,#475467))">${escapeHtml(model.crumbRoot)}</a><span aria-hidden="true">/</span></li><li aria-current="page">${escapeHtml(model.crumbPage)}</li>`
-  const ledeHost = `<span style="font-family: 'IBM Plex Mono', monospace">${ltr(model.ledeHost)}</span>`
-  const ledeTime = `<time datetime="${escapeHtml(model.ledeDatetime)}">${rtl ? `<bdi dir="ltr" style="white-space: nowrap">${escapeHtml(model.ledeTime)}</bdi>` : escapeHtml(model.ledeTime)}</time>`
-  const lede = `<p style="margin: 0; font-size: 14px; color: light-dark(#475467,var(--xp-text-secondary,#475467)); line-height: 1.6; max-width: 68ch">${model.lede.split(/(\{host\}|\{time\})/).map(part => part === '{host}' ? ledeHost : part === '{time}' ? ledeTime : rtl ? rich(part) : escapeHtml(part)).join('')}</p>`
-  return `<div class="xp-board-port xp-shell" data-board-port="xwhm-dashboard" data-section="overview-attention"${rtl ? ' dir="rtl"' : ''} style="min-height: 100vh; display: flex; flex-wrap: wrap; background: light-dark(#F5F6F8,var(--xp-bg-canvas,#F5F6F8)); color: light-dark(#101828,var(--xp-text-primary,#101828))">
+    ? `<li><a href="/whm" class="xp-wd-crumb-link"><bdi dir="ltr">${escapeHtml(model.crumbRoot)}</bdi></a></li><li aria-hidden="true">/</li><li aria-current="page">${show(model.crumbPage, true)}</li>`
+    : `<li class="xp-wd-crumb-pair"><a href="/whm" class="xp-wd-crumb-link">${escapeHtml(model.crumbRoot)}</a><span aria-hidden="true">/</span></li><li aria-current="page">${escapeHtml(model.crumbPage)}</li>`
+  const ledeHost = `<span class="xp-bp-mono">${ltr(model.ledeHost)}</span>`
+  const ledeTime = `<time datetime="${escapeHtml(model.ledeDatetime)}">${rtl ? `<bdi dir="ltr" class="xp-wd-nowrap">${escapeHtml(model.ledeTime)}</bdi>` : escapeHtml(model.ledeTime)}</time>`
+  const lede = `<p class="xp-wd-lede xp-bp-fs-14">${model.lede.split(/(\{host\}|\{time\})/).map(part => part === '{host}' ? ledeHost : part === '{time}' ? ledeTime : rtl ? rich(part) : escapeHtml(part)).join('')}</p>`
+  return `<div class="xp-board-port xp-shell xp-wd-root" data-board-port="xwhm-dashboard" data-section="overview-attention"${rtl ? ' dir="rtl"' : ''}>
   <style>
     .xp-board-port{line-height:normal;font-size:16px;font-kerning:auto;font-feature-settings:normal;font-synthesis:weight style small-caps;-webkit-font-smoothing:antialiased}
     .xp-board-port .xp-btn{font-family:inherit}
     .xp-board-port a{color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}.xp-board-port a:hover{color:light-dark(#1546A8,var(--xp-accent-hover,#1546A8))}
     .xp-board-port :is(a,button){transition:background-color 0.14s ease-out,border-color 0.14s ease-out,color 0.14s ease-out}
-    .xp-board-port a[data-whm-primary-cta]:hover{background:light-dark(#1546A8,var(--xp-accent-hover,#1546A8))!important;color:light-dark(#FFFFFF,var(--xp-text-on-accent,#FFFFFF))!important}
+    .xp-board-port a[data-whm-primary-cta]:hover{background:light-dark(#1546A8,var(--xp-accent-hover,#1546A8));color:light-dark(#FFFFFF,var(--xp-text-on-accent,#FFFFFF))}
     @media(prefers-reduced-motion:reduce){.xp-board-port :is(a,button){transition:none}}
     .xp-board-port :focus-visible{outline:2px solid light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6));outline-offset:2px}
     .xp-board-port nav[aria-label="xWHM navigation"] :focus-visible{outline-color:#6EA0FF}
+    :where(.xp-bp-mono){font-family:'IBM Plex Mono',monospace}
+    :where(.xp-bp-num){font-variant-numeric:tabular-nums}
+    :where(.xp-bp-wrap){overflow-wrap:anywhere}
+    :where(.xp-bp-pill){display:inline-flex;align-items:center;border-radius:999px;font-size:12px;font-weight:600}
+    :where(.xp-bp-fs-11){font-size:11px}:where(.xp-bp-fs-12){font-size:12px}:where(.xp-bp-fs-13){font-size:13px}:where(.xp-bp-fs-14){font-size:14px}:where(.xp-bp-fs-16){font-size:16px}:where(.xp-bp-fs-17){font-size:17px}:where(.xp-bp-fs-18){font-size:18px}:where(.xp-bp-fs-22){font-size:22px}:where(.xp-bp-fs-26){font-size:26px}
+    ${PCT_CSS}
+    :where(.xp-wd-flex-none){flex:none}:where(.xp-wd-flex-1-0){flex:1 1 0}
+    :where(.xp-wd-m0){margin:0}:where(.xp-wd-col){display:flex;flex-direction:column}
+    :where(.xp-wd-fw-500){font-weight:500}:where(.xp-wd-fw-600){font-weight:600}:where(.xp-wd-nowrap){white-space:nowrap}
+    :where(.xp-wd-font-sans){font-family:sans-serif}:where(.xp-wd-font-sans-ltr){font-family:'IBM Plex Sans',sans-serif}
+    :where(.xp-wd-color-muted,.xp-wd-tone-neutral){color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+    :where(.xp-wd-color-sec){color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+    :where(.xp-wd-tone-bad){color:light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+    :where(.xp-wd-tone-warn){color:light-dark(#B54708,var(--xp-status-warn-fg,#B54708))}
+    :where(.xp-wd-tone-ok){color:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+    :where(.xp-wd-tone-accent){color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+    :where(.xp-wd-root){min-height:100vh;display:flex;flex-wrap:wrap;background:light-dark(#F5F6F8,var(--xp-bg-canvas,#F5F6F8));color:light-dark(#101828,var(--xp-text-primary,#101828))}
+    :where(.xp-wd-sidebar){flex:1 1 248px;max-width:100%;background:#0E1726;color:#C9D3E1;padding:20px 14px;display:flex;flex-direction:column;gap:18px}
+    :where(.xp-wd-brand-row){display:flex;align-items:center;gap:10px;padding:0 6px}
+    :where(.xp-wd-brand-mark){flex:none;width:36px;height:36px;border-radius:8px;background:#1D5BD6;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-weight:500}
+    :where(.xp-wd-brand-text){display:flex;flex-direction:column;min-width:0}
+    :where(.xp-wd-brand-name){color:#FFFFFF;line-height:1.3}
+    :where(.xp-wd-brand-host){color:#8A99AF;line-height:1.3}
+    :where(.xp-wd-nav-group){display:flex;flex-direction:column;gap:4px}
+    :where(.xp-wd-nav-group-label){padding:0 12px;font-weight:600;color:#8A99AF;line-height:1.6}
+    :where(.xp-wd-nav-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+    :where(.xp-wd-nav-link){display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border-radius:8px;color:light-dark(#C9D3E1,var(--xp-text-secondary,#C9D3E1));text-decoration:none}
+    :where(.xp-wd-nav-link--active){background:#1D2B40;color:#FFFFFF;font-weight:600;box-shadow:inset 3px 0 0 #6EA0FF}
+    :where(.xp-wd-nav-link--active-rtl){box-shadow:inset -3px 0 0 #6EA0FF}
+    :where(.xp-wd-main){flex:999 1 560px;min-width:0;display:flex;flex-direction:column}
+    :where(.xp-wd-header){display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 32px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border-bottom:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+    :where(.xp-wd-search-wrap){position:relative;flex:1 1 260px;max-width:420px;display:flex;align-items:center}
+    :where(.xp-wd-search-icon){position:absolute;inset-inline-start:12px;pointer-events:none}
+    :where(.xp-wd-search-input){width:100%;min-height:44px;padding-inline-start:36px;padding-inline-end:40px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB));font-family:inherit;color:light-dark(#101828,var(--xp-text-primary,#101828))}
+    :where(.xp-wd-search-kbd){position:absolute;inset-inline-end:8px;min-width:22px;height:22px;display:flex;align-items:center;justify-content:center;border-radius:6px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+    :where(.xp-wd-pill){gap:6px;padding:4px 10px}
+    :where(.xp-wd-pill--ok){background:light-dark(#E7F5EE,var(--xp-status-ok-bg,#E7F5EE));color:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+    :where(.xp-wd-pill--bad){background:light-dark(#FDECEA,var(--xp-status-critical-bg,#FDECEA));color:light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+    :where(.xp-wd-pill--neutral){background:light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+    :where(.xp-wd-pill-dot){width:6px;height:6px;border-radius:50%}
+    :where(.xp-wd-dot--ok){background:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+    :where(.xp-wd-dot--bad){background:light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+    :where(.xp-wd-dot--neutral){background:light-dark(#344054,var(--xp-text-secondary,#344054))}
+    :where(.xp-wd-dot--transparent){background:transparent}
+    :where(.xp-wd-dot-border--ok){border:1.5px solid light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+    :where(.xp-wd-dot-border--bad){border:1.5px solid light-dark(#B42318,var(--xp-status-critical-fg,#B42318))}
+    :where(.xp-wd-dot-border--neutral){border:1.5px solid light-dark(#344054,var(--xp-text-secondary,#344054))}
+    :where(.xp-wd-ver-pill){padding:4px 10px;background:light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3));color:light-dark(#344054,var(--xp-text-secondary,#344054))}
+    :where(.xp-wd-lang-link){display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0 10px;border-radius:8px;font-weight:500;color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));text-decoration:none}
+    :where(.xp-wd-theme-link){display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0 10px;color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));text-decoration:none}
+    :where(.xp-wd-logout){min-height:44px;padding:0 12px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#344054,var(--xp-text-secondary,#344054));font-family:inherit;font-weight:600;cursor:pointer}
+    :where(.xp-wd-user-btn){gap:8px;min-height:44px;padding-block:0;padding-inline:6px 12px;border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#101828,var(--xp-text-primary,#101828));font-weight:500;cursor:pointer}
+    :where(.xp-wd-user-avatar){width:32px;height:32px;border-radius:50%;background:#0E1726;color:#FFFFFF;display:flex;align-items:center;justify-content:center}
+    :where(.xp-wd-container){width:100%;max-width:1180px;margin:0 auto;padding:24px 32px 52px;display:flex;flex-direction:column;gap:24px}
+    :where(.xp-wd-page-head){display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px}
+    :where(.xp-wd-page-title-wrap){display:flex;flex-direction:column;gap:6px;min-width:0;flex:1 1 420px}
+    :where(.xp-wd-crumb-list){list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+    :where(.xp-wd-crumb-link){color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+    :where(.xp-wd-crumb-pair){display:flex;gap:6px}
+    :where(.xp-wd-h1){margin:0;font-weight:600;line-height:1.3}
+    :where(.xp-wd-lede){margin:0;color:light-dark(#475467,var(--xp-text-secondary,#475467));line-height:1.6;max-width:68ch}
+    :where(.xp-wd-primary-cta){display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6));background:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));color:light-dark(#FFFFFF,var(--xp-text-on-accent,#FFFFFF));font-weight:600;text-decoration:none}
+    :where(.xp-wd-notices){display:flex;flex-wrap:wrap;gap:16px}
+    :where(.xp-wd-notice){flex:1 1 360px;min-width:0;display:flex;gap:10px;padding:12px 14px;border-radius:10px;line-height:1.6}
+    :where(.xp-wd-notice--warn){border:1px solid light-dark(#F9C9A0,var(--xp-status-warn-border,#F9C9A0));background:light-dark(#FFF6EE,var(--xp-status-warn-bg,#FFF6EE))}
+    :where(.xp-wd-notice--info){border:1px solid light-dark(#C7D7F8,var(--xp-accent-border,#C7D7F8));background:light-dark(#F3F7FE,var(--xp-accent-soft,#F3F7FE))}
+    :where(.xp-wd-notice-icon){flex:none;margin-top:2px}
+    :where(.xp-wd-notice-link){color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6));font-weight:600}
+    :where(.xp-wd-grid){display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start}
+    :where(.xp-wd-col-main){flex:1.618 1 420px;min-width:0;display:flex;flex-direction:column;gap:26px}
+    :where(.xp-wd-col-side){flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:26px}
+    :where(.xp-wd-card){min-width:0;display:flex;flex-direction:column;gap:16px;padding:24px;border-radius:12px;background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));border:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+    :where(.xp-wd-card--res){gap:20px}
+    :where(.xp-wd-card--flush){gap:0;padding:0}
+    :where(.xp-wd-card-head){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+    :where(.xp-wd-card-head--base){align-items:baseline}
+    :where(.xp-wd-card-head--padded){display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;padding:20px 24px 16px}
+    :where(.xp-wd-h2){margin:0;font-weight:600}
+    :where(.xp-wd-rec-lede){margin:0;color:light-dark(#344054,var(--xp-text-secondary,#344054));line-height:1.6;max-width:68ch}
+    :where(.xp-wd-tiles-dl){margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+    :where(.xp-wd-tile){display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:10px;border:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3));background:light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))}
+    :where(.xp-wd-tile-dt){font-weight:600;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+    :where(.xp-wd-tile-val){margin:0;font-weight:500}
+    :where(.xp-wd-tile-note){margin:0;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))}
+    :where(.xp-wd-rec-foot){display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:auto}
+    :where(.xp-wd-inline-link){display:inline-flex;align-items:center;min-height:44px;padding:0 6px;font-weight:600;color:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+    :where(.xp-wd-drift-status){font-weight:500;color:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+    :where(.xp-wd-meters-grid){display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:22px 26px}
+    :where(.xp-wd-meter){display:flex;flex-direction:column;gap:6px}
+    :where(.xp-wd-meter-head){display:flex;justify-content:space-between;gap:8px}
+    :where(.xp-wd-meter-track){height:8px;border-radius:4px;background:light-dark(#E9ECF1,var(--xp-border,#E9ECF1));overflow:hidden}
+    :where(.xp-wd-meter-fill){height:8px;border-radius:4px}
+    :where(.xp-wd-meter-fill--accent){background:light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))}
+    :where(.xp-wd-res-foot){margin:0;font-weight:500;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E));line-height:1.6}
+    :where(.xp-wd-table-scroll){overflow-x:auto;border-top:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+    :where(.xp-wd-table){width:100%;border-collapse:collapse;min-width:620px}
+    :where(.xp-wd-table-head-row){background:light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))}
+    :where(.xp-wd-audit-th){text-align:start;padding:10px 16px;font-weight:600;color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+    :where(.xp-bp-col-narrow){width:72px}
+    :where(.xp-wd-audit-tr){border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3));vertical-align:top}
+    :where(.xp-wd-audit-td){padding:10px 16px;line-height:1.4}
+    :where(.xp-wd-cell-stack){display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+    :where(.xp-wd-card-foot){display:flex;padding:8px 18px;border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))}
+    :where(.xp-wd-acct-grid){margin:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+    :where(.xp-wd-acct-tile){display:flex;flex-direction:column;gap:8px}
+    :where(.xp-wd-acct-dt){display:flex;align-items:center;gap:6px;font-weight:600;color:light-dark(#475467,var(--xp-text-secondary,#475467))}
+    :where(.xp-wd-acct-dot){width:8px;height:8px;border-radius:50%}
+    :where(.xp-wd-acct-dot--ok){background:light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))}
+    :where(.xp-wd-acct-dot--warn){background:light-dark(#B54708,var(--xp-status-warn-fg,#B54708))}
+    :where(.xp-wd-acct-dot--neutral){background:light-dark(#344054,var(--xp-text-secondary,#344054))}
+    :where(.xp-wd-acct-dot--ring){background:transparent;border:1.5px solid light-dark(#344054,var(--xp-text-secondary,#344054))}
+    :where(.xp-wd-acct-val){margin:0;font-weight:600}
+    :where(.xp-wd-acct-sentence){margin:0;color:light-dark(#475467,var(--xp-text-secondary,#475467));line-height:1.6}
+    :where(.xp-wd-near-wrap){display:flex;flex-direction:column;gap:8px}
+    :where(.xp-wd-near-title){margin:0;font-weight:600}
+    :where(.xp-wd-near-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3));border-radius:10px}
+    :where(.xp-wd-near-item){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px}
+    :where(.xp-wd-near-item--sep){border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))}
+    :where(.xp-wd-acct-actions){display:flex;flex-wrap:wrap;gap:12px;margin-top:auto}
+    :where(.xp-wd-btn-outline){display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD));background:light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF));color:light-dark(#101828,var(--xp-text-primary,#101828));font-weight:600;text-decoration:none}
+    :where(.xp-wd-host-facts){margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;line-height:1.4}
+    :where(.xp-wd-host-dd){margin:0}
+    :where(.xp-wd-ctrl-wrap){display:flex;flex-direction:column;gap:8px}
+    :where(.xp-wd-ctrl-list){list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+    :where(.xp-wd-ctrl-note){font-weight:500;color:light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E));line-height:1.6}
+    :where(.xp-wd-svc-list){list-style:none;margin:0;padding:0;border-top:1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))}
+    :where(.xp-wd-svc-item){display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:4px 20px;border-top:1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))}
+    :where(.xp-wd-svc-item--first){border-top-color:transparent}
+    :where(.xp-wd-svc-info){display:flex;flex-direction:column;min-width:0;line-height:1.4}
+    :where(.xp-wd-svc-pill){flex:none;gap:6px;padding:4px 10px}
     [data-board-port="xwhm-dashboard"] .xp-whm-dashboard-host-fact{display:flex;flex-direction:column;gap:var(--xp-space-label,8px);min-inline-size:0}
     [data-board-port="xwhm-dashboard"] .xp-whm-dashboard-host-fact dd{min-inline-size:0;text-align:start;overflow-wrap:anywhere}
-    @media(max-width:600px){[data-board-port="xwhm-dashboard"] :is(section[aria-labelledby="rec-title"],section[aria-labelledby="res-title"],section[aria-labelledby="acc-title"],section[aria-labelledby="host-title"]){padding:var(--xp-space-field,16px)!important}}
+    @media(max-width:600px){[data-board-port="xwhm-dashboard"] :is(section[aria-labelledby="rec-title"],section[aria-labelledby="res-title"],section[aria-labelledby="acc-title"],section[aria-labelledby="host-title"]){padding:var(--xp-space-field,16px)}}
     ${ARABIC_TYPE_CSS}
   </style>
   ${navHtml(model)}
   ${renderMobileNavBackdrop(model.locale)}
-  <main id="main-content" tabindex="-1" data-xp-shell-content style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+  <main id="main-content" tabindex="-1" data-xp-shell-content class="xp-wd-main">
     ${headerHtml(model)}
-    <div style="width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px 32px 52px; display: flex; flex-direction: column; gap: 24px">
-      <div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px">
-        <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 420px">
+    <div class="xp-wd-container">
+      <div class="xp-wd-page-head">
+        <div class="xp-wd-page-title-wrap">
           <nav aria-label="Breadcrumb">
-            <ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">
+            <ol class="xp-wd-crumb-list xp-bp-fs-12">
               ${crumb}
             </ol>
           </nav>
-          <h1 style="margin: 0; font-size: 22px; font-weight: 600; line-height: 1.3">${show(model.title, rtl)}</h1>
+          <h1 class="xp-wd-h1 xp-bp-fs-22">${show(model.title, rtl)}</h1>
           ${lede}
         </div>
-        ${canOpen(model, '/whm/accounts/new') ? `<a href="/whm/accounts/new" data-whm-primary-cta="true" style="display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid light-dark(#1D5BD6,var(--xp-border-focus,#1D5BD6)); background: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6)); color: light-dark(#FFFFFF,var(--xp-text-on-accent,#FFFFFF)); font-size: 14px; font-weight: 600; text-decoration: none">${svg('<path d="M12 5v14M5 12h14"></path>', 18, false)}${show(model.createLabel, rtl)}</a>` : ''}
+        ${canOpen(model, '/whm/accounts/new') ? `<a href="/whm/accounts/new" data-whm-primary-cta="true" class="xp-wd-primary-cta xp-bp-fs-14">${svg('<path d="M12 5v14M5 12h14"></path>', 18, false)}${show(model.createLabel, rtl)}</a>` : ''}
       </div>
-      <section aria-label="Notices" style="display: flex; flex-wrap: wrap; gap: 16px">${model.notices.map(noticeHtml).join('')}</section>
+      <section aria-label="Notices" class="xp-wd-notices">${model.notices.map(noticeHtml).join('')}</section>
       ${renderClassicWhmHome(model.locale)}
-      <div style="display: flex; flex-wrap: wrap; gap: 26px; align-items: flex-start">
-        <div style="flex: 1.618 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 26px">
-          <section aria-labelledby="rec-title" style="min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px">
-              <h2 id="rec-title" style="margin: 0; font-size: 16px; font-weight: 600">${show(model.reconcilerTitle, rtl)}</h2>
+      <div class="xp-wd-grid">
+        <div class="xp-wd-col-main">
+          <section aria-labelledby="rec-title" class="xp-wd-card">
+            <div class="xp-wd-card-head">
+              <h2 id="rec-title" class="xp-wd-h2 xp-bp-fs-16">${show(model.reconcilerTitle, rtl)}</h2>
               ${pill(model.reconcilerStatus)}
             </div>
-            <p style="margin: 0; font-size: 14px; color: light-dark(#344054,var(--xp-text-secondary,#344054)); line-height: 1.6; max-width: 68ch">${show(model.reconcilerLede, rtl)}</p>
-            <dl style="margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px">${model.reconcilerTiles.map(item => tile(item.label, item.value, item.note, rtl, item.chip, item.monoLabel)).join('')}</dl>
-            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: auto">
+            <p class="xp-wd-rec-lede xp-bp-fs-14">${show(model.reconcilerLede, rtl)}</p>
+            <dl class="xp-wd-tiles-dl">${model.reconcilerTiles.map(item => tile(item.label, item.value, item.note, rtl, item.chip, item.monoLabel)).join('')}</dl>
+            <div class="xp-wd-rec-foot">
               
-              ${canOpen(model, '/whm/audit') ? `<a href="/whm/audit" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; font-size: 14px; font-weight: 600; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">${show(model.driftLink, rtl)}</a>` : ''}
-              <span role="status" style="font-size: 12px; font-weight: 500; color: light-dark(#0E7A4E,var(--xp-status-ok-fg,#0E7A4E))">${show(model.driftStatus, rtl)}</span>
+              ${canOpen(model, '/whm/audit') ? `<a href="/whm/audit" class="xp-wd-inline-link xp-bp-fs-14">${show(model.driftLink, rtl)}</a>` : ''}
+              <span role="status" class="xp-wd-drift-status xp-bp-fs-12">${show(model.driftStatus, rtl)}</span>
             </div>
           </section>
-          <section aria-labelledby="res-title" data-host-observation="${model.meters.every(meter => meter.value === '—' && meter.now === '0') ? 'unavailable' : 'observed'}" style="min-width: 0; display: flex; flex-direction: column; gap: 20px; padding: 24px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px">
-              <h2 id="res-title" style="margin: 0; font-size: 16px; font-weight: 600">${show(model.resourcesTitle, rtl)}</h2>
-              <span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(model.resourcesSampled, rtl)}</span>
+          <section aria-labelledby="res-title" data-host-observation="${model.meters.every(meter => meter.value === '—' && meter.now === '0') ? 'unavailable' : 'observed'}" class="xp-wd-card xp-wd-card--res">
+            <div class="xp-wd-card-head xp-wd-card-head--base">
+              <h2 id="res-title" class="xp-wd-h2 xp-bp-fs-16">${show(model.resourcesTitle, rtl)}</h2>
+              <span class="xp-bp-fs-12 xp-wd-color-muted">${show(model.resourcesSampled, rtl)}</span>
             </div>
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 22px 26px">${meters}</div>
-            <p style="margin: 0; font-size: 12px; font-weight: 500; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); line-height: 1.6">${model.resourcesFoot}</p>
+            <div class="xp-wd-meters-grid">${meters}</div>
+            <p class="xp-wd-res-foot xp-bp-fs-12">${model.resourcesFoot}</p>
           </section>
-          <section aria-labelledby="audit-title" style="min-width: 0; display: flex; flex-direction: column; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding: 20px 24px 16px">
-              <h2 id="audit-title" style="margin: 0; font-size: 16px; font-weight: 600">${show(model.auditTitle, rtl)}</h2>
-              <span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(model.auditWhen, rtl)}</span>
+          <section aria-labelledby="audit-title" class="xp-wd-card xp-wd-card--flush">
+            <div class="xp-wd-card-head--padded">
+              <h2 id="audit-title" class="xp-wd-h2 xp-bp-fs-16">${show(model.auditTitle, rtl)}</h2>
+              <span class="xp-bp-fs-12 xp-wd-color-muted">${show(model.auditWhen, rtl)}</span>
             </div>
-            <div role="region" tabindex="0" aria-labelledby="audit-title" style="overflow-x: auto; border-top: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-              <table style="width: 100%; border-collapse: collapse; font-size: 14px; min-width: 620px">
-                <thead><tr style="background: light-dark(#F8F9FB,var(--xp-bg-elevated,#F8F9FB))">${model.auditHeads.map((head, index) => `<th scope="col" style="text-align: start; padding: 10px 16px; font-size: 12px; font-weight: 600; color: light-dark(#475467,var(--xp-text-secondary,#475467));${index === 0 ? ' width: 72px' : ''}">${show(head, rtl)}</th>`).join('')}</tr></thead>
+            <div role="region" tabindex="0" aria-labelledby="audit-title" class="xp-wd-table-scroll">
+              <table class="xp-wd-table xp-bp-fs-14">
+                <thead><tr class="xp-wd-table-head-row">${model.auditHeads.map((head, index) => `<th scope="col" class="xp-wd-audit-th xp-bp-fs-12${index === 0 ? ' xp-bp-col-narrow' : ''}">${show(head, rtl)}</th>`).join('')}</tr></thead>
                 <tbody>${auditRows}</tbody>
               </table>
             </div>
-            <div style="display: flex; padding: 8px 18px; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))">
-              ${canOpen(model, '/whm/audit') ? `<a href="/whm/audit" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; font-size: 14px; font-weight: 600; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">${show(model.auditLink, rtl)}</a>` : ''}
+            <div class="xp-wd-card-foot">
+              ${canOpen(model, '/whm/audit') ? `<a href="/whm/audit" class="xp-wd-inline-link xp-bp-fs-14">${show(model.auditLink, rtl)}</a>` : ''}
             </div>
           </section>
         </div>
-        <div style="flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 26px">
-          <section aria-labelledby="acc-title" style="min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <h2 id="acc-title" style="margin: 0; font-size: 16px; font-weight: 600">${show(model.accountsTitle, rtl)}</h2>
-            <dl style="margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">${accountTiles}</dl>
-            <p style="margin: 0; font-size: 13px; color: light-dark(#475467,var(--xp-text-secondary,#475467)); line-height: 1.6">${show(model.accountsSentence, rtl)}</p>
-            <div style="display: flex; flex-direction: column; gap: 8px">
-              <h3 style="margin: 0; font-size: 13px; font-weight: 600">${show(model.nearTitle, rtl)}</h3>
-              <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3)); border-radius: 10px">${near}</ul>
+        <div class="xp-wd-col-side">
+          <section aria-labelledby="acc-title" class="xp-wd-card">
+            <h2 id="acc-title" class="xp-wd-h2 xp-bp-fs-16">${show(model.accountsTitle, rtl)}</h2>
+            <dl class="xp-wd-acct-grid">${accountTiles}</dl>
+            <p class="xp-wd-acct-sentence xp-bp-fs-13">${show(model.accountsSentence, rtl)}</p>
+            <div class="xp-wd-near-wrap">
+              <h3 class="xp-wd-near-title xp-bp-fs-13">${show(model.nearTitle, rtl)}</h3>
+              <ul class="xp-wd-near-list">${near}</ul>
             </div>
-            <div style="display: flex; flex-wrap: wrap; gap: 12px; margin-top: auto">
-              ${canOpen(model, '/whm/accounts') ? `<a href="/whm/accounts" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid light-dark(#D0D5DD,var(--xp-border-strong,#D0D5DD)); background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); color: light-dark(#101828,var(--xp-text-primary,#101828)); font-size: 14px; font-weight: 600; text-decoration: none">${show(model.viewAccounts, rtl)}</a>` : ''}
-              ${canOpen(model, '/whm/resellers') ? `<a href="/whm/resellers" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; font-size: 14px; font-weight: 600; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">${show(model.resellersLink, rtl)}</a>` : ''}
-            </div>
-          </section>
-          <section aria-labelledby="host-title" style="min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px">
-              <h2 id="host-title" style="margin: 0; font-size: 16px; font-weight: 600">${show(model.hostTitle, rtl)}</h2>
-              <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: light-dark(#EEF0F3,var(--xp-bg-elevated,#EEF0F3)); color: light-dark(#344054,var(--xp-text-secondary,#344054)); font-size: 12px; font-weight: 600; font-family: 'IBM Plex Mono', monospace">${show(model.hostIp, rtl)}</span>
-            </div>
-            <dl class="xp-whm-dashboard-host-facts" style="margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; font-size: 13px; line-height: 1.4">${hostRows}</dl>
-            <div style="display: flex; flex-direction: column; gap: 8px">
-              <span style="font-size: 13px; font-weight: 600">${show(model.controllersTitle, rtl)}</span>
-              <ul aria-label="${escapeHtml(plain(model.controllersTitle))}" style="list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px">${controllers}</ul>
-              <span style="font-size: 12px; font-weight: 500; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E)); line-height: 1.6">${show(model.controllersNote, rtl)}</span>
+            <div class="xp-wd-acct-actions">
+              ${canOpen(model, '/whm/accounts') ? `<a href="/whm/accounts" class="xp-wd-btn-outline xp-bp-fs-14">${show(model.viewAccounts, rtl)}</a>` : ''}
+              ${canOpen(model, '/whm/resellers') ? `<a href="/whm/resellers" class="xp-wd-inline-link xp-bp-fs-14">${show(model.resellersLink, rtl)}</a>` : ''}
             </div>
           </section>
-          <section aria-labelledby="svc-title" style="min-width: 0; display: flex; flex-direction: column; border-radius: 12px; background: light-dark(#FFFFFF,var(--xp-bg-surface,#FFFFFF)); border: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">
-            <div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding: 20px 24px 16px">
-              <h2 id="svc-title" style="margin: 0; font-size: 16px; font-weight: 600">${show(model.servicesTitle, rtl)}</h2>
-              <span style="font-size: 12px; color: light-dark(#5D6B7E,var(--xp-text-muted,#5D6B7E))">${show(model.servicesMeta, rtl)}</span>
+          <section aria-labelledby="host-title" class="xp-wd-card">
+            <div class="xp-wd-card-head">
+              <h2 id="host-title" class="xp-wd-h2 xp-bp-fs-16">${show(model.hostTitle, rtl)}</h2>
+              <span class="xp-bp-pill xp-wd-ver-pill xp-bp-mono">${show(model.hostIp, rtl)}</span>
             </div>
-            <ul style="list-style: none; margin: 0; padding: 0; border-top: 1px solid light-dark(#E2E6EC,var(--xp-border,#E2E6EC))">${services}</ul>
-            <div style="display: flex; padding: 8px 18px; border-top: 1px solid light-dark(#EEF0F3,var(--xp-border,#EEF0F3))">
-              ${canOpen(model, '/whm/services') ? `<a href="/whm/services" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; font-size: 14px; font-weight: 600; color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6))">${show(model.servicesLink, rtl)}</a>` : ''}
+            <dl class="xp-whm-dashboard-host-facts xp-wd-host-facts xp-bp-fs-13">${hostRows}</dl>
+            <div class="xp-wd-ctrl-wrap">
+              <span class="xp-bp-fs-13 xp-wd-fw-600">${show(model.controllersTitle, rtl)}</span>
+              <ul aria-label="${escapeHtml(plain(model.controllersTitle))}" class="xp-wd-ctrl-list">${controllers}</ul>
+              <span class="xp-wd-ctrl-note xp-bp-fs-12">${show(model.controllersNote, rtl)}</span>
+            </div>
+          </section>
+          <section aria-labelledby="svc-title" class="xp-wd-card xp-wd-card--flush">
+            <div class="xp-wd-card-head--padded">
+              <h2 id="svc-title" class="xp-wd-h2 xp-bp-fs-16">${show(model.servicesTitle, rtl)}</h2>
+              <span class="xp-bp-fs-12 xp-wd-color-muted">${show(model.servicesMeta, rtl)}</span>
+            </div>
+            <ul class="xp-wd-svc-list">${services}</ul>
+            <div class="xp-wd-card-foot">
+              ${canOpen(model, '/whm/services') ? `<a href="/whm/services" class="xp-wd-inline-link xp-bp-fs-14">${show(model.servicesLink, rtl)}</a>` : ''}
             </div>
           </section>
         </div>
@@ -699,11 +848,11 @@ export const renderWhmDashboard = (model: WhmDashboardModel): string => {
 </div>`
 }
 
-const mono = (text: string): string => monoSpan(text, escapeHtml(text), "font-family: 'IBM Plex Mono', monospace")
+const mono = (text: string): string => monoSpan(text, escapeHtml(text), 'xp-bp-mono')
 
 const running = (label: string): DashboardChip => ({ label, bg: '#E7F5EE', fg: '#0E7A4E', dot: '#0E7A4E', borderedDot: true })
 
-const domain = (name: string): string => `<bdi dir="ltr"><span style="font-family: 'IBM Plex Mono', monospace">${escapeHtml(name)}</span></bdi>`
+const domain = (name: string): string => `<bdi dir="ltr"><span class="xp-bp-mono">${escapeHtml(name)}</span></bdi>`
 
 /** The approved design specimen in any locale. Copy comes from the catalog; RTL isolates Latin values. */
 export const whmDashboardFixture = (locale: Locale = 'en'): WhmDashboardModel => {
@@ -713,8 +862,7 @@ export const whmDashboardFixture = (locale: Locale = 'en'): WhmDashboardModel =>
   const certificates = ([['alice-shop.com', '2026-11-04'], ['nour.dev', '2026-11-12'], ['omar-clinic.net', '2026-11-19']] as const)
     .map(([name, date]) => rtl ? `${domain(name)} <bdi dir="ltr">(${date})</bdi>` : `${mono(name)} (${date})`)
     .join(t(msgctxt('xwhm-dashboard', ',')) + ' ')
-  const slice = '<code style="font-family: \'IBM Plex Mono\', monospace">xpanel-&lt;uid&gt;.slice</code>'
-  const link = 'color: light-dark(#1D5BD6,var(--xp-accent,#1D5BD6)); font-weight: 600'
+  const slice = '<code class="xp-bp-mono">xpanel-&lt;uid&gt;.slice</code>'
   const runningChip = (): DashboardChip => running(t(msgctxt('xwhm-dashboard', 'Running')))
   return {
     visibility: { principal: { kind: 'root', id: 'fixture-root', username: 'root' } },
@@ -738,8 +886,8 @@ export const whmDashboardFixture = (locale: Locale = 'en'): WhmDashboardModel =>
     searchLabel: t('Search tools and accounts'),
     searchPlaceholder: t('Search tools and accounts'),
     notices: [
-      { tone: 'warn', html: `<span><strong style="font-weight: 600">${show(t(CERTIFICATES_SOON, { count: 3 }), rtl)}</strong> ${certificates}. ${show(t('AutoSSL renews them; check any domain that no longer points here.'), rtl)} <a href="/whm/ssl" style="${link}">${escapeHtml(t('Review certificates'))}</a></span>` },
-      { tone: 'info', html: `<span><strong style="font-weight: 600">${t('Upgrade {version} is available', { version: version('v1.5.0') })}</strong> ${t('(this server runs {version}).', { version: version('v1.4.2') })} ${escapeHtml(t('It installs side by side with a snapshot and a health check, and rolls back automatically if the check fails. Homes, mail and customer databases are not touched.'))} <a href="/whm/server/upgrade" style="${link}">${escapeHtml(t('Review the upgrade'))}</a></span>` },
+      { tone: 'warn', html: `<span><strong class="xp-wd-fw-600">${show(t(CERTIFICATES_SOON, { count: 3 }), rtl)}</strong> ${certificates}. ${show(t('AutoSSL renews them; check any domain that no longer points here.'), rtl)} <a href="/whm/ssl" class="xp-wd-notice-link">${escapeHtml(t('Review certificates'))}</a></span>` },
+      { tone: 'info', html: `<span><strong class="xp-wd-fw-600">${t('Upgrade {version} is available', { version: version('v1.5.0') })}</strong> ${t('(this server runs {version}).', { version: version('v1.4.2') })} ${escapeHtml(t('It installs side by side with a snapshot and a health check, and rolls back automatically if the check fails. Homes, mail and customer databases are not touched.'))} <a href="/whm/server/upgrade" class="xp-wd-notice-link">${escapeHtml(t('Review the upgrade'))}</a></span>` },
     ],
     reconcilerTitle: t('Reconciler'),
     reconcilerStatus: okChip(t(msgctxt('xwhm-dashboard', 'In sync'))),
@@ -792,13 +940,13 @@ export const whmDashboardFixture = (locale: Locale = 'en'): WhmDashboardModel =>
     hostTitle: t('Host'),
     hostIp: '10.0.0.12',
     hostRows: [
-      { label: t('System'), value: 'Ubuntu 24.04.1 LTS', ddStyle: 'margin: 0' },
-      { label: t('Kernel'), value: '6.8.0-45-generic', ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace" },
-      { label: t('Uptime'), value: '41 days, 6 hours', ddStyle: 'margin: 0; font-variant-numeric: tabular-nums' },
-      { label: t('Hardware'), value: '4 cores · 8 GB', ddStyle: 'margin: 0; font-variant-numeric: tabular-nums' },
+      { label: t('System'), value: 'Ubuntu 24.04.1 LTS', ddStyle: 'xp-wd-host-dd' },
+      { label: t('Kernel'), value: '6.8.0-45-generic', ddStyle: 'xp-wd-host-dd xp-bp-mono' },
+      { label: t('Uptime'), value: '41 days, 6 hours', ddStyle: 'xp-wd-host-dd xp-bp-num' },
+      { label: t('Hardware'), value: '4 cores · 8 GB', ddStyle: 'xp-wd-host-dd xp-bp-num' },
       // RTL keeps "mpm-itk" on one line with a non-breaking hyphen.
-      { label: t('Engine'), value: `nginx 1.24.0 → apache2 2.4.58 · mpm${rtl ? '‑' : '-'}itk`, ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace; overflow-wrap: anywhere" },
-      { label: 'xPanel', value: 'v1.4.2 · control schema 37', ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace" },
+      { label: t('Engine'), value: `nginx 1.24.0 → apache2 2.4.58 · mpm${rtl ? '‑' : '-'}itk`, ddStyle: 'xp-wd-host-dd xp-bp-mono xp-bp-wrap' },
+      { label: 'xPanel', value: 'v1.4.2 · control schema 37', ddStyle: 'xp-wd-host-dd xp-bp-mono' },
     ],
     controllersTitle: t('cgroup v2 controllers'),
     controllers: ['cpu', 'io', 'memory', 'pids'],
@@ -1077,13 +1225,13 @@ export const whmDashboardFromProps = (props: DashboardProps): WhmDashboardModel 
     hostTitle: translator(locale)('Host'),
     hostIp: ip,
     hostRows: [
-      { label: translator(locale)('System'), value: hostText(props.hostSample?.system), ddStyle: 'margin: 0' },
-      { label: translator(locale)('Kernel'), value: hostText(props.hostSample?.kernel), ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace" },
-      { label: translator(locale)('Uptime'), value: typeof props.hostSample?.uptimeSeconds === 'number' && Number.isFinite(props.hostSample.uptimeSeconds) && props.hostSample.uptimeSeconds >= 0 ? formatUptime(Math.floor(props.hostSample.uptimeSeconds), t) : '—', ddStyle: 'margin: 0; font-variant-numeric: tabular-nums' },
-      { label: translator(locale)('Hardware'), value: hardwareLine(cores, cpuModel, memory && memory.totalBytes > 0 ? formatBytes(memory.totalBytes) : null, t), ddStyle: 'margin: 0; font-variant-numeric: tabular-nums' },
-      { label: translator(locale)('Engine'), value: hostText(props.hostSample?.engine), ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace; overflow-wrap: anywhere" },
-      { label: 'xPanel', value: version, ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace" },
-      ...(panelRow ? [{ label: translator(locale)('Panel domain'), value: panelRow, ddStyle: "margin: 0; font-family: 'IBM Plex Mono', monospace; overflow-wrap: anywhere" }] : []),
+      { label: translator(locale)('System'), value: hostText(props.hostSample?.system), ddStyle: 'xp-wd-host-dd' },
+      { label: translator(locale)('Kernel'), value: hostText(props.hostSample?.kernel), ddStyle: 'xp-wd-host-dd xp-bp-mono' },
+      { label: translator(locale)('Uptime'), value: typeof props.hostSample?.uptimeSeconds === 'number' && Number.isFinite(props.hostSample.uptimeSeconds) && props.hostSample.uptimeSeconds >= 0 ? formatUptime(Math.floor(props.hostSample.uptimeSeconds), t) : '—', ddStyle: 'xp-wd-host-dd xp-bp-num' },
+      { label: translator(locale)('Hardware'), value: hardwareLine(cores, cpuModel, memory && memory.totalBytes > 0 ? formatBytes(memory.totalBytes) : null, t), ddStyle: 'xp-wd-host-dd xp-bp-num' },
+      { label: translator(locale)('Engine'), value: hostText(props.hostSample?.engine), ddStyle: 'xp-wd-host-dd xp-bp-mono xp-bp-wrap' },
+      { label: 'xPanel', value: version, ddStyle: 'xp-wd-host-dd xp-bp-mono' },
+      ...(panelRow ? [{ label: translator(locale)('Panel domain'), value: panelRow, ddStyle: 'xp-wd-host-dd xp-bp-mono xp-bp-wrap' }] : []),
     ],
     controllersTitle: translator(locale)('cgroup v2 controllers'),
     controllers: ['cpu', 'io', 'memory', 'pids'],

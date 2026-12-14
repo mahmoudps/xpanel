@@ -85,7 +85,7 @@ describe('additive composed route presentation', () => {
   it('keeps unread usage unread without invented zeros', () => {
     const panel = renderComposedXpanel({ ...owner, plan: { ...plan, id: 'neighbor-plan', name: 'SECRET-PLAN' } })!
     expect(panel).not.toContain('SECRET-PLAN')
-    expect(panel).toContain('Not read')
+    expect(panel).toContain('Pending')
     expect(panel).not.toContain('0 B')
   })
 

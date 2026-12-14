@@ -263,7 +263,7 @@ export class WriterLock {
       const live = join(this.stateDir, entry.name)
       if (backupHash !== null) {
         await atomicRemove(live)
-        await mkdir(dirname(live), { recursive: true })
+        await mkdir(dirname(live), { recursive: true, mode: 0o750 })
         await rename(join(backup, entry.name), live)
       } else if (entry.originalHash === null) await atomicRemove(live)
     }

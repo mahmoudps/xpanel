@@ -9,7 +9,7 @@ type Cell = { text: string; technical?: boolean }
 type ReadView = { state: ReadState; rows?: Cell[][]; facts?: Array<{ label: Copy; value: Cell }> }
 const cell = (text: unknown, technical = false): Cell => ({ text: text === null || text === undefined ? '' : String(text), technical })
 const choose = (context: ComposedContext, message: string, values?: MessageValues): string => translator(context.locale)(message, values)
-const missing = (context: ComposedContext): string => choose(context, 'Not read')
+const missing = (context: ComposedContext): string => choose(context, 'Pending')
 const complete = (rows: Cell[][]): ReadView => ({ state: rows.length ? 'loaded' : 'empty', rows })
 
 const readView = (spec: ComposedRoute, context: ComposedContext): ReadView => {
@@ -39,7 +39,7 @@ const styles = `<style>
 .xp-composed-page bdi{unicode-bidi:isolate;display:inline;overflow-wrap:anywhere}.xp-composed-scroll{min-inline-size:0;max-inline-size:100%;overflow:auto;border:1px solid var(--xp-border,#d5dce4);border-radius:8px}.xp-composed-scroll:focus-visible{outline:2px solid currentColor;outline-offset:2px}.xp-composed-table{inline-size:100%;border-collapse:collapse;table-layout:fixed}.xp-composed-table th,.xp-composed-table td{padding:16px;text-align:start;vertical-align:top;overflow-wrap:anywhere}.xp-composed-table th{font-weight:600}.xp-composed-table tr+tr td,.xp-composed-table tbody tr:first-child td{border-block-start:1px solid var(--xp-border,#d5dce4)}.xp-composed-cell-label{display:none}.xp-composed-cell-value{display:block;text-align:start;min-inline-size:0}
 .xp-composed-page:is([data-composed-route^="/software/"],[data-composed-route^="/whm/software/"]) .xp-composed-card{background:var(--xp-bg-surface);border-radius:var(--xp-radius-md)}.xp-composed-page:is([data-composed-route^="/software/"],[data-composed-route^="/whm/software/"]) .xp-composed-card h2{font-size:var(--xp-type-card);line-height:var(--xp-leading-card)}
 @media(min-width:601px){.xp-composed-card{padding:24px}}
-@media(max-width:600px){.xp-composed-table thead{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}.xp-composed-table,.xp-composed-table tbody,.xp-composed-table tr{display:block;inline-size:100%}.xp-composed-table tr{padding:16px;box-sizing:border-box}.xp-composed-table tr+tr{border-block-start:1px solid var(--xp-border,#d5dce4)}.xp-composed-table td{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:0;border:0!important;inline-size:auto}.xp-composed-table td+td{margin-block-start:16px}.xp-composed-cell-label{display:block;font-weight:600;text-align:start}}
+@media(max-width:600px){.xp-composed-table thead{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}.xp-composed-table,.xp-composed-table tbody,.xp-composed-table tr{display:block;inline-size:100%}.xp-composed-table tr{padding:16px;box-sizing:border-box}.xp-composed-table tr+tr{border-block-start:1px solid var(--xp-border,#d5dce4)}html body .xp-composed-page .xp-composed-table td{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:0;border:0;inline-size:auto}.xp-composed-table td+td{margin-block-start:16px}.xp-composed-cell-label{display:block;font-weight:600;text-align:start}}
 </style>`
 
 const valueHtml = (value: Cell): string => value.technical ? `<bdi dir="ltr">${escapeHtml(normalizeAsciiDigits(value.text))}</bdi>` : escapeHtml(normalizeAsciiDigits(value.text))

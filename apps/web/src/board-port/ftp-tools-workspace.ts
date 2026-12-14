@@ -51,7 +51,7 @@ export function renderFtpAccountTools(locale: Locale, input: { canConnections: b
 }
 
 export function renderFtpReportCard(locale: Locale): string {
-  const t = translator(locale), fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-ftp-report-fact="${key}">${t('Not read')}</bdi></dd></div>`
+  const t = translator(locale), fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-ftp-report-fact="${key}">${t('Pending')}</bdi></dd></div>`
   return `<section class="xp-card" data-section="ftp-report" data-ftp-report>
     <div class="xp-card__header"><h2 class="xp-card__title">${t('FTP statistics')}</h2></div>
     <div class="xp-form-group"><div class="xp-field"><label class="xp-label" for="ftp-report-month">${t('Month')}</label><input id="ftp-report-month" class="xp-input xp-mono" type="month" dir="ltr" data-ftp-report-month></div><div><button type="button" class="xp-btn" data-ftp-report-read>${t('Read FTP report')}</button></div></div>

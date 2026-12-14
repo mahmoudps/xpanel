@@ -52,8 +52,8 @@ export const approvedWhmPlanImpact = (props: WhmSurfaceProps): ApprovedWhmPlanIm
 export const renderApprovedWhmPlanSupplement = (props: WhmSurfaceProps): string => {
   if (props.capabilityUnavailable !== true && !admitted(props, 'manage-plans')) return ''
   const impact = approvedWhmPlanImpact(props)
-  const notRead: Copy = msgid('Not read')
-  const rows = impact.rows.map(row => [display(row.name), row.accountCount === undefined ? text(props, notRead) : renderLtrValue(String(row.accountCount)), text(props, msgid('Not read'))])
+  const notRead: Copy = msgid('Pending')
+  const rows = impact.rows.map(row => [display(row.name), row.accountCount === undefined ? text(props, notRead) : renderLtrValue(String(row.accountCount)), text(props, msgid('Pending'))])
   const affected = impact.rows.flatMap(row => row.accounts.map(account => [display(row.name), renderLtrValue(account.username), renderLtrValue(account.primaryDomain)]))
   const impactHtml = table(props, msgid('Plan impact'), [msgid('Plan'), msgid('Assigned accounts in the authorized snapshot'), msgid('Observed cap compliance')], rows, impact.state === 'unread' ? msgid('Plan assignments have not been read.') : msgid('No plans are available in this authorized snapshot.'))
     + note(props, msgid('Assignments are desired state. Current usage and over-cap accounts have not been observed; no account is reported as within its caps or scheduled for a host change.'))

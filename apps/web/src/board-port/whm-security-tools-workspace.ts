@@ -6,7 +6,7 @@ export interface WhmSecurityToolsWorkspaceInput { page: WhmSecurityToolsPage; lo
 export function renderWhmSecurityToolsWorkspace({ page, locale, canRead, canManage }: WhmSecurityToolsWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values)
   const off = canRead ? '' : ' disabled'
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-security-tools-fact="${key}">${notRead}</bdi></dd></div>`
   const facts = (items: [string, string][]): string => `<dl class="xp-whm-security-tools__facts">${items.map(([key, label]) => fact(key, label)).join('')}</dl>`
   const field = (id: string, label: string, control: string): string => `<div class="xp-whm-security-tools__field"><label for="${id}">${label}</label>${control}</div>`

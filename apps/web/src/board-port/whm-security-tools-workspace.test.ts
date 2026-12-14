@@ -34,7 +34,7 @@ describe('WHM security tools renderer', () => {
     for (const page of pages) {
       const html = renderWhmSecurityToolsWorkspace({ page, locale: 'ar', canRead: true, canManage: true })
       expect(html).toContain('dir="rtl"'); expect(html).toContain('lang="ar"')
-      expect(html).toContain('<bdi dir="ltr" data-whm-security-tools-fact="observed-at">غير مقروء</bdi>')
+      expect(html).toContain('<bdi dir="ltr" data-whm-security-tools-fact="observed-at">قيد الانتظار</bdi>')
       expect(html).toContain('لم يُقرأ شيء بعد.')
       expect(html).not.toMatch(/[٠-٩۰-۹]/)
       expect(html).not.toMatch(/Nothing has been read yet|Refresh</)

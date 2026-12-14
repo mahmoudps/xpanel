@@ -26,7 +26,7 @@ const envEditor = (heads: string[], empty: string, add: string): string => `${ta
 /** /software/apps: Node.js, Python and Ruby apps of the account, below the signed-catalog section. */
 export function renderRuntimeAppsSection(input: { lang: Locale; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values)
-  const fact = (kind: string, label: string): string => `<div><dt>${label}</dt><dd data-runtime-version="${kind}">${t('Not read')}</dd></div>`
+  const fact = (kind: string, label: string): string => `<div><dt>${label}</dt><dd data-runtime-version="${kind}">${t('Pending')}</dd></div>`
   return frame('apps', input.lang, input.canManage, `<section class="xp-acct-tool__card" aria-labelledby="runtime-apps-heading"><h2 id="runtime-apps-heading">${t('Node.js, Python and Ruby applications')}</h2>
     <p>${t('Apps that sit in your home directory, run as your account inside its slice and are served on a domain path behind Nginx. Nothing listens on a network port.')}</p>
     <dl class="xp-acct-tool__facts">${fact('node', 'Node.js')}${fact('python', t('Python (WSGI)'))}${fact('ruby', t('Ruby (Rack)'))}</dl>
@@ -67,7 +67,7 @@ export function renderRuntimeAppsSection(input: { lang: Locale; canManage: boole
     <div class="xp-acct-tool__actions">${button('app-save', t('Save changes'), true)}</div></div>
     <div role="tabpanel" id="runtime-panel-variables" aria-labelledby="runtime-tab-variables" data-runtime-panel="variables" hidden><p>${t('Passed to the application process when it starts. Save the application to apply them.')}</p>${envEditor([t('Name'), t('Value'), t('Actions')], t('No variables.'), t('Add variable'))}</div>
     <div role="tabpanel" id="runtime-panel-deploy" aria-labelledby="runtime-tab-deploy" data-runtime-panel="deploy" hidden><p>${t('Installed in the application root as your account with the runtime’s own tool: npm install, pip install -r requirements.txt into .venv, or bundle install.')}</p>
-      <dl class="xp-acct-tool__facts"><div><dt>${t('Last dependency install')}</dt><dd data-runtime-deps>${t('Not read')}</dd></div></dl>
+      <dl class="xp-acct-tool__facts"><div><dt>${t('Last dependency install')}</dt><dd data-runtime-deps>${t('Pending')}</dd></div></dl>
       <div data-runtime-preflight role="status"><p>${t('Readiness has not been checked.')}</p></div>
       <div class="xp-acct-tool__actions">${button('app-deps', t('Install dependencies'))}</div></div>
     <div role="tabpanel" id="runtime-panel-logs" aria-labelledby="runtime-tab-logs" data-runtime-panel="logs" hidden><div class="xp-acct-tool__actions">${button('app-log', t('Read application log'))}${button('deps-log', t('Read install log'))}</div>
@@ -78,7 +78,7 @@ export function renderRuntimeAppsSection(input: { lang: Locale; canManage: boole
 /** /software/containers: rootless Podman containers of the account. */
 export function renderAccountContainersWorkspace(input: { lang: Locale; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values)
-  const stat = (key: string, label: string): string => `<div><dt>${label}</dt><dd data-runtime-stat="${key}">${t('Not read')}</dd></div>`
+  const stat = (key: string, label: string): string => `<div><dt>${label}</dt><dd data-runtime-stat="${key}">${t('Pending')}</dd></div>`
   return frame('containers', input.lang, input.canManage, `<section class="xp-acct-tool__card" aria-labelledby="runtime-ctr-heading"><h2 id="runtime-ctr-heading">${t('Containers')}</h2>
     <p>${t('Rootless Podman containers that run as your account inside its slice, with your plan’s memory, CPU and process limits. No port is published, so no other account can reach them.')}</p>
     <dl class="xp-acct-tool__facts">${stat('engine', t('Engine'))}${stat('count', t('Containers'))}${stat('memory', t('Memory'))}${stat('limits', t('Plan limits'))}${stat('cleanup', t('Image cleanup'))}</dl>
@@ -104,7 +104,7 @@ export function renderAccountContainersWorkspace(input: { lang: Locale; canManag
 /** /software/cache: the account's private Redis and Memcached. */
 export function renderAccountCacheWorkspace(input: { lang: Locale; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.lang)(message, values)
-  const stat = (key: string, label: string): string => `<div><dt>${label}</dt><dd data-runtime-stat="${key}">${t('Not read')}</dd></div>`
+  const stat = (key: string, label: string): string => `<div><dt>${label}</dt><dd data-runtime-stat="${key}">${t('Pending')}</dd></div>`
   return frame('cache', input.lang, input.canManage, `<section class="xp-acct-tool__card" aria-labelledby="runtime-cache-heading"><h2 id="runtime-cache-heading">${t('Redis & Memcached')}</h2>
     <p>${t('A private cache for your account on a socket in your home directory. It runs as your account, keeps nothing on disk and no other account can connect to it.')}</p>
     <dl class="xp-acct-tool__facts">${stat('redis', 'Redis')}${stat('memcached', 'Memcached')}${stat('memory', t('Memory used'))}${stat('cap', t('Plan cache limit'))}</dl>

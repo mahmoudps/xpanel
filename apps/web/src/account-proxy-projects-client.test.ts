@@ -188,6 +188,7 @@ describe('account proxy projects and path-scoped rules client', () => {
     expect(send).not.toHaveBeenCalled()
     expect($('[data-spr-status]').getAttribute('data-state')).toBe('unavailable')
     expect($('[data-pp-status]').getAttribute('data-state')).toBe('unavailable')
-    expect([...document.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button,input,select')].every(el => el.disabled)).toBe(true)
+    expect([...document.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button:not([role="tab"]),input,select')].every(el => el.disabled)).toBe(true)
+    expect([...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].every(el => el.hasAttribute('data-presentation-tab'))).toBe(true)
   })
 })

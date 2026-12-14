@@ -138,7 +138,7 @@ describe('root SSH observation and key controller', () => {
     f.boot(); await ready()
     const rows = [...document.querySelectorAll<HTMLTableRowElement>('[data-whm-ssh-failure-rows] tr')]
     expect(rows).toHaveLength(2)
-    for (const row of rows) { expect(row.cells).toHaveLength(6); expect(row.cells[4]!.textContent).toBe('1'); expect(row.cells[5]!.textContent).toContain('ban state not read') }
+    for (const row of rows) { expect(row.cells).toHaveLength(6); expect(row.cells[4]!.textContent).toBe('1'); expect(row.cells[5]!.textContent).toContain('Observed; ban state pending') }
     expect(document.querySelector('img')).toBeNull()
   })
   it('keeps a mixed unknown-entry count visible without displaying unparsed file contents', async () => {

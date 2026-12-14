@@ -23,7 +23,7 @@ export function htmlPreviewDocument(head: string, body: string): string {
 export function htmlTableMarkup(size: string): string | null {
   const match = /^\s*(\d{1,2})\s*[xX*\u00d7]\s*(\d{1,2})\s*$/.exec(size), rows = Number(match?.[1]), columns = Number(match?.[2])
   if (!match || rows < 1 || rows > 50 || columns < 1 || columns > 20) return null
-  return `<table border="1" style="border-collapse:collapse;width:100%"><tbody>${`<tr>${'<td>&nbsp;</td>'.repeat(columns)}</tr>`.repeat(rows)}</tbody></table>`
+  return `<table border="1" width="100%"><tbody>${`<tr>${'<td>&nbsp;</td>'.repeat(columns)}</tr>`.repeat(rows)}</tbody></table>`
 }
 /** A YouTube or Vimeo address becomes its embed, anything else a video file; only http, https and paths reach the page. */
 export function htmlVideoMarkup(address: string): string | null {
@@ -32,7 +32,7 @@ export function htmlVideoMarkup(address: string): string | null {
   const youtube = /^https:\/\/(?:www\.)?(?:youtube\.com\/watch\?(?:[^#]*&)?v=|youtu\.be\/)([\w-]{6,20})(?:[?&#]|$)/.exec(value), vimeo = /^https:\/\/(?:www\.)?vimeo\.com\/(\d{1,12})(?:[/?#]|$)/.exec(value)
   if (youtube || vimeo) return `<iframe src="${youtube ? 'https://www.youtube-nocookie.com/embed/' + youtube[1] : 'https://player.vimeo.com/video/' + vimeo![1]}" width="560" height="315" title="Video" allowfullscreen></iframe>`
   if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https?:\/\//i.test(value)) return null
-  return `<video src="${value.replaceAll('&', '&amp;')}" controls preload="metadata" style="max-width:100%"></video>`
+  return `<video src="${value.replaceAll('&', '&amp;')}" controls preload="metadata"></video>`
 }
 
 function bindAccountOwnerTools(askDialog: ((options: Record<string, unknown>) => Promise<unknown>) | undefined): void {

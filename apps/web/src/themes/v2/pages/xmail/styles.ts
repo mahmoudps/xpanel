@@ -12,7 +12,7 @@ ${R} .v2-mail-folder{display:flex;align-items:center;gap:12px;min-inline-size:44
 ${R} a.v2-mail-folder:hover{background:var(--nav-2);color:var(--nav-strong)}
 ${R} .v2-mail-folder>.v2-icon{flex:none}
 ${R} .v2-mail-folder>[data-mail-count]{flex:none;min-inline-size:24px;padding:1px 8px;border-radius:var(--radius-pill);font-size:12px;font-variant-numeric:tabular-nums;text-align:center;color:var(--nav-muted)}
-${R} .v2-mail-folder[aria-current=page]>[data-mail-count]{background:rgb(255 255 255/.2);color:var(--on-accent);font-weight:600}
+${R} .v2-mail-folder[aria-current=page]>[data-mail-count]{background:color-mix(in srgb,currentColor 14%,transparent);color:inherit;font-weight:600}
 ${R} .v2-mail-folder>span:first-of-type{flex:1;min-inline-size:0;overflow-wrap:anywhere}
 ${R} .v2-mail-folder[aria-current=page],${R} a.v2-mail-folder[aria-current=page]:hover{background:var(--accent-fill);color:var(--on-accent);font-weight:600}
 ${R} .v2-mail-folder:not(a){color:var(--nav-muted)}
@@ -70,12 +70,11 @@ ${R} .v2-mail-storage__track::-webkit-progress-value,${R} .v2-mail-storage__trac
 .v2-mail-filters>button:disabled{color:var(--muted);cursor:not-allowed}
 .v2-mail-filters>button[aria-pressed=true]{background:var(--surface);color:var(--text);font-weight:600;box-shadow:var(--shadow)}
 .v2-mail-list [data-mail-list]{list-style:none;display:flex;flex-direction:column;padding:0;margin:0}
-.v2-mail-row{display:flex;align-items:flex-start;gap:12px;inline-size:100%;min-block-size:44px;padding:14px var(--space-3);padding-inline-start:14px;border:0;border-block-end:1px solid var(--line);background:var(--surface);color:var(--text);font:inherit;text-align:start;cursor:pointer;transition:background-color 140ms ease-out}
+.v2-mail-row{display:flex;align-items:flex-start;gap:12px;inline-size:100%;min-block-size:44px;padding:14px var(--space-3);padding-inline-start:11px;border:0;border-inline-start:3px solid transparent;border-block-end:1px solid var(--line);background:var(--surface);color:var(--text);font:inherit;text-align:start;cursor:pointer;transition:background-color 140ms ease-out}
 .v2-mail-row:hover:not(:disabled,[aria-current=true]){background:var(--subtle)}
 .v2-mail-row:focus-visible{outline-offset:-2px}
 .v2-mail-row:disabled{cursor:default}
-.v2-mail-row[aria-current=true]{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
-.v2-mail-row[aria-current=true]:dir(rtl){box-shadow:inset -3px 0 0 var(--accent)}
+.v2-mail-row[aria-current=true]{background:var(--accent-soft);border-inline-start-color:var(--accent)}
 .v2-mail-row__dot{flex:none;inline-size:8px;block-size:8px;border-radius:50%;margin-block-start:14px;background:transparent}
 .v2-mail-row[aria-current=true] .v2-mail-row__avatar{background:var(--surface)}
 .v2-mail-row[data-unread=true] .v2-mail-row__dot{background:var(--accent)}
@@ -129,8 +128,8 @@ ${R} .v2-mail-storage__track::-webkit-progress-value,${R} .v2-mail-storage__trac
 .v2-mail-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:var(--space-2);min-inline-size:0;margin:0}
 .v2-mail-facts>div:is([hidden],:has(>dd>bdi:empty)){display:none}
 .v2-mail-facts>div{display:flex;flex-direction:column;gap:var(--space-1);min-inline-size:0}
-.v2-mail-facts dt{font-size:12px;color:var(--muted);text-box-trim:trim-end;text-box-edge:text}
-.v2-mail-facts dd{margin:0;font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;text-box-trim:trim-start;text-box-edge:text}
+.v2-mail-facts dt{font-size:12px;color:var(--muted)}
+.v2-mail-facts dd{margin:0;font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .v2-mail-reader__head .v2-mail-facts dd{font-family:var(--font-mono);color:var(--text-2)}
 .v2-mail-facts dd>bdi{unicode-bidi:isolate;text-align:start}
 .v2-mail-auth{align-self:flex-start;padding:3px 10px;border-radius:var(--radius-pill);background:var(--sunken);font-size:12px;font-weight:600;color:var(--text-2)}
@@ -268,7 +267,7 @@ ${R} .v2-mail-storage__track::-webkit-progress-value,${R} .v2-mail-storage__trac
 .v2-mail-vacation .v2-field,.v2-mail-vacation .v2-field:has(textarea){max-inline-size:none}
 .v2-mail-vacation input[type=number]{font-variant-numeric:tabular-nums}
 .v2-mail-vacation textarea{padding-block:10px;line-height:1.6}
-.v2-mail-vacation :is([data-vacation-panel],[data-vacation-form]){display:flex;flex-direction:column;gap:var(--space-2)}
+.v2-mail-vacation :is([data-vacation-panel],[data-vacation-form]):not([hidden]){display:flex;flex-direction:column;gap:var(--space-2)}
 .v2-mail-vacation [hidden]{display:none}
 .v2-mail-vacation__dates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:var(--space-2)}
 .v2-mail-check{display:flex;align-items:center;gap:var(--space-1);min-block-size:44px}
@@ -283,6 +282,6 @@ ${R} .v2-mail-storage__track::-webkit-progress-value,${R} .v2-mail-storage__trac
 @media(min-width:960px){${R}[data-sidebar-collapsed="true"]>.v2-side{inline-size:72px}${R}[data-sidebar-collapsed="true"] :is(.v2-mail-navigation__head,.v2-mail-storage,.v2-mail-folder>[data-mail-count],.v2-mail-tools){display:none}${R}[data-sidebar-collapsed="true"] :is(.v2-mail-folder__label,.v2-mail-compose__label){position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}${R}[data-sidebar-collapsed="true"] :is(.v2-mail-folder,.v2-mail-navigation>.v2-btn--primary){justify-content:center;padding-inline:0}}
 @media(max-width:1199px){.v2-mail-compose__grid{grid-template-columns:minmax(0,1fr)}.v2-mail-compose-aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}}
 @media(max-width:959px){.v2-mail-inbox input,.v2-mail-compose :is(input,select,textarea,[contenteditable]){font-size:16px}}
-@media(max-width:767px){.v2-mail-panes{grid-template-columns:minmax(0,1fr);min-block-size:0}.v2-mail-filters>button{min-block-size:44px}.v2-mail-reader .v2-mail-actions{padding-inline:var(--space-2)}.v2-mail-remote-notice{margin-inline:var(--space-2)}.v2-mail-remote-images{padding:0 var(--space-2) var(--space-2)}.v2-mail-empty{margin:var(--space-2)}.v2-mail-reader .v2-mail-empty{margin:var(--space-2);padding-block:40px}.v2-mail-compose-aside{display:flex;align-items:stretch}.v2-mail-compose-fields{grid-template-columns:minmax(0,1fr)}.v2-mail-compose-fields>.v2-field{display:flex;flex-direction:column;align-items:stretch}.v2-mail-compose-fields>.v2-field>label{padding-inline:13px;line-height:1.25}.v2-mail-compose-fields>:is(.v2-mail-identity-tools,#recips-help){grid-column:1}.v2-mail-compose-fields>#recips-help{margin-block-start:0}.v2-mail-editor-body{padding:var(--space-2)}.v2-mail-compose-footer>[data-mail-send]{flex:1 1 100%;order:3}.v2-mail-compose-editor,.v2-mail-vacation,.v2-mail-reader__head,.v2-mail-reader__body,.v2-mail-attachments,.v2-mail-quick-reply,.v2-mail-list__head{padding:var(--space-2)}.v2-mail-row,.v2-mail-list__footer{padding-inline:var(--space-2)}}
+@media(max-width:767px){.v2-mail-panes{grid-template-columns:minmax(0,1fr);min-block-size:0}.v2-mail-filters>button{min-block-size:44px}.v2-mail-reader .v2-mail-actions{padding-inline:var(--space-2)}.v2-mail-remote-notice{margin-inline:var(--space-2)}.v2-mail-remote-images{padding:0 var(--space-2) var(--space-2)}.v2-mail-empty{margin:var(--space-2)}.v2-mail-reader .v2-mail-empty{margin:var(--space-2);padding-block:40px}.v2-mail-compose-aside{display:flex;align-items:stretch}.v2-mail-compose-fields{grid-template-columns:minmax(0,1fr)}.v2-mail-compose-fields>.v2-field{display:flex;flex-direction:column;align-items:stretch}.v2-mail-compose-fields>.v2-field>label{padding-inline:13px;line-height:1.25}.v2-mail-compose-fields>:is(.v2-mail-identity-tools,#recips-help){grid-column:1}.v2-mail-compose-fields>#recips-help{margin-block-start:0}.v2-mail-editor-body{padding:var(--space-2)}.v2-mail-compose-footer>[data-mail-send]{flex:1 1 100%;order:3}.v2-mail-compose-footer>.v2-mail-actions{flex-wrap:wrap}.v2-mail-compose-editor,.v2-mail-vacation,.v2-mail-reader__head,.v2-mail-reader__body,.v2-mail-attachments,.v2-mail-quick-reply,.v2-mail-list__head{padding:var(--space-2)}.v2-mail-row,.v2-mail-list__footer{padding-inline:var(--space-2)}}
 @media(prefers-reduced-motion:reduce){${R} .v2-mail-folder,${R} .v2-mail-navigation__head .v2-btn,${R} .v2-mail-tools summary,${R} .v2-mail-tools summary .v2-icon,.v2-mail-filters>button,.v2-mail-row,.v2-mail-reader .v2-mail-actions .v2-btn,.v2-mail-format .v2-btn,.v2-mail-size-meter__bar::-webkit-progress-value{transition:none}}
 `

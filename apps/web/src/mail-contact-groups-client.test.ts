@@ -218,7 +218,7 @@ describe('mailbox contact groups and membership', () => {
   })
   it('reports a separate operational read budget without truncating or pretending an empty collection',async()=>{
     const f=model();f.setDefinitions(['Team',...Array.from({length:4096},(_,index)=>'Legacy '+index)]);f.boot();await tick()
-    expect(state()).toBe('unavailable');expect(element('status').textContent).toContain('no data was truncated or changed');expect(element('capacity').textContent).toBe('Not read');expect(f.writes()).toHaveLength(0)
+    expect(state()).toBe('unavailable');expect(element('status').textContent).toContain('no data was truncated or changed');expect(element('capacity').textContent).toBe('Pending');expect(f.writes()).toHaveLength(0)
   })
 
   it('keeps truthful over-capacity groups visible and permits deletion without disabling other records',async()=>{

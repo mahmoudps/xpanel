@@ -3,7 +3,7 @@ import { classicWhmDiagnosticTemplates } from './whm-diagnostic-client-templates
 /** Repair center body for /whm/monitoring/repair. Findings are filled by WHM_REPAIR_CLIENT_BINDING from authorized reads only. */
 export function renderWhmRepairWorkspace(input: { locale: Locale; canRead: boolean; canRepair: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.locale)(message, values)
-  const fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-repair-${key}>${t('Not read')}</bdi></dd></div>`
+  const fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-repair-${key}>${t('Pending')}</bdi></dd></div>`
   const list = (key: string, label: string): string => `<details data-whm-repair-${key}-group hidden><summary>${label}</summary><ul class="xp-whm-repair__packages" dir="ltr" data-whm-repair-${key}-list></ul></details>`
   return `<div class="xp-whm-repair" data-whm-repair-workspace data-repair-can-read="${input.canRead}" data-repair-can-repair="${input.canRead && input.canRepair}" lang="${input.locale}" dir="${localeDirection(input.locale)}">
     ${classicWhmDiagnosticTemplates()}

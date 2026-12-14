@@ -222,11 +222,6 @@ msgctxt "theme:v2"
 msgid "Account information"
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/accounts/list.ts
-msgctxt "theme:v2"
-msgid "Account list"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
 msgid "Account owners manage database users, passwords and grants in xPanel."
@@ -850,11 +845,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
 msgctxt "theme:v2"
 msgid "Changes are applied as tested configuration generations."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/services/dns.ts
-msgctxt "theme:v2"
-msgid "Changes are saved as desired state. Saving does not prove public DNS propagation."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/server/setup.ts apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
@@ -2067,11 +2057,6 @@ msgctxt "theme:v2"
 msgid "Hosting accounts, their configured plans and authorized actions."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "Hosting plans have not been read."
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
 msgid "Hostname covered"
@@ -2325,11 +2310,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
 msgctxt "theme:v2"
 msgid "IP addresses and nameservers"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/accounts/create.ts
-msgctxt "theme:v2"
-msgid "IP availability has not been read."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
@@ -3654,7 +3634,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
-msgid "Policy is rendered desired configuration. Host files are read separately; running daemon flags are not observed here."
+msgid "Policy is rendered desired configuration. Host files are read separately from desired configuration."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/host/php.ts
@@ -3809,7 +3789,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
 msgctxt "theme:v2"
-msgid "Query text is not read. Root, system, replication and the panel connection are protected from termination."
+msgid "Query text is hidden for privacy. Root, system, replication and the panel connection are protected from termination."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/mail/operations.ts
@@ -3975,11 +3955,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/service-tools/details.ts
 msgctxt "theme:v2"
 msgid "Read saved configuration"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/services/cron.ts
-msgctxt "theme:v2"
-msgid "Read saved jobs and host status before interpreting these values."
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/server/ips.ts
@@ -4277,11 +4252,6 @@ msgctxt "theme:v2"
 msgid "Restoring configuration does not imply that account databases, mail or other live user data were restored."
 msgstr ""
 
-#: apps/web/src/themes/v2/pages/xwhm/overview/index.ts
-msgctxt "theme:v2"
-msgid "Review {account}"
-msgstr ""
-
 #: apps/web/src/themes/v2/pages/xwhm/lifecycle/upgrade.ts
 msgctxt "theme:v2"
 msgid "Review a verified release, run host preflight and confirm before changing the control plane."
@@ -4520,11 +4490,6 @@ msgstr ""
 #: apps/web/src/themes/v2/pages/xwhm/software/projects.ts
 msgctxt "theme:v2"
 msgid "Runtime"
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xwhm/service-tools/web.ts
-msgctxt "theme:v2"
-msgid "Runtime not observed"
 msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/databases/index.ts
@@ -5559,12 +5524,7 @@ msgstr ""
 
 #: apps/web/src/themes/v2/pages/xwhm/server/setup.ts
 msgctxt "theme:v2"
-msgid "This is the saved stack model. Live request identity is not observed here."
-msgstr ""
-
-#: apps/web/src/themes/v2/pages/xpanel/resources.ts
-msgctxt "theme:v2"
-msgid "This is the supplied account sample. Refresh and detailed host observations require an available reader."
+msgid "This is the saved stack model. Live request identity is verified separately."
 msgstr ""
 
 #: apps/web/src/themes/v2/components/data-table.ts apps/web/src/themes/v2/pages/xpanel/email/accounts.ts

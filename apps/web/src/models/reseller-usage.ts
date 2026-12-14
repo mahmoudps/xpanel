@@ -14,7 +14,7 @@ export const utcMinute = (iso: string): string => iso.slice(0, 16).replace('T', 
 
 /** A measured reseller total as plain text: the value with its observation time, or the truthful unavailable state. */
 export function measuredTotalText(t: Translate, total: MeasuredTotal | undefined): string {
-  if (!total) return t('Not read')
+  if (!total) return t('Unavailable')
   if (total.state !== 'read' || total.observedAt === null) return t('Unavailable on this host')
   if (total.bytes === null) return t('Not measured, observed {time}', { time: ltr(utcMinute(total.observedAt)) })
   const value = t('{size}, observed {time}', { size: formatIsolatedBytes(total.bytes), time: ltr(utcMinute(total.observedAt)) })

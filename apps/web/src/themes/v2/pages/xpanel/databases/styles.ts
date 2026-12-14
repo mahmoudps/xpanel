@@ -16,11 +16,14 @@ export const PANEL_DATABASES_CSS = `.v2-db-page{display:grid;gap:var(--space-4);
 .v2-db-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:var(--space-2);margin:0}
 .v2-db-facts>div{display:grid;gap:var(--space-1);min-inline-size:0}
 .v2-db-facts :is(dt,dd){margin:0;text-align:start;overflow-wrap:anywhere}
-.v2-db-facts dt{font-size:12px;color:var(--muted);text-box-trim:trim-end;text-box-edge:text}
-.v2-db-facts dd{font-size:14px;font-variant-numeric:tabular-nums;text-box-trim:trim-start;text-box-edge:text}
+.v2-db-facts dt{font-size:12px;color:var(--muted)}
+.v2-db-facts dd{font-size:14px;font-variant-numeric:tabular-nums}
+.v2-db-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.v2-db-inset{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2) var(--v2-panel-padding)}
+.v2-db-disclosure>summary{display:flex;align-items:center;min-inline-size:44px;min-block-size:44px;font-size:13px;font-weight:600;color:var(--text-2);cursor:pointer}
 .v2-db-facts bdi{unicode-bidi:isolate}
 .v2-db-workspace .v2-field{align-items:stretch;min-inline-size:0}
-.v2-db-workspace .v2-field>label{font-size:13px;font-weight:600;padding-inline:13px;text-align:start;text-box-trim:trim-end;text-box-edge:text}
+.v2-db-workspace .v2-field>label{font-size:13px;font-weight:600;padding-inline:13px;text-align:start}
 .v2-db-workspace .v2-field>:is(input,select,textarea,.v2-select){inline-size:100%;min-inline-size:0}
 .v2-db-workspace .v2-field>p,.v2-db-workspace .v2-field__help{font-size:13px;line-height:1.5;color:var(--muted)}
 .v2-db-workspace .v2-card p{font-size:13px;line-height:1.6}.v2-db-workspace .v2-card h3{font-size:14px;line-height:1.4}

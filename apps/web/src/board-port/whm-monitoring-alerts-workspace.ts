@@ -24,7 +24,7 @@ export function renderWhmMonitoringAlertsWorkspace(input: { locale: Locale; canM
   const on = input.canManage
   const t = (copy: Copy): string => escapeHtml(translator(input.locale)(copy))
   const off = on ? '' : ' disabled', container = on ? 'form' : 'div'
-  const notRead = t(msgid('Not read'))
+  const notRead = t(msgid('Pending'))
   const fact = (key: string, label: Copy, value = notRead): string => `<div class="xp-whm-detail-field"><dt>${t(label)}</dt><dd data-whm-alerts-fact="${key}">${value}</dd></div>`
   const card = (key: string, title: Copy, body: string): string => `<section class="xp-whm-detail-card" data-whm-alerts-section="${key}" aria-labelledby="whm-alerts-${key}"><h2 id="whm-alerts-${key}">${t(title)}</h2>${body}</section>`
   const status = (marker: string, copy: Copy): string => `<p class="xp-whm-detail-status" data-whm-alerts-${marker} data-state="${on ? 'unread' : 'unavailable'}" role="status">${t(on ? copy : msgid('Alerts require an authorized root administrator on a qualified host. Nothing was read or changed.'))}</p>`

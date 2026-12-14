@@ -5,7 +5,7 @@ export interface WhmMailQualityWorkspaceInput { locale: Locale; canRead: boolean
 /** Live DNS deliverability checks for /whm/email/quality. Read-only: there is no form, and rows are painted only from an authorized fresh read. */
 export function renderWhmMailQualityWorkspace({ locale, canRead }: WhmMailQualityWorkspaceInput): string {
   const t = (message: string, values?: MessageValues): string => translator(locale)(message, values)
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const fact = (label: string, key: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-whm-mail-quality-fact="${key}">${notRead}</bdi></dd></div>`
   const headers = [t('Domain'), t('Account'), 'MX', 'SPF', 'DKIM', 'DMARC', t('Reverse DNS'), t('Checked (UTC)')]
   return `<section class="xp-whm-mail-quality" data-whm-mail-quality-workspace data-mail-quality-can-read="${canRead}" lang="${locale}" dir="${localeDirection(locale)}" aria-labelledby="whm-mail-quality-summary-heading">${classicWhmClientTemplates('mail-quality')}

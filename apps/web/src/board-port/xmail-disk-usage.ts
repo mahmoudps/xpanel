@@ -4,7 +4,7 @@ import { escapeHtml } from '../tokens.ts'
 /** /mail/tools/disk-usage: per-folder usage and quota of the sealed mailbox, cleanup preview, move to Trash and permanent delete from Trash. */
 export function renderMailDiskUsage(input: { locale: Locale; mailbox: string; canManage: boolean }): string {
   const t = (message: string, values?: MessageValues): string => translator(input.locale)(message, values)
-  const notRead = t('Not read')
+  const notRead = t('Pending')
   const columns = [t('Folder'), t('Messages'), t('Unread'), t('Size'), t('Measured by')]
   const fact = (key: string, label: string): string => `<div><dt>${label}</dt><dd><bdi dir="ltr" data-mail-usage-fact="${key}">${notRead}</bdi></dd></div>`
   return `<section class="xp-card xp-mail-usage" data-mail-disk-usage data-usage-mailbox="${escapeHtml(input.mailbox)}" data-usage-can-read="${input.canManage}" data-usage-can-manage="${input.canManage}" lang="${input.locale}" dir="${localeDirection(input.locale)}" aria-labelledby="mail-usage-heading">
