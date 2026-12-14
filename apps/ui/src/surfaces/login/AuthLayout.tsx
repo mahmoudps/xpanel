@@ -50,8 +50,9 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
           <Button
             variant="ghost"
             size="sm"
+            data-lang-toggle="true"
             onClick={() => setLanguage(locale === 'en' ? 'ar' : 'en')}
-            aria-label={t('shell.switchLanguage')}
+            aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
             leadingIcon={<Globe className="size-4" />}
           >
             {locale === 'en' ? 'العربية' : 'English'}

@@ -1,0 +1,2932 @@
+//! Strict validators, IP/CIDR parsers, PHP/worker/domain rules, and config quoting.
+
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+use xpanel_core::rules::{
+    DB_NAME_MAX, DB_USER_MAX, DOMAIN_LABEL_MAX, DOMAIN_MAX, EMAIL_LOCAL_MAX, EMAIL_MAX,
+    NameValidator, USERNAME_MAX,
+};
+use xpanel_core::{
+    ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, XpanelError,
+};
+
+use crate::types::{
+    ApacheWorkers, Domain, DomainRedirect, FpmSettings, NginxWorkers, ProxyHeader, ProxyOptions,
+    ServerSettings, ServerWebSettings, SiteDenyRule, SiteOptions, TlsProtocol,
+    WorkerProcesses,
+};
+
+pub const MIN_ACCOUNT_UID: u32 = 1000;
+pub const MAX_ACCOUNT_UID: u32 = 60_000;
+pub const MANAGEMENT_PUBLIC_PORTS: &[u16] = &[2083, 2087, 2096];
+pub const MANAGEMENT_BACKEND_PORTS: &[u16] = &[12083, 12087, 12096];
+pub const DAV_PUBLIC_PORTS: &[u16] = &[2078, 2080];
+pub const XPANEL_FPM_SOCKET_DIR: &str = "/run/xpanel-fpm";
+pub const SUPPORTED_PHP_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
+pub const APACHE_SERVER_LIMIT_MAX: u32 = 20_000;
+pub const NOFILE_MAX: u32 = 1_048_576;
+pub const NGINX_WORKER_PROCESSES_MAX: u32 = 1024;
+pub const FPM_MAX_CHILDREN: u32 = 1024;
+pub const MAX_INI_ENTRIES: usize = 64;
+pub const DEFAULT_INDEX_FILES: &[&str] = &["index.php", "index.html", "index.htm"];
+pub const SITE_DENY_RULES_MAX: usize = 20;
+pub const SITE_STOPPED_MESSAGE_MAX: usize = 1000;
+
+pub const DANGEROUS_FUNCTIONS: &[&str] = &[
+    "exec",
+    "passthru",
+    "shell_exec",
+    "system",
+    "proc_open",
+    "popen",
+    "proc_close",
+    "proc_get_status",
+    "proc_nice",
+    "proc_terminate",
+    "pcntl_exec",
+    "pcntl_fork",
+    "pcntl_rfork",
+    "pcntl_forkx",
+    "pcntl_unshare",
+    "pcntl_signal",
+    "pcntl_alarm",
+    "pcntl_waitpid",
+    "pcntl_wait",
+    "pcntl_setpriority",
+    "posix_kill",
+    "posix_mkfifo",
+    "posix_setpgid",
+    "posix_setsid",
+    "posix_setuid",
+    "posix_setgid",
+    "posix_seteuid",
+    "posix_setegid",
+    "putenv",
+    "dl",
+    "imap_open",
+    "expect_popen",
+    "link",
+    "symlink",
+    "openlog",
+    "syslog",
+    "apache_setenv",
+];
+
+pub const PHP_EXCEPTION_FUNCTIONS: &[&str] = &[
+    "exec",
+    "shell_exec",
+    "system",
+    "passthru",
+    "proc_open",
+    "popen",
+];
+
+pub const FORBIDDEN_PHP_DIRECTIVES: &[&str] = &[
+    "disable_functions",
+    "disable_classes",
+    "open_basedir",
+    "allow_url_include",
+    "auto_prepend_file",
+    "auto_append_file",
+    "include_path",
+    "extension",
+    "zend_extension",
+    "extension_dir",
+    "enable_dl",
+    "sendmail_path",
+    "sendmail_from",
+    "mail.log",
+    "mail.add_x_header",
+    "error_log",
+    "session.save_path",
+    "session.save_handler",
+    "upload_tmp_dir",
+    "sys_temp_dir",
+    "user_ini.filename",
+    "user_ini.cache_ttl",
+    "doc_root",
+    "user_dir",
+    "expose_php",
+    "opcache.restrict_api",
+    "opcache.file_cache",
+];
+
+pub const RESERVED_USERNAMES: &[&str] = &[
+    "xpanel", "xwhm", "xmail", "cpanel", "whm", "webmail", "plesk", "aapanel", "bt", "directadmin",
+    "root", "toor", "admin", "administrator", "all", "test", "www", "wwwdata", "web", "webmaster",
+    "hostmaster", "postmaster", "abuse", "noc", "security", "support", "info", "nobody", "nogroup",
+    "nfsnobody", "anonymous", "guest", "default", "public", "system", "virtfs", "shared",
+    "health",
+    "bin", "daemon", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "backup",
+    "list", "irc", "gnats", "operator", "halt", "shutdown", "adm", "ftp", "ftpuser", "sshd", "ssh",
+    "messagebus", "dbus", "polkitd", "syslog", "uuidd", "tss", "landscape", "pollinate", "usbmux",
+    "dnsmasq", "avahi", "rpc", "rpcuser", "chrony", "ntp", "sssd", "tcpdump", "unbound", "nscd",
+    "saslauth", "lxd", "ubuntu", "centos", "rocky", "alma", "almalinux", "cloud", "ec2user", "vagrant",
+    "dhcpcd", "fwupd", "setroubleshoot", "libstoragemgmt", "clevis", "geoclue", "pipewire", "pesign",
+    "saned", "colord", "rtkit", "gdm", "cups", "gopher", "utempter", "wireshark", "pcap", "sgx",
+    "stapusr", "stapdev", "stapsys",
+    "dnf", "yum", "rpm", "dpkg",
+    "sudo", "wheel", "staff", "users", "shadow", "utmp", "tty", "disk", "kmem", "mem", "dialout", "dip",
+    "fax", "voice", "cdrom", "floppy", "tape", "audio", "video", "plugdev", "netdev", "input", "kvm",
+    "render", "docker", "lxc", "libvirt", "qemu", "lpadmin", "printadmin", "sambashare", "crontab", "cron",
+    "at", "mlocate", "lock", "src", "sasl", "ssl", "certs", "systemd", "journal", "apt", "snap", "snapd",
+    "mysql", "mariadb", "postgres", "postgresql", "redis", "valkey", "memcache", "memcached", "nginx",
+    "apache", "apache2", "httpd", "litespeed", "lsadm", "lsws", "openlitespeed", "postfix", "postdrop",
+    "dovecot", "dovenull", "vmail", "mailnull", "smmsp", "exim", "opendkim", "opendmarc", "rspamd",
+    "spamd", "clamav", "clamupdate", "clamscan", "amavis", "mailman", "named", "bind", "pdns", "powerdns",
+    "proftpd", "pureftpd", "vsftpd", "modsec", "php", "phpfpm", "fpm", "node", "python", "acme",
+    "letsencrypt", "certbot", "squid", "haproxy", "varnish", "ldap", "nslcd", "git", "containerd", "podman",
+    "information", "performance",
+];
+
+pub const RESERVED_USERNAME_PREFIXES: &[&str] = &["systemd", "test", "xpanel", "xwhm", "xmail"];
+pub const RESERVED_TLDS: &[&str] = &["localhost", "localdomain", "local", "invalid", "onion", "arpa"];
+
+pub fn validation_err(message: impl Into<String>) -> XpanelError {
+    XpanelError::new(ErrorCode::Validation, message)
+}
+
+pub fn validation_with(message: impl Into<String>, pairs: Vec<(&str, serde_json::Value)>) -> XpanelError {
+    let mut detail = BTreeMap::new();
+    for (k, v) in pairs {
+        detail.insert(k.to_string(), v);
+    }
+    XpanelError::with_detail(ErrorCode::Validation, message, detail)
+}
+
+pub fn invalid(what: &str, value: &str, why: &str) -> XpanelError {
+    let shown: String = value.chars().take(256).collect();
+    validation_with(
+        format!("invalid {what}: {why}"),
+        vec![
+            ("what", serde_json::Value::String(what.to_string())),
+            ("value", serde_json::Value::String(shown)),
+        ],
+    )
+}
+
+pub fn preview_str(s: &str) -> String {
+    s.chars().take(64).collect()
+}
+
+pub fn has_control(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}'))
+}
+
+pub fn has_ascii_control(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+pub fn assert_str_max<'a>(what: &str, v: &'a str, max: usize) -> Result<&'a str> {
+    if v.chars().count() > max {
+        return Err(invalid(what, v, &format!("longer than {max} characters")));
+    }
+    Ok(v)
+}
+
+pub fn assert_line<'a>(what: &str, v: &'a str, max: usize) -> Result<&'a str> {
+    assert_str_max(what, v, max)?;
+    if has_ascii_control(v) {
+        return Err(invalid(what, v, "contains control characters or newlines"));
+    }
+    Ok(v)
+}
+
+pub fn assert_no_control<'a>(what: &str, v: &'a str, max_len: usize) -> Result<&'a str> {
+    if v.len() > max_len || has_ascii_control(v) {
+        return Err(validation_err(format!(
+            "{what} must be a string of at most {max_len} chars without control characters"
+        )));
+    }
+    Ok(v)
+}
+
+// ---- OS / argv / package validators -------------------------------------------------------------
+
+pub fn is_safe_arg(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 1024
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"@+=:./_-".contains(&b))
+}
+
+pub fn assert_absolute_path<'a>(v: &'a str) -> Result<&'a str> {
+    if v.len() > 4096 || !v.starts_with('/') {
+        return Err(validation_with(
+            "expected an absolute path",
+            vec![("path", serde_json::Value::String(preview_str(v)))],
+        ));
+    }
+    let segments: Vec<&str> = v[1..].split('/').collect();
+    let ok = segments.iter().enumerate().all(|(i, s)| {
+        if s.is_empty() {
+            i == segments.len() - 1 && v != "/"
+        } else {
+            *s != "."
+                && *s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._@+-".contains(&b))
+        }
+    });
+    if ok {
+        Ok(v)
+    } else {
+        Err(validation_with(
+            "unsafe absolute path",
+            vec![("path", serde_json::Value::String(preview_str(v)))],
+        ))
+    }
+}
+
+pub fn assert_safe_argv(argv: &[String]) -> Result<Vec<String>> {
+    if argv.is_empty() {
+        return Err(validation_err("argv must be a non-empty array"));
+    }
+    for (i, a) in argv.iter().enumerate() {
+        if !is_safe_arg(a) {
+            return Err(validation_with(
+                "unsafe argv element",
+                vec![
+                    ("index", serde_json::Value::Number(i.into())),
+                    ("value", serde_json::Value::String(preview_str(a))),
+                ],
+            ));
+        }
+    }
+    assert_absolute_path(&argv[0])?;
+    Ok(argv.to_vec())
+}
+
+pub fn assert_package_name<'a>(family: OsFamily, name: &'a str) -> Result<&'a str> {
+    let ok = match family {
+        OsFamily::Debian => {
+            let b = name.as_bytes();
+            b.len() >= 2
+                && b.len() <= 128
+                && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+                && b[1..]
+                    .iter()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+.-".contains(c))
+        }
+        OsFamily::Rhel => {
+            let b = name.as_bytes();
+            !b.is_empty()
+                && b.len() <= 128
+                && b[0].is_ascii_alphanumeric()
+                && b[1..]
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(c))
+        }
+    };
+    if ok {
+        Ok(name)
+    } else {
+        Err(validation_with(
+            "invalid package name",
+            vec![("name", serde_json::Value::String(preview_str(name)))],
+        ))
+    }
+}
+
+pub fn assert_unit_name<'a>(name: &'a str) -> Result<&'a str> {
+    let b = name.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= 255
+        && b[0].is_ascii_alphanumeric()
+        && b[1..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b":_.@-".contains(c))
+        && !name.contains("..");
+    if ok {
+        Ok(name)
+    } else {
+        Err(validation_with(
+            "invalid systemd unit name",
+            vec![("unit", serde_json::Value::String(preview_str(name)))],
+        ))
+    }
+}
+
+pub fn assert_trusted_package_url<'a>(v: &'a str) -> Result<&'a str> {
+    if !is_safe_arg(v) {
+        return Err(validation_err("invalid package URL"));
+    }
+    let rest = v
+        .strip_prefix("https://")
+        .ok_or_else(|| validation_err("untrusted package URL"))?;
+    let slash = rest
+        .find('/')
+        .ok_or_else(|| validation_err("untrusted package URL"))?;
+    let host = &rest[..slash];
+    let path = &rest[slash..];
+    if host != "dl.fedoraproject.org" && host != "rpms.remirepo.net" {
+        return Err(validation_err("untrusted package URL"));
+    }
+    if !path.ends_with(".rpm")
+        || path.contains("..")
+        || !path[1..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+    {
+        return Err(validation_err("untrusted package URL"));
+    }
+    Ok(v)
+}
+
+pub fn assert_system_user<'a>(v: &'a str, what: &str) -> Result<&'a str> {
+    let b = v.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= 32
+        && (b[0].is_ascii_lowercase() || b[0] == b'_')
+        && b[1..]
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-');
+    if ok {
+        Ok(v)
+    } else {
+        Err(invalid(what, v, "is not a unix user name"))
+    }
+}
+
+pub fn is_safe_abs_path(v: &str) -> bool {
+    if v.len() < 2 || v.len() > 1024 || !v.starts_with('/') || v.ends_with('/') {
+        return false;
+    }
+    if v.contains("//") {
+        return false;
+    }
+    v[1..].split('/').all(|s| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+pub fn assert_safe_abs_path<'a>(v: &'a str, what: &str) -> Result<&'a str> {
+    if is_safe_abs_path(v) {
+        Ok(v)
+    } else {
+        Err(invalid(
+            what,
+            v,
+            "must be an absolute normalized path of [A-Za-z0-9._-] segments",
+        ))
+    }
+}
+
+pub fn assert_abs_path<'a>(what: &str, p: &'a str) -> Result<&'a str> {
+    if p.len() < 2 || p.len() > 1024 || !p.starts_with('/') || p.ends_with('/') {
+        return Err(validation_err(format!("{what} must be an absolute path")));
+    }
+    for seg in p[1..].split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        {
+            return Err(validation_err(format!("{what} has an unsafe path segment")));
+        }
+    }
+    Ok(p)
+}
+
+pub fn assert_include_glob<'a>(v: &'a str, what: &str) -> Result<&'a str> {
+    assert_str_max(what, v, 1024)?;
+    let Some(i) = v.rfind('/') else {
+        return Err(invalid(
+            what,
+            v,
+            "must be an absolute path whose last segment is a file name or *.ext glob",
+        ));
+    };
+    let dir = &v[..i];
+    let base = &v[i + 1..];
+    static BASE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = BASE_RE.get_or_init(|| {
+        Regex::new(r"^(?:\*|[A-Za-z0-9_-]+)?(?:\.[A-Za-z0-9_-]+)*\.?[A-Za-z0-9_*-]*$").unwrap()
+    });
+    if i == 0 || !is_safe_abs_path(dir) || base.is_empty() || !re.is_match(base) {
+        return Err(invalid(
+            what,
+            v,
+            "must be an absolute path whose last segment is a file name or *.ext glob",
+        ));
+    }
+    Ok(v)
+}
+
+// ---- Core naming rules --------------------------------------------------------------------------
+
+pub struct CoreNameValidator;
+
+impl NameValidator for CoreNameValidator {
+    fn validate_username(&self, name: &str) -> Result<String> {
+        validate_username(name)
+    }
+
+    fn validate_domain_name(&self, input: &str) -> Result<String> {
+        validate_domain_name(input)
+    }
+
+    fn validate_wildcard_name(&self, input: &str) -> Result<String> {
+        validate_wildcard_name(input)
+    }
+
+    fn validate_email_local_part(&self, input: &str) -> Result<String> {
+        validate_email_local_part(input)
+    }
+
+    fn service_login(&self, local: &str, domain: &str) -> Result<String> {
+        service_login(local, domain)
+    }
+
+    fn db_name(&self, username: &str, suffix: &str) -> Result<String> {
+        db_name(username, suffix)
+    }
+
+    fn db_user_name(&self, username: &str, suffix: &str) -> Result<String> {
+        db_user_name(username, suffix)
+    }
+}
+
+pub fn validate_username(name: &str) -> Result<String> {
+    if name.is_empty() {
+        return Err(validation_err("username is required"));
+    }
+    if name.len() > USERNAME_MAX {
+        return Err(validation_err(format!(
+            "username must be at most {USERNAME_MAX} characters"
+        )));
+    }
+    let b = name.as_bytes();
+    if !b[0].is_ascii_lowercase()
+        || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        return Err(validation_err(
+            "username must be lowercase letters and digits and start with a letter",
+        ));
+    }
+    if RESERVED_USERNAMES.contains(&name) {
+        return Err(validation_err(format!("username \"{name}\" is reserved")));
+    }
+    if let Some(prefix) = RESERVED_USERNAME_PREFIXES
+        .iter()
+        .find(|p| name.starts_with(**p))
+    {
+        return Err(validation_err(format!(
+            "usernames may not start with \"{prefix}\""
+        )));
+    }
+    Ok(name.to_string())
+}
+
+pub fn assert_username_not_web<'a>(
+    name: &'a str,
+    apache_user: &str,
+    nginx_user: &str,
+) -> Result<String> {
+    let clean = validate_username(name)?;
+    if clean == apache_user || clean == nginx_user {
+        return Err(validation_err(format!(
+            "username \"{clean}\" is the web server user"
+        )));
+    }
+    Ok(clean)
+}
+
+fn punycode_digit(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0' + 26) as u32),
+        b'a'..=b'z' => Some((b - b'a') as u32),
+        _ => None,
+    }
+}
+
+fn punycode_adapt(delta: u32, points: u32, first: bool) -> u32 {
+    let mut d = if first { delta / 700 } else { delta >> 1 };
+    d += d / points;
+    let mut k = 0u32;
+    while d > ((36 - 1) * 26) >> 1 {
+        d /= 36 - 1;
+        k += 36;
+    }
+    k + ((36 - 1 + 1) * d) / (d + 38)
+}
+
+/// Decodes RFC 3492 punycode (part after `xn--`). Returns None if invalid.
+pub fn decode_punycode(input: &str) -> Option<String> {
+    if !input.is_ascii() || input.is_empty() {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let basic = bytes.iter().rposition(|&b| b == b'-').unwrap_or(0);
+    let mut out: Vec<u32> = Vec::new();
+    for &b in &bytes[..basic] {
+        if b >= 0x80 {
+            return None;
+        }
+        out.push(b as u32);
+    }
+    let mut n: u32 = 128;
+    let mut i: u32 = 0;
+    let mut bias: u32 = 72;
+    let mut idx = if basic > 0 { basic + 1 } else { 0 };
+    if basic > 0 && idx >= bytes.len() {
+        return None;
+    }
+    let mut non_basic_seen = false;
+    while idx < bytes.len() {
+        non_basic_seen = true;
+        let oldi = i;
+        let mut w: u32 = 1;
+        let mut k: u32 = 36;
+        loop {
+            if idx >= bytes.len() {
+                return None;
+            }
+            let digit = punycode_digit(bytes[idx])?;
+            idx += 1;
+            if digit > (i32::MAX as u32 - i) / w {
+                return None;
+            }
+            i += digit * w;
+            let t = if k <= bias {
+                1
+            } else if k >= bias + 26 {
+                26
+            } else {
+                k - bias
+            };
+            if digit < t {
+                break;
+            }
+            if w > (i32::MAX as u32) / (36 - t) {
+                return None;
+            }
+            w *= 36 - t;
+            k += 36;
+        }
+        let len = (out.len() + 1) as u32;
+        bias = punycode_adapt(i - oldi, len, oldi == 0);
+        n = n.checked_add(i / len)?;
+        if n > 0x10_ffff || (0xd800..=0xdfff).contains(&n) {
+            return None;
+        }
+        i %= len;
+        out.insert(i as usize, n);
+        i += 1;
+    }
+    if !non_basic_seen {
+        return None;
+    }
+    let mut s = String::with_capacity(out.len());
+    for cp in out {
+        s.push(char::from_u32(cp)?);
+    }
+    Some(s)
+}
+
+fn validate_domain_labels(labels: &[&str]) -> Result<()> {
+    for &label in labels {
+        if label.is_empty() {
+            return Err(validation_err("domain contains an empty label"));
+        }
+        if label.len() > DOMAIN_LABEL_MAX {
+            return Err(validation_err(format!(
+                "domain label exceeds {DOMAIN_LABEL_MAX} characters"
+            )));
+        }
+        let lb = label.as_bytes();
+        let valid_chars = lb
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
+        if !valid_chars || lb[0] == b'-' || lb[lb.len() - 1] == b'-' {
+            return Err(validation_err(
+                "domain labels may contain only a-z, 0-9 and inner hyphens",
+            ));
+        }
+        if label.len() >= 4 && &label[2..4] == "--" && !label.starts_with("xn--") {
+            return Err(validation_err(
+                "labels with \"--\" in positions 3-4 are reserved for IDNA",
+            ));
+        }
+        if let Some(rest) = label.strip_prefix("xn--") {
+            if decode_punycode(rest).is_none() {
+                return Err(validation_err("domain contains an invalid punycode label"));
+            }
+        }
+    }
+    let tld = labels[labels.len() - 1];
+    if tld.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(validation_err(
+            "IP addresses and numeric top-level labels are not domain names",
+        ));
+    }
+    let tld_ok = (tld.len() >= 2
+        && tld.len() <= 63
+        && tld.bytes().all(|b| b.is_ascii_lowercase()))
+        || (tld.starts_with("xn--")
+            && tld.len() >= 5
+            && tld.len() <= 63
+            && tld[4..]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    if !tld_ok {
+        return Err(validation_err(
+            "the top-level label must be letters or an xn-- IDN label",
+        ));
+    }
+    if RESERVED_TLDS.contains(&tld) {
+        return Err(validation_err(format!(
+            "\".{tld}\" is a special-use name and cannot be hosted"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_domain_name(input: &str) -> Result<String> {
+    if input.is_empty() {
+        return Err(validation_err("domain name is required"));
+    }
+    if input.chars().count() > 1024 {
+        return Err(validation_err("domain name is too long"));
+    }
+    if input.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(validation_err(
+            "domain name contains whitespace or control characters",
+        ));
+    }
+    if input.contains('*') {
+        return Err(validation_err(
+            "wildcards are not allowed here; use a wildcard name",
+        ));
+    }
+    if !input.is_ascii() {
+        return Err(validation_err(
+            "domain name must be canonical ASCII/punycode in Rust renderer",
+        ));
+    }
+    for b in input.bytes() {
+        if !(b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+            return Err(validation_err("domain name contains invalid characters"));
+        }
+    }
+    let mut name = input.to_ascii_lowercase();
+    if name.ends_with('.') {
+        name.pop();
+    }
+    if name.is_empty() || name.len() > DOMAIN_MAX {
+        return Err(validation_err(format!(
+            "domain name must be 1..{DOMAIN_MAX} characters"
+        )));
+    }
+    let labels: Vec<&str> = name.split('.').collect();
+    if labels.len() < 2 {
+        return Err(validation_err(
+            "domain name must be fully qualified (at least two labels)",
+        ));
+    }
+    validate_domain_labels(&labels)?;
+    Ok(name)
+}
+
+pub fn is_domain_name(v: &str) -> bool {
+    validate_domain_name(v).map(|c| c == v).unwrap_or(false)
+}
+
+pub fn assert_domain_name(v: &str, what: &str) -> Result<String> {
+    if is_domain_name(v) {
+        Ok(v.to_string())
+    } else {
+        Err(invalid(
+            what,
+            v,
+            "must be a canonical (lowercase, punycode) fully qualified name",
+        ))
+    }
+}
+
+pub fn validate_wildcard_name(input: &str) -> Result<String> {
+    let Some(rest) = input.strip_prefix("*.") else {
+        return Err(validation_err("wildcard name must look like *.example.com"));
+    };
+    let base = validate_domain_name(rest)?;
+    let name = format!("*.{base}");
+    if name.len() > DOMAIN_MAX {
+        return Err(validation_err(format!(
+            "wildcard name exceeds {DOMAIN_MAX} characters"
+        )));
+    }
+    Ok(name)
+}
+
+pub fn assert_wildcard_name(v: &str, what: &str) -> Result<String> {
+    match validate_wildcard_name(v) {
+        Ok(c) if c == v => Ok(c),
+        _ => Err(invalid(
+            what,
+            v,
+            "must look like *.example.com in canonical form",
+        )),
+    }
+}
+
+pub fn assert_served_name(v: &str, what: &str) -> Result<String> {
+    if v.starts_with("*.") {
+        assert_wildcard_name(v, what)
+    } else {
+        assert_domain_name(v, what)
+    }
+}
+
+pub fn normalize_hostname(v: &str, what: &str) -> Result<String> {
+    validate_domain_name(v).map_err(|e| invalid(what, v, &e.message))
+}
+
+pub fn is_dns_label(label: &str) -> bool {
+    let b = label.as_bytes();
+    if b.is_empty() || b.len() > 63 {
+        return false;
+    }
+    let edge = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    edge(b[0])
+        && edge(b[b.len() - 1])
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+pub fn normalize_dns_name(v: &str, what: &str) -> Result<String> {
+    assert_str_max(what, v, 254)?;
+    if !v.contains('_') {
+        return normalize_hostname(v, what);
+    }
+    if !v.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(invalid(what, v, "must be ASCII without spaces"));
+    }
+    let s = v.strip_suffix('.').unwrap_or(v).to_ascii_lowercase();
+    if s.len() > 253 {
+        return Err(invalid(what, v, "longer than 253 characters"));
+    }
+    let labels: Vec<&str> = s.split('.').collect();
+    let last = labels
+        .iter()
+        .rposition(|l| l.contains('_'))
+        .map(|i| i as isize)
+        .unwrap_or(-1);
+    let prefix_end = (last + 1) as usize;
+    for &l in &labels[..prefix_end] {
+        if !is_dns_label(l) {
+            return Err(invalid(
+                what,
+                v,
+                &format!("bad label \"{}\"", preview_str(l)),
+            ));
+        }
+    }
+    let host = normalize_hostname(&labels[prefix_end..].join("."), what)?;
+    Ok(format!("{}.{}", labels[..prefix_end].join("."), host))
+}
+
+pub fn normalize_host(host: &str) -> Option<String> {
+    if host.is_empty() || host.len() > 300 {
+        return None;
+    }
+    let bare = if let Some(idx) = host.rfind(':') {
+        let port = &host[idx + 1..];
+        if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) {
+            &host[..idx]
+        } else {
+            host
+        }
+    } else {
+        host
+    };
+    validate_domain_name(bare).ok()
+}
+
+pub fn validate_email_local_part(input: &str) -> Result<String> {
+    if input.is_empty() {
+        return Err(validation_err("local part is required"));
+    }
+    if input.len() > EMAIL_LOCAL_MAX {
+        return Err(validation_err(format!(
+            "local part exceeds {EMAIL_LOCAL_MAX} characters"
+        )));
+    }
+    if !input.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(validation_err(
+            "local part may contain only ASCII letters, digits, \".\", \"_\" and \"-\"",
+        ));
+    }
+    let local = input.to_ascii_lowercase();
+    let b = local.as_bytes();
+    let ok = (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && (b[b.len() - 1].is_ascii_lowercase()
+            || b[b.len() - 1].is_ascii_digit()
+            || b[b.len() - 1] == b'_'
+            || b[b.len() - 1] == b'-')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c));
+    if !ok {
+        return Err(validation_err(
+            "local part may contain only a-z, 0-9, \".\", \"_\" and \"-\", and must start with a letter or digit",
+        ));
+    }
+    if local.contains("..") {
+        return Err(validation_err("local part may not contain \"..\""));
+    }
+    Ok(local)
+}
+
+pub fn normalize_mailbox_local(v: &str, what: &str) -> Result<String> {
+    validate_email_local_part(v).map_err(|e| invalid(what, v, &e.message))
+}
+
+pub fn service_login(local: &str, domain: &str) -> Result<String> {
+    let l = validate_email_local_part(local)?;
+    let d = validate_domain_name(domain)?;
+    let login = format!("{l}@{d}");
+    if login.len() > EMAIL_MAX {
+        return Err(validation_err(format!(
+            "address exceeds {EMAIL_MAX} characters"
+        )));
+    }
+    Ok(login)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailParts {
+    pub local: String,
+    pub domain: String,
+    pub address: String,
+}
+
+pub fn normalize_hosted_email(v: &str, what: &str) -> Result<EmailParts> {
+    let Some(at) = v.rfind('@') else {
+        return Err(invalid(what, v, "login must be local@domain"));
+    };
+    if at == 0 || v.find('@') != Some(at) {
+        return Err(invalid(what, v, "login must be local@domain"));
+    }
+    let l = validate_email_local_part(&v[..at]).map_err(|e| invalid(what, v, &e.message))?;
+    let d = validate_domain_name(&v[at + 1..]).map_err(|e| invalid(what, v, &e.message))?;
+    let address = format!("{l}@{d}");
+    if address.len() > EMAIL_MAX {
+        return Err(invalid(what, v, &format!("address exceeds {EMAIL_MAX} characters")));
+    }
+    Ok(EmailParts {
+        local: l,
+        domain: d,
+        address,
+    })
+}
+
+pub fn normalize_email(v: &str, what: &str) -> Result<EmailParts> {
+    assert_str_max(what, v, 320)?;
+    let Some(at) = v.rfind('@') else {
+        return Err(invalid(what, v, "must look like local@domain"));
+    };
+    if at == 0 || at == v.len() - 1 {
+        return Err(invalid(what, v, "must look like local@domain"));
+    }
+    let l_raw = &v[..at];
+    if !l_raw.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(invalid(what, l_raw, "local part must be ASCII without spaces"));
+    }
+    let local = l_raw.to_ascii_lowercase();
+    static REMOTE_LOCAL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = REMOTE_LOCAL_RE.get_or_init(|| {
+        Regex::new(r"^[a-z0-9!#%&*+/=?^_{}~-]+(?:\.[a-z0-9!#%&*+/=?^_{}~-]+)*$").unwrap()
+    });
+    if local.len() > 64 || !re.is_match(&local) {
+        return Err(invalid(what, l_raw, "local part is not a plain dot-atom"));
+    }
+    let domain = normalize_hostname(&v[at + 1..], &format!("{what} domain"))?;
+    let address = format!("{local}@{domain}");
+    if address.len() > 254 {
+        return Err(invalid(what, &address, "longer than 254 characters"));
+    }
+    Ok(EmailParts {
+        local,
+        domain,
+        address,
+    })
+}
+
+// ---- DB naming ----------------------------------------------------------------------------------
+
+const MARIADB_SYSTEM_SCHEMAS: &[&str] = &["mysql", "information_schema", "performance_schema", "sys"];
+
+pub fn grant_pattern_length(name: &str) -> usize {
+    name.len() + name.bytes().filter(|&b| b == b'_').count()
+}
+
+fn assert_db_name_fits(name: &str) -> Result<()> {
+    if grant_pattern_length(name) > DB_NAME_MAX {
+        return Err(validation_err(format!(
+            "database name exceeds {DB_NAME_MAX} characters (each \"_\" counts twice because GRANT stores it escaped)"
+        )));
+    }
+    if MARIADB_SYSTEM_SCHEMAS.contains(&name) {
+        return Err(validation_err(format!(
+            "\"{name}\" is a MariaDB system schema"
+        )));
+    }
+    Ok(())
+}
+
+pub fn db_name(username: &str, suffix: &str) -> Result<String> {
+    let user = validate_username(username)?;
+    if suffix.is_empty() {
+        return Err(validation_err("database name suffix is required"));
+    }
+    let sb = suffix.as_bytes();
+    let ok = suffix.len() <= DB_NAME_MAX
+        && (sb[0].is_ascii_lowercase() || sb[0].is_ascii_digit())
+        && sb
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_');
+    if !ok {
+        return Err(validation_err(
+            "database name suffix may contain only a-z, 0-9 and _, starting with a letter or digit",
+        ));
+    }
+    let full = format!("{user}_{suffix}");
+    assert_db_name_fits(&full)?;
+    Ok(full)
+}
+
+pub fn db_user_name(username: &str, suffix: &str) -> Result<String> {
+    let name = db_name(username, suffix)?;
+    if name.len() > DB_USER_MAX {
+        return Err(validation_err(format!(
+            "database user name exceeds {DB_USER_MAX} characters"
+        )));
+    }
+    Ok(name)
+}
+
+pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
+    let user = validate_username(username)?;
+    let prefix = format!("{user}_");
+    let Some(suffix) = name.strip_prefix(&prefix) else {
+        return Err(validation_err(format!(
+            "database name must start with \"{user}_\""
+        )));
+    };
+    db_name(&user, suffix)
+}
+
+pub fn db_grant_pattern(name: &str) -> Result<String> {
+    static FULL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = FULL_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]*_[a-z0-9][a-z0-9_]*$").unwrap());
+    if name.len() > DB_NAME_MAX || !re.is_match(name) {
+        return Err(validation_err(
+            "database name must look like <username>_<suffix> in a-z, 0-9 and _",
+        ));
+    }
+    let idx = name.find('_').unwrap();
+    validate_username(&name[..idx])?;
+    assert_db_name_fits(name)?;
+    Ok(name.replace('_', "\\_"))
+}
+
+// ---- Account / Home / DocRoot / IDs -------------------------------------------------------------
+
+pub fn assert_account_id(what: &str, v: u32) -> Result<u32> {
+    if !(MIN_ACCOUNT_UID..=MAX_ACCOUNT_UID).contains(&v) {
+        return Err(validation_err(format!(
+            "{what} must be an integer in [{MIN_ACCOUNT_UID}, {MAX_ACCOUNT_UID}]"
+        )));
+    }
+    Ok(v)
+}
+
+pub fn validate_home(home: &str, username: Option<&str>) -> Result<String> {
+    if !home.starts_with('/') || home.len() > 4096 {
+        return Err(validation_err("home must be an absolute path"));
+    }
+    let segments: Vec<&str> = home[1..].split('/').collect();
+    if segments.len() < 2 {
+        return Err(validation_err("home must not be a top-level directory"));
+    }
+    for &seg in &segments {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !(seg.as_bytes()[0].is_ascii_alphanumeric() || seg.as_bytes()[0] == b'_')
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(validation_err("home contains an invalid path segment"));
+        }
+    }
+    const SYSTEM_TOP: &[&str] = &[
+        "bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "opt", "proc", "root",
+        "run", "sbin", "snap", "sys", "tmp", "usr",
+    ];
+    const SYSTEM_VAR: &[&str] = &["cache", "lib", "lock", "log", "mail", "run", "spool", "tmp"];
+    let top = segments[0];
+    let second = segments[1];
+    if SYSTEM_TOP.contains(&top) || (top == "var" && SYSTEM_VAR.contains(&second)) {
+        return Err(validation_err("home may not be inside a system directory"));
+    }
+    if let Some(u) = username {
+        let valid_u = validate_username(u)?;
+        if segments[segments.len() - 1] != valid_u {
+            return Err(validation_err("home must end with the account username"));
+        }
+    }
+    Ok(home.to_string())
+}
+
+pub fn assert_home_base(base: &str) -> Result<String> {
+    let b = assert_abs_path("home base", base)?;
+    const PROTECTED_TOP: &[&str] = &[
+        "bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "lost+found", "opt",
+        "proc", "root", "run", "sbin", "snap", "sys", "tmp", "usr", "var",
+    ];
+    let top = b[1..].split('/').next().unwrap_or("");
+    if PROTECTED_TOP.contains(&top) {
+        return Err(validation_err(format!(
+            "home base {b} is inside a system directory"
+        )));
+    }
+    Ok(b.to_string())
+}
+
+pub fn is_default_home_base(base: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^/home[1-9]?[0-9]?$").unwrap())
+        .is_match(base)
+}
+
+pub fn assert_account_home(
+    home: &str,
+    username: &str,
+    bases: Option<&[String]>,
+) -> Result<(String, String)> {
+    let h = assert_abs_path("home", home)?;
+    let cut = h.rfind('/').unwrap_or(0);
+    let base = &h[..cut];
+    if &h[cut + 1..] != username || base.is_empty() {
+        return Err(validation_err("home must be <base>/<username>"));
+    }
+    let allowed = match bases {
+        Some(list) => {
+            let mut valid_bases = Vec::with_capacity(list.len());
+            for item in list {
+                valid_bases.push(assert_home_base(item)?);
+            }
+            valid_bases.iter().any(|b| b == base)
+        }
+        None => is_default_home_base(base),
+    };
+    if !allowed {
+        return Err(validation_err(format!(
+            "home base {base} is not an allowed home base"
+        )));
+    }
+    Ok((h.to_string(), base.to_string()))
+}
+
+pub fn validate_doc_root(home_input: &str, doc_root: &str) -> Result<String> {
+    let home = validate_home(home_input, None)?;
+    if doc_root.is_empty() || doc_root.len() > 4096 {
+        return Err(validation_err("document root is required"));
+    }
+    let rel = if doc_root.starts_with('/') {
+        let prefix = format!("{home}/");
+        doc_root
+            .strip_prefix(&prefix)
+            .ok_or_else(|| validation_err("document root must be inside the account home"))?
+    } else {
+        doc_root
+    };
+    if rel.is_empty() || rel.ends_with('/') {
+        return Err(validation_err(
+            "document root must name a directory inside home",
+        ));
+    }
+    let segments: Vec<&str> = rel.split('/').collect();
+    for &seg in &segments {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !(seg.as_bytes()[0].is_ascii_alphanumeric() || seg.as_bytes()[0] == b'_')
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(validation_err(
+                "document root contains an invalid path segment",
+            ));
+        }
+    }
+    const PROTECTED_HOME: &[&str] = &["mail", "etc", "tmp", "logs", "ssl", "backups"];
+    if PROTECTED_HOME.contains(&segments[0]) {
+        return Err(validation_err(format!(
+            "document root may not be inside \"{}\"",
+            segments[0]
+        )));
+    }
+    Ok(format!("{home}/{}", segments.join("/")))
+}
+
+pub fn assert_id<'a>(v: &'a str, what: &str) -> Result<&'a str> {
+    let b = v.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
+    if ok {
+        Ok(v)
+    } else {
+        Err(invalid(what, v, "must be 1-64 of [A-Za-z0-9_-]"))
+    }
+}
+
+pub fn assert_short_name<'a>(what: &str, v: &'a str) -> Result<&'a str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if RE
+        .get_or_init(|| Regex::new(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$").unwrap())
+        .is_match(v)
+    {
+        Ok(v)
+    } else {
+        Err(validation_err(format!(
+            "{what} must be 1-32 chars of a-z, 0-9 and inner dashes"
+        )))
+    }
+}
+
+pub fn assert_account(a: &xpanel_core::Account) -> Result<()> {
+    validate_username(&a.username)?;
+    assert_account_id("uid", a.uid)?;
+    assert_account_id("gid", a.gid)?;
+    let h = validate_home(&a.home, Some(&a.username))?;
+    if h != a.home {
+        return Err(invalid("home directory", &a.home, "must be canonical"));
+    }
+    Ok(())
+}
+
+pub fn assert_account_ref(a: &crate::types::AccountRef) -> Result<()> {
+    validate_username(&a.username)?;
+    assert_account_id("uid", a.uid)?;
+    assert_account_id("gid", a.gid)?;
+    let h = validate_home(&a.home, None)?;
+    if h != a.home {
+        return Err(invalid("home directory", &a.home, "must be canonical"));
+    }
+    Ok(())
+}
+
+// ---- IP / CIDR / Upstream / Redirect ------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpVersion {
+    V4,
+    V6,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpAddrVal {
+    pub version: IpVersion,
+    pub value: u128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CidrVal {
+    pub version: IpVersion,
+    pub value: u128,
+    pub prefix: u8,
+}
+
+impl CidrVal {
+    pub fn ip(self) -> IpAddrVal {
+        IpAddrVal {
+            version: self.version,
+            value: self.value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressClass {
+    Loopback,
+    Private,
+    Forbidden,
+    Public,
+}
+
+fn parse_ipv4_u128(s: &str) -> Option<u128> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut v = 0u128;
+    for p in parts {
+        if p.is_empty() || p.len() > 3 {
+            return None;
+        }
+        if p.len() > 1 && p.starts_with('0') {
+            return None;
+        }
+        if !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u8 = p.parse().ok()?;
+        v = (v << 8) | (n as u128);
+    }
+    Some(v)
+}
+
+fn parse_ipv6_u128(s: &str) -> Option<u128> {
+    if s.len() < 2 || s.len() > 45 {
+        return None;
+    }
+    let halves: Vec<&str> = s.split("::").collect();
+    if halves.len() > 2 {
+        return None;
+    }
+    let mut head: Vec<&str> = if halves[0].is_empty() {
+        Vec::new()
+    } else {
+        halves[0].split(':').collect()
+    };
+    let mut tail: Vec<&str> = if halves.len() == 2 && !halves[1].is_empty() {
+        halves[1].split(':').collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut v4: Option<u128> = None;
+    if halves.len() == 2 {
+        if let Some(last) = tail.last().copied() {
+            if last.contains('.') {
+                tail.pop();
+                v4 = Some(parse_ipv4_u128(last)?);
+            }
+        }
+    } else if let Some(last) = head.last().copied() {
+        if last.contains('.') {
+            head.pop();
+            v4 = Some(parse_ipv4_u128(last)?);
+        }
+    }
+
+    let groups_len = head.len() + tail.len();
+    for g in head.iter().chain(tail.iter()) {
+        if g.is_empty() || g.len() > 4 || !g.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+    }
+    let count = groups_len + if v4.is_some() { 2 } else { 0 };
+    if (halves.len() == 1 && count != 8) || (halves.len() == 2 && count > 7) {
+        return None;
+    }
+    let zeros = 8 - count;
+    let mut v = 0u128;
+    for g in head {
+        let w = u16::from_str_radix(g, 16).ok()?;
+        v = (v << 16) | (w as u128);
+    }
+    if halves.len() == 2 {
+        for _ in 0..zeros {
+            v <<= 16;
+        }
+    }
+    for g in tail {
+        let w = u16::from_str_radix(g, 16).ok()?;
+        v = (v << 16) | (w as u128);
+    }
+    if let Some(v4_val) = v4 {
+        v = (v << 32) | v4_val;
+    }
+    Some(v)
+}
+
+pub fn parse_ip(input: &str) -> Option<IpAddrVal> {
+    if input.is_empty() || input.len() > 45 {
+        return None;
+    }
+    if input.contains(':') {
+        let value = parse_ipv6_u128(input)?;
+        if (value >> 32) == 0xffff {
+            return Some(IpAddrVal {
+                version: IpVersion::V4,
+                value: value & 0xffff_ffff,
+            });
+        }
+        Some(IpAddrVal {
+            version: IpVersion::V6,
+            value,
+        })
+    } else {
+        let value = parse_ipv4_u128(input)?;
+        Some(IpAddrVal {
+            version: IpVersion::V4,
+            value,
+        })
+    }
+}
+
+pub fn parse_cidr(input: &str) -> Option<CidrVal> {
+    let (addr_part, prefix_part) = match input.find('/') {
+        Some(idx) => (&input[..idx], Some(&input[idx + 1..])),
+        None => (input, None),
+    };
+    let addr = parse_ip(addr_part)?;
+    if prefix_part.is_some() && addr.version == IpVersion::V4 && addr_part.contains(':') {
+        return None;
+    }
+    let bits: u8 = match addr.version {
+        IpVersion::V4 => 32,
+        IpVersion::V6 => 128,
+    };
+    let prefix = if let Some(p) = prefix_part {
+        if p.is_empty()
+            || p.len() > 3
+            || (p.len() > 1 && p.starts_with('0'))
+            || !p.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let n: u8 = p.parse().ok()?;
+        if n > bits {
+            return None;
+        }
+        n
+    } else {
+        bits
+    };
+    let host_bits = (bits - prefix) as u32;
+    let mask = if host_bits == 128 {
+        u128::MAX
+    } else if host_bits == 0 {
+        0
+    } else {
+        (1u128 << host_bits) - 1
+    };
+    if (addr.value & mask) != 0 {
+        return None;
+    }
+    Some(CidrVal {
+        version: addr.version,
+        value: addr.value,
+        prefix,
+    })
+}
+
+pub fn parse_cidr_strict(v: &str, what: &str) -> Result<CidrVal> {
+    assert_str_max(what, v, 64)?;
+    if v.matches('/').count() > 1 {
+        return Err(invalid(what, v, "has more than one \"/\""));
+    }
+    if v.contains('%') {
+        return Err(invalid(what, v, "zone ids are not allowed"));
+    }
+    parse_cidr(v).ok_or_else(|| invalid(what, v, "is not a valid IP or CIDR"))
+}
+
+pub fn format_ip(ip: IpAddrVal) -> String {
+    match ip.version {
+        IpVersion::V4 => {
+            format!(
+                "{}.{}.{}.{}",
+                (ip.value >> 24) & 0xff,
+                (ip.value >> 16) & 0xff,
+                (ip.value >> 8) & 0xff,
+                ip.value & 0xff
+            )
+        }
+        IpVersion::V6 => {
+            let mut words = [0u16; 8];
+            for (i, w) in words.iter_mut().enumerate() {
+                *w = ((ip.value >> ((7 - i) * 16)) & 0xffff) as u16;
+            }
+            let mut best: isize = -1;
+            let mut best_len = 0usize;
+            let mut i = 0usize;
+            while i < 8 {
+                if words[i] != 0 {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i;
+                while j < 8 && words[j] == 0 {
+                    j += 1;
+                }
+                if j - i > best_len && j - i >= 2 {
+                    best = i as isize;
+                    best_len = j - i;
+                }
+                i = j;
+            }
+            let hex: Vec<String> = words.iter().map(|w| format!("{w:x}")).collect();
+            if best == -1 {
+                hex.join(":")
+            } else {
+                let b = best as usize;
+                format!(
+                    "{}::{}",
+                    hex[..b].join(":"),
+                    hex[b + best_len..].join(":")
+                )
+            }
+        }
+    }
+}
+
+pub fn format_cidr(c: CidrVal) -> String {
+    let bits = match c.version {
+        IpVersion::V4 => 32,
+        IpVersion::V6 => 128,
+    };
+    let ip_s = format_ip(c.ip());
+    if c.prefix == bits {
+        ip_s
+    } else {
+        format!("{ip_s}/{}", c.prefix)
+    }
+}
+
+pub fn cidr_contains(cidr: CidrVal, ip: IpAddrVal) -> bool {
+    if cidr.version != ip.version {
+        return false;
+    }
+    let bits = match ip.version {
+        IpVersion::V4 => 32u32,
+        IpVersion::V6 => 128u32,
+    };
+    let shift = bits - cidr.prefix as u32;
+    if shift == 128 {
+        true
+    } else if shift == 0 {
+        ip.value == cidr.value
+    } else {
+        (ip.value >> shift) == (cidr.value >> shift)
+    }
+}
+
+pub fn is_loopback(ip: IpAddrVal) -> bool {
+    match ip.version {
+        IpVersion::V4 => (ip.value >> 24) == 127,
+        IpVersion::V6 => ip.value == 1,
+    }
+}
+
+pub fn is_loopback_cidr(c: CidrVal) -> bool {
+    match c.version {
+        IpVersion::V4 => c.prefix >= 8 && (c.value >> 24) == 127,
+        IpVersion::V6 => c.prefix == 128 && c.value == 1,
+    }
+}
+
+pub fn classify_ip(ip_str: &str) -> AddressClass {
+    let Some(ip) = parse_ip(ip_str) else {
+        return AddressClass::Forbidden;
+    };
+    match ip.version {
+        IpVersion::V4 => {
+            if (ip.value >> 24) == 127 {
+                return AddressClass::Loopback;
+            }
+            let a = ip.value >> 24;
+            let b = (ip.value >> 16) & 0xff;
+            if a == 0 || (a == 169 && b == 254) || (a >= 224) {
+                return AddressClass::Forbidden;
+            }
+            if a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b))
+            {
+                return AddressClass::Private;
+            }
+            AddressClass::Public
+        }
+        IpVersion::V6 => {
+            if ip.value == 1 {
+                return AddressClass::Loopback;
+            }
+            if ip.value == 0 {
+                return AddressClass::Forbidden;
+            }
+            // IPv4-mapped / IPv4-compatible / NAT64
+            let top96 = ip.value >> 32;
+            let g0 = ((ip.value >> 112) & 0xffff) as u16;
+            let g1 = ((ip.value >> 96) & 0xffff) as u16;
+            if (ip.value >> 48) == 0 && (top96 == 0xffff || top96 == 0) {
+                return AddressClass::Forbidden;
+            }
+            if g0 == 0x0064 && g1 == 0xff9b {
+                return AddressClass::Forbidden;
+            }
+            if (g0 & 0xffc0) == 0xfe80 || (g0 & 0xffc0) == 0xfec0 || (g0 & 0xff00) == 0xff00 {
+                return AddressClass::Forbidden;
+            }
+            if (g0 & 0xfe00) == 0xfc00 {
+                return AddressClass::Private;
+            }
+            AddressClass::Public
+        }
+    }
+}
+
+pub fn canonical_ipv4(v: &str, what: &str) -> Result<String> {
+    assert_str_max(what, v, 64)?;
+    if v.contains(':') {
+        return Err(invalid(what, v, "is not a dotted-quad IPv4 address"));
+    }
+    match parse_ip(v) {
+        Some(ip) if ip.version == IpVersion::V4 => Ok(format_ip(ip)),
+        _ => Err(invalid(what, v, "is not a dotted-quad IPv4 address")),
+    }
+}
+
+pub fn canonical_ipv6(v: &str, what: &str) -> Result<String> {
+    assert_str_max(what, v, 64)?;
+    match parse_ip(v) {
+        Some(ip) if ip.version == IpVersion::V6 => Ok(format_ip(ip)),
+        Some(_) => Err(invalid(what, v, "is an IPv4 or IPv4-mapped address")),
+        None => Err(invalid(what, v, "is not an IPv6 address")),
+    }
+}
+
+pub fn is_private_address(raw: &str) -> bool {
+    let Some(ip) = parse_ip(raw) else {
+        return false;
+    };
+    match ip.version {
+        IpVersion::V6 => (ip.value >> 121) == 0x7e,
+        IpVersion::V4 => {
+            let a = ip.value >> 24;
+            let b = (ip.value >> 16) & 0xff;
+            a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+    }
+}
+
+pub fn parse_port_spec(input: &str) -> Option<(u16, u16)> {
+    let parts: Vec<&str> = input.split('-').collect();
+    if parts.len() > 2 {
+        return None;
+    }
+    let parse_p = |s: &str| -> Option<u16> {
+        if s.is_empty() || s.len() > 5 || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = s.parse().ok()?;
+        if (1..=65535).contains(&n) {
+            Some(n as u16)
+        } else {
+            None
+        }
+    };
+    let from = parse_p(parts[0])?;
+    let to = parse_p(parts[parts.len() - 1])?;
+    if parts.len() == 2 && from >= to {
+        return None;
+    }
+    Some((from, to))
+}
+
+pub fn parse_forward_target(input: &str) -> Option<(IpAddrVal, u16)> {
+    if input.len() > 64 {
+        return None;
+    }
+    let (ip_str, port_str) = if input.starts_with('[') {
+        let close = input.find("]:")?;
+        (&input[1..close], &input[close + 2..])
+    } else {
+        let colon = input.rfind(':')?;
+        (&input[..colon], &input[colon + 1..])
+    };
+    if port_str.is_empty()
+        || port_str.len() > 5
+        || port_str.starts_with('0')
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let port_u32: u32 = port_str.parse().ok()?;
+    if !(1..=65535).contains(&port_u32) {
+        return None;
+    }
+    let ip = parse_ip(ip_str)?;
+    if input.starts_with('[') && ip.version != IpVersion::V6 {
+        return None;
+    }
+    let unusable = is_loopback(ip)
+        || ip.value == 0
+        || match ip.version {
+            IpVersion::V4 => {
+                (ip.value >> 24) == 0 || (ip.value >> 16) == 0xa9fe || (ip.value >> 28) >= 0xe
+            }
+            IpVersion::V6 => (ip.value >> 118) == 0x3fa || (ip.value >> 120) == 0xff,
+        };
+    if unusable {
+        return None;
+    }
+    Some((ip, port_u32 as u16))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamHostKind {
+    Ip,
+    Name,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamAddressClass {
+    Loopback,
+    Private,
+    Forbidden,
+    Public,
+    Name,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    pub scheme: String,
+    pub host: String,
+    pub host_literal: String,
+    pub port: u16,
+    pub path: String,
+    pub url: String,
+    pub host_kind: UpstreamHostKind,
+    pub address_class: UpstreamAddressClass,
+}
+
+pub fn parse_upstream(v: &str, what: &str) -> Result<Upstream> {
+    assert_str_max(what, v, 512)?;
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^(https?)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(/[A-Za-z0-9._~/-]*)?$").unwrap()
+    });
+    let caps = re.captures(v).ok_or_else(|| {
+        invalid(
+            what,
+            v,
+            "must be http(s)://host[:port][/path] without credentials, query or spaces",
+        )
+    })?;
+    let scheme = caps[1].to_string();
+    let raw_host = &caps[2];
+    let bracketed = raw_host.starts_with('[');
+    let host = if bracketed {
+        raw_host[1..raw_host.len() - 1].to_ascii_lowercase()
+    } else {
+        raw_host.to_ascii_lowercase()
+    };
+    let parsed_ip = parse_ip(&host);
+    if bracketed && parsed_ip.map(|p| p.version) != Some(IpVersion::V6) {
+        return Err(invalid(what, v, "bracketed host must be IPv6"));
+    }
+    if !bracketed && parsed_ip.map(|p| p.version) == Some(IpVersion::V6) {
+        return Err(invalid(what, v, "IPv6 hosts must be bracketed"));
+    }
+    if parsed_ip.map(|p| p.version) == Some(IpVersion::V4)
+        && host.split('.').any(|o| o.len() > 1 && o.starts_with('0'))
+    {
+        return Err(invalid(what, v, "IPv4 octets must not have leading zeros"));
+    }
+    if parsed_ip.is_none() && host != "localhost" && !is_domain_name(&host) {
+        return Err(invalid(what, v, "host is not a valid name"));
+    }
+    let port: u16 = match caps.get(3) {
+        None => {
+            if scheme == "https" {
+                443
+            } else {
+                80
+            }
+        }
+        Some(m) => {
+            let p: u32 = m
+                .as_str()
+                .parse()
+                .map_err(|_| invalid(what, v, "invalid port"))?;
+            if !(1..=65535).contains(&p) {
+                return Err(invalid(what, v, "port must be within 1..65535"));
+            }
+            p as u16
+        }
+    };
+    let path = caps.get(4).map(|m| m.as_str()).unwrap_or("").to_string();
+    if path.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(invalid(what, v, "path must not contain dot segments"));
+    }
+    let host_literal = if parsed_ip.map(|p| p.version) == Some(IpVersion::V6) {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let (host_kind, address_class) = if host == "localhost" {
+        (UpstreamHostKind::Ip, UpstreamAddressClass::Loopback)
+    } else if parsed_ip.is_some() {
+        let cls = match classify_ip(&host) {
+            AddressClass::Loopback => UpstreamAddressClass::Loopback,
+            AddressClass::Private => UpstreamAddressClass::Private,
+            AddressClass::Forbidden => UpstreamAddressClass::Forbidden,
+            AddressClass::Public => UpstreamAddressClass::Public,
+        };
+        (UpstreamHostKind::Ip, cls)
+    } else {
+        (UpstreamHostKind::Name, UpstreamAddressClass::Name)
+    };
+    let url = format!("{scheme}://{host_literal}:{port}{path}");
+    Ok(Upstream {
+        scheme,
+        host,
+        host_literal,
+        port,
+        path,
+        url,
+        host_kind,
+        address_class,
+    })
+}
+
+pub fn assert_redirect_url<'a>(v: &'a str, what: &str) -> Result<&'a str> {
+    assert_str_max(what, v, 2048)?;
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^https?://(?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?(?:[/?#][A-Za-z0-9._~:/?#\[\]@!&'()*+,;=%-]*)?$").unwrap()
+    });
+    if !re.is_match(v) {
+        return Err(invalid(
+            what,
+            v,
+            "must be an absolute http(s) URL of URL-safe characters",
+        ));
+    }
+    static HOST_RE: OnceLock<Regex> = OnceLock::new();
+    let hre = HOST_RE.get_or_init(|| Regex::new(r"^https?://(\[[^\]]+\]|[^/:?#]+)").unwrap());
+    let host = hre
+        .captures(v)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+        .unwrap_or("");
+    let bare = if host.starts_with('[') && host.ends_with(']') {
+        &host[1..host.len() - 1]
+    } else {
+        host
+    };
+    if parse_ip(bare).is_none() && !is_domain_name(&bare.to_ascii_lowercase()) {
+        return Err(invalid(what, v, "host is not a valid name"));
+    }
+    Ok(v)
+}
+
+// ---- PCRE / Nginx Regex -------------------------------------------------------------------------
+
+fn starts_with_quantifier_brace(s: &str, open_only: bool) -> bool {
+    if !s.starts_with('{') {
+        return false;
+    }
+    let Some(close) = s.find('}') else {
+        return false;
+    };
+    let inner = &s[1..close];
+    let Some((min_p, max_p)) = inner.split_once(',') else {
+        return false;
+    };
+    if min_p.is_empty() || !min_p.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if open_only {
+        max_p.is_empty()
+    } else {
+        max_p.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+fn has_nested_quantifier(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut stack: Vec<bool> = Vec::new();
+    let mut unbounded = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\\' {
+            i += 2;
+            continue;
+        } else if c == b'[' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b']' {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+        } else if c == b'(' {
+            stack.push(unbounded);
+            unbounded = false;
+        } else if c == b')' {
+            let inner = unbounded;
+            let next_repeats = i + 1 < bytes.len()
+                && (bytes[i + 1] == b'+'
+                    || bytes[i + 1] == b'*'
+                    || starts_with_quantifier_brace(&s[i + 1..], false));
+            if inner && next_repeats {
+                return true;
+            }
+            unbounded = stack.pop().unwrap_or(false) || inner;
+        } else if c == b'+' || c == b'*' || starts_with_quantifier_brace(&s[i..], true) {
+            unbounded = true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn assert_regex<'a>(v: &'a str, what: &str) -> Result<&'a str> {
+    assert_str_max(what, v, 256)?;
+    if v.is_empty() {
+        return Err(invalid(what, v, "is empty"));
+    }
+    if has_control(v) {
+        return Err(invalid(what, v, "contains control characters or newlines"));
+    }
+    if v.contains('"') || v.contains('\'') || v.contains('`') {
+        return Err(invalid(what, v, "must not contain quotes"));
+    }
+    let trailing_slashes = v.bytes().rev().take_while(|&b| b == b'\\').count();
+    if trailing_slashes % 2 == 1 {
+        return Err(invalid(what, v, "ends with a dangling backslash"));
+    }
+    static VAR_RE: OnceLock<Regex> = OnceLock::new();
+    if VAR_RE
+        .get_or_init(|| Regex::new(r"\$\{\$|\$\{|\$[A-Za-z_]").unwrap())
+        .is_match(v)
+    {
+        return Err(invalid(what, v, "must not reference nginx variables"));
+    }
+    // Check group prefixes: allow (?:, (?=, (?!, (?<, (?i)
+    let vb = v.as_bytes();
+    for i in 0..vb.len() {
+        if vb[i] == b'(' && i + 1 < vb.len() && vb[i + 1] == b'?' {
+            let valid_ext = match vb.get(i + 2).copied() {
+                Some(b':') | Some(b'=') | Some(b'!') | Some(b'<') | Some(b'i') => true,
+                _ => false,
+            };
+            if !valid_ext {
+                return Err(invalid(
+                    what,
+                    v,
+                    "only (?:, (?=, (?!, (?<, (?i) groups are allowed",
+                ));
+            }
+        }
+    }
+    // Validate regex compilation (strip (?i) for standard regex check)
+    let normalized = v.replace("(?i)", "");
+    if Regex::new(&normalized).is_err() {
+        return Err(invalid(what, v, "does not compile"));
+    }
+    if has_nested_quantifier(v) {
+        return Err(invalid(
+            what,
+            v,
+            "nests quantifiers (catastrophic backtracking)",
+        ));
+    }
+    Ok(v)
+}
+
+// ---- Quoting ------------------------------------------------------------------------------------
+
+pub fn nginx_quote(s: &str, what: &str) -> Result<String> {
+    if has_ascii_control(s) || has_control(s) {
+        return Err(invalid(what, s, "contains control characters or newlines"));
+    }
+    if s.contains('$') {
+        return Err(invalid(
+            what,
+            s,
+            "must not contain \"$\" (nginx variable interpolation)",
+        ));
+    }
+    Ok(format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+pub fn nginx_regex_quote(s: &str, what: &str) -> Result<String> {
+    if has_ascii_control(s) || has_control(s) {
+        return Err(invalid(what, s, "contains control characters or newlines"));
+    }
+    Ok(format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+pub fn apache_quote(s: &str, what: &str) -> Result<String> {
+    if has_ascii_control(s) || has_control(s) {
+        return Err(invalid(what, s, "contains control characters or newlines"));
+    }
+    if s.contains('"') || s.contains('\\') || s.contains('$') {
+        return Err(invalid(
+            what,
+            s,
+            "must not contain quotes, backslashes or \"$\"",
+        ));
+    }
+    Ok(format!("\"{s}\""))
+}
+
+pub fn sh_quote(s: &str, what: &str) -> Result<String> {
+    if has_ascii_control(s) || has_control(s) {
+        return Err(invalid(what, s, "contains control characters or newlines"));
+    }
+    Ok(format!("'{}'", s.replace('\'', "'\\''")))
+}
+
+pub fn ini_value(v: &str, what: &str) -> Result<String> {
+    if v.len() > 4096 {
+        return Err(invalid(what, v, "is too long"));
+    }
+    static BARE_RE: OnceLock<Regex> = OnceLock::new();
+    if BARE_RE
+        .get_or_init(|| Regex::new(r"^[A-Za-z0-9_.:/@+%*,-]+$").unwrap())
+        .is_match(v)
+    {
+        return Ok(v.to_string());
+    }
+    static EXPR_RE: OnceLock<Regex> = OnceLock::new();
+    if EXPR_RE
+        .get_or_init(|| Regex::new(r"^[A-Z0-9_ ~&|^!()]+$").unwrap())
+        .is_match(v)
+        && v.bytes().any(|b| b"~&|^!".contains(&b))
+    {
+        return Ok(v.to_string());
+    }
+    if !v.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        || v.contains('"')
+        || v.contains('\\')
+        || v.contains('$')
+    {
+        return Err(invalid(
+            what,
+            v,
+            "must not contain quotes, backslashes, \"$\" or control characters",
+        ));
+    }
+    Ok(format!("\"{v}\""))
+}
+
+pub fn ols_value(s: &str, what: &str) -> Result<String> {
+    if has_ascii_control(s) || has_control(s) {
+        return Err(invalid(what, s, "contains control characters or newlines"));
+    }
+    if s.contains('{') || s.contains('}') {
+        return Err(invalid(what, s, "must not contain braces"));
+    }
+    Ok(s.to_string())
+}
+
+// ---- PHP version / handlers / INI / FPM ---------------------------------------------------------
+
+pub fn is_php_version(v: &str) -> bool {
+    SUPPORTED_PHP_VERSIONS.contains(&v)
+}
+
+pub fn assert_php_version(v: &str) -> Result<&'static str> {
+    SUPPORTED_PHP_VERSIONS
+        .iter()
+        .copied()
+        .find(|&s| s == v)
+        .ok_or_else(|| {
+            validation_with(
+                "unsupported PHP version",
+                vec![("version", serde_json::Value::String(preview_str(v)))],
+            )
+        })
+}
+
+pub fn assert_php_version_loose(v: &str) -> Result<&str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if RE
+        .get_or_init(|| Regex::new(r"^[5-9]\.[0-9]{1,2}$").unwrap())
+        .is_match(v)
+    {
+        Ok(v)
+    } else {
+        Err(validation_err("php version must look like 8.3"))
+    }
+}
+
+pub fn php_compact(v: &str) -> Result<String> {
+    Ok(assert_php_version(v)?.replace('.', ""))
+}
+
+pub fn assert_php_version_list(list: &[String]) -> Result<Vec<String>> {
+    if list.len() > SUPPORTED_PHP_VERSIONS.len() {
+        return Err(validation_err("too many PHP versions"));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    let mut seen = BTreeSet::new();
+    for v in list {
+        let valid = assert_php_version(v)?;
+        if !seen.insert(valid) {
+            return Err(validation_err("duplicate PHP version"));
+        }
+        out.push(valid.to_string());
+    }
+    Ok(out)
+}
+
+pub const PREFORK_REFUSED_MSG: &str = "settings.apacheMpm \"prefork\" is refused: xPanel serves accounts only with mpm_itk, because the shared prefork Apache user cannot read account document roots or be confined to one account. Set settings.apacheMpm to \"itk\" in the server.json state file.";
+
+pub fn refuse_prefork() -> XpanelError {
+    let mut detail = BTreeMap::new();
+    detail.insert(
+        "field".to_string(),
+        serde_json::Value::String("settings.apacheMpm".to_string()),
+    );
+    detail.insert(
+        "value".to_string(),
+        serde_json::Value::String("prefork".to_string()),
+    );
+    detail.insert("fix".to_string(), serde_json::Value::String("itk".to_string()));
+    detail.insert(
+        "reason".to_string(),
+        serde_json::Value::String("prefork_refused".to_string()),
+    );
+    XpanelError::with_detail(ErrorCode::EngineUnavailable, PREFORK_REFUSED_MSG, detail)
+}
+
+pub fn assert_handler_available(
+    handler: PhpHandler,
+    engine: Engine,
+    mpm: ApacheMpm,
+    itk_available: bool,
+) -> Result<()> {
+    match engine {
+        Engine::Openlitespeed => {
+            if handler == PhpHandler::Lsphp {
+                Ok(())
+            } else {
+                Err(XpanelError::new(
+                    ErrorCode::EngineUnavailable,
+                    "Apache handlers are unavailable while OpenLiteSpeed is the engine",
+                ))
+            }
+        }
+        Engine::Apache => {
+            if mpm == ApacheMpm::Prefork {
+                return Err(refuse_prefork());
+            }
+            if !itk_available {
+                return Err(XpanelError::new(
+                    ErrorCode::EngineUnavailable,
+                    "mpm_itk is not available on this host; refusing to serve accounts as the shared web server user",
+                ));
+            }
+            match handler {
+                PhpHandler::Fpm | PhpHandler::Cgi => Ok(()),
+                PhpHandler::Suphp => Err(XpanelError::new(
+                    ErrorCode::EngineUnavailable,
+                    "suPHP needs the shared-identity prefork MPM; xPanel serves accounts only with mpm_itk, so suPHP cannot run",
+                )),
+                PhpHandler::Lsphp => Err(XpanelError::new(
+                    ErrorCode::EngineUnavailable,
+                    "lsphp requires the OpenLiteSpeed engine",
+                )),
+            }
+        }
+    }
+}
+
+pub fn disabled_functions(exceptions: &[String]) -> Result<Vec<&'static str>> {
+    static FN_RE: OnceLock<Regex> = OnceLock::new();
+    let re = FN_RE.get_or_init(|| Regex::new(r"^[a-z_][a-z0-9_]{0,63}$").unwrap());
+    for f in exceptions {
+        if !re.is_match(f) {
+            return Err(validation_err(format!("invalid function name: {f}")));
+        }
+        if !DANGEROUS_FUNCTIONS.contains(&f.as_str()) {
+            return Err(validation_err(format!("\"{f}\" is not a disabled function")));
+        }
+    }
+    Ok(DANGEROUS_FUNCTIONS
+        .iter()
+        .copied()
+        .filter(|fn_name| !exceptions.iter().any(|e| e == fn_name))
+        .collect())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhpIniScope {
+    User,
+    Pool,
+}
+
+pub fn php_ini_scope(name: &str) -> Option<PhpIniScope> {
+    match name {
+        "memory_limit"
+        | "upload_max_filesize"
+        | "post_max_size"
+        | "max_execution_time"
+        | "max_input_time"
+        | "max_input_vars"
+        | "max_input_nesting_level"
+        | "max_file_uploads"
+        | "default_socket_timeout"
+        | "display_errors"
+        | "display_startup_errors"
+        | "log_errors"
+        | "html_errors"
+        | "error_reporting"
+        | "date.timezone"
+        | "short_open_tag"
+        | "output_buffering"
+        | "zlib.output_compression"
+        | "default_charset"
+        | "session.gc_maxlifetime"
+        | "session.cookie_lifetime"
+        | "session.cookie_secure"
+        | "session.cookie_httponly"
+        | "session.use_strict_mode"
+        | "session.use_only_cookies"
+        | "session.cookie_samesite" => Some(PhpIniScope::User),
+        "allow_url_fopen" | "file_uploads" => Some(PhpIniScope::Pool),
+        _ => None,
+    }
+}
+
+pub fn parse_ini_size(v: &str) -> Option<u64> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let caps = RE
+        .get_or_init(|| Regex::new(r"^(?i)(\d{1,12})([KMG]?)$").unwrap())
+        .captures(v)?;
+    let num: u64 = caps[1].parse().ok()?;
+    let mult: u64 = match caps[2].to_ascii_uppercase().as_str() {
+        "" => 1,
+        "K" => 1024,
+        "M" => 1024 * 1024,
+        "G" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    num.checked_mul(mult)
+}
+
+fn canonical_ini_size(v: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if let Some(caps) = RE
+        .get_or_init(|| Regex::new(r"^(?i)(\d{1,12})([KMG]?)$").unwrap())
+        .captures(v)
+    {
+        let num: u64 = caps[1].parse().unwrap_or(0);
+        let unit = caps[2].to_ascii_uppercase();
+        format!("{num}{unit}")
+    } else {
+        v.to_string()
+    }
+}
+
+fn normalize_ini_bool(v: &str) -> Option<String> {
+    match v.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some("On".to_string()),
+        "0" | "off" | "false" | "no" => Some("Off".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_ini_int(v: &str, min: i64, max: i64) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if !RE
+        .get_or_init(|| Regex::new(r"^-?\d{1,10}$").unwrap())
+        .is_match(v)
+    {
+        return None;
+    }
+    let n: i64 = v.parse().ok()?;
+    if (min..=max).contains(&n) {
+        Some(n.to_string())
+    } else {
+        None
+    }
+}
+
+fn normalize_ini_size(v: &str, min: u64, max: u64) -> Option<String> {
+    let bytes = parse_ini_size(v)?;
+    if (min..=max).contains(&bytes) {
+        Some(canonical_ini_size(v))
+    } else {
+        None
+    }
+}
+
+fn normalize_error_level(v: &str) -> Option<String> {
+    let s = v.trim();
+    static NUM_RE: OnceLock<Regex> = OnceLock::new();
+    if NUM_RE
+        .get_or_init(|| Regex::new(r"^-?\d{1,6}$").unwrap())
+        .is_match(s)
+    {
+        let n: i64 = s.parse().ok()?;
+        return Some(n.to_string());
+    }
+    static EXPR_RE: OnceLock<Regex> = OnceLock::new();
+    if !EXPR_RE
+        .get_or_init(|| {
+            Regex::new(r"^~?\s*(?:E_[A-Z_]+|\d{1,6})(?:\s*[&|^]\s*~?\s*(?:E_[A-Z_]+|\d{1,6}))*$")
+                .unwrap()
+        })
+        .is_match(s)
+    {
+        return None;
+    }
+    const E_CONSTANTS: &[&str] = &[
+        "E_ERROR",
+        "E_WARNING",
+        "E_PARSE",
+        "E_NOTICE",
+        "E_CORE_ERROR",
+        "E_CORE_WARNING",
+        "E_COMPILE_ERROR",
+        "E_COMPILE_WARNING",
+        "E_USER_ERROR",
+        "E_USER_WARNING",
+        "E_USER_NOTICE",
+        "E_STRICT",
+        "E_RECOVERABLE_ERROR",
+        "E_DEPRECATED",
+        "E_USER_DEPRECATED",
+        "E_ALL",
+    ];
+    static CONST_RE: OnceLock<Regex> = OnceLock::new();
+    for m in CONST_RE
+        .get_or_init(|| Regex::new(r"E_[A-Z_]+").unwrap())
+        .find_iter(s)
+    {
+        if !E_CONSTANTS.contains(&m.as_str()) {
+            return None;
+        }
+    }
+    static OP_RE: OnceLock<Regex> = OnceLock::new();
+    let step1 = OP_RE
+        .get_or_init(|| Regex::new(r"\s*([&|^])\s*").unwrap())
+        .replace_all(s, " $1 ");
+    static TILDE_RE: OnceLock<Regex> = OnceLock::new();
+    let step2 = TILDE_RE
+        .get_or_init(|| Regex::new(r"~\s+").unwrap())
+        .replace_all(&step1, "~");
+    Some(step2.into_owned())
+}
+
+pub fn sanitize_php_ini(
+    ini: &BTreeMap<String, String>,
+    max_memory_mb: Option<Limit>,
+) -> Result<BTreeMap<String, String>> {
+    if let Some(Limit::Bounded(0)) = max_memory_mb {
+        return Err(validation_err(
+            "maxMemoryMb must be a positive integer or \"unlimited\"",
+        ));
+    }
+    if ini.len() > MAX_INI_ENTRIES {
+        return Err(validation_err(format!(
+            "at most {MAX_INI_ENTRIES} php.ini directives may be set"
+        )));
+    }
+    let mut errors: Vec<String> = Vec::new();
+    let mut out = BTreeMap::new();
+    const GIB: u64 = 1024 * 1024 * 1024;
+    for (name, raw) in ini {
+        let shown: String = name.chars().take(64).collect();
+        if FORBIDDEN_PHP_DIRECTIVES.contains(&name.as_str())
+            || name.starts_with("cgi.")
+            || name.starts_with("fastcgi.")
+        {
+            errors.push(format!(
+                "{shown} is managed by the server and cannot be set per site"
+            ));
+            continue;
+        }
+        if php_ini_scope(name).is_none() {
+            errors.push(format!("{shown} is not an allowed directive"));
+            continue;
+        }
+        if raw.is_empty() || raw.len() > 256 || has_ascii_control(raw) {
+            errors.push(format!("{name} needs a valid value"));
+            continue;
+        }
+        let trimmed = raw.trim();
+        let val = match name.as_str() {
+            "memory_limit" => {
+                let bytes = parse_ini_size(trimmed);
+                match bytes {
+                    Some(b) if b >= 16 * 1024 * 1024 && b <= 64 * GIB => {
+                        let within_cap = match max_memory_mb {
+                            Some(Limit::Bounded(mb)) => b <= mb.saturating_mul(1024 * 1024),
+                            _ => true,
+                        };
+                        if within_cap {
+                            Some(canonical_ini_size(trimmed))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            "upload_max_filesize" | "post_max_size" => normalize_ini_size(trimmed, 1024, 64 * GIB),
+            "max_execution_time" => normalize_ini_int(trimmed, 1, 86_400),
+            "max_input_time" => normalize_ini_int(trimmed, -1, 86_400),
+            "max_input_vars" => normalize_ini_int(trimmed, 1, 100_000),
+            "max_input_nesting_level" => normalize_ini_int(trimmed, 1, 1024),
+            "max_file_uploads" => normalize_ini_int(trimmed, 1, 1000),
+            "default_socket_timeout" => normalize_ini_int(trimmed, 1, 3600),
+            "display_errors"
+            | "display_startup_errors"
+            | "log_errors"
+            | "html_errors"
+            | "short_open_tag"
+            | "zlib.output_compression"
+            | "session.cookie_secure"
+            | "session.cookie_httponly"
+            | "session.use_strict_mode"
+            | "session.use_only_cookies"
+            | "allow_url_fopen"
+            | "file_uploads" => normalize_ini_bool(trimmed),
+            "error_reporting" => normalize_error_level(trimmed),
+            "date.timezone" => {
+                static TZ_RE: OnceLock<Regex> = OnceLock::new();
+                if TZ_RE
+                    .get_or_init(|| {
+                        Regex::new(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}$").unwrap()
+                    })
+                    .is_match(trimmed)
+                {
+                    Some(trimmed.to_string())
+                } else {
+                    None
+                }
+            }
+            "output_buffering" => {
+                normalize_ini_bool(trimmed).or_else(|| normalize_ini_int(trimmed, 0, 16 * 1024 * 1024))
+            }
+            "default_charset" => {
+                static CS_RE: OnceLock<Regex> = OnceLock::new();
+                if CS_RE
+                    .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,31}$").unwrap())
+                    .is_match(trimmed)
+                {
+                    Some(trimmed.to_string())
+                } else {
+                    None
+                }
+            }
+            "session.gc_maxlifetime" => normalize_ini_int(trimmed, 1, 2_592_000),
+            "session.cookie_lifetime" => normalize_ini_int(trimmed, 0, 31_536_000),
+            "session.cookie_samesite" => match trimmed.to_ascii_lowercase().as_str() {
+                "strict" => Some("Strict".to_string()),
+                "lax" => Some("Lax".to_string()),
+                "none" => Some("None".to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match val {
+            Some(v) => {
+                out.insert(name.clone(), v);
+            }
+            None => errors.push(format!("{name}: invalid value")),
+        }
+    }
+    if let (Some(u), Some(p)) = (
+        out.get("upload_max_filesize").and_then(|v| parse_ini_size(v)),
+        out.get("post_max_size").and_then(|v| parse_ini_size(v)),
+    ) {
+        if u > p {
+            errors.push("upload_max_filesize must not exceed post_max_size".to_string());
+        }
+    }
+    if !errors.is_empty() {
+        return Err(validation_err(format!(
+            "invalid php.ini settings: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(out)
+}
+
+pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSettings> {
+    if let Limit::Bounded(0) = php_workers_cap {
+        return Err(validation_err("plan phpWorkers cap is invalid"));
+    }
+    let mut errors = Vec::new();
+    if fpm.max_children < 1 || fpm.max_children > FPM_MAX_CHILDREN {
+        errors.push(format!(
+            "maxChildren must be an integer between 1 and {FPM_MAX_CHILDREN}"
+        ));
+    }
+    if fpm.start_servers > FPM_MAX_CHILDREN {
+        errors.push(format!(
+            "startServers must be an integer between 0 and {FPM_MAX_CHILDREN}"
+        ));
+    }
+    if fpm.min_spare_servers > FPM_MAX_CHILDREN {
+        errors.push(format!(
+            "minSpareServers must be an integer between 0 and {FPM_MAX_CHILDREN}"
+        ));
+    }
+    if fpm.max_spare_servers > FPM_MAX_CHILDREN {
+        errors.push(format!(
+            "maxSpareServers must be an integer between 0 and {FPM_MAX_CHILDREN}"
+        ));
+    }
+    if fpm.max_requests > 10_000_000 {
+        errors.push("maxRequests must be an integer between 0 and 10000000".to_string());
+    }
+    if fpm.process_idle_timeout_sec > 86_400 {
+        errors.push("processIdleTimeoutSec must be an integer between 0 and 86400".to_string());
+    }
+    if errors.is_empty() {
+        if fpm.mode == FpmMode::Dynamic {
+            if fpm.min_spare_servers < 1 {
+                errors.push("dynamic: minSpareServers must be at least 1".to_string());
+            }
+            if fpm.min_spare_servers > fpm.start_servers {
+                errors.push("dynamic: minSpareServers must not exceed startServers".to_string());
+            }
+            if fpm.start_servers > fpm.max_spare_servers {
+                errors.push("dynamic: startServers must not exceed maxSpareServers".to_string());
+            }
+            if fpm.max_spare_servers > fpm.max_children {
+                errors.push("dynamic: maxSpareServers must not exceed maxChildren".to_string());
+            }
+        }
+        if fpm.mode == FpmMode::Ondemand && fpm.process_idle_timeout_sec == 0 {
+            errors.push("ondemand: processIdleTimeoutSec must be greater than 0".to_string());
+        }
+    }
+    if !errors.is_empty() {
+        return Err(validation_err(format!(
+            "invalid PHP-FPM pool: {}",
+            errors.join("; ")
+        )));
+    }
+    if let Limit::Bounded(cap) = php_workers_cap {
+        if (fpm.max_children as u64) > cap {
+            return Err(XpanelError::new(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "maxChildren {} exceeds the plan's PHP worker cap of {cap}",
+                    fpm.max_children
+                ),
+            ));
+        }
+    }
+    Ok(fpm.clone())
+}
+
+// ---- Server workers & web directives ------------------------------------------------------------
+
+pub fn validate_nginx_workers(n: &NginxWorkers) -> Result<NginxWorkers> {
+    let mut errors = Vec::new();
+    match &n.worker_processes {
+        WorkerProcesses::Auto(s) if s == "auto" => {}
+        WorkerProcesses::Count(c) if (1..=NGINX_WORKER_PROCESSES_MAX).contains(c) => {}
+        _ => errors.push(format!(
+            "workerProcesses must be \"auto\" or an integer between 1 and {NGINX_WORKER_PROCESSES_MAX}"
+        )),
+    }
+    if n.worker_connections < 64 || n.worker_connections > NOFILE_MAX {
+        errors.push(format!(
+            "workerConnections must be an integer between 64 and {NOFILE_MAX}"
+        ));
+    }
+    if n.worker_rlimit_nofile < 1 || n.worker_rlimit_nofile > NOFILE_MAX {
+        errors.push(format!(
+            "workerRlimitNofile must be an integer between 1 and {NOFILE_MAX}"
+        ));
+    } else if n.worker_rlimit_nofile < n.worker_connections.saturating_mul(2) {
+        errors.push(
+            "workerRlimitNofile must be at least twice workerConnections (client + upstream descriptor per request)".to_string(),
+        );
+    }
+    if n.keepalive_timeout_sec > 3600 {
+        errors.push("keepaliveTimeoutSec must be an integer between 0 and 3600".to_string());
+    }
+    if !errors.is_empty() {
+        return Err(validation_err(format!(
+            "invalid nginx workers: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(n.clone())
+}
+
+pub fn validate_apache_workers(a: &ApacheWorkers) -> Result<ApacheWorkers> {
+    let mut errors = Vec::new();
+    for (name, val, min, max) in [
+        ("startServers", a.start_servers, 1, APACHE_SERVER_LIMIT_MAX),
+        ("minSpareServers", a.min_spare_servers, 1, APACHE_SERVER_LIMIT_MAX),
+        ("maxSpareServers", a.max_spare_servers, 1, APACHE_SERVER_LIMIT_MAX),
+        ("maxRequestWorkers", a.max_request_workers, 1, APACHE_SERVER_LIMIT_MAX),
+        ("maxConnectionsPerChild", a.max_connections_per_child, 0, 100_000_000),
+        ("serverLimit", a.server_limit, 1, APACHE_SERVER_LIMIT_MAX),
+    ] {
+        if val < min || val > max {
+            errors.push(format!("{name} must be an integer between {min} and {max}"));
+        }
+    }
+    if errors.is_empty() {
+        if a.min_spare_servers >= a.max_spare_servers {
+            errors.push("minSpareServers must be below maxSpareServers".to_string());
+        }
+        if a.start_servers < a.min_spare_servers || a.start_servers > a.max_spare_servers {
+            errors.push("startServers must be between minSpareServers and maxSpareServers".to_string());
+        }
+        if a.max_spare_servers > a.max_request_workers {
+            errors.push("maxSpareServers must not exceed maxRequestWorkers".to_string());
+        }
+        if a.start_servers > a.max_request_workers {
+            errors.push("startServers must not exceed maxRequestWorkers".to_string());
+        }
+        if a.server_limit < a.max_request_workers {
+            errors.push("serverLimit must be at least maxRequestWorkers".to_string());
+        }
+    }
+    if !errors.is_empty() {
+        return Err(validation_err(format!(
+            "invalid Apache workers: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(a.clone())
+}
+
+pub fn validate_domain_index_files(raw: &[String]) -> Result<Vec<String>> {
+    if raw.is_empty() || raw.len() > 16 {
+        return Err(validation_err(
+            "index files must be 1 through 16 unique safe basenames, each at most 64 ASCII characters",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for name in raw {
+        let b = name.as_bytes();
+        let ok = !b.is_empty()
+            && b.len() <= 64
+            && b[0].is_ascii_alphanumeric()
+            && b.iter()
+                .all(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'_' || *c == b'-')
+            && !name.contains("..")
+            && name.to_ascii_lowercase() != "disabled";
+        if !ok || !seen.insert(name.clone()) {
+            return Err(validation_err(
+                "index files must be 1 through 16 unique safe basenames, each at most 64 ASCII characters",
+            ));
+        }
+    }
+    Ok(raw.to_vec())
+}
+
+pub fn validate_server_web_settings(w: &ServerWebSettings) -> Result<ServerWebSettings> {
+    if !(1..=3600).contains(&w.timeout_sec) {
+        return Err(validation_err("timeoutSec must be an integer from 1 to 3600"));
+    }
+    if !(1..=10240).contains(&w.client_max_body_mb) {
+        return Err(validation_err(
+            "clientMaxBodyMb must be an integer from 1 to 10240",
+        ));
+    }
+    if w.tls_protocols.is_empty() {
+        return Err(validation_err(
+            "tlsProtocols must be distinct values from TLSv1.2 and TLSv1.3",
+        ));
+    }
+    let mut seen_proto = BTreeSet::new();
+    for &p in &w.tls_protocols {
+        if !seen_proto.insert(p.as_str()) {
+            return Err(validation_err(
+                "tlsProtocols must be distinct values from TLSv1.2 and TLSv1.3",
+            ));
+        }
+    }
+    static CIPHER_RE: OnceLock<Regex> = OnceLock::new();
+    if !CIPHER_RE
+        .get_or_init(|| Regex::new(r"^[A-Za-z0-9:+!@=_-]{1,1024}$").unwrap())
+        .is_match(&w.tls_ciphers)
+    {
+        return Err(validation_err("tlsCiphers must be an OpenSSL cipher list"));
+    }
+    if !(1..=9).contains(&w.gzip.level) {
+        return Err(validation_err("gzip.level must be an integer from 1 to 9"));
+    }
+    let directory_index = validate_domain_index_files(&w.directory_index)?;
+    if let Some(m) = w.rlimit_mem_mb {
+        if !(1..=1_048_576).contains(&m) {
+            return Err(validation_err(
+                "rlimitMemMb must be an integer from 1 to 1048576",
+            ));
+        }
+    }
+    if let Some(c) = w.rlimit_cpu_sec {
+        if !(1..=86_400).contains(&c) {
+            return Err(validation_err(
+                "rlimitCpuSec must be an integer from 1 to 86400",
+            ));
+        }
+    }
+    for text in [
+        &w.includes.apache_pre_main,
+        &w.includes.apache_pre_vhost,
+        &w.includes.apache_post_vhost,
+        &w.includes.nginx_http,
+    ] {
+        if text.chars().count() > 65_536 || text.contains('\0') {
+            return Err(validation_err(
+                "includes must be text of at most 65536 characters",
+            ));
+        }
+    }
+    let mut ordered_protos = Vec::new();
+    if w.tls_protocols.contains(&TlsProtocol::TlsV1_2) {
+        ordered_protos.push(TlsProtocol::TlsV1_2);
+    }
+    if w.tls_protocols.contains(&TlsProtocol::TlsV1_3) {
+        ordered_protos.push(TlsProtocol::TlsV1_3);
+    }
+    let mut out = w.clone();
+    out.tls_protocols = ordered_protos;
+    out.directory_index = directory_index;
+    Ok(out)
+}
+
+pub fn assert_web_directives(s: &ServerSettings) -> Result<ServerWebSettings> {
+    match &s.web {
+        None => Ok(ServerWebSettings::default()),
+        Some(w) => validate_server_web_settings(w),
+    }
+}
+
+pub fn include_lines(label: &str, text: &str) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim_end_matches('\n');
+    let mut out = vec![format!("# Include Editor: {label}")];
+    out.extend(trimmed.split('\n').map(|s| s.to_string()));
+    out.push(String::new());
+    out
+}
+
+pub fn assert_backend_port(s: &ServerSettings) -> Result<u16> {
+    let p = s.backend_port;
+    if p < 1024 {
+        return Err(invalid("backendPort", &p.to_string(), "must be within 1024..65535"));
+    }
+    if p == s.panel_port
+        || p == s.ssh_port
+        || MANAGEMENT_PUBLIC_PORTS.contains(&p)
+        || MANAGEMENT_BACKEND_PORTS.contains(&p)
+    {
+        return Err(invalid(
+            "backendPort",
+            &p.to_string(),
+            "collides with a management or SSH port",
+        ));
+    }
+    Ok(p)
+}
+
+pub fn assert_proxy_options(opts: &ProxyOptions) -> Result<ProxyOptions> {
+    if opts.headers.len() > 32 {
+        return Err(validation_err("proxy options allow at most 32 headers"));
+    }
+    static HEADER_NAME_RE: OnceLock<Regex> = OnceLock::new();
+    let hre = HEADER_NAME_RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9-]{0,63}$").unwrap());
+    const FORBIDDEN_PROXY_HEADERS: &[&str] = &[
+        "host",
+        "x-real-ip",
+        "x-forwarded-for",
+        "forwarded",
+        "x-forwarded-proto",
+        "x-forwarded-host",
+        "x-forwarded-port",
+        "proxy",
+        "upgrade",
+        "connection",
+        "content-length",
+        "transfer-encoding",
+    ];
+    let mut clean_headers = Vec::with_capacity(opts.headers.len());
+    for h in &opts.headers {
+        if !hre.is_match(&h.name) {
+            return Err(validation_err(format!("invalid proxy header name: {}", h.name)));
+        }
+        if FORBIDDEN_PROXY_HEADERS.contains(&h.name.to_ascii_lowercase().as_str()) {
+            return Err(validation_err(format!(
+                "proxy header {} is reserved",
+                h.name
+            )));
+        }
+        assert_line("proxy header value", &h.value, 512)?;
+        if h.value.contains('$') {
+            return Err(validation_err("proxy header value must not contain \"$\""));
+        }
+        clean_headers.push(ProxyHeader {
+            name: h.name.clone(),
+            value: h.value.clone(),
+        });
+    }
+    Ok(ProxyOptions {
+        websocket: opts.websocket,
+        host_header: opts.host_header,
+        headers: clean_headers,
+    })
+}
+
+pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
+    static NAME_RE: OnceLock<Regex> = OnceLock::new();
+    static RUN_DIR_RE: OnceLock<Regex> = OnceLock::new();
+    static DENY_DIR_RE: OnceLock<Regex> = OnceLock::new();
+    static EXT_RE: OnceLock<Regex> = OnceLock::new();
+    let name_re = NAME_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_-]{1,32}$").unwrap());
+    let run_re = RUN_DIR_RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z0-9_-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$")
+            .unwrap()
+    });
+    let deny_re = DENY_DIR_RE.get_or_init(|| {
+        Regex::new(r"^/(?:[A-Za-z0-9_-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*)?$")
+            .unwrap()
+    });
+    let ext_re = EXT_RE.get_or_init(|| Regex::new(r"^[a-z0-9]{1,16}$").unwrap());
+
+    if let Some(rd) = &site.run_directory {
+        if rd.len() > 128 || !run_re.is_match(rd) {
+            return Err(validation_err("the run directory is a subfolder of the document root"));
+        }
+    }
+    let clean_rules = if let Some(rules) = &site.deny_rules {
+        if rules.is_empty() || rules.len() > SITE_DENY_RULES_MAX {
+            return Err(validation_err(format!(
+                "a site keeps 1 to {SITE_DENY_RULES_MAX} deny rules"
+            )));
+        }
+        let mut names = BTreeSet::new();
+        let mut out = Vec::with_capacity(rules.len());
+        for r in rules {
+            if !name_re.is_match(&r.name) || !names.insert(r.name.clone()) {
+                return Err(validation_err("each deny rule needs its own valid name"));
+            }
+            if r.directory.len() > 256 || !deny_re.is_match(&r.directory) {
+                return Err(validation_err("a directory is a site path such as /uploads"));
+            }
+            if r.extensions.is_empty() || r.extensions.len() > 16 {
+                return Err(validation_err("a rule lists 1 to 16 extensions"));
+            }
+            let mut exts = Vec::new();
+            let mut seen_e = BTreeSet::new();
+            for e in &r.extensions {
+                let low = e.to_ascii_lowercase();
+                if !ext_re.is_match(&low) {
+                    return Err(validation_err("an extension uses letters and digits only"));
+                }
+                if seen_e.insert(low.clone()) {
+                    exts.push(low);
+                }
+            }
+            out.push(SiteDenyRule {
+                name: r.name.clone(),
+                directory: r.directory.clone(),
+                extensions: exts,
+            });
+        }
+        Some(out)
+    } else {
+        None
+    };
+    if let Some(msg) = &site.stopped_message {
+        if msg.trim().is_empty()
+            || msg.len() > SITE_STOPPED_MESSAGE_MAX
+            || has_ascii_control(msg)
+        {
+            return Err(validation_err(format!(
+                "the stopped page message is one line of up to {SITE_STOPPED_MESSAGE_MAX} characters"
+            )));
+        }
+    }
+    if let Some(t) = &site.traffic {
+        if let Some(sc) = t.site_connections {
+            if !(1..=1_000_000).contains(&sc) {
+                return Err(validation_err("siteConnections out of range"));
+            }
+        }
+        if let Some(ic) = t.ip_connections {
+            if !(1..=100_000).contains(&ic) {
+                return Err(validation_err("ipConnections out of range"));
+            }
+        }
+        if let Some(rb) = t.rate_kb_per_connection {
+            if !(1..=10_485_760).contains(&rb) {
+                return Err(validation_err("rateKbPerConnection out of range"));
+            }
+        }
+        if t.site_connections.is_none()
+            && t.ip_connections.is_none()
+            && t.rate_kb_per_connection.is_none()
+        {
+            return Err(validation_err(
+                "set at least one limit, or remove traffic control",
+            ));
+        }
+    }
+    Ok(SiteOptions {
+        run_directory: site.run_directory.clone(),
+        isolated: site.isolated,
+        visitor_log_off: site.visitor_log_off,
+        deny_rules: clean_rules,
+        traffic: site.traffic.clone(),
+        stopped_message: site.stopped_message.clone(),
+        stopped_by_owner: site.stopped_by_owner,
+        expiry_reminder: site.expiry_reminder.clone(),
+        category: site.category.clone(),
+    })
+}
+
+pub fn served_doc_root(domain: &Domain) -> String {
+    match domain.site.as_ref().and_then(|s| s.run_directory.as_ref()) {
+        Some(rd) => format!("{}/{}", domain.doc_root, rd),
+        None => domain.doc_root.clone(),
+    }
+}
+
+pub fn assert_domain_belongs(account: &xpanel_core::Account, d: &Domain) -> Result<()> {
+    assert_domain_name(&d.name, "domain")?;
+    if d.account_id != account.id {
+        return Err(invalid(
+            "domain",
+            &d.name,
+            &format!("does not belong to account {}", account.username),
+        ));
+    }
+    let expected_doc = validate_doc_root(&account.home, &d.doc_root)?;
+    if expected_doc != d.doc_root {
+        return Err(invalid(
+            "document root",
+            &d.doc_root,
+            "must be the absolute path inside the home",
+        ));
+    }
+    assert_php_version_loose(&d.php.version)?;
+    if let Some(DomainRedirect { to, code }) = &d.redirect {
+        assert_redirect_url(to, "redirect target")?;
+        if *code != 301 && *code != 302 {
+            return Err(invalid(
+                "redirect code",
+                &code.to_string(),
+                "must be 301 or 302",
+            ));
+        }
+    }
+    if let Some(cid) = &d.certificate_id {
+        assert_id(cid, "certificate id")?;
+    }
+    Ok(())
+}
+
+pub fn to_systemd_io_device(d: &str) -> Result<String> {
+    static MM_RE: OnceLock<Regex> = OnceLock::new();
+    if let Some(caps) = MM_RE
+        .get_or_init(|| Regex::new(r"^([0-9]{1,4}):([0-9]{1,7})$").unwrap())
+        .captures(d)
+    {
+        let maj: u32 = caps[1].parse().unwrap_or(0);
+        let min: u32 = caps[2].parse().unwrap_or(0);
+        return Ok(format!("/dev/block/{maj}:{min}"));
+    }
+    if d.starts_with("/dev/") && d.len() > 5 && d.len() <= 255 {
+        let segs_ok = d[1..].split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_+.:-".contains(&b))
+        });
+        if segs_ok {
+            return Ok(d.to_string());
+        }
+    }
+    Err(validation_err("io device must be a /dev path or major:minor"))
+}

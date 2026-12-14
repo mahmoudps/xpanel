@@ -1,19 +1,6 @@
-import { useMemo, useState } from 'react'
-import { Card } from '../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../components/DataTable.tsx'
-import { Field } from '../components/Field.tsx'
-import { Input } from '../components/Input.tsx'
-import { LiveReadState } from '../components/LiveReadState.tsx'
-import { PageHeader } from '../components/PageHeader.tsx'
-import { StatStrip, type StatItem } from '../components/StatStrip.tsx'
-import { StatusBadge } from '../components/StatusBadge.tsx'
-import { useToast } from '../components/Toast.tsx'
-import { Wizard } from '../components/Wizard.tsx'
-import { useAuth } from '../lib/auth-context.tsx'
-import { formatNumber } from '../lib/formatters.ts'
-import { useI18n } from '../lib/i18n.tsx'
+import { createElement, lazy, type ComponentType, type LazyExoticComponent } from 'react'
+import { ErrorState } from '../components/ErrorState.tsx'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../lib/types.ts'
-import { getDefaultHomeRoute } from './manifests.ts'
 
 export interface WorkspaceViewProps {
   readonly surface: Surface
@@ -21,180 +8,296 @@ export interface WorkspaceViewProps {
   readonly page: RoutePageDef
 }
 
-interface WorkspaceRecord {
-  readonly id: string
-  readonly name: string
-  readonly scope: string
-  readonly status: 'ok' | 'warn' | 'neutral'
+type PageRegistry = Record<string, ComponentType<WorkspaceViewProps>>
+type LazyPageComponent = LazyExoticComponent<ComponentType<WorkspaceViewProps>>
+
+function registerDomainBarrel(
+  surface: Surface,
+  pageIds: readonly string[],
+  loadBarrel: () => Promise<PageRegistry>,
+): Record<string, LazyPageComponent> {
+  const entries: Record<string, LazyPageComponent> = {}
+  for (const id of pageIds) {
+    entries[`${surface}:${id}`] = lazy(async () => {
+      const registry = await loadBarrel()
+      const Component = registry[id]
+      if (!Component) {
+        throw new Error(`Missing workspace page component for ${surface}:${id}`)
+      }
+      if (typeof Component !== 'function') {
+        const ExoticWrapper: ComponentType<WorkspaceViewProps> = props => createElement(Component, props)
+        return { default: ExoticWrapper }
+      }
+      return { default: Component }
+    })
+  }
+  return entries
+}
+
+const loadXpanelGeneral = () => import('./xpanel/general/index.ts').then(m => m.generalPages)
+const loadXpanelDomains = () => import('./xpanel/domains/index.ts').then(m => m.domainPages)
+const loadXpanelFiles = () => import('./xpanel/files/index.ts').then(m => m.filePages)
+const loadXpanelDatabases = () => import('./xpanel/databases/index.ts').then(m => m.databasePages)
+const loadXpanelEmail = () => import('./xpanel/email/index.ts').then(m => m.emailPages)
+const loadXpanelOps = () => import('./xpanel/ops/index.ts').then(m => m.opsPages)
+
+const loadWhmMonitoring = () => import('./xwhm/monitoring/index.ts').then(m => m.whmMonitoringPages)
+const loadWhmAccounts = () => import('./xwhm/accounts/index.ts').then(m => m.whmAccountPages)
+const loadWhmMail = () => import('./xwhm/mail/index.ts').then(m => m.whmDomainMailPages)
+const loadWhmSoftware = () => import('./xwhm/software/index.ts').then(m => m.whmDbSoftwarePages)
+const loadWhmSecurity = () => import('./xwhm/security/index.ts').then(m => m.whmServiceSecurityPages)
+const loadWhmServer = () => import('./xwhm/server/index.ts').then(m => m.whmServerPanelPages)
+
+const loadXmailMail = () => import('./xmail/mail/index.ts').then(m => m.xmailMailPages)
+const loadXmailPim = () => import('./xmail/pim/index.ts').then(m => m.xmailPimPages)
+const loadXmailSettings = () => import('./xmail/settings/index.ts').then(m => m.xmailSettingsPages)
+
+const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
+  // xPanel (68 pages)
+  ...registerDomainBarrel('xpanel', [
+    'home',
+    'resources',
+    'site-health',
+    'server-information',
+    'account-preferences',
+    'language',
+    'user-manager',
+    'manage-team',
+  ], loadXpanelGeneral),
+  ...registerDomainBarrel('xpanel', [
+    'domains',
+    'site-settings',
+    'staging',
+    'redirects',
+    'reverse-proxy',
+    'zone-editor',
+    'dynamic-dns',
+    'cloudflare',
+    'site-publisher',
+  ], loadXpanelDomains),
+  ...registerDomainBarrel('xpanel', [
+    'file-manager',
+    'trash',
+    'directory-privacy',
+    'web-disk',
+    'ftp',
+    'backup',
+    'git',
+  ], loadXpanelFiles),
+  ...registerDomainBarrel('xpanel', [
+    'phpmyadmin',
+    'mariadb',
+    'database-insights',
+    'remote-database-access',
+    'postgresql',
+    'phppgadmin',
+  ], loadXpanelDatabases),
+  ...registerDomainBarrel('xpanel', [
+    'email-accounts',
+    'forwarders',
+    'mailing-lists',
+    'email-filters',
+    'deliverability',
+    'spam-filters',
+    'spam-quarantine',
+    'email-archive',
+    'encryption',
+    'calendars-contacts',
+  ], loadXpanelEmail),
+  ...registerDomainBarrel('xpanel', [
+    'traffic',
+    'logs',
+    'web-statistics',
+    'ssl',
+    'issue-certificate',
+    'certificate-files',
+    'account-security',
+    'waf',
+    'ip-blocker',
+    'hotlink-protection',
+    'ssh-access',
+    'virus-scanner',
+    'php',
+    'app-installer',
+    'applications',
+    'containers',
+    'cache',
+    'htaccess',
+    'optimize-website',
+    'packages',
+    'terminal',
+    'cron',
+    'network-tools',
+    'indexes',
+    'error-pages',
+    'apache-handlers',
+    'mime-types',
+    'api-shell',
+  ], loadXpanelOps),
+
+  // xWHM (113 pages)
+  ...registerDomainBarrel('xwhm', [
+    'dashboard',
+    'jobs',
+    'audit-log',
+    'support',
+    'server-health',
+    'alerts',
+    'repair-center',
+    'performance-history',
+    'traffic-monitor',
+    'io-monitor',
+    'resource-limits',
+    'processes',
+    'disk-usage',
+    'logs',
+    'server-information',
+    'performance-benchmark',
+  ], loadWhmMonitoring),
+  ...registerDomainBarrel('xwhm', [
+    'accounts',
+    'create-account',
+    'account-health',
+    'bandwidth',
+    'announcements',
+    'templates',
+    'plans',
+    'feature-lists',
+    'account-enhancements',
+    'resellers',
+    'reseller-privileges',
+    'reseller-ips-nameservers',
+  ], loadWhmAccounts),
+  ...registerDomainBarrel('xwhm', [
+    'domains',
+    'dns-zones',
+    'ssl-certificates',
+    'install-ssl',
+    'cloudflare-dns-providers',
+    'dns-cluster',
+    'mail-monitor',
+    'mail-queue',
+    'delivery-reports',
+    'outbound-spam',
+    'inbound-spam',
+    'mail-quality',
+    'mail-routing',
+    'smtp-relay',
+    'mail-server',
+    'mailbox-maintenance',
+    'mail-bcc',
+    'mail-marketing',
+  ], loadWhmMail),
+  ...registerDomainBarrel('xwhm', [
+    'databases',
+    'database-users',
+    'phpmyadmin',
+    'database-tuning',
+    'database-processes',
+    'database-servers',
+    'database-upgrade',
+    'redis',
+    'mongodb',
+    'php',
+    'app-runtimes',
+    'software-catalog',
+    'site-software',
+    'module-installers',
+    'addon-services',
+    'containers',
+    'container-engine',
+    'system-updates',
+    'application-deployments',
+    'application-projects',
+    'composer',
+  ], loadWhmSoftware),
+  ...registerDomainBarrel('xwhm', [
+    'services',
+    'web-server',
+    'config-health',
+    'ftp-server',
+    'dns-server',
+    'service-certificates',
+    'ftp-log-analysis',
+    'default-index',
+    'nginx-proxy',
+    'security-advisor',
+    'firewall',
+    'intrusion-detection',
+    'flood-protection',
+    'waf',
+    'account-isolation',
+    'antivirus',
+    'ssh',
+    'panel-access',
+    'sign-in',
+  ], loadWhmSecurity),
+  ...registerDomainBarrel('xwhm', [
+    'backups',
+    'backup-destinations',
+    'restore-accounts',
+    'restore-files',
+    'transfer-tool',
+    'convert-addon',
+    'server-migration',
+    'terminal',
+    'file-sharing',
+    'setup',
+    'networking',
+    'ip-addresses',
+    'trusted-proxies',
+    'scheduled-tasks',
+    'server-nodes',
+    'server-role',
+    'upgrade',
+    'panel-settings',
+    'panel-data',
+    'branding',
+    'languages',
+    'notifications',
+    'integrations',
+    'whmcs',
+    'api-tokens',
+    'developer-tools',
+    'my-preferences',
+  ], loadWhmServer),
+
+  // xMail (19 pages)
+  ...registerDomainBarrel('xmail', [
+    'inbox',
+    'compose',
+    'folders',
+    'mail-later',
+  ], loadXmailMail),
+  ...registerDomainBarrel('xmail', [
+    'calendar',
+    'contacts',
+    'calendar-contact-settings',
+  ], loadXmailPim),
+  ...registerDomainBarrel('xmail', [
+    'filters',
+    'spam',
+    'autoresponder',
+    'forwarders',
+    'overview',
+    'disk-usage',
+    'connect-devices',
+    'track-delivery',
+    'mailing-lists',
+    'preferences',
+    'identities',
+    'security',
+  ], loadXmailSettings),
 }
 
 export default function WorkspaceView({ surface, section, page }: WorkspaceViewProps) {
-  const { locale, t, tPage, tSection } = useI18n()
-  const { principal } = useAuth()
-  const { pushToast } = useToast()
-  const [wizardDomain, setWizardDomain] = useState('')
-
-  const pageTitle = tPage(surface, page.id, page.name)
-  const sectionTitle = tSection(surface, section.id, section.name)
-  const homeRoute = getDefaultHomeRoute(surface)
-  const capabilityState = page.disposition ?? 'verified'
-
-  const breadcrumbs = useMemo(() => {
-    if (page.route === homeRoute) {
-      return [{ label: pageTitle }]
-    }
-    return [
-      { label: sectionTitle },
-      { label: pageTitle },
-    ]
-  }, [page.route, homeRoute, sectionTitle, pageTitle])
-
-  const tableRows = useMemo<WorkspaceRecord[]>(() => [
-    {
-      id: `${page.id}-primary`,
-      name: pageTitle,
-      scope: sectionTitle,
-      status: capabilityState === 'verified' ? 'ok' : capabilityState === 'host-gated' ? 'warn' : 'neutral',
-    },
-  ], [page.id, pageTitle, sectionTitle, capabilityState])
-
-  const columns = useMemo<DataTableColumn<WorkspaceRecord>[]>(() => [
-    {
-      id: 'name',
-      header: t('workspace.sampleItemColumn'),
-      cell: row => <span className="font-medium text-text">{row.name}</span>,
-      sortValue: row => row.name,
-      mobileRole: 'primary',
-    },
-    {
-      id: 'scope',
-      header: t('workspace.sampleScopeColumn'),
-      cell: row => <span className="text-text-2">{row.scope}</span>,
-      sortValue: row => row.scope,
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'status',
-      header: t('workspace.sampleStatusColumn'),
-      cell: () => <LiveReadState state={capabilityState} />,
-      mobileRole: 'metric',
-    },
-  ], [t, capabilityState])
-
-  const stats = useMemo<StatItem[]>(() => [
-    {
-      id: 'template',
-      label: t('workspace.templateLabel'),
-      value: page.template,
-      badge: {
-        tone: capabilityState === 'verified' ? 'ok' : capabilityState === 'host-gated' ? 'warn' : 'neutral',
-        label: capabilityState === 'verified'
-          ? t('states.verified')
-          : capabilityState === 'host-gated'
-            ? t('states.hostGated')
-            : t('states.unavailable'),
-      },
-    },
-    {
-      id: 'principal',
-      label: t('auth.usernameLabel'),
-      value: principal?.username ?? '—',
-    },
-    {
-      id: 'surface',
-      label: t('workspace.sampleScopeColumn'),
-      value: surface.toUpperCase(),
-    },
-    {
-      id: 'rows',
-      label: t('common.status'),
-      value: formatNumber(tableRows.length, locale),
-      sparkline: [12, 18, 16, 24, 22, 28],
-    },
-  ], [t, page.template, capabilityState, principal, surface, tableRows.length, locale])
-
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title={pageTitle}
-        breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={
-          page.primaryAction
-            ? {
-                label: page.primaryAction,
-                disabled: capabilityState === 'unavailable',
-                onClick: () => {
-                  pushToast({
-                    title: pageTitle,
-                    description: page.primaryAction ?? undefined,
-                    tone: 'info',
-                  })
-                },
-              }
-            : undefined
-        }
+  const Component = PAGE_COMPONENTS[`${surface}:${page.id}`]
+  if (!Component) {
+    return (
+      <ErrorState
+        message={`Registered workspace view "${surface}:${page.id}" is missing from the surface registry.`}
       />
-
-      {page.template === 'list' || page.template === 'log' || page.template === 'matrix' ? (
-        <DataTable
-          rows={tableRows}
-          columns={columns}
-          getRowId={row => row.id}
-          getRowLabel={row => row.name}
-          selectable
-          searchable
-        />
-      ) : page.template === 'wizard' ? (
-        <Wizard
-          steps={[
-            {
-              id: 'configure',
-              title: pageTitle,
-              description: t('workspace.batchReady'),
-              content: (
-                <div className="ds-form">
-                  <Field label={t('workspace.sampleItemColumn')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        value={wizardDomain}
-                        onChange={(e) => setWizardDomain(e.target.value)}
-                        placeholder={pageTitle}
-                      />
-                    )}
-                  </Field>
-                </div>
-              ),
-            },
-            {
-              id: 'review',
-              title: t('wizard.summaryTitle'),
-              content: (
-                <p className="m-0 text-[14px] leading-[22px] text-text-2">
-                  {t('workspace.batchReady')}
-                </p>
-              ),
-            },
-          ]}
-          summaryItems={[
-            { label: t('workspace.sampleScopeColumn'), value: sectionTitle },
-            { label: t('workspace.capabilityStateLabel'), value: <StatusBadge tone={capabilityState === 'verified' ? 'ok' : 'warn'} label={capabilityState} /> },
-          ]}
-          onSubmit={() => {
-            pushToast({ title: pageTitle, tone: 'ok' })
-          }}
-        />
-      ) : (
-        <div className="space-y-6">
-          <StatStrip items={stats} />
-          <Card>
-            <p className="m-0 text-[14px] leading-[22px] text-text-2">
-              {t('workspace.batchReady')}
-            </p>
-          </Card>
-        </div>
-      )}
-    </div>
-  )
+    )
+  }
+  return <Component surface={surface} section={section} page={page} />
 }

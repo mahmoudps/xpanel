@@ -1,0 +1,489 @@
+//! Bounded local IPC client (`AgentClient` / `AgentRpcClient`) communicating with
+//! `xpanel-agent` over AF_UNIX `/run/xpanel/agent.sock` (`apps/api/src/agent-client.ts`).
+
+use axum::body::Body;
+use bytes::Bytes;
+use futures::StreamExt;
+use hyper::{Method, Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+use xpanel_core::{ErrorCode, Result, XpanelError};
+
+pub const MAX_AGENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_EVENT_LINE_BYTES: usize = 128 * 1024;
+pub const MAX_EVENT_PENDING_BYTES: usize = 256 * 1024;
+pub const DEFAULT_AGENT_TIMEOUT_MS: u64 = 30_000;
+
+pub trait AgentRpcClient: Send + Sync {
+    fn forward_json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value>;
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentClient {
+    pub socket_path: PathBuf,
+    token: String,
+    pub timeout: Duration,
+    pub strict_socket_ownership: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentHttpResponse {
+    pub status: StatusCode,
+    pub headers: hyper::HeaderMap,
+    pub body: Bytes,
+}
+
+impl AgentClient {
+    pub fn new(socket_path: PathBuf, token: String) -> Result<Self> {
+        let trimmed = token.trim().to_string();
+        if trimmed.len() < 32 {
+            return Err(XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                "protected agent service credentials are required",
+            ));
+        }
+        Ok(Self {
+            socket_path,
+            token: trimmed,
+            timeout: Duration::from_millis(DEFAULT_AGENT_TIMEOUT_MS),
+            strict_socket_ownership: true,
+        })
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_strict_ownership(mut self, strict: bool) -> Self {
+        self.strict_socket_ownership = strict;
+        self
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn assert_socket_path(&self) -> Result<()> {
+        if !self.socket_path.is_absolute() {
+            return Err(XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                "agent socket path must be absolute",
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&self.socket_path).map_err(|_| unavailable())?;
+        if !meta.file_type().is_socket() {
+            return Err(XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                "agent socket path must be a UNIX socket",
+            ));
+        }
+        if self.strict_socket_ownership {
+            if let Some(parent) = self.socket_path.parent() {
+                assert_root_owned_dir(parent)?;
+            }
+            let mode = meta.permissions().mode() & 0o7777;
+            if meta.uid() != 0 || meta.gid() == 0 || mode != 0o660 {
+                return Err(XpanelError::new(
+                    ErrorCode::PreconditionFailed,
+                    "agent socket must be root-owned with dedicated group and mode 0660",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn request_raw(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        principal_id: Option<&str>,
+        body: Option<Bytes>,
+        extra_headers: &[(&str, &str)],
+        timeout_override: Option<Duration>,
+    ) -> Result<AgentHttpResponse> {
+        let resp = self
+            .open_stream(
+                method,
+                path_and_query,
+                principal_id,
+                body,
+                extra_headers,
+                timeout_override,
+            )
+            .await?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(
+            axum::body::Body::new(resp.into_body()),
+            MAX_AGENT_MESSAGE_BYTES,
+        )
+            .await
+            .map_err(|_| {
+                XpanelError::new(
+                    ErrorCode::LimitExceeded,
+                    "agent response exceeds the transport limit",
+                )
+            })?;
+        Ok(AgentHttpResponse {
+            status,
+            headers,
+            body: bytes,
+        })
+    }
+
+    pub async fn open_stream(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        principal_id: Option<&str>,
+        body: Option<Bytes>,
+        extra_headers: &[(&str, &str)],
+        timeout_override: Option<Duration>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        self.assert_socket_path().map_err(|_| unavailable())?;
+        let wait_timeout = timeout_override.unwrap_or_else(|| {
+            route_timeout(path_and_query).unwrap_or(self.timeout)
+        });
+
+        let stream = tokio::time::timeout(wait_timeout, UnixStream::connect(&self.socket_path))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|_| unavailable())?;
+
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path_and_query)
+            .header("host", "agent.local")
+            .header("x-xpanel-agent-token", &self.token)
+            .header("connection", "close");
+
+        if let Some(pid) = principal_id {
+            builder = builder.header("x-xpanel-principal-id", pid);
+        }
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+
+        let req_body = match body {
+            Some(bytes) => {
+                if bytes.len() > MAX_AGENT_MESSAGE_BYTES {
+                    return Err(XpanelError::new(
+                        ErrorCode::LimitExceeded,
+                        "agent message exceeds the transport limit",
+                    ));
+                }
+                builder = builder.header("content-length", bytes.len().to_string());
+                Body::from(bytes)
+            }
+            None => {
+                builder = builder.header("content-length", "0");
+                Body::empty()
+            }
+        };
+
+        let req = builder
+            .body(req_body)
+            .map_err(|_| XpanelError::new(ErrorCode::Validation, "invalid agent request"))?;
+
+        tokio::time::timeout(wait_timeout, sender.send_request(req))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())
+    }
+
+    pub async fn call_json(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        principal_id: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let payload = match body {
+            Some(val) => {
+                let encoded = serde_json::to_vec(&val).map_err(|e| {
+                    XpanelError::new(ErrorCode::Validation, format!("invalid JSON payload: {e}"))
+                })?;
+                Some(Bytes::from(encoded))
+            }
+            None => None,
+        };
+        let extra = if payload.is_some() {
+            [("content-type", "application/json")].as_slice()
+        } else {
+            &[]
+        };
+        let resp = self
+            .request_raw(method, path_and_query, principal_id, payload, extra, None)
+            .await?;
+
+        if resp.status.is_success() {
+            if resp.body.is_empty() {
+                return Ok(Value::Null);
+            }
+            return serde_json::from_slice(&resp.body).map_err(|_| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    "protected host response could not be verified",
+                )
+            });
+        }
+
+        Err(map_agent_problem(resp.status, &resp.body))
+    }
+
+    /// Subscribes to `GET /internal/events` NDJSON stream on `/run/xpanel/agent.sock`
+    /// and forwards parsed `LiveEvent` records into `hub` with exponential backoff (`1s..30s`).
+    pub fn spawn_event_subscriber(
+        self: Arc<Self>,
+        hub: Arc<crate::ws::LiveEventHub>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        tokio::spawn(async move {
+            let mut retry_ms = 1_000u64;
+            loop {
+                if *shutdown.borrow() {
+                    break;
+                }
+                let connected = self
+                    .pump_event_stream(&hub, &mut retry_ms, &mut shutdown)
+                    .await;
+                if *shutdown.borrow() {
+                    break;
+                }
+                if !connected {
+                    tracing::debug!(retry_ms, "agent event stream disconnected; retrying");
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(retry_ms)) => {}
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                }
+                retry_ms = (retry_ms * 2).min(30_000);
+            }
+        });
+    }
+
+    async fn pump_event_stream(
+        &self,
+        hub: &crate::ws::LiveEventHub,
+        retry_ms: &mut u64,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> bool {
+        let resp = match self
+            .open_stream(
+                Method::GET,
+                "/internal/events",
+                None,
+                None,
+                &[],
+                Some(Duration::from_secs(45)),
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+
+        if resp.status() != StatusCode::OK {
+            if resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN {
+                tracing::warn!(status = %resp.status(), "agent /internal/events rejected token");
+                *retry_ms = 30_000;
+            }
+            return false;
+        }
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !ct.starts_with("application/x-ndjson") {
+            return false;
+        }
+
+        *retry_ms = 1_000;
+        let mut body_stream = axum::body::Body::new(resp.into_body()).into_data_stream();
+        let mut pending = String::new();
+
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        return true;
+                    }
+                }
+                chunk = tokio::time::timeout(Duration::from_secs(45), body_stream.next()) => {
+                    match chunk {
+                        Ok(Some(Ok(bytes))) => {
+                            let Ok(s) = std::str::from_utf8(&bytes) else {
+                                return false;
+                            };
+                            pending.push_str(s);
+                            if pending.len() > MAX_EVENT_PENDING_BYTES {
+                                return false;
+                            }
+                            while let Some(pos) = pending.find('\n') {
+                                let line = pending[..pos].trim().to_string();
+                                pending.drain(..=pos);
+                                if line.len() > MAX_EVENT_LINE_BYTES {
+                                    return false;
+                                }
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                                    return false;
+                                };
+                                if val.get("type").and_then(Value::as_str) == Some("ready") {
+                                    continue;
+                                }
+                                if matches!(
+                                    val.get("kind").and_then(Value::as_str),
+                                    Some("stream.keepalive" | "stream.lagged")
+                                ) {
+                                    continue;
+                                }
+                                let ev_val = val.get("event").cloned().unwrap_or(val);
+                                if let Ok(event) = serde_json::from_value::<crate::ws::LiveEvent>(ev_val) {
+                                    hub.broadcast(event);
+                                } else {
+                                    return false;
+                                }
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl AgentRpcClient for AgentClient {
+    fn forward_json(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| {
+            XpanelError::new(ErrorCode::Validation, format!("invalid HTTP method: {method}"))
+        })?;
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                "tokio runtime is required for AgentRpcClient::forward_json",
+            )
+        })?;
+        let client = self.clone();
+        let path_owned = path.to_string();
+        tokio::task::block_in_place(move || {
+            handle.block_on(client.call_json(method, &path_owned, None, body))
+        })
+    }
+}
+
+fn unavailable() -> XpanelError {
+    XpanelError::new(
+        ErrorCode::ServiceUnavailable,
+        "privileged host agent is unavailable",
+    )
+}
+
+fn assert_root_owned_dir(dir: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| unavailable())?;
+    if !meta.file_type().is_dir() || meta.uid() != 0 {
+        return Err(XpanelError::new(
+            ErrorCode::PreconditionFailed,
+            "agent socket directory must be root-owned",
+        ));
+    }
+    Ok(())
+}
+
+fn route_timeout(path: &str) -> Option<Duration> {
+    let clean = path.split('?').next().unwrap_or(path);
+    if clean == "/reconcile"
+        || clean == "/state/apply"
+        || clean.starts_with("/generations/")
+        || clean.starts_with("/host/upgrade")
+        || clean.contains("/backup")
+        || clean.starts_with("/transfers/")
+    {
+        return Some(Duration::from_secs(180));
+    }
+    None
+}
+
+fn map_agent_problem(status: StatusCode, body: &[u8]) -> XpanelError {
+    if let Ok(val) = serde_json::from_slice::<Value>(body) {
+        let code_str = val.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        let detail_msg = val
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .unwrap_or("the protected host request was refused");
+        let code = match code_str {
+            "VALIDATION" => ErrorCode::Validation,
+            "NOT_FOUND" => ErrorCode::NotFound,
+            "FORBIDDEN" => ErrorCode::Forbidden,
+            "UNAUTHENTICATED" => ErrorCode::Unauthenticated,
+            "CONFLICT" => ErrorCode::Conflict,
+            "LIMIT_EXCEEDED" => ErrorCode::LimitExceeded,
+            "OVERSELL_BLOCKED" => ErrorCode::OversellBlocked,
+            "SELF_LOCKOUT" => ErrorCode::SelfLockout,
+            "NO_AUTH_METHOD" => ErrorCode::NoAuthMethod,
+            "ENGINE_UNAVAILABLE" => ErrorCode::EngineUnavailable,
+            "SERVICE_DISABLED" => ErrorCode::ServiceDisabled,
+            "UNSUPPORTED_OS" => ErrorCode::UnsupportedOs,
+            "CONFIG_TEST_FAILED" => ErrorCode::ConfigTestFailed,
+            "PRECONDITION_FAILED" => ErrorCode::PreconditionFailed,
+            "SERVICE_UNAVAILABLE" => ErrorCode::ServiceUnavailable,
+            _ => match status {
+                StatusCode::UNAUTHORIZED => ErrorCode::Unauthenticated,
+                StatusCode::FORBIDDEN => ErrorCode::Forbidden,
+                StatusCode::NOT_FOUND => ErrorCode::NotFound,
+                StatusCode::CONFLICT => ErrorCode::Conflict,
+                StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::Validation,
+                StatusCode::PRECONDITION_FAILED => ErrorCode::PreconditionFailed,
+                _ => ErrorCode::ServiceUnavailable,
+            },
+        };
+        let mut detail_map = BTreeMap::new();
+        if let Some(obj) = val.get("details").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                detail_map.insert(k.clone(), v.clone());
+            }
+        }
+        return XpanelError::with_detail(code, detail_msg, detail_map);
+    }
+
+    let code = match status {
+        StatusCode::UNAUTHORIZED => ErrorCode::Unauthenticated,
+        StatusCode::FORBIDDEN => ErrorCode::Forbidden,
+        StatusCode::NOT_FOUND => ErrorCode::NotFound,
+        StatusCode::CONFLICT => ErrorCode::Conflict,
+        StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::Validation,
+        StatusCode::PRECONDITION_FAILED => ErrorCode::PreconditionFailed,
+        _ => ErrorCode::ServiceUnavailable,
+    };
+    XpanelError::new(code, "the protected host request was refused")
+}

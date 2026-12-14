@@ -92,3 +92,34 @@ pub trait DesiredStateStore {
     fn snapshot_generation(&self, generation_id: &str) -> Result<()>;
     fn rollback_generation(&self, generation_id: &str, opts: &MutationOptions) -> Result<()>;
 }
+
+pub mod atomic;
+pub mod extended;
+pub mod generation;
+pub mod lock;
+pub mod store;
+pub mod types;
+pub mod validate;
+
+pub use atomic::{
+    atomic_remove, atomic_remove_checked, atomic_write_bytes, atomic_write_json,
+    atomic_write_json_checked, claim_state_ownership, confined_state_path, ensure_state_dir,
+    epoch_iso_utc, format_iso_utc, fsync_dir, list_json_files, list_subdirs,
+    lookup_passwd_owner, now_iso_utc, parse_iso_utc, read_json_if_exists,
+    read_json_value_if_exists, read_text_if_exists, sha256_hex,
+};
+pub use extended::ExtendedFeaturesStore;
+pub use generation::{
+    ROLLBACK_CONFIRMATION_PREFIX, assert_generation_rollback_preconditions,
+    build_generation_rollback_admission, compute_generation_desired_state, detect_config_drift,
+    generation_source_checksum, generation_source_is_linked, list_generation_ids,
+    parse_generation_id, parse_generation_rollback_request, read_applied_generation,
+    read_drift_report, read_generation_manifest, read_generation_snapshot,
+    read_validated_generation_snapshot, record_applied_generation, restore_snapshot_with_lock,
+    save_drift_report, save_generation_manifest, save_generation_snapshot, validate_snapshot,
+};
+pub use lock::{
+    FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,
+};
+pub use store::StateStore;
+pub use types::*;

@@ -270,16 +270,18 @@ export function AppShell({ children }: AppShellProps) {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              aria-label={t('shell.searchShortcut')}
+              title={t('shell.searchShortcut')}
               className="ds-btn ds-btn--secondary ds-btn--sm min-w-[44px] sm:min-w-[220px] justify-between text-muted font-normal"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <Search className="size-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline truncate">{t('common.search')}...</span>
+                <span className="hidden sm:inline truncate">{t('common.search')}</span>
+                <span className="sr-only sm:hidden">{t('shell.searchShortcut')}</span>
               </span>
-              <kbd dir="ltr" className="hidden md:inline-block rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-muted">
+              <kbd dir="ltr" aria-hidden="true" className="hidden md:inline-block rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-muted">
                 Ctrl+K
               </kbd>
+              <span className="sr-only hidden sm:inline"> ({t('shell.searchShortcut')})</span>
             </button>
           </div>
 
@@ -287,17 +289,18 @@ export function AppShell({ children }: AppShellProps) {
             <span
               className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-subtle px-2.5 py-1 text-[12px] leading-[18px] text-text-2"
               title={wsLabel}
-              aria-label={wsLabel}
             >
               <span className={`size-2 rounded-pill ${wsDotClass}`} aria-hidden="true" />
               <span className="hidden xl:inline">{surface.toUpperCase()}</span>
+              <span className="sr-only">{wsLabel}</span>
             </span>
 
             <Button
               variant="ghost"
               size="sm"
+              data-lang-toggle="true"
               onClick={() => setLanguage(locale === 'en' ? 'ar' : 'en')}
-              aria-label={t('shell.switchLanguage')}
+              aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
             >
               {locale === 'en' ? 'العربية' : 'English'}
             </Button>

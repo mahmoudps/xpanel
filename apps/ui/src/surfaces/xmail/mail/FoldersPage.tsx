@@ -1,0 +1,601 @@
+import {
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  RotateCw,
+  Trash2,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router'
+import {
+  ActionMenu,
+  type ActionMenuItem,
+  Bdi,
+  Button,
+  ConfirmDialog,
+  DataTable,
+  type DataTableColumn,
+  Dialog,
+  ErrorState,
+  Field,
+  Input,
+  PageHeader,
+  Select,
+  StatusBadge,
+  Switch,
+  TableSkeleton,
+  useToast,
+} from '../../../components/index.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import {
+  formatMailCount,
+  formatMailTimestamp,
+  mailFolderLabel,
+  mailText,
+} from './i18n-mail.ts'
+import {
+  createImapFolder,
+  deleteImapFolder,
+  emptySpecialFolder,
+  fetchImapFolders,
+  isUncertainApiError,
+  renameImapFolder,
+  setImapFolderSubscription,
+} from './mail-api.ts'
+import type { MailFolderListView, MailFolderView, WorkspacePageProps } from './types.ts'
+
+const TOP_LEVEL_VALUE = '__top__'
+const DEPTH_PADDING_CLASS: readonly string[] = ['ps-0', 'ps-4', 'ps-8', 'ps-12']
+
+export function FoldersPage({ surface, page }: WorkspacePageProps) {
+  const { locale, t, tPage } = useI18n()
+  const { pushToast } = useToast()
+  const navigate = useNavigate()
+
+  const pageTitle = tPage(surface, page.id, page.name)
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<{ message: string; uncertain: boolean } | null>(null)
+  const [view, setView] = useState<MailFolderListView | null>(null)
+  const [mutating, setMutating] = useState(false)
+  const [uncertain, setUncertain] = useState(false)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createName, setCreateName] = useState('')
+  const [createParent, setCreateParent] = useState(TOP_LEVEL_VALUE)
+  const [createError, setCreateError] = useState<string | null>(null)
+
+  const [renameTarget, setRenameTarget] = useState<MailFolderView | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameError, setRenameError] = useState<string | null>(null)
+
+  const [deleteTarget, setDeleteTarget] = useState<MailFolderView | null>(null)
+  const [emptyTarget, setEmptyTarget] = useState<'Trash' | 'Junk' | null>(null)
+
+  const loadFolders = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const next = await fetchImapFolders()
+      setView(next)
+    } catch (err) {
+      setError({
+        message: err instanceof Error ? err.message : t('states.errorDefaultBody'),
+        uncertain: isUncertainApiError(err),
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [t])
+
+  useEffect(() => {
+    void loadFolders()
+  }, [loadFolders])
+
+  const handleCreate = async (event: FormEvent) => {
+    event.preventDefault()
+    if (mutating) return
+    const trimmed = createName.trim()
+    if (!trimmed) {
+      setCreateError(t('common.required'))
+      return
+    }
+    setMutating(true)
+    setCreateError(null)
+    try {
+      const res = await createImapFolder(
+        trimmed,
+        createParent === TOP_LEVEL_VALUE ? null : createParent,
+      )
+      setView(res.view)
+      setCreateOpen(false)
+      setCreateName('')
+      setCreateParent(TOP_LEVEL_VALUE)
+      if (res.outcome === 'unknown' || res.verificationRequired) {
+        setUncertain(true)
+        pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
+      } else {
+        pushToast({ title: mailText(locale, 'folderCreated'), tone: 'ok' })
+      }
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertain(true)
+      setCreateError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
+    } finally {
+      setMutating(false)
+    }
+  }
+
+  const handleRename = async (event: FormEvent) => {
+    event.preventDefault()
+    if (mutating || !renameTarget) return
+    const trimmed = renameValue.trim()
+    if (!trimmed) {
+      setRenameError(t('common.required'))
+      return
+    }
+    setMutating(true)
+    setRenameError(null)
+    try {
+      const res = await renameImapFolder(renameTarget.folder, trimmed)
+      setView(res.view)
+      setRenameTarget(null)
+      setRenameValue('')
+      if (res.outcome === 'unknown' || res.verificationRequired) {
+        setUncertain(true)
+        pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
+      } else {
+        pushToast({ title: mailText(locale, 'folderRenamed'), tone: 'ok' })
+      }
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertain(true)
+      setRenameError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
+    } finally {
+      setMutating(false)
+    }
+  }
+
+  const handleToggleSubscription = async (folder: MailFolderView, nextSubscribed: boolean) => {
+    if (mutating || uncertain) return
+    setMutating(true)
+    try {
+      const res = await setImapFolderSubscription(folder.folder, nextSubscribed)
+      setView(res.view)
+      if (res.outcome === 'unknown' || res.verificationRequired) {
+        setUncertain(true)
+        pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
+      } else {
+        pushToast({ title: mailText(locale, 'folderSubscriptionUpdated'), tone: 'ok' })
+      }
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertain(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setMutating(false)
+    }
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return
+    const confirmPayload =
+      deleteTarget.messages !== null && deleteTarget.messages > 0
+        ? { folder: deleteTarget.folder, messages: deleteTarget.messages }
+        : undefined
+    const res = await deleteImapFolder(deleteTarget.folder, confirmPayload)
+    setView(res.view)
+    if (res.outcome === 'unknown' || res.verificationRequired) {
+      setUncertain(true)
+      pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
+    } else {
+      pushToast({ title: mailText(locale, 'folderDeleted'), tone: 'ok' })
+    }
+  }
+
+  const handleConfirmEmpty = async () => {
+    if (!emptyTarget) return
+    const count = await emptySpecialFolder(emptyTarget)
+    await loadFolders()
+    pushToast({
+      title: mailText(locale, 'trashBulkSuccess', { count: formatMailCount(count, locale) }),
+      tone: 'ok',
+    })
+  }
+
+  const parentOptions = useMemo(() => {
+    const folders = view?.folders ?? []
+    return [
+      { value: TOP_LEVEL_VALUE, label: mailText(locale, 'topLevel') },
+      ...folders
+        .filter(item => item.delimiter !== null)
+        .map(item => ({
+          value: item.folder,
+          label: item.system ? mailFolderLabel(item.name, locale) : item.name,
+        })),
+    ]
+  }, [locale, view?.folders])
+
+  const columns = useMemo<DataTableColumn<MailFolderView>[]>(() => [
+    {
+      id: 'name',
+      header: mailText(locale, 'folderColName'),
+      sortValue: row => row.name,
+      mobileRole: 'primary',
+      cell: (row) => {
+        const depthIdx = Math.min(3, Math.max(0, row.depth))
+        const padClass = DEPTH_PADDING_CLASS[depthIdx] ?? 'ps-0'
+        const displayName = row.system ? mailFolderLabel(row.name, locale) : row.name
+        return (
+          <div className={`flex items-center gap-2 min-w-0 ${padClass}`}>
+            <Folder className="size-4 text-muted shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="font-medium text-text truncate">{displayName}</div>
+              {row.folder !== displayName && (
+                <div className="font-mono text-[12px] leading-[18px] text-muted truncate">
+                  <Bdi>{row.folder}</Bdi>
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      },
+    },
+    {
+      id: 'type',
+      header: mailText(locale, 'folderColType'),
+      sortValue: row => (row.system ? 0 : 1),
+      mobileRole: 'secondary',
+      cell: (row) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge
+            tone={row.system ? 'info' : 'neutral'}
+            label={row.system ? mailText(locale, 'folderSystem') : mailText(locale, 'folderCustom')}
+          />
+          {!row.selectable && (
+            <StatusBadge tone="warn" label={mailText(locale, 'folderNonSelectable')} />
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'messages',
+      header: mailText(locale, 'folderColMessages'),
+      sortValue: row => row.messages ?? -1,
+      numeric: true,
+      mobileRole: 'metric',
+      cell: (row) =>
+        row.messages !== null ? (
+          <Bdi>{formatMailCount(row.messages, locale)}</Bdi>
+        ) : (
+          <span className="text-muted">{mailText(locale, 'folderCountPending')}</span>
+        ),
+    },
+    {
+      id: 'unread',
+      header: mailText(locale, 'folderColUnread'),
+      sortValue: row => row.unseen ?? -1,
+      numeric: true,
+      cell: (row) =>
+        row.unseen !== null ? (
+          <Bdi>{formatMailCount(row.unseen, locale)}</Bdi>
+        ) : (
+          <span className="text-muted">{mailText(locale, 'folderCountPending')}</span>
+        ),
+    },
+    {
+      id: 'subscribed',
+      header: mailText(locale, 'folderColSubscribed'),
+      cell: (row) =>
+        row.subscribed === null ? (
+          <span className="text-muted">{t('common.unavailable')}</span>
+        ) : (
+          <Switch
+            checked={row.subscribed}
+            disabled={mutating || uncertain}
+            label={row.subscribed ? mailText(locale, 'folderShown') : mailText(locale, 'folderHidden')}
+            onCheckedChange={(checked) => void handleToggleSubscription(row, checked)}
+          />
+        ),
+    },
+    {
+      id: 'actions',
+      header: mailText(locale, 'folderColActions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: (row) => {
+        const items: ActionMenuItem[] = []
+        if (row.selectable) {
+          items.push({
+            id: 'open',
+            label: mailText(locale, 'folderOpenInbox'),
+            icon: <FolderOpen className="size-4" />,
+            onSelect: () => {
+              void navigate(`/mail/inbox?folder=${encodeURIComponent(row.folder)}`)
+            },
+          })
+        }
+        if (!row.system) {
+          items.push({
+            id: 'rename',
+            label: mailText(locale, 'folderRenameAction'),
+            icon: <Pencil className="size-4" />,
+            disabled: mutating || uncertain,
+            onSelect: () => {
+              setRenameTarget(row)
+              setRenameValue(row.leaf)
+              setRenameError(null)
+            },
+          })
+        }
+        if (row.folder === 'Trash' || row.folder === 'Junk') {
+          const specialFolder = row.folder
+          items.push({
+            id: 'empty',
+            label: specialFolder === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk'),
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            disabled: mutating || uncertain || row.messages === 0,
+            onSelect: () => setEmptyTarget(specialFolder),
+          })
+        }
+        if (!row.system && row.children === 0) {
+          items.push({
+            id: 'delete',
+            label: mailText(locale, 'folderDeleteAction'),
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            disabled: mutating || uncertain,
+            onSelect: () => setDeleteTarget(row),
+          })
+        }
+        return <ActionMenu items={items} align="end" />
+      },
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [locale, mutating, navigate, t, uncertain])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={[{ label: pageTitle }]}
+        statusPill={
+          view?.mailbox ? (
+            <StatusBadge tone={uncertain ? 'warn' : 'ok'} label={view.mailbox} />
+          ) : undefined
+        }
+        primaryAction={{
+          label: mailText(locale, 'createFolder'),
+          icon: <FolderPlus className="size-4" />,
+          disabled: loading || mutating || uncertain,
+          onClick: () => {
+            setCreateError(null)
+            setCreateOpen(true)
+          },
+        }}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: mailText(locale, 'refresh'),
+            icon: <RotateCw className="size-4" />,
+            onSelect: () => {
+              setUncertain(false)
+              void loadFolders()
+            },
+          },
+          {
+            id: 'empty-trash',
+            label: mailText(locale, 'emptyTrash'),
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            onSelect: () => setEmptyTarget('Trash'),
+          },
+          {
+            id: 'empty-junk',
+            label: mailText(locale, 'emptyJunk'),
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            onSelect: () => setEmptyTarget('Junk'),
+          },
+        ]}
+      />
+
+      {uncertain && (
+        <ErrorState
+          unknownOutcome
+          message={t('states.unknownOutcomeBody')}
+          onRetry={() => {
+            setUncertain(false)
+            void loadFolders()
+          }}
+        />
+      )}
+
+      {loading ? (
+        <TableSkeleton rows={6} columns={5} />
+      ) : error ? (
+        <ErrorState
+          unknownOutcome={error.uncertain}
+          message={error.message}
+          onRetry={() => void loadFolders()}
+        />
+      ) : (
+        <DataTable
+          rows={view?.folders ?? []}
+          columns={columns}
+          getRowId={row => row.folder}
+          getRowLabel={row => row.name}
+          searchable
+          toolbarExtra={
+            view ? (
+              <div className="flex flex-wrap items-center gap-3 text-[12px] leading-[18px] text-muted tabular-nums">
+                <span>
+                  {mailText(locale, 'folderTotalCount')}:{' '}
+                  <Bdi>{formatMailCount(view.folders.length, locale)}</Bdi>
+                </span>
+                <span>
+                  {mailText(locale, 'folderObservedAt')}:{' '}
+                  <span data-ds-ts="true">
+                    <Bdi>{formatMailTimestamp(view.observedAt, locale)}</Bdi>
+                  </span>
+                </span>
+              </div>
+            ) : undefined
+          }
+        />
+      )}
+
+      {/* Create Folder Dialog */}
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          if (!mutating) setCreateOpen(open)
+        }}
+        title={mailText(locale, 'createFolder')}
+        description={mailText(locale, 'createFolderDesc')}
+        footer={
+          <>
+            <Button variant="secondary" disabled={mutating} onClick={() => setCreateOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="xmail-create-folder-form"
+              variant="primary"
+              loading={mutating}
+              disabled={mutating || !createName.trim()}
+            >
+              {mailText(locale, 'createFolder')}
+            </Button>
+          </>
+        }
+      >
+        <form id="xmail-create-folder-form" onSubmit={(e) => void handleCreate(e)} className="ds-form">
+          {createError && <ErrorState message={createError} />}
+          <Field
+            label={mailText(locale, 'folderName')}
+            required
+            hint={mailText(locale, 'folderNameHint')}
+          >
+            {({ id, describedBy, invalid }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                dir="auto"
+                maxLength={64}
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+                disabled={mutating}
+                autoFocus
+              />
+            )}
+          </Field>
+          <Field label={mailText(locale, 'parentFolder')}>
+            {({ id, describedBy }) => (
+              <Select
+                id={id}
+                ariaDescribedBy={describedBy}
+                value={createParent}
+                onValueChange={setCreateParent}
+                options={parentOptions}
+                disabled={mutating}
+              />
+            )}
+          </Field>
+        </form>
+      </Dialog>
+
+      {/* Rename Folder Dialog */}
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!mutating && !open) setRenameTarget(null)
+        }}
+        title={mailText(locale, 'renameFolder')}
+        description={renameTarget?.name}
+        footer={
+          <>
+            <Button variant="secondary" disabled={mutating} onClick={() => setRenameTarget(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="xmail-rename-folder-form"
+              variant="primary"
+              loading={mutating}
+              disabled={mutating || !renameValue.trim()}
+            >
+              {t('common.save')}
+            </Button>
+          </>
+        }
+      >
+        <form id="xmail-rename-folder-form" onSubmit={(e) => void handleRename(e)} className="ds-form">
+          {renameError && <ErrorState message={renameError} />}
+          <Field
+            label={mailText(locale, 'newFolderName')}
+            required
+            hint={mailText(locale, 'folderNameHint')}
+          >
+            {({ id, describedBy, invalid }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                dir="auto"
+                maxLength={64}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                disabled={mutating}
+                autoFocus
+              />
+            )}
+          </Field>
+        </form>
+      </Dialog>
+
+      {/* Delete Folder ConfirmDialog */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+        title={mailText(locale, 'deleteFolder')}
+        description={
+          deleteTarget && deleteTarget.messages !== null && deleteTarget.messages > 0
+            ? mailText(locale, 'deleteNonEmptyHint', {
+                count: formatMailCount(deleteTarget.messages, locale),
+              })
+            : mailText(locale, 'deleteFolderConfirmBody', { folder: deleteTarget?.name ?? '' })
+        }
+        targetLabel={deleteTarget?.folder}
+        requireTypedTarget={Boolean(deleteTarget?.messages && deleteTarget.messages > 0)}
+        confirmLabel={mailText(locale, 'folderDeleteAction')}
+        destructive
+        onConfirm={handleConfirmDelete}
+      />
+
+      {/* Empty Trash / Junk ConfirmDialog */}
+      <ConfirmDialog
+        open={emptyTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setEmptyTarget(null)
+        }}
+        title={mailText(locale, 'emptyFolderConfirmTitle', {
+          folder: emptyTarget ? mailFolderLabel(emptyTarget, locale) : '',
+        })}
+        description={mailText(locale, 'emptyFolderConfirmBody', {
+          folder: emptyTarget ? mailFolderLabel(emptyTarget, locale) : '',
+        })}
+        targetLabel={emptyTarget ?? undefined}
+        confirmLabel={emptyTarget === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk')}
+        destructive
+        onConfirm={handleConfirmEmpty}
+      />
+    </div>
+  )
+}

@@ -1,13 +1,64 @@
 //! Privileged host agent (`xpanel-agent`) listening on `/run/xpanel/agent.sock`
 //! with `SO_PEERCRED` peer verification, host reconciler, metrics, backups, PTY sessions,
-//! and socket-activated `xpanel-lifecycle` upgrade coordination.
+//! confined account file runner, and socket-activated `xpanel-lifecycle` upgrade coordinator.
 
-use std::path::PathBuf;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+pub mod account_files;
+pub mod backups;
+pub mod crypto_util;
+pub mod db_adapter;
+pub mod error;
+pub mod executor;
+pub mod firewall_services;
+pub mod host_info;
+pub mod host_ops;
+pub mod lifecycle_client;
+pub mod listener;
+pub mod mail_ops;
+pub mod peer_auth;
+pub mod ports;
+pub mod reconciler;
+pub mod routes;
+pub mod state_store;
+pub mod terminal;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{watch, Semaphore};
+use xpanel_core::{ErrorCode, OsFamily, Result, XpanelError};
+use xpanel_os::{DefaultOsDetector, OsDetector, SupportedOs, SupportedOsId};
+
+use crate::account_files::{
+    AccountFileRunner, DEFAULT_FILE_HELPER_BINARY, DEFAULT_FILE_WORKER_INCIDENT_DIR,
+};
+use crate::backups::{default_backup_root, BackupRunController};
+use crate::db_adapter::SqliteAgentDb;
+use crate::error::xpanel_err;
+use crate::executor::LinuxHostExecutor;
+use crate::host_info::{BandwidthMeterService, HostMetricsService};
+use crate::lifecycle_client::{
+    LifecycleClient, DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR,
+};
+use crate::listener::serve_unix_listener;
+use crate::peer_auth::{
+    assert_agent_credential, load_agent_credential_file, resolve_group_gid_by_name,
+    resolve_provisioned_peer_uids,
+};
+use crate::ports::AgentDbPort;
+use crate::reconciler::HostReconciler;
+use crate::routes::{
+    build_router, AgentAppState, DEFAULT_ROUTE_TIMEOUT_MS, MAX_AGENT_INFLIGHT_REQUESTS,
+};
+use crate::state_store::FileDesiredStateStore;
+use crate::terminal::{TerminalSessionManager, DEFAULT_TERMINAL_PTY_HELPER};
 
 pub const DEFAULT_AGENT_SOCKET_PATH: &str = "/run/xpanel/agent.sock";
 pub const DEFAULT_LIFECYCLE_UPGRADE_SOCK: &str = "/run/xpanel-lifecycle/upgrade.sock";
 pub const DEFAULT_LIFECYCLE_OPERATOR_SOCK: &str = "/run/xpanel-lifecycle/operator.sock";
+pub const DEFAULT_AGENT_TOKEN_PATH: &str = "/etc/xpanel/agent.token";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -28,7 +79,7 @@ impl Default for AgentConfig {
     }
 }
 
-/// Host reconciliation and service orchestration contract implemented in Wave 2.
+/// Host reconciliation and service orchestration contract.
 pub trait Reconciler {
     fn reconcile(&self, force: bool) -> Result<serde_json::Value>;
 }
@@ -38,9 +89,294 @@ pub trait HostMetricsCollector {
     fn sample_host(&self) -> Result<serde_json::Value>;
 }
 
-pub async fn run(_config: AgentConfig) -> Result<()> {
+pub async fn run(config: AgentConfig) -> Result<()> {
+    let os = detect_supported_os()?;
+    let service_token = load_service_token()?;
+    let socket_group = std::env::var("XPANEL_AGENT_SOCKET_GROUP")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "xpanel".to_string());
+    let allowed_peer_uids = resolve_allowed_uids(&config.allowed_peer_uids, &socket_group)?;
+
+    if let Some(parent) = config.db_path.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("Failed creating database directory {}: {e}", parent.display()),
+                )
+            })?;
+        }
+    }
+
+    let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
+    let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);
+    let store = Arc::new(FileDesiredStateStore::new(&config.state_root));
+    let executor = Arc::new(LinuxHostExecutor::default());
+
+    let quota_fs = std::env::var("XPANEL_QUOTA_FILESYSTEM")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let reconciler = Arc::new(HostReconciler::new(
+        store.clone(),
+        db.clone(),
+        executor.clone(),
+        os.clone(),
+        quota_fs,
+    ));
+    let metrics = Arc::new(HostMetricsService::new(executor.clone(), db.clone()));
+    let bandwidth = Arc::new(BandwidthMeterService::new(store.clone()));
+
+    let helper_bin = std::env::var("XPANEL_FILE_HELPER_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_FILE_HELPER_BINARY));
+    let incident_dir = std::env::var("XPANEL_FILE_INCIDENT_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_FILE_WORKER_INCIDENT_DIR));
+    let file_runner = match AccountFileRunner::initialize(&helper_bin, &incident_dir) {
+        Ok(Some(runner)) => Some(Arc::new(runner)),
+        Ok(None) => {
+            tracing::warn!(
+                helper = %helper_bin.display(),
+                "account file helper binary not present; file operations disabled"
+            );
+            None
+        }
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                helper = %helper_bin.display(),
+                "account file helper integrity check failed; file operations disabled"
+            );
+            None
+        }
+    };
+
+    let terminal_bin = std::env::var("XPANEL_TERMINAL_HELPER_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_TERMINAL_PTY_HELPER));
+    let terminal = Arc::new(TerminalSessionManager::initialize(terminal_bin));
+
+    let backup_root = default_backup_root();
+    let backups = Arc::new(BackupRunController::new(
+        store.clone(),
+        db.clone(),
+        executor.clone(),
+        backup_root.clone(),
+    ));
+
+    let upgrade_sock = env_path("XPANEL_LIFECYCLE_UPGRADE_SOCK", DEFAULT_LIFECYCLE_UPGRADE_SOCK);
+    let operator_sock = env_path("XPANEL_LIFECYCLE_OPERATOR_SOCK", DEFAULT_LIFECYCLE_OPERATOR_SOCK);
+    let launcher_pub = env_path("XPANEL_LIFECYCLE_PUB_PATH", DEFAULT_LIFECYCLE_PUB_PATH);
+    let trusted_releases = env_path("XPANEL_TRUSTED_RELEASES_DIR", DEFAULT_TRUSTED_RELEASES_DIR);
+    let lifecycle = Arc::new(LifecycleClient::new(
+        upgrade_sock,
+        operator_sock,
+        launcher_pub,
+        trusted_releases,
+        store.clone(),
+        db.clone(),
+        executor.clone(),
+        backups.clone(),
+    ));
+
+    let route_timeout_ms = std::env::var("XPANEL_AGENT_ROUTE_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&v| v >= 1_000)
+        .unwrap_or(DEFAULT_ROUTE_TIMEOUT_MS);
+
+    let state = Arc::new(AgentAppState {
+        service_token,
+        allowed_peer_uids: allowed_peer_uids.clone(),
+        os,
+        store: store.clone(),
+        db: db.clone(),
+        executor,
+        reconciler: reconciler.clone(),
+        metrics: metrics.clone(),
+        bandwidth: bandwidth.clone(),
+        file_runner,
+        terminal: terminal.clone(),
+        backups,
+        backup_root,
+        lifecycle,
+        inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
+        route_timeout_ms,
+    });
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // Background telemetry sampler & retention loop
+    let bg_metrics = metrics;
+    let bg_reconciler = reconciler;
+    let bg_bandwidth = bandwidth;
+    let mut metrics_shutdown = shutdown_rx.clone();
+    let metrics_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    if let Err(err) = bg_metrics.collect_once().await {
+                        tracing::debug!(error = %err, "host metrics sample skipped");
+                    }
+                    if let Err(err) = bg_reconciler.collect_account_metrics().await {
+                        tracing::debug!(error = %err, "account metrics sample skipped");
+                    }
+                    if let Err(err) = bg_bandwidth.collect_once().await {
+                        tracing::debug!(error = %err, "bandwidth sample skipped");
+                    }
+                }
+                _ = metrics_shutdown.changed() => {
+                    if *metrics_shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Background terminal session authorization sweep
+    let bg_terminal = terminal.clone();
+    let bg_db = db;
+    let bg_store = store;
+    let mut term_shutdown = shutdown_rx.clone();
+    let term_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let _ = bg_terminal
+                        .revoke_unauthorized(bg_db.as_ref(), &bg_store)
+                        .await;
+                }
+                _ = term_shutdown.changed() => {
+                    if *term_shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // OS shutdown signals (SIGINT / SIGTERM)
+    let sig_tx = shutdown_tx.clone();
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        tracing::info!("shutdown signal received; stopping xpanel-agent");
+        let _ = sig_tx.send(true);
+    });
+
+    let router = build_router(state);
+    let serve_res = serve_unix_listener(
+        &config.socket_path,
+        &socket_group,
+        allowed_peer_uids,
+        router,
+        shutdown_rx,
+    )
+    .await;
+
+    let _ = shutdown_tx.send(true);
+    terminal.close_all().await;
+    let _ = metrics_task.await;
+    let _ = term_task.await;
+    serve_res
+}
+
+fn detect_supported_os() -> Result<SupportedOs> {
+    match xpanel_os::os_release::read_os_release() {
+        Ok(rel) => match DefaultOsDetector.classify_release(&rel) {
+            Ok(os) => Ok(os),
+            Err(err) => {
+                if std::env::var("XPANEL_ALLOW_DEV_OS").as_deref() == Ok("1") {
+                    tracing::warn!(error = %err, "allowing non-matrix OS due to XPANEL_ALLOW_DEV_OS=1");
+                    Ok(SupportedOs {
+                        family: OsFamily::Debian,
+                        id: SupportedOsId::Ubuntu,
+                        version_id: rel.version_id,
+                        major: 24,
+                        codename: rel.version_codename,
+                    })
+                } else {
+                    Err(err)
+                }
+            }
+        },
+        Err(err) => Err(err),
+    }
+}
+
+fn load_service_token() -> Result<String> {
+    if let Ok(token) = std::env::var("XPANEL_AGENT_TOKEN") {
+        if !token.trim().is_empty() {
+            return assert_agent_credential(token.trim());
+        }
+    }
+    let path = env_path("XPANEL_AGENT_TOKEN_FILE", DEFAULT_AGENT_TOKEN_PATH);
+    if Path::new(&path).exists() {
+        return load_agent_credential_file(&path);
+    }
     Err(XpanelError::new(
         ErrorCode::PreconditionFailed,
-        "xpanel-agent daemon is awaiting Wave 2 implementation",
+        "XPANEL_AGENT_TOKEN or root-owned agent token file is required",
     ))
+}
+
+fn resolve_allowed_uids(explicit: &[u32], socket_group: &str) -> Result<BTreeSet<u32>> {
+    let socket_gid = std::env::var("XPANEL_AGENT_SOCKET_GID")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .or_else(|| resolve_group_gid_by_name(socket_group))
+        .unwrap_or_else(|| unsafe { libc::getegid() });
+
+    let mut extra_uids: Vec<u32> = explicit.to_vec();
+    if let Ok(raw) = std::env::var("XPANEL_AGENT_PEER_UIDS") {
+        for part in raw.split(',') {
+            if let Ok(uid) = part.trim().parse::<u32>() {
+                extra_uids.push(uid);
+            }
+        }
+    }
+    let allow_root = std::env::var("XPANEL_AGENT_ALLOW_ROOT_PEER").as_deref() == Ok("1");
+    resolve_provisioned_peer_uids(socket_gid, &extra_uids, allow_root)
+}
+
+fn env_path(var_name: &str, default_path: &str) -> PathBuf {
+    std::env::var(var_name)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(default_path))
+}
+
+async fn wait_for_shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            let _ = sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }

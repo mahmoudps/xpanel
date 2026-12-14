@@ -16,8 +16,6 @@ napi = ["dep:napi", "dep:napi-derive"]
 
 [dependencies]
 libc.workspace = true
-nix.workspace = true
-thiserror.workspace = true
 xpanel-core.workspace = true
 napi = { workspace = true, optional = true }
 napi-derive = { workspace = true, optional = true }

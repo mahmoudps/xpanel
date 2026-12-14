@@ -1,5 +1,20 @@
-//! Core domain types, error taxonomy, validation contracts, and wire envelopes
+//! Core domain types, error taxonomy, validation contracts, authorization,
+//! catalog manifest, bilingual i18n, display formatting, and helper wire protocols
 //! shared across all xPanel Rust crates and native helpers.
+
+pub mod audit;
+pub mod authz;
+pub mod catalog;
+pub mod display;
+pub mod i18n;
+pub mod security;
+pub mod telemetry;
+pub mod validation;
+
+pub use authz::{Reseller, ResellerAcl, ResellerAclList};
+pub use catalog::Catalog;
+pub use i18n::{Locale, Translator, translator};
+pub use validation::DefaultNameValidator;
 
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -317,6 +332,35 @@ pub struct PlanCaps {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: Id,
+    pub name: String,
+    pub owner_id: Option<Id>,
+    pub feature_list_id: Id,
+    pub resources: ResourceLimits,
+    pub caps: PlanCaps,
+    pub dedicated_ip: bool,
+    pub shell: ShellAccess,
+    pub default_mailbox_quota_mb: Limit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforce_bandwidth: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureList {
+    pub id: Id,
+    pub name: String,
+    pub owner_id: Option<Id>,
+    pub disabled: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: Id,
     pub username: String,
@@ -373,6 +417,8 @@ pub mod rules {
     pub fn invalid(message: impl Into<String>) -> XpanelError {
         XpanelError::new(ErrorCode::Validation, message)
     }
+
+    pub use crate::validation::DefaultNameValidator;
 }
 
 /// Wire protocols shared between `xpanel-agent`, `xpanel-account-files`, and `xpanel-terminal-pty`.

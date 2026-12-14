@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
@@ -104,7 +104,21 @@ export function DataTable<T>({
   const visibleRowIds = useMemo(() => pagedRows.map(getRowId), [pagedRows, getRowId])
   const allVisibleSelected = visibleRowIds.length > 0 && visibleRowIds.every(id => selectedIds.has(id))
   const someVisibleSelected = !allVisibleSelected && visibleRowIds.some(id => selectedIds.has(id))
+  const rowIdSet = useMemo(() => new Set(rows.map(getRowId)), [rows, getRowId])
   const selectedRows = useMemo(() => rows.filter(r => selectedIds.has(getRowId(r))), [rows, selectedIds, getRowId])
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (rowIdSet.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [rowIdSet])
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -178,11 +192,11 @@ export function DataTable<T>({
         </div>
       )}
 
-      {selectedIds.size > 0 && (
-        <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={t('table.selectedCount', { count: formatNumber(selectedIds.size, locale) })}>
+      {selectedRows.length > 0 && (
+        <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}>
           <div className="flex items-center gap-3">
             <span className="text-[13px] leading-[20px] font-semibold text-accent tabular-nums">
-              {t('table.selectedCount', { count: formatNumber(selectedIds.size, locale) })}
+              {t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}
             </span>
             <Button
               variant="ghost"

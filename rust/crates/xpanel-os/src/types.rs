@@ -1,0 +1,1011 @@
+//! Domain and configuration contracts for OS profiles, installers, and service renderers.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use xpanel_core::{
+    AccountStatus, ApacheMpm, DomainKind, Engine, FpmMode, Id, Limit, OsFamily, PhpHandler,
+    SiteType,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageManager {
+    Apt,
+    Dnf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServiceRole {
+    Nginx,
+    Apache,
+    Openlitespeed,
+    Mariadb,
+    Postgresql,
+    Postfix,
+    Dovecot,
+    Opendkim,
+    Powerdns,
+    Redis,
+    Ftp,
+    Sshd,
+    Nftables,
+}
+
+impl ServiceRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nginx => "nginx",
+            Self::Apache => "apache",
+            Self::Openlitespeed => "openlitespeed",
+            Self::Mariadb => "mariadb",
+            Self::Postgresql => "postgresql",
+            Self::Postfix => "postfix",
+            Self::Dovecot => "dovecot",
+            Self::Opendkim => "opendkim",
+            Self::Powerdns => "powerdns",
+            Self::Redis => "redis",
+            Self::Ftp => "ftp",
+            Self::Sshd => "sshd",
+            Self::Nftables => "nftables",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PackageRole {
+    Nginx,
+    Apache,
+    Openlitespeed,
+    Mariadb,
+    Postgresql,
+    Postfix,
+    Dovecot,
+    Opendkim,
+    Powerdns,
+    Redis,
+    Ftp,
+    Sshd,
+    Nftables,
+    ApacheItk,
+    ApacheSuexec,
+    ApacheFcgi,
+    Quota,
+    Acme,
+    Modsecurity,
+    WebStats,
+    Webdav,
+    Caldav,
+}
+
+impl From<ServiceRole> for PackageRole {
+    fn from(r: ServiceRole) -> Self {
+        match r {
+            ServiceRole::Nginx => Self::Nginx,
+            ServiceRole::Apache => Self::Apache,
+            ServiceRole::Openlitespeed => Self::Openlitespeed,
+            ServiceRole::Mariadb => Self::Mariadb,
+            ServiceRole::Postgresql => Self::Postgresql,
+            ServiceRole::Postfix => Self::Postfix,
+            ServiceRole::Dovecot => Self::Dovecot,
+            ServiceRole::Opendkim => Self::Opendkim,
+            ServiceRole::Powerdns => Self::Powerdns,
+            ServiceRole::Redis => Self::Redis,
+            ServiceRole::Ftp => Self::Ftp,
+            ServiceRole::Sshd => Self::Sshd,
+            ServiceRole::Nftables => Self::Nftables,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsPaths {
+    pub apache_root: String,
+    pub apache_vhost_dir: String,
+    pub apache_modules_conf: String,
+    pub apache_user: String,
+    pub apache_ctl: String,
+    pub nginx_root: String,
+    pub nginx_vhost_dir: String,
+    pub nginx_user: String,
+    pub ols_root: String,
+    pub suexec_docroot: String,
+    pub systemd_dir: String,
+    pub nftables_conf: String,
+    pub sshd_config: String,
+    pub powerdns_conf: String,
+    pub postfix_dir: String,
+    pub dovecot_dir: String,
+    pub apache_main_conf: String,
+    pub apache_ports_conf: String,
+    pub apache_ssl_conf: Option<String>,
+    pub apache_welcome_conf: Option<String>,
+    pub apache_sites_available_dir: Option<String>,
+    pub apache_log_dir: String,
+    pub nginx_log_dir: String,
+    pub suexec_config_file: Option<String>,
+    pub sshd_config_dir: String,
+    pub powerdns_conf_dir: String,
+    pub postgresql_data_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsBinaries {
+    pub env: String,
+    pub systemctl: String,
+    pub nginx: String,
+    pub apt_get: Option<String>,
+    pub add_apt_repository: Option<String>,
+    pub a2enmod: Option<String>,
+    pub a2dismod: Option<String>,
+    pub a2disconf: Option<String>,
+    pub a2dissite: Option<String>,
+    pub adduser: Option<String>,
+    pub dnf: Option<String>,
+    pub postgresql_setup: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemdVerb {
+    Start,
+    Stop,
+    Restart,
+    Reload,
+    Enable,
+    Disable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SqlEngine {
+    Mariadb,
+    Postgresql,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum HostAction {
+    EnsureGroup {
+        name: String,
+        gid: u32,
+    },
+    EnsureUser {
+        name: String,
+        uid: u32,
+        gid: u32,
+        home: String,
+        shell: String,
+    },
+    DeleteUser {
+        name: String,
+    },
+    EnsureDir {
+        path: String,
+        mode: u32,
+        owner: String,
+        group: String,
+    },
+    RemovePath {
+        path: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetQuota {
+        user: String,
+        block_soft_kb: u64,
+        block_hard_kb: u64,
+        filesystem: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SiteQuota {
+        path: String,
+        project_id: u32,
+        limit_mb: u64,
+    },
+    SystemdDaemonReload,
+    Systemd {
+        verb: SystemdVerb,
+        unit: String,
+    },
+    SystemdSetProperty {
+        unit: String,
+        properties: BTreeMap<String, String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Exec {
+        argv: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_as_user: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        creates: Option<String>,
+    },
+    Sql {
+        engine: SqlEngine,
+        statements: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigTest {
+    pub name: String,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum InstallWarningCode {
+    ApacheSharedIdentity,
+    EdgeNotStarted,
+    SelinuxUnmanaged,
+    FirewalldConflict,
+    SuexecDocrootFixed,
+    SshSocketActivation,
+    ResolvedStubPort53,
+    ServicesNotStarted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallWarning {
+    pub code: InstallWarningCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedInstallOptions {
+    pub engine: Engine,
+    pub php_versions: Vec<String>,
+    pub with_mail: bool,
+    pub with_dns: bool,
+    pub with_ftp: bool,
+    pub apache_mpm: ApacheMpm,
+    pub with_mod_security: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_mariadb: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportedOsEntry {
+    pub id: crate::SupportedOsId,
+    pub name: String,
+    pub versions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseSourceBuild {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseFeature {
+    pub id: String,
+    pub packages: Vec<String>,
+    pub selected_by: Vec<String>,
+    pub builds: Vec<ReleaseSourceBuild>,
+    pub daemons_off: Vec<String>,
+}
+
+/// Complete OS profile matching `XpanelOsProfile` from `packages/os/src/types.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XpanelOsProfile {
+    pub family: OsFamily,
+    pub id: crate::SupportedOsId,
+    pub version_id: String,
+    pub major: u16,
+    pub codename: String,
+    pub package_manager: PackageManager,
+    pub bootstrap_packages: Vec<String>,
+    pub extra_system_users: Vec<String>,
+    pub packages: BTreeMap<PackageRole, Vec<String>>,
+    pub services: BTreeMap<ServiceRole, String>,
+    pub php_fpm_socket_dir: String,
+    pub ssh_socket_unit: Option<String>,
+    pub paths: OsPaths,
+    pub bin: OsBinaries,
+}
+
+// ---- Web / Edge / Domain / Server settings ------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostHeaderMode {
+    Client,
+    Upstream,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyHeader {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyOptions {
+    pub websocket: bool,
+    pub host_header: HostHeaderMode,
+    #[serde(default)]
+    pub headers: Vec<ProxyHeader>,
+}
+
+impl Default for ProxyOptions {
+    fn default() -> Self {
+        Self {
+            websocket: true,
+            host_header: HostHeaderMode::Client,
+            headers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FpmSettings {
+    pub mode: FpmMode,
+    pub max_children: u32,
+    pub start_servers: u32,
+    pub min_spare_servers: u32,
+    pub max_spare_servers: u32,
+    pub max_requests: u32,
+    pub process_idle_timeout_sec: u32,
+}
+
+impl Default for FpmSettings {
+    fn default() -> Self {
+        Self {
+            mode: FpmMode::Ondemand,
+            max_children: 4,
+            start_servers: 2,
+            min_spare_servers: 1,
+            max_spare_servers: 3,
+            max_requests: 500,
+            process_idle_timeout_sec: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhpSettings {
+    pub version: String,
+    pub handler: PhpHandler,
+    pub fpm: FpmSettings,
+    #[serde(default)]
+    pub ini: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainRedirect {
+    pub to: String,
+    pub code: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteDenyRule {
+    pub name: String,
+    pub directory: String,
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteTraffic {
+    pub site_connections: Option<u32>,
+    pub ip_connections: Option<u32>,
+    pub rate_kb_per_connection: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteExpiryReminder {
+    pub address: String,
+    pub days: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor_log_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_rules: Option<Vec<SiteDenyRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<SiteTraffic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by_owner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry_reminder: Option<SiteExpiryReminder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountEdgePolicyExt {
+    #[serde(default)]
+    pub deny: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Domain {
+    pub id: Id,
+    pub account_id: Id,
+    pub name: String,
+    pub kind: DomainKind,
+    pub parent_id: Option<Id>,
+    pub doc_root: String,
+    pub site_type: SiteType,
+    pub upstream: Option<String>,
+    pub redirect: Option<DomainRedirect>,
+    pub php: PhpSettings,
+    pub wildcard: bool,
+    pub certificate_id: Option<Id>,
+    pub suspended: bool,
+    pub expires_at: Option<String>,
+    pub path_quota_mb: Limit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<ProxyOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_https: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<SiteOptions>,
+}
+
+/// Extended account metadata needed by edge/bandwidth/probe renderers alongside `xpanel_core::Account`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRenderExt {
+    #[serde(flatten)]
+    pub account: xpanel_core::Account,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_limited_month: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ips: Vec<String>,
+}
+
+impl From<xpanel_core::Account> for AccountRenderExt {
+    fn from(account: xpanel_core::Account) -> Self {
+        Self {
+            account,
+            bandwidth_limited_month: None,
+            extra_ips: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CertificateSource {
+    Acme,
+    Upload,
+    SelfSigned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AcmeChallengeType {
+    Http01,
+    Dns01,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Certificate {
+    pub id: Id,
+    pub account_id: Option<Id>,
+    pub names: Vec<String>,
+    pub source: CertificateSource,
+    pub challenge: Option<AcmeChallengeType>,
+    pub not_after: String,
+    pub auto_renew: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultSiteResponse {
+    Reject,
+    Redirect,
+    Site,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultSitePolicy {
+    pub response: DefaultSiteResponse,
+    pub redirect_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    pub refuse_https: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TlsProtocol {
+    #[serde(rename = "TLSv1.2")]
+    TlsV1_2,
+    #[serde(rename = "TLSv1.3")]
+    TlsV1_3,
+}
+
+impl TlsProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TlsV1_2 => "TLSv1.2",
+            Self::TlsV1_3 => "TLSv1.3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GzipSettings {
+    pub enabled: bool,
+    pub level: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebIncludes {
+    pub apache_pre_main: String,
+    pub apache_pre_vhost: String,
+    pub apache_post_vhost: String,
+    pub nginx_http: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerWebSettings {
+    pub timeout_sec: u32,
+    pub client_max_body_mb: u32,
+    pub tls_protocols: Vec<TlsProtocol>,
+    pub tls_ciphers: String,
+    pub gzip: GzipSettings,
+    pub directory_index: Vec<String>,
+    pub rlimit_mem_mb: Option<u64>,
+    pub rlimit_cpu_sec: Option<u64>,
+    pub includes: WebIncludes,
+}
+
+impl Default for ServerWebSettings {
+    fn default() -> Self {
+        Self {
+            timeout_sec: 300,
+            client_max_body_mb: 128,
+            tls_protocols: vec![TlsProtocol::TlsV1_2, TlsProtocol::TlsV1_3],
+            tls_ciphers: "HIGH:!aNULL:!MD5".to_string(),
+            gzip: GzipSettings {
+                enabled: true,
+                level: 1,
+            },
+            directory_index: vec![
+                "index.php".to_string(),
+                "index.html".to_string(),
+                "index.htm".to_string(),
+            ],
+            rlimit_mem_mb: None,
+            rlimit_cpu_sec: None,
+            includes: WebIncludes::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkerProcesses {
+    Auto(String),
+    Count(u32),
+}
+
+impl std::fmt::Display for WorkerProcesses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto(s) => f.write_str(s),
+            Self::Count(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxWorkers {
+    pub worker_processes: WorkerProcesses,
+    pub worker_connections: u32,
+    pub worker_rlimit_nofile: u32,
+    pub multi_accept: bool,
+    pub keepalive_timeout_sec: u32,
+}
+
+impl Default for NginxWorkers {
+    fn default() -> Self {
+        Self {
+            worker_processes: WorkerProcesses::Auto("auto".to_string()),
+            worker_connections: 2048,
+            worker_rlimit_nofile: 8192,
+            multi_accept: true,
+            keepalive_timeout_sec: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApacheWorkers {
+    pub start_servers: u32,
+    pub min_spare_servers: u32,
+    pub max_spare_servers: u32,
+    pub max_request_workers: u32,
+    pub max_connections_per_child: u32,
+    pub server_limit: u32,
+}
+
+impl Default for ApacheWorkers {
+    fn default() -> Self {
+        Self {
+            start_servers: 5,
+            min_spare_servers: 2,
+            max_spare_servers: 10,
+            max_request_workers: 50,
+            max_connections_per_child: 1000,
+            server_limit: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NginxHttp2Style {
+    Listen,
+    Directive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModsecurityRuleEngine {
+    On,
+    DetectionOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorRuleFile {
+    pub vendor: String,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModsecuritySettings {
+    pub engine_conf: String,
+    pub crs_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_engine: Option<ModsecurityRuleEngine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crs_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_files: Option<Vec<VendorRuleFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_rules: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WafGlobalPolicy {
+    #[serde(default)]
+    pub deny_ips: Vec<String>,
+    #[serde(default)]
+    pub deny_paths: Vec<String>,
+    #[serde(default)]
+    pub deny_user_agents: Vec<String>,
+    #[serde(default)]
+    pub trusted_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_status: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RatePer {
+    Second,
+    Minute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WafRateLimit {
+    pub requests: u32,
+    pub per: RatePer,
+    pub burst: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodelay: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WafSitePolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub deny_ips: Vec<String>,
+    #[serde(default)]
+    pub deny_paths: Vec<String>,
+    #[serde(default)]
+    pub deny_user_agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<WafRateLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conn_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_mb: Option<Limit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modsecurity: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modsecurity: Option<ModsecuritySettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waf: Option<WafGlobalPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_proxies: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_ip_header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_max_body_mb: Option<Limit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_cache_max_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http2: Option<NginxHttp2Style>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_reject_handshake: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nginx_module_includes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolvers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSettings {
+    pub hostname: String,
+    pub nameservers: Vec<String>,
+    pub admin_email: String,
+    pub engine: Engine,
+    pub apache_mpm: ApacheMpm,
+    pub panel_port: u16,
+    pub ssh_port: u16,
+    pub nginx: NginxWorkers,
+    pub apache: ApacheWorkers,
+    pub backend_port: u16,
+    pub backend_tls_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_site: Option<DefaultSitePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_php_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<ServerWebSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<EdgeExtras>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ttl: Option<u32>,
+}
+
+// ---- Firewall ----------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallAction {
+    Accept,
+    Drop,
+    Reject,
+}
+
+impl FirewallAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::Drop => "drop",
+            Self::Reject => "reject",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FirewallRuleKind {
+    Port,
+    Ip,
+    Forward,
+    Icmp,
+    PrefixList,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallProtocol {
+    Tcp,
+    Udp,
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallRule {
+    pub id: Id,
+    pub kind: FirewallRuleKind,
+    pub action: FirewallAction,
+    pub protocol: Option<FirewallProtocol>,
+    pub port: Option<String>,
+    pub source: Option<String>,
+    pub forward_to: Option<String>,
+    pub list: Option<String>,
+    pub comment: String,
+    pub enabled: bool,
+}
+
+// ---- Account Ref (for mail/ftp/systemd) --------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRef {
+    pub username: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: String,
+}
+
+impl From<&xpanel_core::Account> for AccountRef {
+    fn from(a: &xpanel_core::Account) -> Self {
+        Self {
+            username: a.username.clone(),
+            uid: a.uid,
+            gid: a.gid,
+            home: a.home.clone(),
+        }
+    }
+}
+
+// ---- DNS / PowerDNS / BIND ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ZoneRecordType {
+    Soa,
+    Ns,
+    A,
+    Aaaa,
+    Cname,
+    Mx,
+    Txt,
+    Srv,
+    Caa,
+}
+
+impl ZoneRecordType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Soa => "SOA",
+            Self::Ns => "NS",
+            Self::A => "A",
+            Self::Aaaa => "AAAA",
+            Self::Cname => "CNAME",
+            Self::Mx => "MX",
+            Self::Txt => "TXT",
+            Self::Srv => "SRV",
+            Self::Caa => "CAA",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_uppercase().as_str() {
+            "SOA" => Some(Self::Soa),
+            "NS" => Some(Self::Ns),
+            "A" => Some(Self::A),
+            "AAAA" => Some(Self::Aaaa),
+            "CNAME" => Some(Self::Cname),
+            "MX" => Some(Self::Mx),
+            "TXT" => Some(Self::Txt),
+            "SRV" => Some(Self::Srv),
+            "CAA" => Some(Self::Caa),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneRecord {
+    pub zone: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub record_type: ZoneRecordType,
+    pub ttl: u32,
+    pub content: String,
+    pub priority: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordInput {
+    pub zone: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub ttl: u32,
+    pub content: String,
+    #[serde(default)]
+    pub priority: Option<u16>,
+}
+
+// ---- Validation status helper ------------------------------------------------------------------
+
+pub fn status_is_active(status: AccountStatus) -> bool {
+    matches!(status, AccountStatus::Active)
+}
+
+pub fn domain_kind_str(kind: DomainKind) -> &'static str {
+    match kind {
+        DomainKind::Primary => "primary",
+        DomainKind::Addon => "addon",
+        DomainKind::Alias => "alias",
+        DomainKind::Subdomain => "subdomain",
+    }
+}
+
+pub fn site_type_str(site_type: SiteType) -> &'static str {
+    match site_type {
+        SiteType::Php => "php",
+        SiteType::Static => "static",
+        SiteType::Proxy => "proxy",
+        SiteType::Node => "node",
+        SiteType::Python => "python",
+    }
+}
+
+pub fn php_handler_str(handler: PhpHandler) -> &'static str {
+    match handler {
+        PhpHandler::Fpm => "fpm",
+        PhpHandler::Cgi => "cgi",
+        PhpHandler::Suphp => "suphp",
+        PhpHandler::Lsphp => "lsphp",
+    }
+}
+
+pub fn fpm_mode_str(mode: FpmMode) -> &'static str {
+    match mode {
+        FpmMode::Ondemand => "ondemand",
+        FpmMode::Dynamic => "dynamic",
+        FpmMode::Static => "static",
+    }
+}

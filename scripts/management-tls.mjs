@@ -156,7 +156,7 @@ export function renderIngress(config, generation, http2, options = {}) {
   const shared443 = sharedListen(config, 443, http2 === 'listen' ? ' ssl http2' : ' ssl') + (http2 === 'directive' ? '\n    http2 on;' : '')
   const certificate = `${PATHS.certs}/${generation}`
   const tls = `    ssl_certificate ${certificate}/fullchain.pem;\n    ssl_certificate_key ${certificate}/privkey.pem;\n    include ${PATHS.tlsPolicy};`
-  const csp = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;"
+  const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;"
   const staticSecurityHeaders = cacheControl => `        add_header Cache-Control "${cacheControl}" always;
         add_header X-Content-Type-Options nosniff always;
         add_header Strict-Transport-Security "max-age=31536000" always;
@@ -282,6 +282,24 @@ ${staticSecurityHeaders('no-store')}
         root ${spaRoot};
         try_files /index.html =404;
 ${staticSecurityHeaders('no-store')}
+    }
+    location ^~ /fonts/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        root ${spaRoot};
+        try_files $uri =404;
+${staticSecurityHeaders('public, max-age=31536000, immutable')}
+    }
+    location ^~ /assets/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        root ${spaRoot};
+        try_files $uri @ssr_assets_proxy;
+${staticSecurityHeaders('public, max-age=31536000, immutable')}
+    }
+    location @ssr_assets_proxy {
+        internal;
+${proxy(point)}
     }`
   const ssrLocations = point => `${spaPreview ? `${previewLocations(point)}\n` : ''}    location / {
 ${proxy(point)}

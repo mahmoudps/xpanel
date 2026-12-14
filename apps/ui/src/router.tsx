@@ -4,7 +4,7 @@ import { AppShell } from './components/AppShell.tsx'
 import { Card } from './components/Card.tsx'
 import { ErrorState } from './components/ErrorState.tsx'
 import { PageHeader } from './components/PageHeader.tsx'
-import { Skeleton } from './components/Skeleton.tsx'
+import { Skeleton, TableSkeleton } from './components/Skeleton.tsx'
 import { StatusBadge } from './components/StatusBadge.tsx'
 import { useAuth } from './lib/auth-context.tsx'
 import { useI18n } from './lib/i18n.tsx'
@@ -25,6 +25,15 @@ function BootFallback() {
         <Skeleton heightClass="h-10" widthClass="w-40" />
         <Skeleton heightClass="h-64" />
       </div>
+    </div>
+  )
+}
+
+function WorkspaceFallback() {
+  return (
+    <div className="space-y-6" aria-busy="true">
+      <Skeleton heightClass="h-12" widthClass="w-72" />
+      <TableSkeleton rows={5} columns={4} />
     </div>
   )
 }
@@ -92,7 +101,7 @@ export function AppRouter() {
 
   return (
     <AppShell>
-      <Suspense fallback={<BootFallback />}>
+      <Suspense fallback={<WorkspaceFallback />}>
         <Routes>
           <Route path="/" element={<Navigate to={`${homeRoute}${search}`} replace />} />
           <Route path="/panel" element={<Navigate to={`${homeRoute}${search}`} replace />} />

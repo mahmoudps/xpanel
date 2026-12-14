@@ -1,0 +1,928 @@
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  ActionMenu,
+  Bdi,
+  Button,
+  ConfirmDialog,
+  DataTable,
+  Drawer,
+  ErrorState,
+  Field,
+  Input,
+  LiveReadState,
+  PageHeader,
+  Select,
+  StatusBadge,
+  Switch,
+  TableSkeleton,
+  Tabs,
+  useToast,
+  type DataTableColumn,
+  type TabItem,
+} from '../../../components/index.ts'
+import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { formatNumber } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { useDomainCopy } from './labels.ts'
+import { parseApiError, useDomainHeader } from './shared.tsx'
+import type {
+  DomainItem,
+  DomainWorkspaceResponse,
+  ProxyHeaderEntry,
+  ProxyProjectItem,
+  ProxyProjectsResponse,
+  ProxyRuleItem,
+  ProxyRulesResponse,
+  WorkspacePageProps,
+} from './types.ts'
+
+export function ReverseProxyPage(props: WorkspacePageProps) {
+  const { page } = props
+  const { t } = useI18n()
+  const { locale, copy } = useDomainCopy()
+  const { pageTitle, breadcrumbs } = useDomainHeader(props)
+  const { pushToast } = useToast()
+
+  const [activeTab, setActiveTab] = useState('domain-mode')
+  const [domainWorkspace, setDomainWorkspace] = useState<DomainWorkspaceResponse | null>(null)
+  const [rulesView, setRulesView] = useState<ProxyRulesResponse | null>(null)
+  const [projectsView, setProjectsView] = useState<ProxyProjectsResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  // Domain mode Drawer
+  const [modeTarget, setModeTarget] = useState<DomainItem | null>(null)
+  const [modeSiteType, setModeSiteType] = useState<'proxy' | 'php' | 'static'>('proxy')
+  const [modeUpstream, setModeUpstream] = useState('')
+  const [modeWebsocket, setModeWebsocket] = useState(true)
+  const [modeHostHeader, setModeHostHeader] = useState<'client' | 'upstream'>('client')
+  const [modeHeaders, setModeHeaders] = useState<ProxyHeaderEntry[]>([])
+  const [modeSaving, setModeSaving] = useState(false)
+  const [modeError, setModeError] = useState<string | null>(null)
+
+  // Path rule Drawer
+  const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false)
+  const [editingRule, setEditingRule] = useState<ProxyRuleItem | null>(null)
+  const [ruleDomainId, setRuleDomainId] = useState('')
+  const [rulePath, setRulePath] = useState('/api')
+  const [ruleTarget, setRuleTarget] = useState('http://127.0.0.1:3000')
+  const [ruleWebsocket, setRuleWebsocket] = useState(true)
+  const [ruleHostHeader, setRuleHostHeader] = useState<'client' | 'upstream'>('client')
+  const [ruleSaving, setRuleSaving] = useState(false)
+  const [ruleError, setRuleError] = useState<string | null>(null)
+  const [deleteRuleTarget, setDeleteRuleTarget] = useState<ProxyRuleItem | null>(null)
+
+  // Project Drawer
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState(false)
+  const [editingProject, setEditingProject] = useState<ProxyProjectItem | null>(null)
+  const [projectName, setProjectName] = useState('')
+  const [projectDomainsText, setProjectDomainsText] = useState('')
+  const [projectPath, setProjectPath] = useState('/')
+  const [projectTarget, setProjectTarget] = useState('http://127.0.0.1:3000')
+  const [projectHostHeader, setProjectHostHeader] = useState<'client' | 'upstream'>('client')
+  const [projectWebsocket, setProjectWebsocket] = useState(true)
+  const [projectCache, setProjectCache] = useState(true)
+  const [projectGzip, setProjectGzip] = useState(true)
+  const [projectSsl, setProjectSsl] = useState(false)
+  const [projectNote, setProjectNote] = useState('')
+  const [projectSaving, setProjectSaving] = useState(false)
+  const [projectError, setProjectError] = useState<string | null>(null)
+  const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProxyProjectItem | null>(null)
+
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const [domRes, ruleRes, projRes] = await Promise.all([
+        apiGet<DomainWorkspaceResponse>('/api/domains'),
+        apiGet<ProxyRulesResponse>('/api/account/domains/proxy-rules'),
+        apiGet<ProxyProjectsResponse>('/api/account/proxy-projects'),
+      ])
+      setDomainWorkspace(domRes)
+      setRulesView(ruleRes)
+      setProjectsView(projRes)
+    } catch (err) {
+      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [t])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const domains = domainWorkspace?.domains ?? []
+  const aliasParentIds = useMemo(
+    () => new Set(domains.filter(d => d.kind === 'alias' && d.parentId).map(d => d.parentId!)),
+    [domains],
+  )
+
+  const openModeDrawer = useCallback((domain: DomainItem) => {
+    setModeTarget(domain)
+    setModeSiteType(domain.siteType === 'proxy' ? 'proxy' : domain.siteType === 'static' ? 'static' : 'php')
+    setModeUpstream(domain.upstream ?? 'http://127.0.0.1:3000')
+    setModeWebsocket(domain.proxy?.websocket ?? true)
+    setModeHostHeader(domain.proxy?.hostHeader ?? 'client')
+    setModeHeaders([...(domain.proxy?.headers ?? [])])
+    setModeError(null)
+  }, [])
+
+  const handleSaveDomainMode = async () => {
+    if (!modeTarget || !domainWorkspace) return
+    setModeSaving(true)
+    setModeError(null)
+    try {
+      const payload: Record<string, unknown> = {
+        expectedRevision: domainWorkspace.revision,
+        siteType: modeSiteType,
+      }
+      if (modeSiteType === 'proxy') {
+        payload.upstream = modeUpstream.trim()
+        payload.proxy = {
+          websocket: modeWebsocket,
+          hostHeader: modeHostHeader,
+          headers: modeHeaders.filter(h => h.name.trim() && h.value.trim()),
+        }
+      }
+      const res = await apiPut<DomainWorkspaceResponse>(`/api/domains/${modeTarget.id}/reverse-proxy`, payload)
+      if (res.domains && res.revision) {
+        setDomainWorkspace(res)
+      } else {
+        await loadAll()
+      }
+      setModeTarget(null)
+      pushToast({ title: copy.common.saved, tone: 'ok' })
+    } catch (err) {
+      const parsed = parseApiError(err, copy.common.saveFailed)
+      setModeError(parsed.message)
+      pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setModeSaving(false)
+    }
+  }
+
+  const eligibleRuleDomains = useMemo(
+    () => (rulesView?.domains ?? []).filter(d => !d.blocked),
+    [rulesView?.domains],
+  )
+
+  const openAddRuleDrawer = useCallback(() => {
+    setEditingRule(null)
+    setRuleDomainId(eligibleRuleDomains[0]?.id ?? '')
+    setRulePath('/api')
+    setRuleTarget('http://127.0.0.1:3000')
+    setRuleWebsocket(true)
+    setRuleHostHeader('client')
+    setRuleError(null)
+    setRuleDrawerOpen(true)
+  }, [eligibleRuleDomains])
+
+  const openEditRuleDrawer = useCallback((rule: ProxyRuleItem) => {
+    setEditingRule(rule)
+    setRuleDomainId(rule.domainId ?? '')
+    setRulePath(rule.path)
+    setRuleTarget(rule.target)
+    setRuleWebsocket(rule.websocket)
+    setRuleHostHeader(rule.hostHeader)
+    setRuleError(null)
+    setRuleDrawerOpen(true)
+  }, [])
+
+  const handleSaveRule = async () => {
+    if (!rulesView) return
+    setRuleSaving(true)
+    setRuleError(null)
+    try {
+      if (editingRule) {
+        const updated = await apiPut<ProxyRulesResponse>(
+          `/api/account/domains/proxy-rules/${encodeURIComponent(editingRule.domain)}`,
+          {
+            expectedRevision: rulesView.revision,
+            path: rulePath.trim(),
+            target: ruleTarget.trim(),
+            websocket: ruleWebsocket,
+            hostHeader: ruleHostHeader,
+            headers: editingRule.headers,
+          },
+        )
+        setRulesView(updated)
+      } else {
+        const updated = await apiPost<ProxyRulesResponse>('/api/account/domains/proxy-rules', {
+          expectedRevision: rulesView.revision,
+          domainId: ruleDomainId,
+          path: rulePath.trim(),
+          target: ruleTarget.trim(),
+          websocket: ruleWebsocket,
+          hostHeader: ruleHostHeader,
+          headers: [],
+        })
+        setRulesView(updated)
+      }
+      setRuleDrawerOpen(false)
+      pushToast({ title: copy.common.saved, tone: 'ok' })
+    } catch (err) {
+      const parsed = parseApiError(err, copy.common.saveFailed)
+      setRuleError(parsed.message)
+      pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setRuleSaving(false)
+    }
+  }
+
+  const handleDeleteRule = async () => {
+    if (!deleteRuleTarget || !rulesView) return
+    const updated = await apiDelete<ProxyRulesResponse>(
+      `/api/account/domains/proxy-rules/${encodeURIComponent(deleteRuleTarget.domain)}`,
+      {
+        expectedRevision: rulesView.revision,
+        path: deleteRuleTarget.path,
+      },
+    )
+    setRulesView(updated)
+    pushToast({ title: copy.common.deleted, description: `${deleteRuleTarget.domain}${deleteRuleTarget.path}`, tone: 'ok' })
+  }
+
+  const openAddProjectDrawer = useCallback(() => {
+    setEditingProject(null)
+    setProjectName('')
+    setProjectDomainsText('')
+    setProjectPath('/')
+    setProjectTarget('http://127.0.0.1:3000')
+    setProjectHostHeader('client')
+    setProjectWebsocket(true)
+    setProjectCache(true)
+    setProjectGzip(true)
+    setProjectSsl(false)
+    setProjectNote('')
+    setProjectError(null)
+    setProjectDrawerOpen(true)
+  }, [])
+
+  const openEditProjectDrawer = useCallback((project: ProxyProjectItem) => {
+    setEditingProject(project)
+    setProjectName(project.name)
+    setProjectDomainsText(project.domains.join(', '))
+    setProjectPath(project.rules[0]?.path ?? '/')
+    setProjectTarget(project.rules[0]?.target ?? 'http://127.0.0.1:3000')
+    setProjectHostHeader(project.rules[0]?.hostHeader ?? 'client')
+    setProjectWebsocket(project.rules[0]?.websocket ?? true)
+    setProjectCache(project.cache)
+    setProjectGzip(project.gzip)
+    setProjectSsl(project.ssl.enabled)
+    setProjectNote(project.note)
+    setProjectError(null)
+    setProjectDrawerOpen(true)
+  }, [])
+
+  const handleSaveProject = async () => {
+    if (!projectsView) return
+    setProjectSaving(true)
+    setProjectError(null)
+    try {
+      const domainList = projectDomainsText.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+      if (editingProject) {
+        const updated = await apiPut<ProxyProjectsResponse>(`/api/account/proxy-projects/${editingProject.id}`, {
+          expectedRevision: projectsView.revision,
+          name: projectName.trim(),
+          domains: domainList,
+          note: projectNote.trim(),
+          cache: projectCache,
+          gzip: projectGzip,
+          ssl: projectSsl,
+        })
+        setProjectsView(updated)
+      } else {
+        const updated = await apiPost<ProxyProjectsResponse>('/api/account/proxy-projects', {
+          expectedRevision: projectsView.revision,
+          name: projectName.trim(),
+          domains: domainList,
+          path: projectPath.trim() || '/',
+          target: projectTarget.trim(),
+          websocket: projectWebsocket,
+          hostHeader: projectHostHeader,
+          cache: projectCache,
+          gzip: projectGzip,
+          ssl: projectSsl,
+          note: projectNote.trim(),
+        })
+        setProjectsView(updated)
+      }
+      setProjectDrawerOpen(false)
+      pushToast({ title: copy.common.saved, tone: 'ok' })
+    } catch (err) {
+      const parsed = parseApiError(err, copy.common.saveFailed)
+      setProjectError(parsed.message)
+      pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setProjectSaving(false)
+    }
+  }
+
+  const handleDeleteProject = async () => {
+    if (!deleteProjectTarget || !projectsView) return
+    const updated = await apiDelete<ProxyProjectsResponse>(`/api/account/proxy-projects/${deleteProjectTarget.id}`, {
+      expectedRevision: projectsView.revision,
+    })
+    setProjectsView(updated)
+    pushToast({ title: copy.common.deleted, description: deleteProjectTarget.name, tone: 'ok' })
+  }
+
+  const domainColumns = useMemo<DataTableColumn<DomainItem>[]>(() => [
+    {
+      id: 'domain',
+      header: copy.common.domain,
+      sortValue: d => d.name,
+      mobileRole: 'primary',
+      cell: d => <span className="font-semibold text-text"><Bdi>{d.name}</Bdi></span>,
+    },
+    {
+      id: 'siteType',
+      header: copy.reverseProxy.servingMode,
+      sortValue: d => d.siteType,
+      mobileRole: 'metric',
+      cell: d => (
+        <StatusBadge
+          tone={d.siteType === 'proxy' ? 'info' : 'neutral'}
+          label={
+            d.siteType === 'proxy'
+              ? copy.reverseProxy.modeProxy
+              : d.siteType === 'static'
+                ? copy.reverseProxy.modeStatic
+                : copy.reverseProxy.modePhp
+          }
+        />
+      ),
+    },
+    {
+      id: 'upstream',
+      header: copy.reverseProxy.upstreamUrl,
+      sortValue: d => d.upstream ?? '',
+      mobileRole: 'secondary',
+      cell: d => (
+        d.upstream ? <span className="font-mono text-[13px] text-text-2"><Bdi>{d.upstream}</Bdi></span> : <span className="text-muted">—</span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: copy.common.actions,
+      align: 'end',
+      mobileRole: 'actions',
+      cell: (d) => {
+        const blocked = d.kind === 'alias' || Boolean(d.redirect) || aliasParentIds.has(d.id) || !['php', 'static', 'proxy'].includes(d.siteType)
+        return (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={blocked}
+            onClick={() => openModeDrawer(d)}
+          >
+            {copy.reverseProxy.configureProxy}
+          </Button>
+        )
+      },
+    },
+  ], [copy, aliasParentIds, openModeDrawer])
+
+  const ruleColumns = useMemo<DataTableColumn<ProxyRuleItem>[]>(() => [
+    {
+      id: 'domain',
+      header: copy.common.domain,
+      sortValue: r => r.domain,
+      mobileRole: 'primary',
+      cell: r => <span className="font-semibold text-text"><Bdi>{r.domain}</Bdi></span>,
+    },
+    {
+      id: 'path',
+      header: copy.reverseProxy.pathPrefix,
+      sortValue: r => r.path,
+      mobileRole: 'secondary',
+      cell: r => <span className="font-mono text-text"><Bdi>{r.path}</Bdi></span>,
+    },
+    {
+      id: 'target',
+      header: copy.reverseProxy.upstreamUrl,
+      sortValue: r => r.target,
+      cell: r => <span className="font-mono text-[13px] text-text-2"><Bdi>{r.target}</Bdi></span>,
+    },
+    {
+      id: 'ws',
+      header: copy.reverseProxy.websocketLabel,
+      mobileRole: 'metric',
+      cell: r => <StatusBadge tone={r.websocket ? 'ok' : 'neutral'} label={r.websocket ? copy.common.yes : copy.common.no} />,
+    },
+    {
+      id: 'actions',
+      header: copy.common.actions,
+      align: 'end',
+      mobileRole: 'actions',
+      cell: r => (
+        <ActionMenu
+          items={[
+            {
+              id: 'edit',
+              label: t('common.edit'),
+              icon: <Pencil className="size-4" />,
+              onSelect: () => openEditRuleDrawer(r),
+            },
+            {
+              id: 'delete',
+              label: t('common.delete'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              onSelect: () => setDeleteRuleTarget(r),
+            },
+          ]}
+        />
+      ),
+    },
+  ], [copy, t, openEditRuleDrawer])
+
+  const projectColumns = useMemo<DataTableColumn<ProxyProjectItem>[]>(() => [
+    {
+      id: 'name',
+      header: copy.reverseProxy.projectName,
+      sortValue: p => p.name,
+      mobileRole: 'primary',
+      cell: p => <span className="font-semibold text-text">{p.name}</span>,
+    },
+    {
+      id: 'domains',
+      header: copy.reverseProxy.projectDomains,
+      mobileRole: 'secondary',
+      cell: p => <span className="font-mono text-[13px] text-text-2"><Bdi>{p.domains.join(', ')}</Bdi></span>,
+    },
+    {
+      id: 'rules',
+      header: copy.reverseProxy.rulesCount,
+      numeric: true,
+      sortValue: p => p.rules.length,
+      mobileRole: 'metric',
+      cell: p => <span className="tabular-nums text-text">{formatNumber(p.rules.length, locale)}</span>,
+    },
+    {
+      id: 'actions',
+      header: copy.common.actions,
+      align: 'end',
+      mobileRole: 'actions',
+      cell: p => (
+        <ActionMenu
+          items={[
+            {
+              id: 'edit',
+              label: t('common.edit'),
+              icon: <Pencil className="size-4" />,
+              onSelect: () => openEditProjectDrawer(p),
+            },
+            {
+              id: 'delete',
+              label: t('common.delete'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              onSelect: () => setDeleteProjectTarget(p),
+            },
+          ]}
+        />
+      ),
+    },
+  ], [copy, locale, t, openEditProjectDrawer])
+
+  const tabItems = useMemo<TabItem[]>(() => [
+    {
+      value: 'domain-mode',
+      label: copy.reverseProxy.tabDomainMode,
+      content: (
+        <DataTable
+          rows={domains}
+          columns={domainColumns}
+          getRowId={d => d.id}
+          getRowLabel={d => d.name}
+          searchable
+          searchPlaceholder={copy.domains.searchPlaceholder}
+          searchMatcher={(d, q) => d.name.toLowerCase().includes(q) || (d.upstream?.toLowerCase().includes(q) ?? false)}
+        />
+      ),
+    },
+    {
+      value: 'path-rules',
+      label: copy.reverseProxy.tabPathRules,
+      content: (
+        <DataTable
+          rows={rulesView?.rules ?? []}
+          columns={ruleColumns}
+          getRowId={r => `${r.domain}:${r.path}`}
+          getRowLabel={r => `${r.domain}${r.path}`}
+          searchable
+          searchPlaceholder={copy.redirects.searchPlaceholder}
+          searchMatcher={(r, q) => r.domain.toLowerCase().includes(q) || r.path.toLowerCase().includes(q) || r.target.toLowerCase().includes(q)}
+        />
+      ),
+    },
+    {
+      value: 'projects',
+      label: copy.reverseProxy.tabProjects,
+      content: (
+        <DataTable
+          rows={projectsView?.projects ?? []}
+          columns={projectColumns}
+          getRowId={p => p.id}
+          getRowLabel={p => p.name}
+          searchable
+          searchPlaceholder={copy.domains.searchPlaceholder}
+          searchMatcher={(p, q) => p.name.toLowerCase().includes(q) || p.domains.some(d => d.includes(q))}
+        />
+      ),
+    },
+  ], [copy, domains, domainColumns, rulesView?.rules, ruleColumns, projectsView?.projects, projectColumns])
+
+  const primaryAction = useMemo(() => {
+    if (activeTab === 'projects') {
+      return {
+        label: copy.reverseProxy.addProject,
+        icon: <Plus className="size-4" />,
+        onClick: openAddProjectDrawer,
+      }
+    }
+    if (activeTab === 'path-rules') {
+      return {
+        label: copy.reverseProxy.addPathRule,
+        icon: <Plus className="size-4" />,
+        disabled: eligibleRuleDomains.length === 0,
+        onClick: openAddRuleDrawer,
+      }
+    }
+    return {
+      label: copy.reverseProxy.addPathRule,
+      icon: <Plus className="size-4" />,
+      disabled: eligibleRuleDomains.length === 0,
+      onClick: () => {
+        setActiveTab('path-rules')
+        openAddRuleDrawer()
+      },
+    }
+  }, [activeTab, copy.reverseProxy, eligibleRuleDomains.length, openAddProjectDrawer, openAddRuleDrawer])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
+        primaryAction={primaryAction}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              void loadAll()
+            },
+          },
+        ]}
+      />
+
+      {loadError ? (
+        <ErrorState
+          message={loadError}
+          onRetry={() => {
+            void loadAll()
+          }}
+        />
+      ) : loading && !domainWorkspace ? (
+        <TableSkeleton rows={5} columns={4} />
+      ) : (
+        <Tabs items={tabItems} value={activeTab} onValueChange={setActiveTab} />
+      )}
+
+      <Drawer
+        open={Boolean(modeTarget)}
+        onOpenChange={(open) => {
+          if (!open && !modeSaving) setModeTarget(null)
+        }}
+        title={modeTarget ? modeTarget.name : copy.reverseProxy.configureProxy}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setModeTarget(null)} disabled={modeSaving}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              loading={modeSaving}
+              onClick={() => {
+                void handleSaveDomainMode()
+              }}
+            >
+              {t('common.save')}
+            </Button>
+          </>
+        }
+      >
+        <div className="ds-form">
+          {modeError && <ErrorState message={modeError} />}
+          <Field label={copy.reverseProxy.servingMode}>
+            {({ id }) => (
+              <Select
+                id={id}
+                value={modeSiteType}
+                onValueChange={v => setModeSiteType(v as 'proxy' | 'php' | 'static')}
+                options={[
+                  { value: 'proxy', label: copy.reverseProxy.modeProxy },
+                  { value: 'php', label: copy.reverseProxy.modePhp },
+                  { value: 'static', label: copy.reverseProxy.modeStatic },
+                ]}
+              />
+            )}
+          </Field>
+
+          {modeSiteType === 'proxy' && (
+            <>
+              <Field label={copy.reverseProxy.upstreamUrl} required hint={copy.reverseProxy.upstreamHint}>
+                {({ id, describedBy }) => (
+                  <Input
+                    id={id}
+                    aria-describedby={describedBy}
+                    value={modeUpstream}
+                    onChange={e => setModeUpstream(e.target.value)}
+                    placeholder="http://127.0.0.1:3000"
+                    technicalLtr
+                  />
+                )}
+              </Field>
+              <Field label={copy.reverseProxy.hostHeaderLabel}>
+                {({ id }) => (
+                  <Select
+                    id={id}
+                    value={modeHostHeader}
+                    onValueChange={v => setModeHostHeader(v as 'client' | 'upstream')}
+                    options={[
+                      { value: 'client', label: copy.reverseProxy.hostClient },
+                      { value: 'upstream', label: copy.reverseProxy.hostUpstream },
+                    ]}
+                  />
+                )}
+              </Field>
+              <Switch
+                label={copy.reverseProxy.websocketLabel}
+                description={copy.reverseProxy.websocketDesc}
+                checked={modeWebsocket}
+                onCheckedChange={setModeWebsocket}
+              />
+
+              <div className="space-y-3 pt-2 border-t border-line">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[14px] leading-[22px] font-medium text-text">
+                    {copy.reverseProxy.customHeadersLabel}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={modeHeaders.length >= 8}
+                    onClick={() => setModeHeaders(prev => [...prev, { name: '', value: '' }])}
+                  >
+                    {copy.reverseProxy.addHeader}
+                  </Button>
+                </div>
+                {modeHeaders.map((hdr, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                    <div className="sm:col-span-2">
+                      <Field label={copy.reverseProxy.headerName}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            value={hdr.name}
+                            onChange={e => setModeHeaders(prev => prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)))}
+                            placeholder="X-Forwarded-Prefix"
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Field label={copy.reverseProxy.headerValue}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            value={hdr.value}
+                            onChange={e => setModeHeaders(prev => prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)))}
+                            placeholder="/app"
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                    </div>
+                    <div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label={copy.common.remove}
+                        onClick={() => setModeHeaders(prev => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="size-4 text-bad" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </Drawer>
+
+      <Drawer
+        open={ruleDrawerOpen}
+        onOpenChange={(open) => {
+          if (!open && !ruleSaving) setRuleDrawerOpen(false)
+        }}
+        title={editingRule ? copy.reverseProxy.configureProxy : copy.reverseProxy.addPathRule}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRuleDrawerOpen(false)} disabled={ruleSaving}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              loading={ruleSaving}
+              onClick={() => {
+                void handleSaveRule()
+              }}
+            >
+              {t('common.save')}
+            </Button>
+          </>
+        }
+      >
+        <div className="ds-form">
+          {ruleError && <ErrorState message={ruleError} />}
+          {!editingRule && (
+            <Field label={copy.common.domain} required>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={ruleDomainId}
+                  onValueChange={setRuleDomainId}
+                  options={eligibleRuleDomains.map(d => ({ value: d.id, label: d.name }))}
+                />
+              )}
+            </Field>
+          )}
+          <Field label={copy.reverseProxy.pathPrefix} required>
+            {({ id }) => (
+              <Input
+                id={id}
+                value={rulePath}
+                onChange={e => setRulePath(e.target.value)}
+                disabled={Boolean(editingRule)}
+                placeholder="/api"
+                technicalLtr
+              />
+            )}
+          </Field>
+          <Field label={copy.reverseProxy.upstreamUrl} required hint={copy.reverseProxy.upstreamHint}>
+            {({ id, describedBy }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                value={ruleTarget}
+                onChange={e => setRuleTarget(e.target.value)}
+                placeholder="http://127.0.0.1:3000"
+                technicalLtr
+              />
+            )}
+          </Field>
+          <Field label={copy.reverseProxy.hostHeaderLabel}>
+            {({ id }) => (
+              <Select
+                id={id}
+                value={ruleHostHeader}
+                onValueChange={v => setRuleHostHeader(v as 'client' | 'upstream')}
+                options={[
+                  { value: 'client', label: copy.reverseProxy.hostClient },
+                  { value: 'upstream', label: copy.reverseProxy.hostUpstream },
+                ]}
+              />
+            )}
+          </Field>
+          <Switch
+            label={copy.reverseProxy.websocketLabel}
+            description={copy.reverseProxy.websocketDesc}
+            checked={ruleWebsocket}
+            onCheckedChange={setRuleWebsocket}
+          />
+        </div>
+      </Drawer>
+
+      <Drawer
+        open={projectDrawerOpen}
+        onOpenChange={(open) => {
+          if (!open && !projectSaving) setProjectDrawerOpen(false)
+        }}
+        title={editingProject ? copy.reverseProxy.editProject : copy.reverseProxy.addProject}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setProjectDrawerOpen(false)} disabled={projectSaving}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              loading={projectSaving}
+              onClick={() => {
+                void handleSaveProject()
+              }}
+            >
+              {t('common.save')}
+            </Button>
+          </>
+        }
+      >
+        <div className="ds-form">
+          {projectError && <ErrorState message={projectError} />}
+          <Field label={copy.reverseProxy.projectName} required>
+            {({ id }) => (
+              <Input id={id} value={projectName} onChange={e => setProjectName(e.target.value)} maxLength={64} />
+            )}
+          </Field>
+          <Field label={copy.reverseProxy.projectDomains} required hint={copy.reverseProxy.projectDomainsHint}>
+            {({ id, describedBy }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                value={projectDomainsText}
+                onChange={e => setProjectDomainsText(e.target.value)}
+                placeholder="app.example.com"
+                technicalLtr
+              />
+            )}
+          </Field>
+          {!editingProject && (
+            <>
+              <Field label={copy.reverseProxy.pathPrefix}>
+                {({ id }) => (
+                  <Input id={id} value={projectPath} onChange={e => setProjectPath(e.target.value)} placeholder="/" technicalLtr />
+                )}
+              </Field>
+              <Field label={copy.reverseProxy.upstreamUrl} required>
+                {({ id }) => (
+                  <Input id={id} value={projectTarget} onChange={e => setProjectTarget(e.target.value)} placeholder="http://127.0.0.1:3000" technicalLtr />
+                )}
+              </Field>
+              <Field label={copy.reverseProxy.hostHeaderLabel}>
+                {({ id }) => (
+                  <Select
+                    id={id}
+                    value={projectHostHeader}
+                    onValueChange={v => setProjectHostHeader(v as 'client' | 'upstream')}
+                    options={[
+                      { value: 'client', label: copy.reverseProxy.hostClient },
+                      { value: 'upstream', label: copy.reverseProxy.hostUpstream },
+                    ]}
+                  />
+                )}
+              </Field>
+              <Switch
+                label={copy.reverseProxy.websocketLabel}
+                checked={projectWebsocket}
+                onCheckedChange={setProjectWebsocket}
+              />
+            </>
+          )}
+          <Switch label={copy.reverseProxy.proxyCache} checked={projectCache} onCheckedChange={setProjectCache} />
+          <Switch label={copy.reverseProxy.proxyGzip} checked={projectGzip} onCheckedChange={setProjectGzip} />
+          <Switch label={copy.reverseProxy.projectSsl} checked={projectSsl} onCheckedChange={setProjectSsl} />
+          <Field label={copy.reverseProxy.projectNote}>
+            {({ id }) => (
+              <Input id={id} value={projectNote} onChange={e => setProjectNote(e.target.value)} maxLength={256} />
+            )}
+          </Field>
+        </div>
+      </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(deleteRuleTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRuleTarget(null)
+        }}
+        title={copy.reverseProxy.deleteRuleTitle}
+        description={copy.reverseProxy.deleteRuleDesc}
+        targetLabel={deleteRuleTarget ? `${deleteRuleTarget.domain}${deleteRuleTarget.path}` : undefined}
+        destructive
+        confirmLabel={t('common.delete')}
+        onConfirm={handleDeleteRule}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteProjectTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteProjectTarget(null)
+        }}
+        title={copy.reverseProxy.deleteProjectTitle}
+        description={copy.reverseProxy.deleteProjectDesc}
+        targetLabel={deleteProjectTarget?.name}
+        destructive
+        confirmLabel={t('common.delete')}
+        onConfirm={handleDeleteProject}
+      />
+    </div>
+  )
+}

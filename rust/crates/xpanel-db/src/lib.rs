@@ -1,6 +1,29 @@
 //! Operational SQLite database, reviewed expand-only migration runner,
 //! and tamper-evident SHA-256 hash-chained audit repository.
 
+pub mod client;
+pub mod errors;
+pub mod migrate;
+pub mod repos;
+pub mod schema;
+pub mod sql_lexer;
+pub mod validation;
+
+pub use client::{Db, StrictDatabaseIdentity, verify_strict_connection};
+pub use errors::to_xpanel_error;
+pub use migrate::{
+    MIGRATIONS_TABLE, Migration, assert_migration_allowed, assert_sequence, checksum_of,
+    current_schema_version_conn, embedded_migrations, latest_schema_version,
+    load_migrations_from_dir, migrate_conn, migration_violations, parse_migration,
+};
+pub use repos::*;
+pub use schema::{
+    ALL_STRICT_TABLES, EMBEDDED_MIGRATION_SQLS, GENERATION_STATUSES, JOB_STATUSES,
+    OPERATIONAL_IDENTITY_MIGRATIONS_JSON, ReviewedMigrationRow, UPGRADE_PHASES, UPGRADE_STATUSES,
+    is_reviewed_operational_migration_set, matches_reviewed_operational_migrations,
+    reviewed_migrations,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -82,6 +105,18 @@ pub struct DbConfig {
     pub busy_timeout_ms: u32,
     pub wal: bool,
     pub migrations: OperationalMigrationMode,
+}
+
+impl Default for DbConfig {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::from(":memory:"),
+            durability: DurabilityMode::Normal,
+            busy_timeout_ms: 5000,
+            wal: false,
+            migrations: OperationalMigrationMode::Complete,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

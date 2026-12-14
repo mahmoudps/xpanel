@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useId } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
@@ -21,6 +22,7 @@ export function Pagination({
   pageSizeOptions = [10, 25],
 }: PaginationProps) {
   const { locale, t } = useI18n()
+  const pageSizeId = useId()
   const safePageSize = Math.min(25, Math.max(1, pageSize))
   const totalPages = Math.max(1, Math.ceil(total / safePageSize))
   const clampedPage = Math.min(Math.max(1, page), totalPages)
@@ -40,11 +42,11 @@ export function Pagination({
       <div className="flex flex-wrap items-center gap-3">
         {onPageSizeChange && (
           <div className="flex items-center gap-2">
-            <label htmlFor="ds-page-size" className="text-[13px] leading-[20px] text-muted">
+            <label htmlFor={pageSizeId} className="text-[13px] leading-[20px] text-muted">
               {t('table.rowsPerPage')}
             </label>
             <select
-              id="ds-page-size"
+              id={pageSizeId}
               value={safePageSize}
               onChange={(e) => onPageSizeChange(Math.min(25, Number(e.target.value)))}
               aria-label={t('table.rowsPerPage')}
@@ -67,7 +69,7 @@ export function Pagination({
             size="sm"
             disabled={clampedPage <= 1}
             onClick={() => onPageChange(clampedPage - 1)}
-            aria-label={t('table.previousPage')}
+            aria-label={`${t('common.back')} — ${t('table.previousPage')}`}
             leadingIcon={<ChevronLeft className="size-4 rtl:-scale-x-100" />}
           >
             {t('common.back')}
@@ -83,7 +85,7 @@ export function Pagination({
             size="sm"
             disabled={clampedPage >= totalPages}
             onClick={() => onPageChange(clampedPage + 1)}
-            aria-label={t('table.nextPage')}
+            aria-label={`${t('common.next')} — ${t('table.nextPage')}`}
             trailingIcon={<ChevronRight className="size-4 rtl:-scale-x-100" />}
           >
             {t('common.next')}

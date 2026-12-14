@@ -1,0 +1,307 @@
+import { RefreshCw } from 'lucide-react'
+import { useMemo } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
+import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
+import { ApiError, apiGet } from '../../../lib/api-client.ts'
+import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { BarMeter } from './BarMeter.tsx'
+import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { pick } from './i18n.ts'
+import type { IoWorkspaceView, MonitoringHistoryRingResponse, WorkspacePageProps } from './types.ts'
+
+export default function IoMonitorPage(props: WorkspacePageProps) {
+  const { title, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t } = useI18n()
+
+  const ioResource = useApiResource<IoWorkspaceView>(
+    (signal) => apiGet<IoWorkspaceView>('/api/server/monitoring/io', { signal }),
+    [],
+  )
+
+  const historyResource = useApiResource<MonitoringHistoryRingResponse>(
+    (signal) => apiGet<MonitoringHistoryRingResponse>('/api/server/monitoring/history?kind=io', { signal }),
+    [],
+  )
+
+  useLiveEvents(
+    (event) => event.type === 'io.analytics',
+    () => {
+      ioResource.reload()
+    },
+  )
+
+  const view = ioResource.data
+  const samples = historyResource.data?.samples ?? []
+  const ioThroughputSeries = useMemo(
+    () =>
+      samples
+        .map(s => (typeof s.readBps === 'number' && typeof s.writeBps === 'number' ? s.readBps + s.writeBps : null))
+        .filter((v): v is number => v !== null && Number.isFinite(v)),
+    [samples],
+  )
+  const iopsSeries = useMemo(
+    () => samples.map(s => s.iops).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+    [samples],
+  )
+
+  const stats = useMemo<StatItem[]>(() => {
+    const h = view?.host
+    const memPct = h?.memoryUsedBytes !== null && h?.memoryUsedBytes !== undefined && h?.memoryTotalBytes
+      ? (h.memoryUsedBytes / h.memoryTotalBytes) * 100
+      : null
+    const totalRead = (view?.accounts ?? []).reduce((sum, a) => sum + a.readBytesPerSec, 0)
+    const totalWrite = (view?.accounts ?? []).reduce((sum, a) => sum + a.writeBytesPerSec, 0)
+
+    return [
+      {
+        id: 'io-rate',
+        label: pick(locale, 'Aggregate account I/O', 'إجمالي الإدخال والإخراج'),
+        value: view && view.state !== 'unavailable' ? formatRate(totalRead + totalWrite, locale) : '—',
+        helper: view ? `${formatRate(totalRead, locale)} R · ${formatRate(totalWrite, locale)} W` : undefined,
+        sparkline: ioThroughputSeries,
+      },
+      {
+        id: 'await',
+        label: pick(locale, 'Disk await latency', 'زمن انتظار القرص'),
+        value: view?.disk.awaitMs !== null && view?.disk.awaitMs !== undefined
+          ? `${formatNumber(view.disk.awaitMs, locale, { maximumFractionDigits: 1 })} ms`
+          : '—',
+        helper: h?.psiSomeAvg10 !== null && h?.psiSomeAvg10 !== undefined
+          ? `PSI some ${formatNumber(h.psiSomeAvg10, locale, { maximumFractionDigits: 2 })}%`
+          : undefined,
+        sparkline: iopsSeries,
+      },
+      {
+        id: 'cpu',
+        label: pick(locale, 'Host CPU busy', 'انشغال المعالج'),
+        value: h?.cpuPercent !== null && h?.cpuPercent !== undefined ? formatPercent(h.cpuPercent, locale, 1) : '—',
+        helper: h?.loadAvg1m !== null && h?.loadAvg1m !== undefined
+          ? `load1 ${formatNumber(h.loadAvg1m, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          : undefined,
+      },
+      {
+        id: 'mem',
+        label: pick(locale, 'Host memory', 'ذاكرة الخادم'),
+        value: memPct !== null ? formatPercent(memPct, locale, 1) : '—',
+        helper:
+          h?.memoryUsedBytes !== null && h?.memoryUsedBytes !== undefined && h?.memoryTotalBytes
+            ? `${formatBytes(h.memoryUsedBytes, locale)} / ${formatBytes(h.memoryTotalBytes, locale)}`
+            : undefined,
+      },
+    ]
+  }, [ioThroughputSeries, iopsSeries, locale, view])
+
+  const accountColumns = useMemo<DataTableColumn<IoWorkspaceView['accounts'][number]>[]>(() => [
+    {
+      id: 'username',
+      header: pick(locale, 'Account', 'الحساب'),
+      cell: (row) => (
+        <div>
+          <div className="font-mono font-semibold text-text"><Bdi>{row.username}</Bdi></div>
+          <div className="text-[12px] text-muted tabular-nums">UID {formatNumber(row.uid, locale)}</div>
+        </div>
+      ),
+      sortValue: (row) => row.username,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'ioRate',
+      header: pick(locale, 'Read / Write rate', 'معدل القراءة / الكتابة'),
+      numeric: true,
+      cell: (row) => (
+        <div className="text-[13px] tabular-nums">
+          <div>R: {formatRate(row.readBytesPerSec, locale)}</div>
+          <div className="text-muted">W: {formatRate(row.writeBytesPerSec, locale)}</div>
+        </div>
+      ),
+      sortValue: (row) => row.readBytesPerSec + row.writeBytesPerSec,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'iops',
+      header: 'IOPS (R / W)',
+      numeric: true,
+      cell: (row) => (
+        <span className="tabular-nums">
+          {formatNumber(row.readIops, locale)} / {formatNumber(row.writeIops, locale)}
+        </span>
+      ),
+      sortValue: (row) => row.readIops + row.writeIops,
+    },
+    {
+      id: 'cpuMem',
+      header: pick(locale, 'CPU / RAM', 'المعالج / الذاكرة'),
+      numeric: true,
+      cell: (row) => (
+        <div className="text-[13px] tabular-nums">
+          <div>{formatPercent(row.cpuPercent, locale, 1)}</div>
+          <div className="text-muted">{formatBytes(row.memoryCurrentBytes, locale)}</div>
+        </div>
+      ),
+      sortValue: (row) => row.cpuPercent,
+    },
+    {
+      id: 'statusLevel',
+      header: t('common.status'),
+      cell: (row) => (
+        <StatusBadge
+          tone={row.statusLevel === 'ok' ? 'ok' : row.statusLevel === 'warn' ? 'warn' : 'bad'}
+          label={row.statusLevel}
+        />
+      ),
+      sortValue: (row) => row.statusLevel,
+      mobileRole: 'metric',
+    },
+  ], [locale, t])
+
+  const deviceColumns = useMemo<DataTableColumn<IoWorkspaceView['disk']['devices'][number]>[]>(() => [
+    {
+      id: 'name',
+      header: pick(locale, 'Block device', 'جهاز التخزين'),
+      cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.name}</Bdi></span>,
+      sortValue: (row) => row.name,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'readAwait',
+      header: pick(locale, 'Read await (ms)', 'انتظار القراءة (ms)'),
+      numeric: true,
+      cell: (row) => (
+        <span className="tabular-nums">
+          {row.readAwaitMs !== null ? formatNumber(row.readAwaitMs, locale, { maximumFractionDigits: 2 }) : '—'}
+        </span>
+      ),
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'writeAwait',
+      header: pick(locale, 'Write await (ms)', 'انتظار الكتابة (ms)'),
+      numeric: true,
+      cell: (row) => (
+        <span className="tabular-nums">
+          {row.writeAwaitMs !== null ? formatNumber(row.writeAwaitMs, locale, { maximumFractionDigits: 2 }) : '—'}
+        </span>
+      ),
+    },
+    {
+      id: 'util',
+      header: pick(locale, 'Utilization', 'الاستغلال'),
+      numeric: true,
+      cell: (row) => (
+        <div className="min-w-28 space-y-1">
+          <div className="text-[12px] tabular-nums">{formatPercent(row.utilPercent, locale, 1)}</div>
+          <BarMeter value={row.utilPercent} label={row.name} />
+        </div>
+      ),
+      sortValue: (row) => row.utilPercent,
+      mobileRole: 'metric',
+    },
+  ], [locale])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={title}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          view ? (
+            <span className="inline-flex items-center gap-2">
+              <StatusBadge
+                tone={view.state === 'read' ? 'ok' : view.state === 'partial' ? 'warn' : 'neutral'}
+                label={view.state}
+              />
+              {view.observedAt && (
+                <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
+                  <Bdi>{formatDateTime(view.observedAt, locale)}</Bdi>
+                </span>
+              )}
+            </span>
+          ) : undefined
+        }
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              ioResource.reload()
+              historyResource.reload()
+            },
+          },
+        ]}
+      />
+
+      {ioResource.error && (
+        <ErrorState
+          message={ioResource.error.message}
+          unknownOutcome={ioResource.error instanceof ApiError ? ioResource.error.unknownOutcome : false}
+          onRetry={ioResource.reload}
+        />
+      )}
+
+      {ioResource.loading && !view ? (
+        <div className="space-y-6" aria-busy="true">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+          </div>
+          <TableSkeleton rows={6} columns={5} />
+        </div>
+      ) : (
+        <>
+          <StatStrip items={stats} />
+
+          <Tabs
+            items={[
+              {
+                value: 'accounts',
+                label: pick(locale, 'Per-account I/O', 'إدخال وإخراج الحسابات'),
+                content: (
+                  <DataTable
+                    rows={view?.accounts ?? []}
+                    columns={accountColumns}
+                    getRowId={(r) => r.username}
+                    getRowLabel={(r) => r.username}
+                    toolbarExtra={
+                      view && view.unmeasuredAccounts > 0 ? (
+                        <StatusBadge
+                          tone="warn"
+                          label={pick(locale, '{n} unmeasured accounts', '{n} حسابات غير مقاسة').replace('{n}', formatNumber(view.unmeasuredAccounts, locale))}
+                        />
+                      ) : undefined
+                    }
+                    emptyTitle={pick(locale, 'No cgroup I/O samples yet', 'لا توجد عينات I/O بعد')}
+                    emptyDescription={view?.reason ?? pick(locale, 'Account cgroup v2 slices appear once the resource sampler completes a cycle.', 'تظهر قياسات cgroup v2 للحسابات بعد اكتمال دورة الرصد.')}
+                    pageSize={25}
+                  />
+                ),
+              },
+              {
+                value: 'devices',
+                label: pick(locale, 'Block devices', 'أقراص التخزين'),
+                content: (
+                  <DataTable
+                    rows={view?.disk.devices ?? []}
+                    columns={deviceColumns}
+                    getRowId={(r) => r.name}
+                    getRowLabel={(r) => r.name}
+                    pageSize={25}
+                  />
+                ),
+              },
+            ]}
+          />
+        </>
+      )}
+    </div>
+  )
+}

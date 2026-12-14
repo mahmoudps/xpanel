@@ -1,0 +1,96 @@
+import type { ComponentType } from 'react'
+import ApiTokensPage from './ApiTokensPage.tsx'
+import BackupDestinationsPage from './BackupDestinationsPage.tsx'
+import BackupsPage from './BackupsPage.tsx'
+import BrandingPage from './BrandingPage.tsx'
+import ConvertAddonPage from './ConvertAddonPage.tsx'
+import DeveloperToolsPage from './DeveloperToolsPage.tsx'
+import FileSharingPage from './FileSharingPage.tsx'
+import IntegrationsPage from './IntegrationsPage.tsx'
+import IpAddressesPage from './IpAddressesPage.tsx'
+import LanguagesPage from './LanguagesPage.tsx'
+import MyPreferencesPage from './MyPreferencesPage.tsx'
+import NetworkingPage from './NetworkingPage.tsx'
+import NotificationsPage from './NotificationsPage.tsx'
+import PanelDataPage from './PanelDataPage.tsx'
+import PanelSettingsPage from './PanelSettingsPage.tsx'
+import RestoreAccountsPage from './RestoreAccountsPage.tsx'
+import RestoreFilesPage from './RestoreFilesPage.tsx'
+import ScheduledTasksPage from './ScheduledTasksPage.tsx'
+import ServerMigrationPage from './ServerMigrationPage.tsx'
+import ServerNodesPage from './ServerNodesPage.tsx'
+import ServerRolePage from './ServerRolePage.tsx'
+import SetupServerPage from './SetupServerPage.tsx'
+import TerminalPage from './TerminalPage.tsx'
+import TransferToolPage from './TransferToolPage.tsx'
+import TrustedProxiesPage from './TrustedProxiesPage.tsx'
+import UpgradePage from './UpgradePage.tsx'
+import WhmcsPage from './WhmcsPage.tsx'
+import type { WorkspacePageProps } from './shared.tsx'
+
+export type { WorkspacePageProps } from './shared.tsx'
+
+export {
+  ApiTokensPage,
+  BackupDestinationsPage,
+  BackupsPage,
+  BrandingPage,
+  ConvertAddonPage,
+  DeveloperToolsPage,
+  FileSharingPage,
+  IntegrationsPage,
+  IpAddressesPage,
+  LanguagesPage,
+  MyPreferencesPage,
+  NetworkingPage,
+  NotificationsPage,
+  PanelDataPage,
+  PanelSettingsPage,
+  RestoreAccountsPage,
+  RestoreFilesPage,
+  ScheduledTasksPage,
+  ServerMigrationPage,
+  ServerNodesPage,
+  ServerRolePage,
+  SetupServerPage,
+  TerminalPage,
+  TransferToolPage,
+  TrustedProxiesPage,
+  UpgradePage,
+  WhmcsPage,
+}
+
+export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProps>> = {
+  // Backups & Transfers (7)
+  backups: BackupsPage,
+  'backup-destinations': BackupDestinationsPage,
+  'restore-accounts': RestoreAccountsPage,
+  'restore-files': RestoreFilesPage,
+  'transfer-tool': TransferToolPage,
+  'convert-addon': ConvertAddonPage,
+  'server-migration': ServerMigrationPage,
+
+  // Server (10)
+  terminal: TerminalPage,
+  'file-sharing': FileSharingPage,
+  setup: SetupServerPage,
+  networking: NetworkingPage,
+  'ip-addresses': IpAddressesPage,
+  'trusted-proxies': TrustedProxiesPage,
+  'scheduled-tasks': ScheduledTasksPage,
+  'server-nodes': ServerNodesPage,
+  'server-role': ServerRolePage,
+  upgrade: UpgradePage,
+
+  // Panel (10)
+  'panel-settings': PanelSettingsPage,
+  'panel-data': PanelDataPage,
+  branding: BrandingPage,
+  languages: LanguagesPage,
+  notifications: NotificationsPage,
+  integrations: IntegrationsPage,
+  whmcs: WhmcsPage,
+  'api-tokens': ApiTokensPage,
+  'developer-tools': DeveloperToolsPage,
+  'my-preferences': MyPreferencesPage,
+}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ApiError } from '../lib/api-client.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
@@ -33,7 +34,7 @@ export function ConfirmDialog({
   const { t } = useI18n()
   const [typed, setTyped] = useState('')
   const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -53,8 +54,9 @@ export function ConfirmDialog({
       await onConfirm()
       onOpenChange(false)
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('states.errorDefaultBody')
-      setError(msg)
+      const message = err instanceof Error ? err.message : t('states.errorDefaultBody')
+      const unknownOutcome = err instanceof ApiError ? err.unknownOutcome : false
+      setError({ message, unknownOutcome })
     } finally {
       setPending(false)
     }
@@ -107,7 +109,7 @@ export function ConfirmDialog({
             )}
           </Field>
         )}
-        {error && <ErrorState message={error} />}
+        {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
       </div>
     </Dialog>
   )

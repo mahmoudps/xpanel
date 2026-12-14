@@ -1,0 +1,617 @@
+//! Operational database adapter bridging `AgentDbPort` onto `xpanel_db::Db`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use xpanel_core::{Account, ErrorCode, Limit, Result, ShellAccess};
+use xpanel_db::client::Db;
+use xpanel_db::repos::audit::{append_audit, verify_audit_log_status, AuditWriteOptions};
+use xpanel_db::repos::generations;
+use xpanel_db::repos::jobs;
+use xpanel_db::repos::metrics;
+use xpanel_db::repos::principals;
+use xpanel_db::repos::reindex::{
+    self, IndexedPlanRow, IndexedResellerRow, ReindexDatabaseInput, ReindexDomainInput,
+    ReindexServiceUserInput, ReindexSnapshot,
+};
+use xpanel_db::repos::upgrades;
+use xpanel_db::{AuditFileRecord, NewAuditEntry};
+use xpanel_state::GenerationStatus;
+
+use crate::error::xpanel_err;
+use crate::ports::{
+    now_iso_utc, AgentDbPort, BoxFuture, ConfigGenerationRecord, DurableJobRecord,
+    HostMetricsObservation, PrincipalRecord, StateSnapshot, UpgradeRecord,
+};
+
+#[derive(Clone)]
+pub struct SqliteAgentDb {
+    db: Db,
+    audit_log_path: Option<PathBuf>,
+}
+
+impl SqliteAgentDb {
+    pub fn open(db_path: &Path, state_root: &Path) -> Result<Self> {
+        let db = Db::open_path(db_path)?;
+        let _ = db.migrate()?;
+        let audit_path = state_root.join("audit.ndjson");
+        Ok(Self {
+            db,
+            audit_log_path: Some(audit_path),
+        })
+    }
+
+    pub fn from_db(db: Db, audit_log_path: Option<PathBuf>) -> Self {
+        Self { db, audit_log_path }
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    fn audit_opts(&self) -> AuditWriteOptions {
+        AuditWriteOptions {
+            audit_log_file_path: self.audit_log_path.clone(),
+            require_durable_file: false,
+            fail_closed: false,
+            allow_spool_on_index_failure: true,
+        }
+    }
+}
+
+fn map_gen(g: generations::ConfigGeneration) -> ConfigGenerationRecord {
+    let failed_at = if g.status == GenerationStatus::Failed {
+        g.activated_at.clone()
+    } else {
+        None
+    };
+    ConfigGenerationRecord {
+        id: g.id.max(0) as u64,
+        checksum: g.checksum,
+        status: g.status,
+        actor: g.actor,
+        created_at: g.created_at,
+        tested_at: g.tested_at,
+        activated_at: g.activated_at,
+        failed_at,
+        rolled_back_at: None,
+        error: g.error,
+    }
+}
+
+fn map_upgrade(u: upgrades::UpgradeRecord) -> UpgradeRecord {
+    let status = serde_json::to_value(u.status)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_else(|| "pending".to_string());
+    let phase = u.phase.and_then(|p| {
+        serde_json::to_value(p)
+            .ok()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+    });
+    UpgradeRecord {
+        id: u.id,
+        from_version: u.from_version,
+        to_version: u.to_version,
+        from_schema_version: u.from_schema_version.map(|v| v.max(0) as u64),
+        to_schema_version: u.to_schema_version.map(|v| v.max(0) as u64),
+        status,
+        phase,
+        error: u.error,
+        actor: u.actor,
+        created_at: u.created_at,
+        started_at: u.started_at,
+        finished_at: u.finished_at,
+    }
+}
+
+fn map_durable_job(j: jobs::DurableJobRecord) -> DurableJobRecord {
+    let status = serde_json::to_value(j.status)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_else(|| "queued".to_string());
+    let failure_class = j.failure_class.and_then(|fc| {
+        serde_json::to_value(fc)
+            .ok()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+    });
+    let detail = serde_json::Value::Object(j.detail.into_iter().collect());
+    let checkpoint = j
+        .checkpoint_step
+        .map(|step| serde_json::json!({ "step": step, "data": j.checkpoint_data }));
+    DurableJobRecord {
+        id: j.id,
+        kind: j.kind,
+        reference_code: j.reference_code,
+        status,
+        actor: j.actor,
+        account_id: j.account_id,
+        attempt: j.attempt.max(0) as u32,
+        max_attempts: j.max_attempts.max(1) as u32,
+        idempotency_key: j.idempotency_key,
+        request_fingerprint: Some(j.request_fingerprint),
+        summary: Some(j.summary),
+        detail,
+        checkpoint,
+        fencing_token: u64::try_from(j.fencing_token).ok(),
+        lease_owner: j.lease_owner,
+        lease_expires_at: j.lease_expires_at,
+        needs_attention: j.needs_attention,
+        cancel_requested: j.cancel_requested,
+        error: j.error,
+        failure_class,
+        created_at: j.created_at,
+        updated_at: j.updated_at,
+    }
+}
+
+fn run_blocking<F, T>(f: F) -> BoxFuture<'static, Result<T>>
+where
+    F: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    Box::pin(async move {
+        tokio::task::spawn_blocking(f)
+            .await
+            .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("db worker panicked: {e}")))?
+    })
+}
+
+impl AgentDbPort for SqliteAgentDb {
+    fn get_principal(&self, id: &str) -> BoxFuture<'_, Result<Option<PrincipalRecord>>> {
+        let db = self.db.clone();
+        let id = id.to_string();
+        run_blocking(move || {
+            let rec = principals::get_principal(&db, &id)?;
+            Ok(rec.map(|p| PrincipalRecord {
+                id: p.id,
+                username: p.username,
+                kind: p.kind.as_str().to_string(),
+                account_id: p.account_id,
+                disabled: p.disabled,
+            }))
+        })
+    }
+
+    fn latest_active_generation(&self) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>> {
+        let db = self.db.clone();
+        run_blocking(move || Ok(generations::latest_active_generation(&db)?.map(map_gen)))
+    }
+
+    fn get_generation(&self, id: u64) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>> {
+        let db = self.db.clone();
+        let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
+        run_blocking(move || Ok(generations::get_generation(&db, gen_id)?.map(map_gen)))
+    }
+
+    fn list_generations(&self, limit: usize) -> BoxFuture<'_, Result<Vec<ConfigGenerationRecord>>> {
+        let db = self.db.clone();
+        run_blocking(move || {
+            Ok(generations::list_generations(&db, Some(limit))?
+                .into_iter()
+                .map(map_gen)
+                .collect())
+        })
+    }
+
+    fn create_generation(
+        &self,
+        checksum: &str,
+        actor: &str,
+    ) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
+        let db = self.db.clone();
+        let checksum = checksum.to_string();
+        let actor = actor.to_string();
+        run_blocking(move || Ok(map_gen(generations::create_generation(&db, &checksum, Some(&actor))?)))
+    }
+
+    fn mark_tested(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
+        let db = self.db.clone();
+        let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
+        run_blocking(move || Ok(map_gen(generations::mark_tested(&db, gen_id)?)))
+    }
+
+    fn activate_generation(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
+        let db = self.db.clone();
+        let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
+        run_blocking(move || Ok(map_gen(generations::activate_generation(&db, gen_id)?)))
+    }
+
+    fn mark_failed(&self, id: u64, error: &str) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
+        let db = self.db.clone();
+        let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
+        let error = error.to_string();
+        run_blocking(move || Ok(map_gen(generations::mark_failed(&db, gen_id, &error)?)))
+    }
+
+    fn mark_rolled_back(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
+        let db = self.db.clone();
+        let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
+        run_blocking(move || {
+            let outcome = generations::rollback_to_generation(&db, gen_id, "reconciler rollback")?;
+            Ok(map_gen(outcome))
+        })
+    }
+
+    fn append_audit(&self, entry: NewAuditEntry) -> BoxFuture<'_, Result<AuditFileRecord>> {
+        let db = self.db.clone();
+        let opts = self.audit_opts();
+        run_blocking(move || {
+            let durable = append_audit(&db, &entry, &opts)?;
+            let event_uid = durable.event_uid.unwrap_or_else(|| durable.id.clone());
+            Ok(AuditFileRecord {
+                id: durable.id,
+                event_uid,
+                at: durable.at,
+                actor: durable.actor,
+                principal_id: durable.principal_id,
+                ip: durable.ip,
+                action: durable.action,
+                target: durable.target,
+                detail: durable.detail,
+                outcome: durable.outcome,
+                seq: durable.seq.unwrap_or(0),
+                prev_hash: durable.prev_hash.unwrap_or_default(),
+                entry_hash: durable.entry_hash.unwrap_or_default(),
+            })
+        })
+    }
+
+    fn audit_log_readable(&self) -> BoxFuture<'_, bool> {
+        let db = self.db.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || verify_audit_log_status(&db).is_ok())
+                .await
+                .unwrap_or(false)
+        })
+    }
+
+    fn list_upgrades(&self, limit: usize) -> BoxFuture<'_, Result<Vec<UpgradeRecord>>> {
+        let db = self.db.clone();
+        run_blocking(move || {
+            let rows = upgrades::list_upgrades(&db, Some(limit))?;
+            Ok(rows.into_iter().map(map_upgrade).collect())
+        })
+    }
+
+    fn list_upgrade_audit(&self, limit: usize) -> BoxFuture<'_, Result<Vec<AuditFileRecord>>> {
+        let db = self.db.clone();
+        run_blocking(move || {
+            let query = xpanel_db::repos::audit::AuditQuery {
+                limit: Some(limit),
+                action: Some("panel.upgrade".to_string()),
+                ..Default::default()
+            };
+            let rows = xpanel_db::repos::audit::list_audit(&db, &query)?;
+            Ok(rows
+                .into_iter()
+                .map(|durable| {
+                    let event_uid = durable.event_uid.unwrap_or_else(|| durable.id.clone());
+                    AuditFileRecord {
+                        id: durable.id,
+                        event_uid,
+                        at: durable.at,
+                        actor: durable.actor,
+                        principal_id: durable.principal_id,
+                        ip: durable.ip,
+                        action: durable.action,
+                        target: durable.target,
+                        detail: durable.detail,
+                        outcome: durable.outcome,
+                        seq: durable.seq.unwrap_or(0),
+                        prev_hash: durable.prev_hash.unwrap_or_default(),
+                        entry_hash: durable.entry_hash.unwrap_or_default(),
+                    }
+                })
+                .collect())
+        })
+    }
+
+    fn record_host_metrics(
+        &self,
+        at: &str,
+        observation: &HostMetricsObservation,
+    ) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        let at = at.to_string();
+        let obs = metrics::HostMetricsObservation {
+            load1: observation.load1,
+            load5: observation.load5,
+            load15: observation.load15,
+            memory_total_bytes: observation.memory_total_bytes,
+            memory_available_bytes: observation.memory_available_bytes,
+            swap_total_bytes: observation.swap_total_bytes,
+            swap_free_bytes: observation.swap_free_bytes,
+            disk_total_bytes: observation.disk_total_bytes,
+            disk_used_bytes: observation.disk_used_bytes,
+            disk_available_bytes: observation.disk_available_bytes,
+            cpu_percent: observation.cpu_percent,
+            processes: observation.processes,
+        };
+        run_blocking(move || {
+            let _ = metrics::record_host_metrics_sample(&db, Some(&at), &obs)?;
+            Ok(())
+        })
+    }
+
+    fn prune_metrics_history(&self, older_than_iso: &str) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        let cutoff = older_than_iso.to_string();
+        run_blocking(move || {
+            let _ = metrics::prune_metrics_history(&db, &cutoff, None)?;
+            Ok(())
+        })
+    }
+
+    fn record_account_metrics(
+        &self,
+        account_id: &str,
+        at: &str,
+        sample: &serde_json::Value,
+    ) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        let input = metrics::NewMetricsSample {
+            at: Some(at.to_string()),
+            scope: metrics::MetricsScope::Account,
+            account_id: Some(account_id.to_string()),
+            cpu_percent: sample.get("cpuPercent").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            memory_mb: sample.get("memoryMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            disk_mb: sample.get("diskMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            bandwidth_bytes: sample.get("bandwidthBytes").and_then(|v| v.as_i64()).unwrap_or(0),
+            io_read_bps: sample.get("ioReadBps").and_then(|v| v.as_i64()).unwrap_or(0),
+            io_write_bps: sample.get("ioWriteBps").and_then(|v| v.as_i64()).unwrap_or(0),
+            processes: sample.get("processes").and_then(|v| v.as_i64()).unwrap_or(0),
+            load1: sample.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        };
+        run_blocking(move || {
+            let _ = metrics::record_metrics_sample(&db, &input)?;
+            Ok(())
+        })
+    }
+
+    fn get_durable_job(&self, id: &str) -> BoxFuture<'_, Result<Option<DurableJobRecord>>> {
+        let db = self.db.clone();
+        let id = id.to_string();
+        run_blocking(move || Ok(jobs::get_durable_job(&db, &id)?.map(map_durable_job)))
+    }
+
+    fn list_durable_jobs(
+        &self,
+        kind_prefix: Option<&str>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<DurableJobRecord>>> {
+        let db = self.db.clone();
+        let kind_prefix = kind_prefix.map(ToString::to_string);
+        let status_filter = status.map(ToString::to_string);
+        run_blocking(move || {
+            let mut out = Vec::new();
+            let list = jobs::list_jobs(&db, None, None, Some(limit.max(50)))?;
+            for j in list {
+                if let Some(ref kp) = kind_prefix {
+                    if !j.kind.starts_with(kp) {
+                        continue;
+                    }
+                }
+                if let Some(ref sf) = status_filter {
+                    let s = serde_json::to_value(j.status)
+                        .ok()
+                        .and_then(|v| v.as_str().map(ToString::to_string))
+                        .unwrap_or_default();
+                    if s != *sf {
+                        continue;
+                    }
+                }
+                if let Some(full) = jobs::get_durable_job(&db, &j.id)? {
+                    out.push(map_durable_job(full));
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn enqueue_durable_job(
+        &self,
+        job: DurableJobRecord,
+    ) -> BoxFuture<'_, Result<(DurableJobRecord, bool)>> {
+        let db = self.db.clone();
+        run_blocking(move || {
+            let detail_map: BTreeMap<String, serde_json::Value> = job
+                .detail
+                .as_object()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            let input = jobs::EnqueueDurableJobInput {
+                id: Some(job.id),
+                kind: job.kind,
+                account_id: job.account_id,
+                actor: job.actor,
+                summary: job.summary,
+                detail: detail_map,
+                log_path: None,
+                idempotency_key: job.idempotency_key,
+                request_fingerprint: job.request_fingerprint,
+                target_revision: None,
+                max_attempts: Some(i64::from(job.max_attempts.max(1))),
+            };
+            let res = jobs::enqueue_durable_job(&db, &input)?;
+            Ok((map_durable_job(res.job), res.deduplicated))
+        })
+    }
+
+    fn update_durable_job(&self, job: DurableJobRecord) -> BoxFuture<'_, Result<DurableJobRecord>> {
+        let db = self.db.clone();
+        run_blocking(move || {
+            let status: jobs::JobStatus =
+                serde_json::from_value(serde_json::Value::String(job.status.clone()))
+                    .unwrap_or(jobs::JobStatus::Failed);
+            let detail_map: BTreeMap<String, serde_json::Value> = job
+                .detail
+                .as_object()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            let updated = jobs::finish_job(
+                &db,
+                &job.id,
+                status,
+                job.error.as_deref(),
+                job.summary.as_deref(),
+                Some(&detail_map),
+            )?;
+            let full = jobs::get_durable_job(&db, &updated.id)?.ok_or_else(|| {
+                xpanel_err(ErrorCode::NotFound, "updated durable job missing")
+            })?;
+            Ok(map_durable_job(full))
+        })
+    }
+
+    fn host_operation_in_flight(&self) -> BoxFuture<'_, Result<bool>> {
+        let db = self.db.clone();
+        run_blocking(move || jobs::host_operation_in_flight(&db))
+    }
+
+    fn current_schema_version(&self) -> BoxFuture<'_, Result<usize>> {
+        let db = self.db.clone();
+        run_blocking(move || db.current_schema_version())
+    }
+
+    fn reindex_from_state(&self, snapshot: &StateSnapshot) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        let snap = snapshot.clone();
+        run_blocking(move || {
+            let resellers = snap
+                .resellers
+                .iter()
+                .map(|r| IndexedResellerRow {
+                    id: r.id.clone(),
+                    username: r.username.clone(),
+                    acl: r.acl.clone(),
+                    max_accounts: Limit::Unlimited,
+                    total_disk_mb: Limit::Unlimited,
+                    total_bandwidth_mb: Limit::Unlimited,
+                    oversell_disk: r.allow_overselling,
+                    oversell_bandwidth: r.allow_overselling,
+                    nameservers: Vec::new(),
+                    delegated_ips: Vec::new(),
+                })
+                .collect();
+
+            let plans = snap
+                .plans
+                .iter()
+                .map(|p| IndexedPlanRow {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    owner_id: None,
+                    feature_list_id: p.feature_list_id.clone(),
+                    disk_mb: p.resources.disk_mb,
+                    bandwidth_mb_month: p.resources.bandwidth_mb_month,
+                    memory_mb: p.resources.memory_mb,
+                    cpu_percent: p.resources.cpu_percent,
+                    max_processes: p.resources.max_processes,
+                    php_workers: p.caps.php_workers,
+                    dedicated_ip: false,
+                    shell: ShellAccess::None,
+                })
+                .collect();
+
+            let accounts: Vec<Account> =
+                snap.accounts.iter().map(|a| a.account.clone()).collect();
+
+            let domains = snap
+                .domains
+                .iter()
+                .map(|d| {
+                    let php_version = d
+                        .php
+                        .as_ref()
+                        .map(|p| p.version.clone())
+                        .unwrap_or_else(|| "8.3".to_string());
+                    let php_handler = d
+                        .php
+                        .as_ref()
+                        .and_then(|p| serde_json::to_value(p.handler).ok())
+                        .and_then(|v| v.as_str().map(ToString::to_string))
+                        .unwrap_or_else(|| "fpm".to_string());
+                    ReindexDomainInput {
+                        id: d.id.clone(),
+                        account_id: d.account_id.clone(),
+                        name: d.name.clone(),
+                        kind: d.kind,
+                        parent_id: d.parent_id.clone(),
+                        doc_root: d.doc_root.clone(),
+                        site_type: d.site_type,
+                        upstream: None,
+                        redirect_to: None,
+                        redirect_code: None,
+                        php_version,
+                        php_handler,
+                        wildcard: false,
+                        certificate_id: None,
+                        suspended: false,
+                        expires_at: None,
+                        path_quota_mb: None,
+                    }
+                })
+                .collect();
+
+            let service_users = snap
+                .service_users
+                .iter()
+                .map(|su| {
+                    let domain_id = snap
+                        .domains
+                        .iter()
+                        .find(|d| d.account_id == su.account_id)
+                        .map(|d| d.id.clone())
+                        .unwrap_or_default();
+                    let local_part = su
+                        .login
+                        .split('@')
+                        .next()
+                        .unwrap_or(&su.login)
+                        .to_string();
+                    ReindexServiceUserInput {
+                        id: su.id.clone(),
+                        account_id: su.account_id.clone(),
+                        domain_id,
+                        local_part,
+                        login: su.login.clone(),
+                        email: su.services.email,
+                        ftp: su.services.ftp,
+                        webdisk: su.services.webdisk,
+                        mailbox_quota_mb: su.mail_quota_mb.unwrap_or(Limit::Unlimited),
+                        ftp_dir: String::new(),
+                    }
+                })
+                .collect();
+
+            let databases = snap
+                .databases
+                .iter()
+                .map(|db_rec| ReindexDatabaseInput {
+                    id: db_rec.id.clone(),
+                    account_id: db_rec.account_id.clone(),
+                    engine: db_rec.engine.clone(),
+                    name: db_rec.name.clone(),
+                    trashed_at: db_rec.trashed_at.clone(),
+                })
+                .collect();
+
+            let payload = ReindexSnapshot {
+                resellers,
+                plans,
+                accounts,
+                domains,
+                service_users,
+                databases,
+            };
+            let _ = reindex::reindex_from_snapshot(&db, &payload)?;
+            let _ = now_iso_utc();
+            Ok(())
+        })
+    }
+}

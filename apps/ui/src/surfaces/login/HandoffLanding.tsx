@@ -5,13 +5,34 @@ import { AuthLayout } from './AuthLayout.tsx'
 
 /** Submits a real cross-origin form POST so target ingress preserves browser Origin intact. */
 export function submitCrossPanelHandoff(action: string, token: string): void {
+  const cleanToken = typeof token === 'string' ? token.trim() : ''
+  if (!cleanToken) {
+    throw new Error('Handoff token is missing.')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(action)
+  } catch {
+    throw new Error('Invalid handoff target URL.')
+  }
+  if (
+    parsed.protocol !== 'https:'
+    || parsed.username !== ''
+    || parsed.password !== ''
+    || parsed.href !== `${parsed.origin}/login/handoff`
+  ) {
+    throw new Error('Handoff target must be an https:// origin ending in /login/handoff.')
+  }
+
   const form = document.createElement('form')
   form.method = 'POST'
-  form.action = action
+  form.action = parsed.href
+  form.enctype = 'application/x-www-form-urlencoded'
+  form.hidden = true
   const input = document.createElement('input')
   input.type = 'hidden'
   input.name = 'token'
-  input.value = token
+  input.value = cleanToken
   form.appendChild(input)
   document.body.appendChild(form)
   form.submit()

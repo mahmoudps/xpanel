@@ -111,28 +111,31 @@ export function Combobox({
               }}
               placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
               aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
-              aria-controls={listboxId}
+              aria-controls={filtered.length > 0 ? listboxId : undefined}
               className="w-full bg-transparent text-text text-[14px] leading-[22px] outline-none"
               autoFocus
             />
           </div>
-          <ul
-            id={listboxId}
-            role="listbox"
-            className="max-h-72 overflow-y-auto p-2 m-0 list-none space-y-1"
-          >
-            {filtered.length === 0 ? (
-              <li className="px-3 py-6 text-center text-[13px] text-muted">
-                {emptyMessage ?? t('shell.noSearchMatches')}
-              </li>
-            ) : (
-              filtered.map((opt, idx) => {
+          {filtered.length === 0 ? (
+            <div className="px-3 py-6 text-center text-[13px] text-muted">
+              {emptyMessage ?? t('shell.noSearchMatches')}
+            </div>
+          ) : (
+            <ul
+              id={listboxId}
+              role="listbox"
+              aria-label={ariaLabel ?? t('common.search')}
+              className="max-h-72 overflow-y-auto p-2 m-0 list-none space-y-1"
+            >
+              {filtered.map((opt, idx) => {
                 const isSelected = opt.value === value
                 const isActive = idx === activeIndex
                 return (
-                  <li key={opt.value} role="option" aria-selected={isSelected}>
+                  <li key={opt.value} role="none">
                     <button
                       type="button"
+                      role="option"
+                      aria-selected={isSelected}
                       onClick={() => selectOption(opt.value)}
                       className={`w-full flex items-center justify-between gap-2 rounded-control px-3 py-2 text-start text-[14px] leading-[22px] cursor-pointer ${
                         isActive ? 'bg-accent-soft text-accent' : 'text-text hover:bg-subtle'
@@ -148,9 +151,9 @@ export function Combobox({
                     </button>
                   </li>
                 )
-              })
-            )}
-          </ul>
+              })}
+            </ul>
+          )}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

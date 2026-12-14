@@ -1,0 +1,437 @@
+import { Plus, Save, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { Field } from '../../../components/Field.tsx'
+import { Input } from '../../../components/Input.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
+import { useToast } from '../../../components/Toast.tsx'
+import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
+import type { DensityMode, LocaleCode, ThemeMode } from '../../../lib/types.ts'
+import {
+  bi,
+  formatApiError,
+  SettingsLoadError,
+  SettingsLoadingCard,
+  useXmailPageMeta,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+type PageSizeOption = 25 | 50 | 100
+type DateFormatOption = 'utc' | 'local'
+type PlusFolderMode = 'off' | 'create' | 'existing'
+
+interface MailboxPreferencesView {
+  readonly context: { readonly mailbox: string }
+  readonly preferences: {
+    readonly mailbox: string
+    readonly density: DensityMode
+    readonly messagesPerPage: PageSizeOption
+    readonly replyIdentityId: string | null
+    readonly dateFormat: DateFormatOption
+    readonly updatedAt: string
+  } | null
+  readonly revision: string
+  readonly identities: readonly { readonly id: string; readonly displayName: string; readonly email: string }[]
+  readonly plusAddressing: {
+    readonly state: 'supported' | 'not-supported' | 'unknown'
+    readonly delimiter: string | null
+  }
+  readonly review: 'mailbox_metadata_binding_unverified' | null
+}
+
+interface MailboxSettingsView {
+  readonly context: { readonly mailbox: string }
+  readonly settings: {
+    readonly addresses: readonly string[]
+    readonly loginAlerts: boolean
+    readonly alertKnownRanges: boolean
+    readonly plusFolders: PlusFolderMode
+  }
+  readonly senderAvailable: boolean
+}
+
+const NOTIFY_EMAIL_RE = /^[^\s@<>,;]{1,64}@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/
+
+export function PreferencesPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
+  const { theme, density, setTheme, setDensity, setLanguage } = useAuth()
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [prefsView, setPrefsView] = useState<MailboxPreferencesView | null>(null)
+  const [settingsView, setSettingsView] = useState<MailboxSettingsView | null>(null)
+
+  const [selectedTheme, setSelectedTheme] = useState<ThemeMode>(theme)
+  const [selectedLocale, setSelectedLocale] = useState<LocaleCode>(locale)
+  const [selectedDensity, setSelectedDensity] = useState<DensityMode>(density)
+  const [messagesPerPage, setMessagesPerPage] = useState<PageSizeOption>(25)
+  const [replyIdentityId, setReplyIdentityId] = useState<string>('none')
+  const [dateFormat, setDateFormat] = useState<DateFormatOption>('local')
+
+  const [plusFolders, setPlusFolders] = useState<PlusFolderMode>('off')
+  const [loginAlerts, setLoginAlerts] = useState(false)
+  const [alertKnownRanges, setAlertKnownRanges] = useState(false)
+  const [notifyAddresses, setNotifyAddresses] = useState<string[]>([])
+  const [newNotifyAddress, setNewNotifyAddress] = useState('')
+  const [notifyError, setNotifyError] = useState<string | null>(null)
+
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+
+  const applyLoaded = useCallback((prefs: MailboxPreferencesView, settings: MailboxSettingsView | null) => {
+    setPrefsView(prefs)
+    setSettingsView(settings)
+    if (prefs.preferences) {
+      setSelectedDensity(prefs.preferences.density)
+      setMessagesPerPage(prefs.preferences.messagesPerPage)
+      setReplyIdentityId(prefs.preferences.replyIdentityId ?? 'none')
+      setDateFormat(prefs.preferences.dateFormat)
+    }
+    if (settings) {
+      setPlusFolders(settings.settings.plusFolders)
+      setLoginAlerts(settings.settings.loginAlerts)
+      setAlertKnownRanges(settings.settings.alertKnownRanges)
+      setNotifyAddresses([...settings.settings.addresses])
+    }
+  }, [])
+
+  const loadPreferences = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const [prefsRes, settingsRes] = await Promise.all([
+        apiGet<MailboxPreferencesView>('/api/webmail/preferences'),
+        apiGet<MailboxSettingsView>('/api/webmail/mailbox-settings').catch(() => null),
+      ])
+      applyLoaded(prefsRes, settingsRes)
+    } catch (err) {
+      setLoadError(formatApiError(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [applyLoaded, locale])
+
+  useEffect(() => {
+    void loadPreferences()
+  }, [loadPreferences])
+
+  const addNotifyAddress = () => {
+    setNotifyError(null)
+    const normalized = newNotifyAddress.trim().toLowerCase()
+    if (!NOTIFY_EMAIL_RE.test(normalized)) {
+      setNotifyError(bi(locale, 'Enter a valid notification email address.', 'أدخل عنوان بريد إلكتروني صالحًا للإشعارات.'))
+      return
+    }
+    if (notifyAddresses.includes(normalized)) {
+      setNotifyError(bi(locale, 'This notification address is already listed.', 'عنوان الإشعار هذا مضاف بالفعل.'))
+      return
+    }
+    if (notifyAddresses.length >= 5) {
+      setNotifyError(bi(locale, 'At most 5 notification addresses are allowed.', 'الحد الأقصى هو 5 عناوين إشعارات.'))
+      return
+    }
+    setNotifyAddresses(prev => [...prev, normalized])
+    setNewNotifyAddress('')
+  }
+
+  const handleSave = async (e?: FormEvent) => {
+    e?.preventDefault()
+    if (saving || !prefsView) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const updatedPrefs = await apiPut<MailboxPreferencesView>('/api/webmail/preferences', {
+        density: selectedDensity,
+        messagesPerPage,
+        replyIdentityId: replyIdentityId === 'none' ? null : replyIdentityId,
+        dateFormat,
+        expectedRevision: prefsView.revision,
+      })
+
+      let updatedSettings = settingsView
+      if (settingsView) {
+        updatedSettings = await apiPut<MailboxSettingsView>('/api/webmail/mailbox-settings', {
+          addresses: notifyAddresses,
+          loginAlerts,
+          alertKnownRanges,
+          plusFolders,
+        })
+      }
+
+      applyLoaded(updatedPrefs, updatedSettings)
+      if (selectedTheme !== theme) setTheme(selectedTheme)
+      if (selectedLocale !== locale) setLanguage(selectedLocale)
+      if (selectedDensity !== density) setDensity(selectedDensity)
+
+      pushToast({ title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'), tone: 'ok' })
+    } catch (err) {
+      setSaveError(formatApiError(err, locale))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          prefsView ? (
+            <StatusBadge
+              tone={prefsView.review ? 'warn' : 'ok'}
+              label={
+                prefsView.review
+                  ? bi(locale, 'Binding review required', 'مراجعة الربط مطلوبة')
+                  : bi(locale, 'Applies immediately', 'يُطبّق فورًا')
+              }
+            />
+          ) : undefined
+        }
+        primaryAction={{
+          label: saving ? t('common.saving') : t('common.save'),
+          icon: <Save className="size-4" />,
+          disabled: loading || Boolean(loadError) || saving,
+          onClick: () => {
+            void handleSave()
+          },
+        }}
+      />
+
+      {loading ? (
+        <SettingsLoadingCard rows={6} />
+      ) : loadError ? (
+        <SettingsLoadError error={loadError} onRetry={() => { void loadPreferences() }} />
+      ) : prefsView ? (
+        <form className="space-y-6" onSubmit={(e) => { void handleSave(e) }} noValidate>
+          {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+
+          <Card>
+            <CardHeader
+              title={bi(locale, 'Interface & reading preferences', 'تفضيلات الواجهة والقراءة')}
+              subtitle={bi(locale, 'Appearance, density, pagination, and default reply identity.', 'المظهر والكثافة والترقيم وهوية الرد الافتراضية.')}
+            />
+            <CardBody>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <Field label={bi(locale, 'Theme', 'المظهر')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={selectedTheme}
+                      onValueChange={val => setSelectedTheme(val as ThemeMode)}
+                      disabled={saving}
+                      options={[
+                        { value: 'light', label: t('shell.themeLight') },
+                        { value: 'dark', label: t('shell.themeDark') },
+                      ]}
+                    />
+                  )}
+                </Field>
+
+                <Field label={bi(locale, 'Language', 'اللغة')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={selectedLocale}
+                      onValueChange={val => setSelectedLocale(val as LocaleCode)}
+                      disabled={saving}
+                      options={[
+                        { value: 'en', label: 'English' },
+                        { value: 'ar', label: 'العربية' },
+                      ]}
+                    />
+                  )}
+                </Field>
+
+                <Field label={bi(locale, 'Layout density', 'كثافة العرض')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={selectedDensity}
+                      onValueChange={val => setSelectedDensity(val as DensityMode)}
+                      disabled={saving}
+                      options={[
+                        { value: 'comfortable', label: t('shell.densityComfortable') },
+                        { value: 'compact', label: t('shell.densityCompact') },
+                      ]}
+                    />
+                  )}
+                </Field>
+
+                <Field label={bi(locale, 'Messages per page', 'الرسائل في الصفحة')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={String(messagesPerPage)}
+                      onValueChange={val => setMessagesPerPage(Number(val) as PageSizeOption)}
+                      disabled={saving}
+                      options={[
+                        { value: '25', label: '25' },
+                        { value: '50', label: '50' },
+                        { value: '100', label: '100' },
+                      ]}
+                    />
+                  )}
+                </Field>
+
+                <Field label={bi(locale, 'Timestamp display', 'عرض الوقت والتاريخ')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={dateFormat}
+                      onValueChange={val => setDateFormat(val as DateFormatOption)}
+                      disabled={saving}
+                      options={[
+                        { value: 'local', label: bi(locale, 'Browser local time', 'التوقيت المحلي للمتصفح') },
+                        { value: 'utc', label: 'UTC' },
+                      ]}
+                    />
+                  )}
+                </Field>
+
+                <Field label={bi(locale, 'Default reply identity', 'هوية الرد الافتراضية')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={replyIdentityId}
+                      onValueChange={setReplyIdentityId}
+                      disabled={saving}
+                      options={[
+                        { value: 'none', label: bi(locale, 'Mailbox default', 'الافتراضي للصندوق') },
+                        ...prefsView.identities.map(ident => ({
+                          value: ident.id,
+                          label: `${ident.displayName} <${ident.email}>`,
+                        })),
+                      ]}
+                    />
+                  )}
+                </Field>
+              </div>
+            </CardBody>
+          </Card>
+
+          {settingsView && (
+            <Card>
+              <CardHeader
+                title={bi(locale, 'Plus addressing & sign-in alerts', 'العنونة الفرعية (+) وتنبيهات الدخول')}
+                actions={
+                  <StatusBadge
+                    tone={prefsView.plusAddressing.state === 'supported' ? 'ok' : 'neutral'}
+                    label={
+                      prefsView.plusAddressing.state === 'supported'
+                        ? bi(
+                            locale,
+                            `Delimiter: ${prefsView.plusAddressing.delimiter ?? '+'}`,
+                            `الفاصل: ${prefsView.plusAddressing.delimiter ?? '+'}`,
+                          )
+                        : bi(locale, 'Delimiter unavailable', 'الفاصل غير متاح')
+                    }
+                  />
+                }
+              />
+              <CardBody>
+                <div className="ds-form">
+                  <Field
+                    label={bi(locale, 'Plus-addressed folder routing', 'توجيه مجلدات العنونة الفرعية (+)')}
+                    hint={bi(
+                      locale,
+                      'Controls how messages sent to user+folder@domain are filed.',
+                      'يتحكم في فرز الرسائل المرسلة إلى user+folder@domain.',
+                    )}
+                  >
+                    {({ id }) => (
+                      <Select
+                        id={id}
+                        value={plusFolders}
+                        onValueChange={val => setPlusFolders(val as PlusFolderMode)}
+                        disabled={saving}
+                        options={[
+                          { value: 'off', label: bi(locale, 'Deliver to Inbox (off)', 'التسليم إلى الوارد (معطّل)') },
+                          { value: 'existing', label: bi(locale, 'File into existing folder only', 'النقل لمجلد موجود فقط') },
+                          { value: 'create', label: bi(locale, 'Automatically create folder if missing', 'إنشاء المجلد تلقائيًا عند الحاجة') },
+                        ]}
+                      />
+                    )}
+                  </Field>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Switch
+                      label={bi(locale, 'Send sign-in alerts', 'إرسال تنبيهات تسجيل الدخول')}
+                      description={bi(
+                        locale,
+                        'Notify listed email addresses when a new IP signs into this mailbox.',
+                        'إشعار العناوين المسجلة عند تسجيل الدخول من عنوان IP جديد.',
+                      )}
+                      checked={loginAlerts}
+                      onCheckedChange={setLoginAlerts}
+                      disabled={saving}
+                    />
+                    <Switch
+                      label={bi(locale, 'Alert on known network ranges too', 'التنبيه ضمن نطاقات الشبكة المعروفة أيضًا')}
+                      checked={alertKnownRanges}
+                      onCheckedChange={setAlertKnownRanges}
+                      disabled={saving || !loginAlerts}
+                    />
+                  </div>
+
+                  {notifyError && <ErrorState message={notifyError} />}
+
+                  <div className="space-y-3 pt-2 border-t border-line">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="flex-1 min-w-[220px]">
+                        <Field label={bi(locale, 'Notification email addresses (up to 5)', 'عناوين إشعارات الدخول (حتى 5)')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="email"
+                              value={newNotifyAddress}
+                              onChange={e => setNewNotifyAddress(e.target.value)}
+                              placeholder="alerts@example.com"
+                              technicalLtr
+                              disabled={saving}
+                            />
+                          )}
+                        </Field>
+                      </div>
+                      <Button variant="secondary" leadingIcon={<Plus className="size-4" />} onClick={addNotifyAddress} disabled={saving}>
+                        {t('common.add')}
+                      </Button>
+                    </div>
+
+                    {notifyAddresses.length > 0 && (
+                      <ul className="m-0 p-0 list-none divide-y divide-line">
+                        {notifyAddresses.map(addr => (
+                          <li key={addr} className="flex items-center justify-between gap-2 py-2">
+                            <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              iconOnly
+                              disabled={saving}
+                              aria-label={`${t('common.delete')} ${addr}`}
+                              onClick={() => setNotifyAddresses(prev => prev.filter(item => item !== addr))}
+                            >
+                              <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </CardBody>
+            </Card>
+          )}
+        </form>
+      ) : null}
+    </div>
+  )
+}

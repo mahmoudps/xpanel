@@ -150,24 +150,31 @@ export function CommandPalette({ open, onOpenChange, surface, sections }: Comman
               }}
               placeholder={t('shell.searchPlaceholder')}
               aria-label={t('shell.searchPlaceholder')}
-              aria-controls={listId}
+              aria-controls={filtered.length > 0 ? listId : undefined}
               className="w-full bg-transparent text-text text-[14px] leading-[22px] outline-none"
               autoFocus
             />
           </div>
 
-          <ul id={listId} role="listbox" className="max-h-80 overflow-y-auto p-2 m-0 list-none space-y-1">
-            {filtered.length === 0 ? (
-              <li className="px-4 py-8 text-center text-[14px] leading-[22px] text-muted">
-                {t('shell.noSearchMatches')}
-              </li>
-            ) : (
-              filtered.map((item, idx) => {
+          {filtered.length === 0 ? (
+            <div className="px-4 py-8 text-center text-[14px] leading-[22px] text-muted">
+              {t('shell.noSearchMatches')}
+            </div>
+          ) : (
+            <ul
+              id={listId}
+              role="listbox"
+              aria-label={t('shell.searchShortcut')}
+              className="max-h-80 overflow-y-auto p-2 m-0 list-none space-y-1"
+            >
+              {filtered.map((item, idx) => {
                 const active = idx === activeIndex
                 return (
-                  <li key={item.id} role="option" aria-selected={active}>
+                  <li key={item.id} role="none">
                     <button
                       type="button"
+                      role="option"
+                      aria-selected={active}
                       onClick={item.onExecute}
                       className={`w-full flex items-center justify-between gap-3 rounded-control px-3 py-2 text-start text-[14px] leading-[22px] cursor-pointer ${
                         active ? 'bg-accent-soft text-accent' : 'text-text hover:bg-subtle'
@@ -184,9 +191,9 @@ export function CommandPalette({ open, onOpenChange, surface, sections }: Comman
                     </button>
                   </li>
                 )
-              })
-            )}
-          </ul>
+              })}
+            </ul>
+          )}
 
           <div className="px-4 py-2 border-t border-line bg-subtle text-[12px] leading-[18px] text-muted">
             {t('shell.searchHint')}

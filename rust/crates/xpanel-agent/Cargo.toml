@@ -15,7 +15,6 @@ name = "xpanel-agent"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
 axum.workspace = true
 bytes.workspace = true
 futures.workspace = true
