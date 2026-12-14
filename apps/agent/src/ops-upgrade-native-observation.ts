@@ -10,7 +10,7 @@ export const NATIVE_UPGRADE_SOCKET_UNIT = 'xpanel-lifecycle.socket'
 export const NATIVE_UPGRADE_SOCKET = '/run/xpanel-lifecycle/upgrade.sock'
 const ROOT_OPERATOR_SOCKET = '/run/xpanel-lifecycle/operator.sock'
 const PUBLIC_KEY = '/etc/xpanel/lifecycle-launcher.pub'
-const WAKE_TIMEOUT_MS = 5000
+export const WAKE_TIMEOUT_MS = 120_000
 const WAKE_POLL_MS = 50
 const refuse = (): never => { throw new Error('UPGRADE_LAUNCHER_UNAVAILABLE') }
 export async function unitProperties(unit: 'xpanel-lifecycle.service' | 'xpanel-lifecycle.socket' | 'xpanel-agent.service'): Promise<Record<string, string>> {
@@ -36,10 +36,16 @@ export function isCoordinatorServiceIdleState(state: Record<string, string>): bo
     && state.MainPID === '0' && state.ControlPID === '0' && state.FragmentPath === `/etc/systemd/system/${NATIVE_UPGRADE_UNIT}`
     && !state.DropInPaths && ['', 'root', '0'].includes(state.User ?? '')
 }
-export function isCoordinatorSocketListeningState(state: Record<string, string>): boolean {
+export function isCoordinatorSocketListeningState(state: Record<string, string>, allowRunning = false): boolean {
+  const validSubState = state.SubState === 'listening' || (allowRunning && state.SubState === 'running')
   return state.Id === NATIVE_UPGRADE_SOCKET_UNIT && state.LoadState === 'loaded' && state.ActiveState === 'active'
-    && state.SubState === 'listening' && state.FragmentPath === `/etc/systemd/system/${NATIVE_UPGRADE_SOCKET_UNIT}`
+    && validSubState && state.FragmentPath === `/etc/systemd/system/${NATIVE_UPGRADE_SOCKET_UNIT}`
     && !state.DropInPaths && state.Triggers === NATIVE_UPGRADE_UNIT
+}
+export function shouldWaitForCoordinatorWake(state: Record<string, string>, operatorReady: boolean, selfPid = process.pid): boolean {
+  return isCoordinatorServiceIdleState(state)
+    || state.ActiveState === 'activating'
+    || (state.ActiveState === 'active' && Number(state.MainPID) !== selfPid && !operatorReady)
 }
 export async function processFacts(pid: number, unit?: string) {
   if (!Number.isSafeInteger(pid) || pid < 1) return refuse()
@@ -103,18 +109,22 @@ export async function observeLauncher(ownership: CoordinatorOwnershipCapability)
   await assertCoordinatorOwnershipCurrent(ownership)
   const receipt = coordinatorOwnershipInfo(ownership)
   let state = await unitProperties(NATIVE_UPGRADE_UNIT)
-  if (isCoordinatorServiceIdleState(state) || state.ActiveState === 'activating') {
+  const idle = isCoordinatorServiceIdleState(state)
+  const needsOperatorCheck = !idle && state.ActiveState === 'active' && Number(state.MainPID) !== process.pid
+  if (shouldWaitForCoordinatorWake(state, needsOperatorCheck ? await operatorSocketReady() : true, process.pid)) {
     const sockState = await unitProperties(NATIVE_UPGRADE_SOCKET_UNIT)
-    if (!isCoordinatorSocketListeningState(sockState)) return refuse()
+    if (!isCoordinatorSocketListeningState(sockState, !idle)) return refuse()
     await socketIdentity(NATIVE_UPGRADE_SOCKET)
-    if (isCoordinatorServiceIdleState(state)) await wakeCoordinatorSocket(NATIVE_UPGRADE_SOCKET)
+    if (idle) await wakeCoordinatorSocket(NATIVE_UPGRADE_SOCKET)
     const deadline = Date.now() + WAKE_TIMEOUT_MS
+    let ready = false
     while (Date.now() < deadline) {
       state = await unitProperties(NATIVE_UPGRADE_UNIT)
       if (state.ActiveState === 'failed') return refuse()
-      if (state.ActiveState === 'active' && /^[1-9][0-9]*$/.test(state.MainPID ?? '') && await operatorSocketReady()) break
+      if (state.ActiveState === 'active' && /^[1-9][0-9]*$/.test(state.MainPID ?? '') && await operatorSocketReady()) { ready = true; break }
       await new Promise<void>(resolve => setTimeout(resolve, WAKE_POLL_MS))
     }
+    if (!ready) return refuse()
   }
   return verifyActiveLauncher(ownership, receipt, state)
 }

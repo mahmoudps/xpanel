@@ -10,6 +10,8 @@ import {
   isCoordinatorSocketListeningState,
   NATIVE_UPGRADE_SOCKET_UNIT,
   NATIVE_UPGRADE_UNIT,
+  shouldWaitForCoordinatorWake,
+  WAKE_TIMEOUT_MS,
 } from './ops-upgrade-native-observation.ts'
 
 // Pure retry, socket-activation, and idle-exit policy of the coordinator; no archive, socket or systemd is used.
@@ -115,9 +117,34 @@ describe('socket-activated launcher state classification', () => {
     })).toBe(true)
 
     expect(isCoordinatorSocketListeningState({
+      Id: NATIVE_UPGRADE_SOCKET_UNIT, LoadState: 'loaded', ActiveState: 'active',
+      SubState: 'running', FragmentPath: `/etc/systemd/system/${NATIVE_UPGRADE_SOCKET_UNIT}`,
+      DropInPaths: '', Triggers: NATIVE_UPGRADE_UNIT,
+    })).toBe(false)
+
+    expect(isCoordinatorSocketListeningState({
+      Id: NATIVE_UPGRADE_SOCKET_UNIT, LoadState: 'loaded', ActiveState: 'active',
+      SubState: 'running', FragmentPath: `/etc/systemd/system/${NATIVE_UPGRADE_SOCKET_UNIT}`,
+      DropInPaths: '', Triggers: NATIVE_UPGRADE_UNIT,
+    }, true)).toBe(true)
+
+    expect(isCoordinatorSocketListeningState({
       Id: NATIVE_UPGRADE_SOCKET_UNIT, LoadState: 'loaded', ActiveState: 'inactive',
       SubState: 'dead', FragmentPath: `/etc/systemd/system/${NATIVE_UPGRADE_SOCKET_UNIT}`,
       DropInPaths: '', Triggers: NATIVE_UPGRADE_UNIT,
     })).toBe(false)
+  })
+
+  it('waits for operator.sock when active service is still verifying cold startup, unless self-observing', () => {
+    expect(WAKE_TIMEOUT_MS).toBe(120_000)
+
+    const activeService = {
+      Id: NATIVE_UPGRADE_UNIT, LoadState: 'loaded', ActiveState: 'active',
+      MainPID: '5555', ControlPID: '0', FragmentPath: `/etc/systemd/system/${NATIVE_UPGRADE_UNIT}`,
+      DropInPaths: '', User: 'root',
+    }
+    expect(shouldWaitForCoordinatorWake(activeService, false, 9999)).toBe(true)
+    expect(shouldWaitForCoordinatorWake(activeService, true, 9999)).toBe(false)
+    expect(shouldWaitForCoordinatorWake(activeService, false, 5555)).toBe(false)
   })
 })
