@@ -171,7 +171,7 @@ export async function handleWebStatsWorkspaceRoute(req: Request, url: URL, metho
   }
   for (const name of url.searchParams.keys()) if (!SELECTORS.has(name) || url.searchParams.getAll(name).length !== 1) return fail('VALIDATION', 'unknown or repeated selector', { stateChanged: false })
   const { caller, account } = await authorizeAccountOwner(ports, req, [], 'Web statistics')
-  const raw = await ports.readAgent(caller, `/accounts/${account.username}/web-stats${url.search}`)
+  const raw = await ports.readAgent(caller, `/accounts/${account.username}/web-stats${url.search}`).catch(() => null)
   const view = parseWebStatsView(raw, { accountId: account.id, username: account.username })
   if (!view) return fail('SERVICE_UNAVAILABLE', 'the protected statistics read could not be verified', { stateChanged: false })
   return workspaceJson(view)

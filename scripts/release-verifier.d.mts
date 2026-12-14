@@ -62,7 +62,7 @@ export interface ReleaseManifestCore {
     executionMode: 'node-strip-types-source'
   }>
   readonly target: Readonly<{ os: 'linux'; arch: 'x64' }>
-  readonly entrypoints: Readonly<{ api: string; agent: string; cli: string; web: string }>
+  readonly entrypoints: Readonly<{ api: string; agent: string; cli: string }>
   readonly sourcePolicy: Readonly<{
     excludedDesignReferences: Readonly<{ directories: readonly string[]; files: readonly string[] }>
     sourceClosure: Readonly<{ checkedSources: number; checkedImports: number }>

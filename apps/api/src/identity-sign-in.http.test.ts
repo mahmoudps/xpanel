@@ -47,7 +47,7 @@ const login = (body: unknown) => app.fetch(new Request('http://localhost/api/aut
 const problem = async (response: Response) => { const body = await response.json() as { code?: string; details?: Record<string, unknown> }; return { status: response.status, code: body.code, details: body.details ?? {} } }
 
 describe('identity sign-in over HTTP', () => {
-  it('asks the security questions after the password from an unverified address, then remembers the address', async () => {
+  it('asks the security questions after the password from an unverified address, then remembers the address', { tags: ['slow'] }, async () => {
     await replaceSecurityQuestions(db.db, rootId, [{ question: 'First pet name?', answerHash: rexAnswerHash },
       { question: 'City of birth?', answerHash: ammanAnswerHash }])
     expect((await login({ username: 'root', password: PASSWORD })).status).toBe(200)

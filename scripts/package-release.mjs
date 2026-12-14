@@ -30,7 +30,6 @@ export const REQUIRED_RELEASE_ENTRYPOINTS = Object.freeze([
   'apps/api/src/main.ts',
   'apps/agent/src/main.ts',
   'apps/api/src/cli.ts',
-  'apps/web/src/index.ts',
 ])
 
 export const REQUIRED_SYSTEMD_UNITS = Object.freeze([
@@ -96,28 +95,26 @@ export const REQUIRED_ROOT_FILES = Object.freeze([
   'apps/agent/src/list-gate-program.cjs',
   'bin/xuapi',
   'bin/xwhmapi',
-  'apps/web/src/vendor/xterm/LICENSE',
-  'apps/web/src/vendor/xterm/LICENSE-addon-fit',
-  'apps/web/src/vendor/plex/LICENSE',
-  'apps/web/src/vendor/plex/NOTICE',
-  'apps/web/src/vendor/plex/IBMPlexSans-Regular.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSans-Medium.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSans-SemiBold.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSans-Bold.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSansArabic-Regular.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSansArabic-Medium.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSansArabic-SemiBold.woff2',
-  'apps/web/src/vendor/plex/IBMPlexSansArabic-Bold.woff2',
-  'apps/web/src/vendor/plex/IBMPlexMono-Regular.woff2',
-  'apps/web/src/vendor/plex/IBMPlexMono-Medium.woff2',
-  'apps/web/src/vendor/plex/IBMPlexMono-SemiBold.woff2',
+  'apps/ui/dist/index.html',
+  'apps/ui/dist/fonts/plex/LICENSE',
+  'apps/ui/dist/fonts/plex/NOTICE',
+  'apps/ui/dist/fonts/plex/IBMPlexSans-Regular.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSans-Medium.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSans-SemiBold.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSans-Bold.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Regular.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Medium.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSansArabic-SemiBold.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Bold.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexMono-Regular.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexMono-Medium.woff2',
+  'apps/ui/dist/fonts/plex/IBMPlexMono-SemiBold.woff2',
 ])
 
-// These files are visual references, never production modules or served assets.
-// Keep the renderer boundary explicit: a runtime import must fail closure validation.
+// Visual references never enter a production release archive.
 export const DESIGN_REFERENCE_INPUTS = Object.freeze({
-  directories: Object.freeze(['apps/web/src/design-boards/']),
-  files: Object.freeze(['apps/web/src/live-boards.ts']),
+  directories: Object.freeze([]),
+  files: Object.freeze([]),
 })
 
 const isDesignReference = (relPath) =>
@@ -591,6 +588,12 @@ export const collectProductionSbom = (sourceRoot, version, nodeVersion, packageM
     // The builder supplies captured inventory bytes, never a second mutable source read.
     const pkg = JSON.parse(capturedFiles ? capturedFiles.get(path).bytes.toString('utf8') : readFileSync(join(sourceRoot, path), 'utf8'))
     const prodDeps = Object.entries(pkg.dependencies ?? {}).map(([name, spec]) => ({ name, specifier: String(spec) }))
+    if (path === 'apps/ui/package.json' && prodDeps.length > 0) {
+      failRelease('DEV_DEPENDENCY_IN_RUNTIME', `SPA workspace ${pkg.name} must list frontend dependencies in devDependencies only`, {
+        workspacePackage: pkg.name,
+        dependencies: prodDeps.map(dep => dep.name),
+      })
+    }
     for (const dep of prodDeps) {
       if (DEV_ONLY_PACKAGES.has(dep.name)) {
         failRelease('DEV_DEPENDENCY_IN_RUNTIME', `Workspace package ${pkg.name} lists dev-only package ${dep.name} in dependencies`, {
@@ -916,8 +919,8 @@ export const buildReleaseArtifact = async (options) => {
     }
     const raw = sourceCapture.readInput(relPath)
     const normalized = normalizeArtifactBytes(relPath, raw)
-    // Check web assets and source files for accidental embedded credentials
-    if (relPath.startsWith('apps/web/') || (relPath.startsWith('apps/ui/') && /\.(?:html|js|mjs|css|json|ts|tsx|svg|txt)$/.test(relPath))) {
+    // Check compiled SPA assets for accidental embedded credentials
+    if (relPath.startsWith('apps/ui/') && /\.(?:html|js|mjs|css|json|ts|tsx|svg|txt)$/.test(relPath)) {
       const text = normalized.toString('utf8')
       if (/XPANEL_SERVER_SECRET=|XPANEL_AGENT_TOKEN=|BEGIN PRIVATE KEY/.test(text)) {
         failRelease('SECRET_LEAK_DETECTED', `Web source file contains forbidden credential pattern: ${relPath}`, { path: relPath })
@@ -983,7 +986,7 @@ export const buildReleaseArtifact = async (options) => {
   }
 
   const webAssets = [...stagedFiles.keys()]
-    .filter((p) => p.startsWith('apps/web/src/'))
+    .filter((p) => p.startsWith('apps/ui/dist/'))
     .sort()
     .map((p) => {
       const f = stagedFiles.get(p)
@@ -1035,7 +1038,6 @@ export const buildReleaseArtifact = async (options) => {
       api: 'apps/api/src/main.ts',
       agent: 'apps/agent/src/main.ts',
       cli: 'apps/api/src/cli.ts',
-      web: 'apps/web/src/index.ts',
     },
     sourcePolicy: { excludedDesignReferences: DESIGN_REFERENCE_INPUTS, sourceClosure },
     systemdUnits,

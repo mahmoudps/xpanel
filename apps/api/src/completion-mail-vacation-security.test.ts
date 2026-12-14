@@ -417,7 +417,7 @@ describe('sealed mailbox vacation responder configuration HTTP security acceptan
     expect(await f.snapshot()).toEqual(before)
   })
 
-  it('saves exactly the seven editable fields with the captured revision and reads the stored rule back exactly', async () => {
+  it('saves exactly the seven editable fields with the captured revision and reads the stored rule back exactly', { tags: ['slow'] }, async () => {
     const session = await f.open()
     const absence = await f.view(session)
     const patch = {
@@ -519,7 +519,7 @@ describe('sealed mailbox vacation responder configuration HTTP security acceptan
     expect(await f.stored()).toEqual({ ...created.vacation, ownerAuthority: f.authorityFor(f.inbox) })
   })
 
-  it('rejects malformed schedules, intervals, header controls, oversized messages and invalid enabled states', async () => {
+  it('rejects malformed schedules, intervals, header controls, oversized messages and invalid enabled states', { tags: ['slow'] }, async () => {
     const session = await f.open()
     await f.saveValid(session)
     const current = (await f.view(session)).revision

@@ -75,7 +75,7 @@ describe('panel languages policy', () => {
 })
 
 describe('panel language catalogs', () => {
-  it('uploads a valid catalog, reports restart required, downloads it merged and applies it at start', async () => {
+  it('uploads a valid catalog, reports restart required, downloads it merged and applies it at start', { tags: ['slow'] }, async () => {
     const h = harness(), view = await (await h.upload(GOOD))!.json() as PanelLanguagesView
     const ar = view.locales.find(row => row.tag === 'ar')!
     expect(ar).toMatchObject({ overrideState: 'saved', runtime: 'restart_required', override: { entries: 1, uploadedAt: stamp, uploadedBy: 'root' } })
@@ -156,7 +156,7 @@ describe('Copy a Locale', () => {
     const view = await copy(harness(), 'fr', 'en')
     expect(view.copies[0]!.messages).toBeGreaterThan(100)
   })
-  it('refuses an existing code, a bad code and an unknown source', async () => {
+  it('refuses an existing code, a bad code and an unknown source', { tags: ['slow'] }, async () => {
     const h = harness()
     await copy(h, 'fr')
     await expect(copy(h, 'fr')).rejects.toMatchObject({ code: 'CONFLICT', detail: { reason: 'locale_exists' } })
@@ -164,7 +164,7 @@ describe('Copy a Locale', () => {
     await expect(copy(h, 'Not A Tag')).rejects.toMatchObject({ code: 'VALIDATION' })
     await expect(copy(h, 'de', 'xx')).rejects.toMatchObject({ code: 'VALIDATION' })
   })
-  it('joins the registry at panel start and deletes cleanly', async () => {
+  it('joins the registry at panel start and deletes cleanly', { tags: ['slow'] }, async () => {
     const h = harness()
     await copy(h, 'ar-EG')
     expect(await installSavedLanguages(root)).toMatchObject({ rejected: [] })
@@ -175,7 +175,7 @@ describe('Copy a Locale', () => {
     const gone = await (await h.send('DELETE', '/api/server/panel/languages/copies/ar-EG', { expectedRevision: started.revision }))!.json() as PanelLanguagesView
     expect(gone.copies).toEqual([])
   })
-  it('never deletes the default language', async () => {
+  it('never deletes the default language', { tags: ['slow'] }, async () => {
     const h = harness()
     await copy(h, 'fr')
     await installSavedLanguages(root)

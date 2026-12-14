@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createSupportRedactor, isSupportRedacted, redactSupportValue, SUPPORT_REDACTION_RULES } from './support-bundle-redaction.ts'
-import { translator } from '../../web/src/i18n.ts'
+import { translator } from '@xpanel/core'
 
 const key = new Uint8Array(32).fill(7)
 const redact = createSupportRedactor(key)

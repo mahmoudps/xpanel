@@ -4,7 +4,7 @@ import { attachmentsFromBodyStructure } from './imap.ts'
 import { tlsConnectOptions, smtpHumanCopy } from './smtp.ts'
 import { composeDraftFromMessage, dkimIdentityLine, formatMessageSizeLimit, messageSizeLimitBytes, messageSizeLimitFromPostconf, smtpdMiltersConfigured } from './document.ts'
 import { imapHumanCopy } from './inbox.ts'
-import { translator } from '../../../web/src/i18n.ts'
+import { translator } from '@xpanel/core'
 
 describe('live mail truth', () => {
   it('omits the TLS server name when the SMTP host is an IP', () => {

@@ -180,7 +180,7 @@ describe('account provisioning beside the scheduled minute work (H)', () => {
       try { await warm.create('qawarm') } finally { for (const close of cleanup.splice(0).reverse()) await close() }
     }
   })
-  it.runIf(process.platform === 'linux')('creates an account while AutoSSL and monitoring run, and leaves its certificate for the next minute', async () => {
+  it.runIf(process.platform === 'linux')('creates an account while AutoSSL and monitoring run, and leaves its certificate for the next minute', { tags: ['slow'] }, async () => {
     const h = await host()
     h.during.push(() => h.mailCerts.tick())
     const response = await h.create('qa3')
@@ -194,7 +194,7 @@ describe('account provisioning beside the scheduled minute work (H)', () => {
     await access(join(h.state.rootDir, 'extended', ALERT_FILES.delivery))
   })
 
-  it.runIf(process.platform === 'linux')('runs the same request again without operator recovery when no host action ran', async () => {
+  it.runIf(process.platform === 'linux')('runs the same request again without operator recovery when no host action ran', { tags: ['slow'] }, async () => {
     const h = await host()
     // An operator request moves the revision during the host step; the agent stops before any host primitive.
     h.stopNextHostStep(async () => { await h.state.store.saveServerIp({ address: '192.0.2.11', version: 4, prefixLength: 24, interfaceName: 'test0', role: 'dedicated', ownerKind: 'root', ownerId: null, ptrHostname: null, isPrimary: false, notes: '' }) })

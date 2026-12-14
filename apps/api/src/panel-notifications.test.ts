@@ -7,7 +7,6 @@ import { DeliveryFailure, readSavedDeliveryState } from './alert-delivery.ts'
 import type { DeliveryTransports } from './alert-delivery.ts'
 import { deliveryChannelsOf, handlePanelNotificationsRoute, NOTIFICATION_EVENTS, parseNotificationUpdate, readSavedNotificationSettings, signingKeyFingerprint } from './panel-notifications.ts'
 import type { PanelNotificationsHelpers } from './panel-notifications.ts'
-import { PANEL_NOTIFICATION_EVENT_LABELS } from '../../web/src/board-port/whm-panel-notifications-workspace.ts'
 
 const root = { principal: { kind: 'root', id: '11111111-1111-4111-8111-111111111111', username: 'root' }, sessionId: 's1', apiTokenId: null } as unknown as AuthenticatedCaller
 const reseller = { principal: { kind: 'reseller', id: '22222222-2222-4222-8222-222222222222', username: 'res1' }, sessionId: 's2', apiTokenId: null } as unknown as AuthenticatedCaller
@@ -41,8 +40,8 @@ type View = { state: string; settings: Record<string, unknown> | null; revision:
 const read = async (response: Response | null): Promise<View> => { expect(response!.status).toBe(200); return await response!.json() as View }
 
 describe('notification settings grammar', () => {
-  it('lists the alert event and the audit actions, matching the web labels', () => {
-    expect(Object.keys(PANEL_NOTIFICATION_EVENT_LABELS).sort()).toEqual([...NOTIFICATION_EVENTS].sort())
+  it('lists distinct alert and audit notification events', () => {
+    expect(new Set(NOTIFICATION_EVENTS).size).toBe(NOTIFICATION_EVENTS.length)
     expect(NOTIFICATION_EVENTS[0]).toBe('monitoring.alert')
   })
 

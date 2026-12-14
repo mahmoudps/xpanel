@@ -15,6 +15,7 @@ async function rootAuthority(capability, effect = 'service.observe') {
 
 const UNITS = Object.freeze(['xpanel-management-tls.timer', 'xpanel-api.service', 'xpanel-agent.service', 'xpanel-management-tls.service'])
 const COORDINATORS = new Set(['xpanel-upgrade.service', 'xpanel-lifecycle.service'])
+const COORDINATOR_ACTIVATORS = new Map([['xpanel-lifecycle.service', 'xpanel-lifecycle.socket']])
 const COMMON = ['Id', 'LoadState', 'ActiveState', 'SubState', 'FragmentPath', 'InvocationID', 'Job', 'Triggers', 'TriggeredBy', 'DropInPaths', 'NeedDaemonReload']
 const SERVICE = ['MainPID', 'ControlPID', 'ControlGroup', 'KillMode']
 const PROPERTIES = [...COMMON, ...SERVICE]
@@ -210,6 +211,7 @@ async function ownership(input) {
 export function rejectUnknownUnits(inventory, coordinatorUnit = null) {
   for (const item of inventory) {
     if (item.unit === coordinatorUnit && COORDINATORS.has(coordinatorUnit)) continue
+    if (coordinatorUnit && COORDINATORS.has(coordinatorUnit) && item.unit === COORDINATOR_ACTIVATORS.get(coordinatorUnit)) continue
     if (item.unit.startsWith('xpanel-files-')) { parseFileWorkerUnit(item.unit); continue }
     const scope = unitFamily(item.unit)?.scope
     if (scope && scope !== 'coordinator') continue
@@ -280,7 +282,7 @@ async function observe(previousPaths = [], coordinatorUnit = null, allowActiveWo
   rejectUnknownUnits(inventory, coordinatorUnit)
   const workers = await observeWorkers(inventory, previousPaths, allowActiveWorkers)
   const jobs = parseSystemctlJobs(await systemctl(['list-jobs', '--plain', '--full', '--no-legend']))
-  check(!jobs.some(job => job.unit !== coordinatorUnit && !(allowActiveWorkers && workers.some(worker => worker.unit === job.unit && !worker.terminal)) && (UNITS.includes(job.unit) || /^xpanel-(?:files|management|api|agent|upgrade|lifecycle)/.test(job.unit))), 'CONTROL_PLANE_JOB_PENDING')
+  check(!jobs.some(job => job.unit !== coordinatorUnit && !(coordinatorUnit && job.unit === COORDINATOR_ACTIVATORS.get(coordinatorUnit)) && !(allowActiveWorkers && workers.some(worker => worker.unit === job.unit && !worker.terminal)) && (UNITS.includes(job.unit) || /^xpanel-(?:files|management|api|agent|upgrade|lifecycle)/.test(job.unit))), 'CONTROL_PLANE_JOB_PENDING')
   const paths = [...new Set([...previousPaths, ...units.map(state => state.ControlGroup).filter(Boolean), ...workers.map(worker => worker.cgroup)])].sort()
   return { observedAt: new Date().toISOString(), units, workers, inventory, jobs, cgroups: await observeCgroups(paths) }
 }
@@ -407,7 +409,7 @@ export async function observeRetiredControlPlaneUnits(input, capturedBefore, exc
     await observeWorkers(inventory, prior.paths, false)
     check(inventory.filter(item => UNITS.includes(item.unit)).every(item => item.load === 'not-found' && item.active === 'inactive' && item.sub === 'dead'), 'RETIRED_UNIT_STILL_LOADED')
     const jobs = parseSystemctlJobs(await systemctl(['list-jobs', '--plain', '--full', '--no-legend']))
-    check(!jobs.some(job => job.unit !== authority.coordinatorUnit && (UNITS.includes(job.unit) || /^xpanel-(?:files|management|api|agent|upgrade|lifecycle)/.test(job.unit))), 'RETIRED_UNIT_JOB_PENDING')
+    check(!jobs.some(job => job.unit !== authority.coordinatorUnit && job.unit !== COORDINATOR_ACTIVATORS.get(authority.coordinatorUnit) && (UNITS.includes(job.unit) || /^xpanel-(?:files|management|api|agent|upgrade|lifecycle)/.test(job.unit))), 'RETIRED_UNIT_JOB_PENDING')
     const cgroups = await observeCgroups(prior.paths)
     check(cgroups.every(group => !group.populated && group.processes.length === 0), 'CONTROL_PLANE_NOT_QUIESCENT')
     observations.push({ observedAt: new Date().toISOString(), units: [], inventory, jobs, cgroups })
@@ -506,7 +508,11 @@ export function parsePreparedInstallUnitFile(unit, receipt, text) {
   equal('Service.Type',['simple']); equal('Service.User',[role === 'agent' ? 'root':'xpanel'])
   equal('Service.Group',[role === 'agent' ? 'xpanel-agent':'xpanel'])
   equal('Service.SupplementaryGroups',[role === 'agent' ? 'xpanel':'xpanel-agent'])
-  equal('Service.ExecStart',[receipt.runtime.nodePath+(role === 'agent'?' --max-old-space-size=64':' --max-old-space-size=160 --max-semi-space-size=2')+' '+working+'/apps/'+role+'/src/main.ts'])
+  const heapVectors = role === 'agent'
+    ? ['--max-old-space-size=48 --max-semi-space-size=1', '--max-old-space-size=64']
+    : ['--max-old-space-size=80 --max-semi-space-size=1', '--max-old-space-size=96 --max-semi-space-size=1', '--max-old-space-size=160 --max-semi-space-size=2', '--max-old-space-size=96']
+  const execStarts = rows.get('Service.ExecStart') ?? []
+  check(execStarts.length === 1 && heapVectors.some(heap => execStarts[0] === `${receipt.runtime.nodePath} ${heap} ${working}/apps/${role}/src/main.ts`), 'INSTALL_START_UNIT_SOURCE_INVALID')
   equal('Service.Restart',['always']); equal('Service.RestartSec',['2']); equal('Service.UMask',['0007'])
   const environmentFiles = role === 'agent' ? ['/etc/xpanel/runtime.env'] : ['/etc/xpanel/runtime.env','/etc/xpanel/api.env']
   equal('Service.EnvironmentFile',environmentFiles)

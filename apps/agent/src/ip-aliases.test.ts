@@ -120,7 +120,7 @@ describe('IP aliases through the reconcile', { tags: ['feature'] }, () => {
     expect((await state.store.listServerIps()).find(ip => ip.id === local.id)?.publicAddress).toBe('198.51.100.20')
   })
 
-  it("binds a dedicated address, serves the site on it, and frees it after Change a Site's IP is verified", async () => {
+  it("binds a dedicated address, serves the site on it, and frees it after Change a Site's IP is verified", { tags: ['slow'] }, async () => {
     const dedicated = await state.store.saveServerIp({ address: '203.0.113.20', version: 4, prefixLength: 24, interfaceName: 'eth0', role: 'dedicated', ownerKind: 'root', ownerId: null, ptrHostname: null, isPrimary: false, notes: '' })
     const feature = await state.store.createFeatureList({ name: 'IP', ownerId: null, disabled: [] })
     const plan = await state.store.createPlan({ name: 'IP', ownerId: null, featureListId: feature.id, resources: { diskMb: 1024, bandwidthMbMonth: 10240, ioReadBps: 1048576, ioWriteBps: 1048576, ioReadIops: 10, ioWriteIops: 10, memoryMb: 128, maxProcesses: 16, cpuPercent: 100 },

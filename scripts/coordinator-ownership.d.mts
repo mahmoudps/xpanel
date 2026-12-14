@@ -7,11 +7,12 @@ export interface CoordinatorHelperIdentity {
 }
 export interface CoordinatorOwnershipInfo {
   readonly unit: 'xpanel-lifecycle.service'; readonly nodePath: string; readonly nodeSha256: string
-  readonly sourcePath: string; readonly unitSha256: string; readonly addonSha256: string; readonly publicKeySha256: string
+  readonly sourcePath: string; readonly unitSha256: string; readonly socketUnitSha256: string; readonly addonSha256: string; readonly publicKeySha256: string
   readonly receiptSha256: string; readonly helper: CoordinatorHelperIdentity
 }
-export const COORDINATOR_PATHS: Readonly<Record<'receipt'|'unit'|'enabled'|'privateKey'|'publicKey'|'addon', string>>
+export const COORDINATOR_PATHS: Readonly<Record<'receipt'|'unit'|'socketUnit'|'enabled'|'privateKey'|'publicKey'|'addon', string>>
 export function renderCoordinatorUnit(nodePath: string, releaseRoot: string): string
+export function renderCoordinatorSocketUnit(): string
 /** Parser result is data, not native authority. */
 export function parseCoordinatorOwnership(value: unknown): Readonly<Record<string, unknown>>
 export function coordinatorHelperFromPrepared(info: Readonly<Record<string, unknown>>, archivePath: string): CoordinatorHelperIdentity

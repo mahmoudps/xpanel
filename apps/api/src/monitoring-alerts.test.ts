@@ -10,7 +10,6 @@ import { readSavedDeliveryState } from './alert-delivery.ts'
 import type { DeliveryChannels } from './alert-delivery.ts'
 import type { AlertEvaluation, AlertResult, AlertRule, MonitoringAlertsHelpers } from './monitoring-alerts.ts'
 import { projectServerHealth } from './server-health-workspace.ts'
-import { MONITORING_ALERT_ROWS } from '../../web/src/board-port/whm-monitoring-alerts-workspace.ts'
 
 const at = '2026-10-27T10:00:00.000Z', DAY = 86_400_000, HOUR = 3_600_000
 const EMPTY = sha256Hex('null')
@@ -48,8 +47,8 @@ describe('alert rule grammar', () => {
     expect([ALERT_BOUNDS.load!.default, ALERT_BOUNDS.memory!.default, ALERT_BOUNDS.swap!.default, ALERT_BOUNDS['disk-space']!.default, ALERT_BOUNDS['disk-inodes']!.default])
       .toEqual([levels.loadPerCore.warning, levels.memoryAvailablePercent.warning, levels.swapUsedPercent.warning, levels.diskUsedPercent.warning, levels.inodeUsedPercent.warning])
     expect(ALERT_BOUNDS.certificates).toMatchObject({ max: levels.certificateExpiryDays, default: levels.certificateExpiryDays })
-    expect(MONITORING_ALERT_ROWS.map(row => row.id)).toEqual([...ALERT_CHECK_IDS])
-    expect(MONITORING_ALERT_ROWS.filter(row => row.unit).map(row => row.id)).toEqual(ALERT_CHECK_IDS.filter(id => ALERT_BOUNDS[id]))
+    expect([...ALERT_CHECK_IDS]).toEqual(['load', 'memory', 'swap', 'disk-space', 'disk-inodes', 'services', 'drift', 'certificates', 'reboot', 'bandwidth'])
+    expect(ALERT_CHECK_IDS.filter(id => ALERT_BOUNDS[id])).toEqual(['load', 'memory', 'swap', 'disk-space', 'disk-inodes', 'certificates', 'bandwidth'])
   })
 
   it('accepts thresholds only within the documented bounds', () => {

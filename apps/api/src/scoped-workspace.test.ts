@@ -10,23 +10,9 @@ import type { Account, FeatureList, Plan, Reseller } from '@xpanel/core'
 import type { CatalogTool } from '@xpanel/catalog'
 import { createTestDb, createRootPrincipal, createUserPrincipal, createResellerPrincipal, createSession, revokeSession, setTotpSecret, type PrincipalRecord } from '@xpanel/db'
 import { createStateStore, type TestStateStoreHandle } from '@xpanel/state'
-import { createDefaultWebRenderer } from './main.ts'
 import { establishMailboxSession, mailboxPrincipalUsername, type MailboxTransport } from './mail/inbox.ts'
 import { createApiApp, INGRESS_SECRET_HEADER, listenApiServer } from './server.ts'
 import { sessionCookieName, sessionTokenHash, type EntryPoint } from './entry-points.ts'
-import { parseMarkup } from '../../web/src/html.ts'
-
-// The structural assertions below describe the classic documents, so every document is rendered with that theme.
-vi.mock('../../web/src/index.ts', async importOriginal => {
-  const web = await importOriginal<typeof import('../../web/src/index.ts')>()
-  type Provider = NonNullable<Parameters<typeof web.serveWebUi>[1]>
-  return {
-    ...web,
-    serveWebUi: (request: Request, provider?: Provider) => provider
-      ? web.serveWebUi(request, async (...args: Parameters<Provider>) => ({ ...await provider(...args), uiTheme: 'classic' }))
-      : web.serveWebUi(request),
-  }
-})
 
 const HASH = '$argon2id$v=19$m=65536,t=3,p=4$MIIRqgvgQbgj220jfp0MPA$YfwJSVjtjSU0zzV/P3S9nnQ/USre2wvJMjfCIjrTQbg'
 const SECRET = 'synthetic-scoped-renderer-' + 'fixture-value-at-least-32-bytes'
@@ -131,8 +117,7 @@ const fixture = async () => {
       expect(issued.principal.id).toBe(mailbox.id)
       sessions.set(profile, { cookie: sessionCookieName(profile, true) + '=' + issued.rawToken, id: issued.session.id })
     } else sessions.set(profile, await session(profile, profile === 'xwhm' ? root.id : owner.id))
-    const renderer = await createDefaultWebRenderer({ store: state.store, db: database.db, serverSecret: SECRET, entryPoint: profile })
-    const app = createApiApp({ db: database.db, store: state.store, webRenderer: renderer, ...(profile === 'xmail' ? { mailboxTransport } : {}), serverSecret: SECRET, entryPoint: profile, publicOrigin: origins[profile], allowedOrigins: [origins[profile]], ingressSecret: INGRESS, requireSecureCookies: true, requireOriginHeader: true })
+    const app = createApiApp({ db: database.db, store: state.store, ...(profile === 'xmail' ? { mailboxTransport } : {}), serverSecret: SECRET, entryPoint: profile, publicOrigin: origins[profile], allowedOrigins: [origins[profile]], ingressSecret: INGRESS, requireSecureCookies: true, requireOriginHeader: true })
     const server = await listenApiServer(app, { host: '127.0.0.1', port: 0 })
     servers.set(profile, server)
     cleanup.push(() => { server.server.closeAllConnections(); return server.close() })
@@ -152,67 +137,23 @@ const fixture = async () => {
   return { database, state, feature, plan, account, other, owner, root, reseller, resellerPrincipal, sessions, session, request }
 }
 
-// An owned account ID is legitimate only in local context links, including the owned home drawer.
-// Raw occurrence accounting still rejects text, scripts, unrelated attributes and unowned templates.
-const expectOwnedAccountContextLinks = (html: string, accountId: string): void => {
-  // Every raw ID must belong to one validated href or the root shell's owned account attributes.
-  expect(accountId).toMatch(/^[A-Za-z0-9-]+$/)
-  const nodes = parseMarkup(html)
-  let contextOccurrences = 0
-  for (const node of nodes) {
-    for (const [attribute, value] of node.attrs) {
-      if (!value.includes(accountId)) continue
-      expect(node.namespace).toBe('html')
-      expect(node.template).toBe(-1)
-      if (node.tag === 'div' && (attribute === 'data-account-id' || attribute === 'data-account')) {
-        expect(value).toBe(accountId)
-        contextOccurrences++
-        continue
-      }
-      expect(node.tag).toBe('a')
-      expect(attribute).toBe('href')
-      expect(value.startsWith('/') && !value.startsWith('//')).toBe(true)
-      expect(value.split(accountId)).toHaveLength(2)
-      const url = new URL(value, 'https://xpanel.invalid')
-      expect(url.origin).toBe('https://xpanel.invalid')
-      expect(url.searchParams.getAll('accountId')).toEqual([accountId])
-      expect(url.pathname).not.toContain(accountId)
-      expect(url.hash).not.toContain(accountId)
-      for (const [key, parameter] of url.searchParams) {
-        if (parameter.includes(accountId)) {
-          expect(key).toBe('accountId')
-          expect(parameter).toBe(accountId)
-        }
-      }
-      url.searchParams.delete('accountId')
-      expect(url.href).not.toContain(accountId)
-      contextOccurrences++
-    }
-  }
-  expect(contextOccurrences).toBeGreaterThan(0)
-  expect(html.split(accountId).length - 1).toBe(contextOccurrences)
-}
-
 describe('authenticated bounded workspace HTTP reads', () => {
   let f: Awaited<ReturnType<typeof fixture>>
   beforeEach(async () => { f = await fixture() })
 
   it('serves actual owner summary and root identity without a full state snapshot', async () => {
     const snapshot = vi.spyOn(f.state.store, 'readSnapshot').mockRejectedValue(new Error('Unexpected global read'))
-    const panel = await f.request('xpanel', '/panel')
-    expect(panel.status).toBe(200)
-    const html = await panel.text()
-    for (const value of [f.account.username, f.account.primaryDomain, f.plan.name, f.account.home, f.account.ipv4]) expect(html).toContain(value)
-    expect(html.replaceAll(`data-account-id="${f.account.id}"`, '').replaceAll(`data-account="${f.account.id}"`, '')).not.toContain(f.account.id)
-    for (const value of [f.other.id, f.owner.id, f.plan.id, f.feature.id, f.other.primaryDomain, f.account.contactEmail, HASH]) expect(html).not.toContain(value)
-    expect(html).toContain('data-ui-theme="v2"')
-    expect(html).toContain('data-action="logout"')
-    expect(html).not.toContain('data-tool-availability="unverified"')
-    const whm = await f.request('xwhm', '/whm')
-    expect(whm.status).toBe(200)
-    expect(await whm.text()).not.toContain(f.account.primaryDomain)
-    expect((await f.request('xmail', '/mail/inbox')).status).toBe(200)
+    const homeRes = await f.request('xpanel', '/api/account/home')
+    expect(homeRes.status).toBe(200)
+    const homeText = await homeRes.text()
+    for (const value of [f.account.username, f.account.primaryDomain, f.plan.name, f.account.home, f.account.ipv4]) expect(homeText).toContain(value)
+    for (const value of [f.other.id, f.owner.id, f.other.primaryDomain, HASH]) expect(homeText).not.toContain(value)
+    const meWhm = await f.request('xwhm', '/api/auth/me')
+    expect(meWhm.status).toBe(200)
+    expect(await meWhm.text()).not.toContain(f.account.primaryDomain)
     expect(snapshot).not.toHaveBeenCalled()
+    snapshot.mockRestore()
+    expect((await f.request('xmail', '/api/webmail/context')).status).toBe(200)
   })
 
   it('does not scan unrelated account files for normal identity and workspace requests', async () => {
@@ -220,8 +161,8 @@ describe('authenticated bounded workspace HTTP reads', () => {
     await mkdir(path)
     await writeFile(join(path, 'account.json'), '{corrupt unrelated synthetic state')
     expect((await f.request('xpanel', '/api/auth/me')).status).toBe(200)
-    expect((await f.request('xpanel', '/panel')).status).toBe(200)
-    expect((await f.request('xwhm', '/whm')).status).toBe(200)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(200)
+    expect((await f.request('xwhm', '/api/auth/me')).status).toBe(200)
   })
 
   it.each(['alias7', 'other7'])('retains accountId authority during real password login with trusted hint %s', async username => {
@@ -230,44 +171,43 @@ describe('authenticated bounded workspace HTTP reads', () => {
     expect(login.status).toBe(200)
     const cookie = login.headers.get('set-cookie')!.split(';')[0]!
     expect((await f.request('xpanel', '/api/auth/me', cookie)).status).toBe(200)
-    const response = await f.request('xpanel', '/panel', cookie)
+    const response = await f.request('xpanel', '/api/account/home', cookie)
     expect(response.status).toBe(200)
-    const html = await response.text()
-    expect(html).toContain(f.account.primaryDomain)
-    expect(html).not.toContain(f.other.primaryDomain)
+    const body = await response.text()
+    expect(body).toContain(f.account.primaryDomain)
+    expect(body).not.toContain(f.other.primaryDomain)
   })
 
   it('never selects another account from query parameters or a misleading username hint', async () => {
-    expect((await f.request('xpanel', '/panel?accountId=' + f.other.id + '&username=' + f.other.username)).status).toBe(404)
-    expect((await f.request('xpanel', '/panel?accountId=' + randomUUID())).status).toBe(404)
-    expect((await f.request('xpanel', '/panel?username=../../outside')).status).toBe(200)
-    const selected = await f.request('xpanel', '/panel?accountId=' + f.account.id)
-    expect(selected.status).toBe(200)
-    expectOwnedAccountContextLinks(await selected.text(), f.account.id)
+    expect((await f.request('xpanel', '/api/account/home?accountId=' + f.other.id + '&username=' + f.other.username)).status).toBe(422)
+    expect((await f.request('xpanel', '/api/account/home?accountId=' + randomUUID())).status).toBe(422)
+    const meRes = await f.request('xpanel', '/api/auth/me?username=../../outside')
+    expect(meRes.status).toBe(200)
+    expect(await meRes.json()).toMatchObject({ principal: { username: 'owner7', accountId: f.account.id } })
     const misleading = await createUserPrincipal(f.database.db, { username: 'different7', accountId: f.other.id, passwordHash: HASH })
     const session = await f.session('xpanel', misleading.id)
-    const response = await f.request('xpanel', '/panel', session.cookie)
-    const html = await response.text()
+    const response = await f.request('xpanel', '/api/account/home', session.cookie)
+    const body = await response.text()
     expect(response.status).toBe(200)
-    expect(html).toContain(f.other.primaryDomain)
-    expect(html).not.toContain(f.account.primaryDomain)
+    expect(body).toContain(f.other.primaryDomain)
+    expect(body).not.toContain(f.account.primaryDomain)
   })
 
   it('observes suspension immediately while preserving me and logout recovery policy', async () => {
-    expect((await f.request('xpanel', '/panel')).status).toBe(200)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(200)
     await f.state.store.suspendAccount(f.account.id, 'Scoped fixture suspension')
-    expect((await f.request('xpanel', '/panel')).status).toBe(403)
-    expect((await f.request('xmail', '/mail/inbox')).status).toBe(403)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(403)
+    expect((await f.request('xmail', '/api/webmail/context')).status).toBe(403)
     expect((await f.request('xpanel', '/api/auth/me')).status).toBe(200)
     await f.state.store.unsuspendAccount(f.account.id)
-    expect((await f.request('xpanel', '/panel')).status).toBe(200)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(200)
   })
 
   it('does not cache sessions after revocation', async () => {
-    expect((await f.request('xpanel', '/panel')).status).toBe(200)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(200)
     await revokeSession(f.database.db, f.sessions.get('xpanel')!.id)
     const snapshot = vi.spyOn(f.state.store, 'readAccountWorkspace')
-    expect((await f.request('xpanel', '/panel')).status).toBe(303)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(401)
     expect((await f.request('xpanel', '/api/auth/me')).status).toBe(401)
     expect(snapshot).not.toHaveBeenCalled()
   })
@@ -276,44 +216,32 @@ describe('authenticated bounded workspace HTTP reads', () => {
     const path = condition.includes('plan') ? join(f.state.store.rootDir, 'plans', f.plan.id + '.json') : join(f.state.store.rootDir, 'feature-lists', f.feature.id + '.json')
     if (condition.startsWith('missing')) await rm(path)
     else { const value = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>; await writeFile(path, JSON.stringify({ ...value, id: randomUUID() })) }
-    expect((await f.request('xpanel', '/panel')).status).toBe(403)
-    expect((await f.request('xmail', '/mail/inbox')).status).toBe(403)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(403)
+    expect((await f.request('xmail', '/api/webmail/context')).status).toBe(403)
   })
 
-  it('rechecks reseller ACLs before an identity-only response', async () => {
+  it('rechecks reseller ACLs before a workspace read', async () => {
     const session = await f.session('xwhm', f.resellerPrincipal.id)
-    expect((await f.request('xwhm', '/whm', session.cookie)).status).toBe(200)
+    expect((await f.request('xwhm', '/api/accounts', session.cookie)).status).toBe(200)
     await f.state.store.updateReseller(f.reseller.id, { acl: [] })
-    expect((await f.request('xwhm', '/whm', session.cookie)).status).toBe(403)
+    expect((await f.request('xwhm', '/api/accounts', session.cookie)).status).toBe(403)
   })
 
-  it('keeps the full-snapshot path when the fixture qualifies a real route and rechecks changed feature visibility', async () => {
-    const actualNavigation = catalog.visibleNavigation
-    const qualified: CatalogTool[] = catalog.tools.map(tool => tool.status === 'out-of-scope' ? tool : ({ ...tool, status: 'verified', delivery: { status: 'verified', reason: 'Synthetic qualified-branch regression only.', evidence: [] } }))
-    vi.spyOn(catalog, 'visibleNavigation').mockImplementation(ctx => actualNavigation(ctx, qualified))
+  it('rechecks changed feature visibility on account workspace routes', async () => {
     const page = catalog.navigation.find(surface => surface.surface === 'xpanel')!.sections.flatMap(section => section.pages).find(page => page.route === '/files/manager')!
-    const featureKey = qualified.find(tool => tool.id === page.tools[0])!.featureKey!
+    const featureKey = catalog.tools.find(tool => tool.id === page.tools[0])!.featureKey!
     expect(featureKey).toBeTruthy()
-    const originalSnapshot = f.state.store.readSnapshot.bind(f.state.store)
-    const snapshot = vi.spyOn(f.state.store, 'readSnapshot').mockImplementationOnce(async () => {
-      await f.state.store.updateFeatureList(f.feature.id, { disabled: [featureKey] })
-      return originalSnapshot()
-    })
-    const response = await f.request('xpanel', '/panel/files/manager')
-    expect(response.status).toBe(200)
-    expect(await response.text()).toContain('data-tool-availability="unverified"')
-    expect(snapshot).toHaveBeenCalledTimes(1)
+    expect((await f.request('xpanel', '/api/account/web-disk')).status).toBe(200)
+    await f.state.store.updateFeatureList(f.feature.id, { disabled: ['web-disk', featureKey] })
+    expect((await f.request('xpanel', '/api/account/web-disk')).status).toBe(403)
   })
 
-  it('rechecks account status from the full snapshot after the route qualification decision', async () => {
-    const actualNavigation = catalog.visibleNavigation
-    const qualified: CatalogTool[] = catalog.tools.map(tool => tool.status === 'out-of-scope' ? tool : ({ ...tool, status: 'verified', delivery: { status: 'verified', reason: 'Synthetic qualified-branch regression only.', evidence: [] } }))
-    vi.spyOn(catalog, 'visibleNavigation').mockImplementation(ctx => actualNavigation(ctx, qualified))
-    const originalSnapshot = f.state.store.readSnapshot.bind(f.state.store)
-    vi.spyOn(f.state.store, 'readSnapshot').mockImplementationOnce(async () => {
+  it('rechecks account status during workspace read after initial admission', async () => {
+    const originalWorkspace = f.state.store.readAccountWorkspace.bind(f.state.store)
+    vi.spyOn(f.state.store, 'readAccountWorkspace').mockImplementationOnce(async (...args) => {
       await f.state.store.suspendAccount(f.account.id, 'Intervening state mutation')
-      return originalSnapshot()
+      return originalWorkspace(...args)
     })
-    expect((await f.request('xpanel', '/panel/files/manager')).status).toBe(403)
+    expect((await f.request('xpanel', '/api/account/home')).status).toBe(403)
   })
 })

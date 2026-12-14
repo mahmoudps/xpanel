@@ -97,7 +97,7 @@ describe('rootless container grammar', { tags: ['unit'] }, () => {
   })
 })
 
-describe('compose subset', { tags: ['unit'] }, () => {
+describe('compose subset', { tags: ['feature'] }, () => {
   it('orders dependencies first and shares one network namespace', () => {
     const services = parseComposeServices('shop', yaml, 'DB=secret\n')
     expect(services.map(service => service.name)).toEqual(['db', 'web'])

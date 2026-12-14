@@ -16,9 +16,6 @@ import { createMemoryDav } from './mail/dav-testkit.ts'
 import { startPanelServer } from './test-panel-server.ts'
 import { ExtendedFeaturesStore, type InstalledAppRecord } from './extended-routes.ts'
 import * as mailDocuments from './mail/document.ts'
-import { parseMarkup } from '../../web/src/html.ts'
-import { renderWebApp } from '../../web/src/app.ts'
-import { translator } from '../../web/src/i18n.ts'
 import { TEST_AGENT_TOKEN, TEST_SERVER_SECRET } from './testing.ts'
 
 // Fixture hashes use the cheapest accepted cost (as team-test-fixture.ts); route-created hashes keep production cost.
@@ -74,29 +71,6 @@ const createHttpClient = (baseUrl: string, setCookieHeader: string | null, csrfT
   }
 }
 
-// Inspect actual unqualified status-body elements. Bootstrap strings and inert
-// row templates do not grant authority; hidden/disabled live forms still count.
-const assertUnqualifiedWorkspaceHasNoLiveActions = (html: string): ReturnType<typeof parseMarkup> => {
-  const nodes = parseMarkup(html)
-  const liveWorkspace: ReturnType<typeof parseMarkup> = []
-  const bodies = new Set(nodes.flatMap((node, index) => node.namespace === 'html' && node.template === -1
-    && node.tag === 'section' && node.attrs.get('data-tool-availability') === 'unverified' ? [index] : []))
-  assert.ok(bodies.size > 0, 'the actual unqualified workspace status body must exist')
-  const inside = (index: number): boolean => {
-    for (let current = index; current >= 0; current = nodes[current]?.parent ?? -1) if (bodies.has(current)) return true
-    return false
-  }
-  for (const [index, node] of nodes.entries()) {
-    // Forbidden enrollment cards remain forbidden even when hidden or templated.
-    assert.notEqual(node.attrs.get('data-account-security'), 'two-factor')
-    if (node.namespace !== 'html' || node.template !== -1 || !inside(index)) continue
-    assert.notEqual(node.tag, 'form', 'an unqualified workspace must not contain a live operation form')
-    assert.equal(node.attrs.has('data-cmdk-item'), false, 'an unqualified status body must not expose executable command items')
-    liveWorkspace.push(node)
-  }
-  return liveWorkspace
-}
-
 describe('@xpanel/api extended HTTP contracts with explicit fake host execution', () => {
   let tmpDir: string
   let templateDir: string
@@ -115,12 +89,6 @@ describe('@xpanel/api extended HTTP contracts with explicit fake host execution'
       const sync = vi.spyOn(Object.getPrototypeOf(probe) as FileHandle, 'sync').mockResolvedValue(undefined)
       restoreFileSync = () => sync.mockRestore()
     } finally { await probe.close() }
-    translator('en'); translator('ar')
-    parseMarkup(renderWebApp({ surface: 'login', activeRoute: '/login', locale: 'en', uiTheme: 'v2' }))
-    parseMarkup(renderWebApp({ surface: 'xwhm', activeRoute: '/whm', locale: 'en', uiTheme: 'v2' }))
-    parseMarkup(renderWebApp({ surface: 'xwhm', activeRoute: '/whm/security/sign-in', locale: 'en', uiTheme: 'v2' }))
-    parseMarkup(renderWebApp({ surface: 'xpanel', activeRoute: '/home', locale: 'ar', uiTheme: 'v2' }))
-    parseMarkup(renderWebApp({ surface: 'xpanel', activeRoute: '/domains', locale: 'ar', uiTheme: 'v2' }))
     templateDir = await mkdtemp(join(FAST_TMP, 'xpanel-ext-tpl-'))
     templateDbPath = join(templateDir, 'control.db')
     const [rootPasswordHash, ownerHash] = await Promise.all([
@@ -192,49 +160,27 @@ describe('@xpanel/api extended HTTP contracts with explicit fake host execution'
     return createHttpClient(baseUrl, res.headers.get('set-cookie'), body.csrfToken)
   }
 
-  it('1. HTTP documents protect anonymous routes and render authenticated English and Arabic surfaces', async () => {
-    const loginPage = await fetch(`${baseUrl}/login`)
-    assert.equal(loginPage.status, 200)
-    assert.match(loginPage.headers.get('content-type') ?? '', /text\/html/)
-    const loginHtml = await loginPage.text()
-    assert.match(loginHtml, /data-surface="login"/)
-    assert.match(loginHtml, /data-ui-theme="v2"/)
-    assert.match(loginHtml, /href="\/assets\/themes\/v2\/styles\.css\?v=/)
-    assert.doesNotMatch(loginHtml, /must complete enrollment/)
-    assert.doesNotMatch(loginHtml, /<form[^>]*data-auth-setup-form/)
+  it('1. HTTP API protects anonymous routes and scopes authenticated root and owner payloads', { tags: ['slow'] }, async () => {
+    const contextRes = await fetch(`${baseUrl}/api/auth/context`)
+    assert.equal(contextRes.status, 200)
+    const contextBody = await contextRes.json() as { mfaMode: string }
+    assert.equal(contextBody.mfaMode, 'optional')
 
-    for (const path of ['/whm', '/panel', '/mail']) {
-      const anonymous = await fetch(`${baseUrl}${path}`, { redirect: 'manual' })
-      assert.equal(anonymous.status, 303)
-      assert.equal(anonymous.headers.get('location'), '/login')
+    for (const path of ['/api/server/overview', '/api/account/home', '/api/webmail/context', '/api/auth/me']) {
+      const anonymous = await fetch(`${baseUrl}${path}`)
+      assert.equal(anonymous.status, 401)
     }
 
     const root = await loginOverHttp('root', 'RootPassword!2026')
-    const whmPage = await root.request('/whm')
-    assert.equal(whmPage.status, 200)
-    const whmHtml = await whmPage.text()
-    assert.match(whmHtml, /data-surface="xwhm"/)
-    assert.match(whmHtml, /id="xpanel-login-client"/)
-    assert.match(whmHtml, /id="xpanel-realtime-client"/)
-    assert.match(whmHtml, /<html\b[^>]*data-realtime-enabled="false"/)
-    assert.match(whmHtml, /data-tool-availability="unverified"/)
-    assert.match(whmHtml, /data-mfa-optional-link/)
-    assert.match(whmHtml, /data-nav-route=/)
-    assertUnqualifiedWorkspaceHasNoLiveActions(whmHtml)
-    const securityPage = await root.request('/whm/security/sign-in')
-    assert.equal(securityPage.status, 200)
-    const securityHtml = await securityPage.text()
-    assert.match(securityHtml, /data-mfa-recommendation/)
-    assert.match(securityHtml, /data-auth-setup-form/)
-    assert.doesNotMatch(securityHtml, /must complete enrollment|data-mfa-optional-link/)
+    const overviewRes = await root.request('/api/server/overview')
+    assert.equal(overviewRes.status, 200)
+    const meRes = await root.request('/api/auth/me')
+    assert.equal(meRes.status, 200)
+    assert.equal((await meRes.json() as { principal: { kind: string } }).principal.kind, 'root')
 
-    for (const path of ['/panel', '/mail?lang=ar&theme=light']) {
+    for (const path of ['/api/account/home', '/api/webmail/context']) {
       const denied = await root.request(path)
       assert.equal(denied.status, 403)
-      const html = await denied.text()
-      assert.match(html, /data-status-page="403"/)
-      assert.doesNotMatch(html, /data-tool-availability="unverified"|data-board-port="xpanel-home"|data-panel-home\b/)
-      assert.doesNotMatch(html, /<(?:div|section|main)\b[^>]*data-mail-layout=/)
     }
 
     const featureList = await serverHandle.store.createFeatureList({ name: 'Document features', ownerId: null, disabled: [] })
@@ -248,67 +194,42 @@ describe('@xpanel/api extended HTTP contracts with explicit fake host execution'
       php: { version: '8.3', handler: 'fpm', fpm: { mode: 'ondemand', maxChildren: 1, startServers: 1, minSpareServers: 1, maxSpareServers: 1, maxRequests: 50, processIdleTimeoutSec: 10 }, ini: {} },
     })
     assert.equal(account.status, 'active')
-    const user = await createUserPrincipal(serverHandle.db, { username: account.username, accountId: account.id, passwordHash })
+    await createUserPrincipal(serverHandle.db, { username: account.username, accountId: account.id, passwordHash })
     const owner = await loginOverHttp(account.username, password)
     let snapshotReads = 0
     const mailRead = vi.spyOn(mailDocuments, 'loadMailDocument')
     const readSnapshot = serverHandle.store.readSnapshot.bind(serverHandle.store)
     serverHandle.store.readSnapshot = async () => { snapshotReads++; return readSnapshot() }
     try {
-      for (const path of ['/panel', '/mail']) {
+      for (const path of ['/api/account/home', '/api/webmail/context']) {
         const denied = await root.request(path)
         assert.equal(denied.status, 403)
-        const html = await denied.text()
-        assert.match(html, /data-status-page="403"/)
-        for (const value of [account.id, account.primaryDomain, account.home, account.ipv4, account.contactEmail, plan.name, passwordHash]) assert.ok(!html.includes(value), 'The root role does not expose owner data on owner-only documents')
+        const text = await denied.text()
+        for (const value of [account.id, account.primaryDomain, account.home, account.ipv4, account.contactEmail, plan.name, passwordHash]) {
+          assert.ok(!text.includes(value), 'The root role does not expose owner data on owner-only endpoints')
+        }
         assert.equal(snapshotReads, 0)
         assert.equal(mailRead.mock.calls.length, 0)
       }
-      for (const locale of ['en', 'ar']) {
-        const home = await owner.request(`/panel?lang=${locale}&theme=light`)
-        assert.equal(home.status, 200)
-        const homeHtml = await home.text()
-        assert.match(homeHtml, /data-surface="xpanel"/)
-        assert.match(homeHtml, /data-panel-home\b/)
-        assert.ok(homeHtml.includes(account.primaryDomain))
-        assert.ok(homeHtml.includes(plan.name))
-        // xMail opens only for a mailbox identity; the hosting owner gets its denial without account data.
-        const mail = await owner.request(`/mail?lang=${locale}&theme=light`)
-        assert.equal(mail.status, 403)
-        const mailHtml = await mail.text()
-        assert.match(mailHtml, /data-status-page="403"/)
-        for (const value of [account.id, account.primaryDomain, account.home, account.ipv4, account.contactEmail, plan.name, passwordHash]) assert.ok(!mailHtml.includes(value))
-        for (const path of ['/panel/domains']) {
-          const document = await owner.request(`${path}?lang=${locale}&theme=light`)
-          assert.equal(document.status, 200)
-          assert.match(document.headers.get('content-type') ?? '', /text\/html/)
-          const html = await document.text()
-          assert.ok(html.includes(`lang="${locale}"`))
-          assert.ok(html.includes(`dir="${locale === 'ar' ? 'rtl' : 'ltr'}"`))
-          assert.match(html, /data-theme="light"/)
-          assert.ok(html.includes('data-surface="xpanel"'))
-          assert.match(html, /data-tool-availability="unverified"/)
-          const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-          const workspace = assertUnqualifiedWorkspaceHasNoLiveActions(html)
-          const controls = workspace.filter(node => ['button', 'input', 'select', 'textarea'].includes(node.tag) && !(node.tag === 'button' && node.attrs.get('role') === 'tab' && node.attrs.has('data-presentation-tab')))
-          assert.ok(controls.length > 0, 'The read-only document retains its actual live controls')
-          // Inspect every live control, including hidden/disabled elements. Inert
-          // finite row/prompt templates and controls outside the body are separate.
-          for (const control of controls) assert.equal(control.attrs.has('disabled'), true)
-          for (const node of workspace.filter(value => value.tag === 'a')) {
-            assert.equal(['data-action', 'onclick', 'onsubmit'].some(attribute => node.attrs.has(attribute)), false)
-          }
-          assert.match(html, /<html\b[^>]*data-realtime-enabled="false"/)
-          assert.doesNotMatch(html, /data-status-page="404"|data-board-port="xpanel-home"|data-panel-home\b/)
-          assert.doesNotMatch(markup, /<(?:div|section|main)\b[^>]*data-mail-layout=/)
-          // The saved document root and IPv4 binding of the owner's own domain may show in closed fields.
-          for (const value of [account.id, plan.id, featureList.id, user.id, account.contactEmail, password, passwordHash]) assert.ok(!html.includes(value), 'Unqualified documents must not expose full account or authentication data')
-          assert.ok(html.includes(account.primaryDomain))
-          assert.ok(html.includes(plan.name))
-          assert.equal(snapshotReads, 0, 'Unqualified documents do not hydrate a full hosting snapshot')
-          assert.equal(mailRead.mock.calls.length, 0, 'Unqualified mail documents do not enter the provider-backed mail loader')
-        }
-      }
+      const home = await owner.request('/api/account/home')
+      assert.equal(home.status, 200)
+      const homeText = await home.text()
+      assert.ok(homeText.includes(account.primaryDomain))
+      assert.ok(homeText.includes(plan.name))
+      // xMail opens only for a mailbox identity; the hosting owner gets its denial without account data.
+      const mail = await owner.request('/api/webmail/context')
+      assert.equal(mail.status, 403)
+      const mailText = await mail.text()
+      for (const value of [account.id, account.primaryDomain, account.home, account.ipv4, account.contactEmail, plan.name, passwordHash]) assert.ok(!mailText.includes(value))
+
+      const domains = await owner.request('/api/domains')
+      assert.equal(domains.status, 200)
+      const domainsText = await domains.text()
+      assert.ok(domainsText.includes(account.primaryDomain))
+      assert.ok(!domainsText.includes(password))
+      assert.ok(!domainsText.includes(passwordHash))
+      assert.equal(snapshotReads, 0, 'Scoped account reads do not hydrate a full hosting snapshot')
+      assert.equal(mailRead.mock.calls.length, 0, 'Unadmitted mail reads do not enter the provider-backed mail loader')
     } finally { serverHandle.store.readSnapshot = readSnapshot; mailRead.mockRestore() }
   })
 

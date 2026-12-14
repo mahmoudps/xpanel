@@ -22,7 +22,7 @@ describe('design-qa-gates static compliance & scale checks', () => {
     expect(res.gates).toEqual({ G1: true, G2: true, G4: true, G6: true, G8: true })
   })
 
-  it('enforces zero-debt ratchet ceilings identical to strict scope across apps/web/src', () => {
+  it('enforces zero-debt ratchet ceilings identical to strict scope across apps/ui/src', () => {
     const ratchet = scanStaticDesignCompliance({ scope: 'ratchet' })
     const strict = scanStaticDesignCompliance({ scope: 'strict' })
     expect(ratchet.passed).toBe(true)
@@ -44,9 +44,8 @@ describe('design-qa-gates static compliance & scale checks', () => {
     expect(strict.violations).toEqual([])
   })
 
-  it('enforces zero Not read, Not observed, and inline styles across themes/v2/pages and browser G1-G16 coverage', () => {
+  it('enforces zero Not read, Not observed, and inline styles across apps/ui/src and browser G1-G16 coverage', () => {
     const source = readFileSync(resolve(SCRIPTS_DIR, 'design-qa-gates.mjs'), 'utf8')
-    expect(source).toContain("apps/web/src/themes/v2/pages/")
     expect(source).toContain("apps/ui/src")
     expect(source).toContain('CSS.getPlatformFontsForNode')
     expect(source).toContain('Expected 200 canonical pages')
@@ -61,12 +60,12 @@ describe('design-qa-gates static compliance & scale checks', () => {
   it('rejects forbidden prelaunch naming (classic, signature, smart, v2) inside strict design-system/ui zones', () => {
     const dir = mkdtempSync(join(tmpdir(), 'xpanel-qa-naming-'))
     try {
-      for (const rel of ['apps/ui/src/tokens', 'apps/web/src/design-system']) {
+      for (const rel of ['apps/ui/src/tokens']) {
         mkdirSync(resolve(dir, rel), { recursive: true })
       }
       writeFileSync(
         resolve(dir, 'apps/ui/src/tokens/tokens.json'),
-        readFileSync(resolve(SCRIPTS_DIR, '../apps/web/src/design-system/tokens.json'), 'utf8'),
+        readFileSync(resolve(SCRIPTS_DIR, '../apps/ui/src/tokens/tokens.json'), 'utf8'),
       )
       writeFileSync(resolve(dir, 'apps/ui/src/classic-card.ts'), 'export const x = 1\n')
       const res = scanStaticDesignCompliance({ root: dir, scope: 'design-system' })

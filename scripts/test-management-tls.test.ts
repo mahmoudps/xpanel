@@ -70,7 +70,7 @@ const transactionBindings = (fs: ReturnType<typeof modelFilesystem>) => ({ ...fs
 
 const OLD_CERTIFICATE = 'old certificate bytes'
 // As releases up to 0.1.23 wrote it: fc2b082f added the HTTP/2 styles, bf326620 the TLS policy include.
-const oldStyleIngress = (value: ReturnType<typeof config>, generation: string) => renderIngress(value, generation, 'directive').replace(/    # These paths carry a credential[^\n]*\n    location ~ [^\n]*\n[^}]*\n    \}\n/g, '').replaceAll('\n    proxy_hide_header X-Content-Type-Options;', '').replaceAll('\n    add_header Strict-Transport-Security "max-age=31536000" always;', '').replaceAll('\n    http2 on;', '').replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')
+const oldStyleIngress = (value: ReturnType<typeof config>, generation: string) => renderIngress(value, generation, 'directive', { spaListeners: [] }).replace(/    # These paths carry a credential[^\n]*\n    location ~ [^\n]*\n[^}]*\n    \}\n/g, '').replaceAll('\n    proxy_hide_header X-Content-Type-Options;', '').replaceAll('\n    add_header Strict-Transport-Security "max-age=31536000" always;', '').replaceAll('\n    http2 on;', '').replaceAll(`include ${PATHS.tlsPolicy};`, 'ssl_protocols TLSv1.2 TLSv1.3;')
 const accountVhost = (http2: 'listen' | 'directive') => renderNginxSite(account(), [domain()], { ...settings(), edge: { http2 } }, cert())
 const INGRESS_DEPRECATION = `nginx: [warn] the "listen ... http2" directive is deprecated, use the "http2" directive instead in ${PATHS.ingress}:4\n`
 const PROTOCOLS_REDEFINED = 'nginx: [warn] protocol options redefined for 0.0.0.0:443 in /etc/nginx/sites-enabled/account.conf:3\n'
@@ -171,12 +171,23 @@ describe('management TLS source diagnostics (not public CA or installed-host qua
   })
   it('lets a synchronous account provisioning answer through every management entry point', () => {
     const rendered = renderIngress(config(), 'a'.repeat(64), 'listen')
-    expect(rendered.match(/proxy_pass http:\/\/127\.0\.0\.1:120(83|87|96);/g)).toHaveLength(6)
-    expect(rendered.match(/^ {8}proxy_read_timeout 300s;$/gm)).toHaveLength(6)
+    expect(rendered.match(/proxy_pass http:\/\/127\.0\.0\.1:120(83|87|96)(?:\/api\/internal\/ingress-gate)?;/g)).toHaveLength(27)
+    expect(rendered.match(/^ {8}proxy_read_timeout 300s;$/gm)).toHaveLength(21)
     expect(rendered.match(/^ {8}access_log off;$/gm)).toHaveLength(3)
     expect(rendered.match(/^ {4}proxy_hide_header X-Content-Type-Options;$/gm)).toHaveLength(3)
-    expect(rendered.match(/^ {4}add_header X-Content-Type-Options nosniff always;$/gm)).toHaveLength(3)
-    expect(rendered.match(/^ {4}add_header Strict-Transport-Security "max-age=31536000" always;$/gm)).toHaveLength(6)
+    expect(rendered.match(/^ {4,8}add_header X-Content-Type-Options nosniff always;$/gm)).toHaveLength(12)
+    expect(rendered.match(/^ {4,8}add_header Strict-Transport-Security "max-age=31536000" always;$/gm)).toHaveLength(15)
+    expect(rendered).toContain('root /opt/xpanel/current/apps/ui/dist;')
+    expect(rendered).toContain('location = /_xpanel_gate')
+    expect(rendered).toContain('location @gate_proxy')
+    expect(rendered).toContain('location ^~ /assets/')
+    expect(rendered).toContain('location ^~ /fonts/')
+    expect(rendered).toContain('location /api/')
+    expect(rendered).toContain('location = /login/handoff')
+    expect(rendered).toContain('location = /mail/unsubscribe')
+    expect(rendered).toContain('location = /nic/update')
+    expect(rendered).toContain('location ^~ /hook/')
+    expect(rendered).toContain('location ^~ /branding/')
   })
   it('keeps every managed directory under root-only ancestors, never the group-writable /var/log', () => {
     for (const path of [PATHS.webroot, PATHS.acme, PATHS.logs, PATHS.certs]) expect(path.startsWith('/var/log/')).toBe(false)
@@ -280,9 +291,9 @@ describe('management TLS source diagnostics (not public CA or installed-host qua
     expect(text.match(/^ {4}listen 443 ssl;$/gm)).toHaveLength(3)
     expect(text.match(/^ {4}http2 on;$/gm)).toHaveLength(3)
     expect(text).not.toContain('192.0.2.10:443')
-    expect(text.match(/include \/etc\/nginx\/xpanel-management\/ingress-secret.conf;/g)).toHaveLength(6)
-    expect(text.match(/proxy_set_header Upgrade \$http_upgrade;/g)).toHaveLength(6)
-    expect(text.match(/proxy_set_header Connection \$xpanel_management_connection_upgrade;/g)).toHaveLength(6)
+    expect(text.match(/include \/etc\/nginx\/xpanel-management\/ingress-secret.conf;/g)).toHaveLength(27)
+    expect(text.match(/proxy_set_header Upgrade \$http_upgrade;/g)).toHaveLength(21)
+    expect(text.match(/proxy_set_header Connection \$xpanel_management_connection_upgrade;/g)).toHaveLength(21)
     expect(text).toContain('if ($http_host != "panel.example.org:2083") { return 421; }')
     expect(text).toContain('proxy_set_header Forwarded "";')
     expect(text).toContain('proxy_set_header X-Forwarded-For $remote_addr;')

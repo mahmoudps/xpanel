@@ -76,7 +76,7 @@ describe('indexed public output guard', { tags: ['feature'] }, () => {
     expect(counts(result)).toMatchObject({ trackedPaths: 3, prohibitedPaths: 0, privateKeyFiles: 0 })
   })
   it('rejects the generic ignored dependency, environment, build, cache and test outputs', () => {
-    const root = directory(), paths = ['node_modules/pkg/index.js', '.pnpm-store/cache', '.tools/bin/tool', 'dist/app.js', 'coverage/result.json', '.secrets/data', '.vite/cache', 'playwright-report/index.html', 'test-results/result.json', '.artifacts/result.html', '.env', 'config/.env.local', 'logs/build.log', 'cache/build.tsbuildinfo', 'deploy/.data/state.json', 'apps/web/dist/app.js']
+    const root = directory(), paths = ['node_modules/pkg/index.js', '.pnpm-store/cache', '.tools/bin/tool', 'dist/app.js', 'coverage/result.json', '.secrets/data', '.vite/cache', 'playwright-report/index.html', 'test-results/result.json', '.artifacts/result.html', '.env', 'config/.env.local', 'logs/build.log', 'cache/build.tsbuildinfo', 'deploy/.data/state.json', 'apps/ui/dist/app.js']
     for (const path of paths) put(root, path, 'synthetic output\n')
     add(root, paths)
     const result = run(root)

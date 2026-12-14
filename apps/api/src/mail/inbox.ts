@@ -962,8 +962,17 @@ export const authorizeMailboxSessionBinding = async (
     || ![mailboxPrincipalUsername(record.mailbox), record.mailbox].includes(caller.principal.username.toLowerCase())) {
     return fail('FORBIDDEN', 'mailbox session binding is unavailable')
   }
-  const serviceUser = await store.getServiceUser(record.serviceUserId)
-  const account = await store.getAccount(record.accountId)
+  let serviceUser: Awaited<ReturnType<StateStore['getServiceUser']>> = null
+  let account: Awaited<ReturnType<StateStore['getAccount']>> = null
+  try {
+    serviceUser = await store.getServiceUser(record.serviceUserId)
+    account = await store.getAccount(record.accountId)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+      return fail('FORBIDDEN', 'mailbox service is unavailable')
+    }
+    throw error
+  }
   if (!serviceUser || !serviceUser.services.email || serviceUser.accountId !== record.accountId
     || serviceUser.login.toLowerCase() !== record.mailbox.toLowerCase() || !account || account.status !== 'active') {
     return fail('FORBIDDEN', 'mailbox service is unavailable')

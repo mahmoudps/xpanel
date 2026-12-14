@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createUserPrincipal, createSession, createTestDb } from '@xpanel/db'
+import { createUserPrincipal, createSession, createTestDb, saveMailboxSession } from '@xpanel/db'
 import { createTestStateStore } from '@xpanel/state'
-import { createDefaultWebRenderer } from './main.ts'
-import { SESSION_COOKIE_NAME, sha256Hex } from './auth.ts'
-import { mailboxPrincipalUsername } from './mail/inbox.ts'
+import { sessionCookieName, sessionTokenHash } from './entry-points.ts'
+import { mailboxPrincipalUsername, type MailboxTransport } from './mail/inbox.ts'
+import { createApiApp } from './server.ts'
 
 const probe = vi.hoisted(() => ({ mode: 'ok', events: [] as string[], started: null as (() => void) | null, calls: [] as unknown[][], mail: [] as Array<{ postfixMain?: string | null }> }))
 vi.mock('node:child_process', async original => {
@@ -33,21 +33,35 @@ vi.mock('node:fs', async original => {
     return actual.readFileSync(...args)
   } }
 })
-vi.mock('./host-catalog.ts', async () => {
-  const { tools } = await import('@xpanel/catalog')
-  return { qualificationModeOn: () => false, loadQualifiedCatalog: async () => tools.map(tool => ({ ...tool, status: 'verified', delivery: { ...tool.delivery, status: 'verified' } })) }
-})
-vi.mock('../../web/src/index.ts', async original => {
-  const actual = await original<typeof import('../../web/src/index.ts')>()
-  return { ...actual, serveWebUi: async (_req: Request, provider: () => unknown) => new Response(JSON.stringify(await provider()), { headers: { 'content-type': 'application/json' } }) }
-})
 vi.mock('./mail/document.ts', async original => {
   const actual = await original<typeof import('./mail/document.ts')>()
-  return { ...actual, loadMailDocument: async (input: { postfixMain?: string | null }) => { probe.mail.push(input); return { mailbox: '' } } }
+  return { ...actual, loadMailDocument: async (input: { postfixMain?: string | null }) => {
+    probe.mail.push(input)
+    return {
+      mailbox: 'inbox@postconf7.example.test',
+      quotaUsedMb: 0,
+      quotaUsedBytes: 0,
+      quotaLimitMb: 100,
+      folderCounts: [],
+      vacationEnabled: false,
+      sieveRules: [],
+      identityDkim: null,
+      identitySpf: null,
+      identitySize: null,
+      identitySizeBytes: null,
+    }
+  } }
 })
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
-const renderer = async () => {
+const mailboxTransport: MailboxTransport = {
+  verify: async () => undefined,
+  list: async () => [],
+  read: async () => { throw new Error('unused') },
+  remove: async () => undefined,
+  send: async () => ({ messageId: '<1@postconf7.example.test>', savedToSent: true }),
+}
+const contextRequest = async () => {
   probe.events = []; probe.calls = []; probe.mail = []; probe.mode = 'ok'; probe.started = null
   const database = await createTestDb(), state = await createTestStateStore()
   cleanup.push(() => database.close(), () => state.close())
@@ -61,20 +75,22 @@ const renderer = async () => {
   const account = await state.store.createAccount({ username: 'postconf7', primaryDomain: 'postconf7.example.test', passwordHash, planId: plan.id, ownerId: null, contactEmail: 'postconf@example.test', ipv4: '192.0.2.10', shell: 'none',
     php: { version: '8.3', handler: 'fpm', fpm: { mode: 'ondemand', maxChildren: 1, startServers: 1, minSpareServers: 1, maxSpareServers: 1, maxRequests: 50, processIdleTimeoutSec: 10 }, ini: {} },
   })
-  // The xMail document opens only for a mailbox identity of the account.
+  // /api/webmail/context opens only for a bound mailbox identity of the account.
   const inbox = await state.store.createServiceUser({ accountId: account.id, login: 'inbox@postconf7.example.test', services: { email: true, ftp: false, webdisk: false }, mailboxQuotaMb: 100, ftpDir: 'public_html', passwordHash })
   const principal = await createUserPrincipal(database.db, { username: mailboxPrincipalUsername(inbox.login), accountId: account.id, passwordHash })
   const token = 'synthetic-postconf-renderer-session'
-  await createSession(database.db, { principalId: principal.id, tokenHash: sha256Hex(token), expiresAt: new Date(Date.now() + 60000).toISOString(), mfaVerified: true })
-  const render = await createDefaultWebRenderer({ db: database.db, store: state.store, serverSecret: 'synthetic-renderer-' + 'fixture-value-at-least-32-bytes' })
-  return () => render(new Request('http://localhost/mail/inbox', { headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` } }))
+  const session = await createSession(database.db, { principalId: principal.id, tokenHash: sessionTokenHash(token, 'xmail'), expiresAt: new Date(Date.now() + 60000).toISOString(), mfaVerified: true })
+  await saveMailboxSession(database.db, { sessionId: session.id, mailbox: inbox.login, accountId: account.id, serviceUserId: inbox.id, sealedPassword: new Uint8Array(32) })
+  const mailOrigin = 'https://mail.example.test:2096'
+  const app = createApiApp({ db: database.db, store: state.store, serverSecret: 'synthetic-renderer-' + 'fixture-value-at-least-32-bytes', entryPoint: 'xmail', publicOrigin: mailOrigin, allowedOrigins: [mailOrigin], mailboxTransport })
+  return () => app.fetch(new Request(`${mailOrigin}/api/webmail/context`, { headers: { cookie: `${sessionCookieName('xmail', true)}=${token}` } }))
 }
-describe('bounded nonblocking Postfix default lookup in the actual HTML renderer', () => {
+describe('bounded nonblocking Postfix default lookup in /api/webmail/context', () => {
   it('lets the event loop progress while a slow lookup is pending and uses fixed bounded argv', async () => {
-    const render = await renderer()
+    const requestContext = await contextRequest()
     const started = new Promise<void>(resolve => { probe.started = resolve })
-    const pending = Promise.resolve(render())
-    await Promise.race([started, pending.then(response => { throw new Error(`renderer settled before lookup: ${response.status}`) })])
+    const pending = Promise.resolve(requestContext())
+    await Promise.race([started, pending.then(response => { throw new Error(`context route settled before lookup: ${response.status}`) })])
     await new Promise<void>(resolve => setImmediate(() => { probe.events.push('heartbeat'); resolve() }))
     expect(probe.events).toEqual(['heartbeat'])
     expect((await pending).status).toBe(200)
@@ -83,8 +99,8 @@ describe('bounded nonblocking Postfix default lookup in the actual HTML renderer
     expect(probe.mail[0]?.postfixMain).toContain('message_size_limit = 10240000')
   })
   it.each(['error', 'timeout', 'overflow', 'invalid'])('keeps unread default lookup as unread without inventing a value: %s', async mode => {
-    const render = await renderer(); probe.mode = mode
-    expect((await render()).status).toBe(200)
+    const requestContext = await contextRequest(); probe.mode = mode
+    expect((await requestContext()).status).toBe(200)
     expect(probe.mail).toHaveLength(1)
     expect(probe.mail[0]?.postfixMain).toBe('smtpd_milters = local:opendkim/opendkim.sock\n')
   })

@@ -172,6 +172,7 @@ export const policyForRequest = (pathname: string, method: string): RoutePolicy 
   if (pathname === '/api/account/web-stats') return { resource: 'analytics', acl: method === 'GET' ? 'list-accounts' : 'edit-account', toolIds: method === 'GET' ? [] : ['metrics-editor'] }
   if (pathname.startsWith('/api/account/web-stats/webalizer/')) return { resource: 'analytics', acl: 'list-accounts', toolIds: ['web-stats-webalizer'] }
   if (pathname === '/api/server/web-stats' || pathname === '/api/server/web-stats/process') return { resource: 'server', rootOnly: true }
+  if (pathname === '/api/account/home' || pathname === '/api/account/security/summary') return { resource: 'accounts', scopeAccess: 'read' }
   if (pathname === '/api/account/site-health') return { resource: 'health', acl: 'list-accounts', toolIds: ['account-health-overview'] }
   if (pathname === '/api/account/resources/live') return { resource: 'accounts', acl: 'list-accounts', toolIds: ['resource-usage'], scopeAccess: 'read' }
   if (pathname === '/api/account/resources/folders') return { resource: 'accounts', acl: 'list-accounts', toolIds: ['resource-usage'], scopeAccess: 'read' }
@@ -323,9 +324,19 @@ export const serverRoleFeatures = async (store: Pick<StateStore, 'rootDir'>): Pr
 
 export const assertAccountPlanFeatures = async (store: StateStore, account: Account, toolIds: readonly string[]): Promise<void> => {
   if (toolIds.length === 0) return
-  const plan = await store.getPlan(account.planId)
-  const list = plan ? await store.getFeatureList(plan.featureListId) : null
-  if (!list) return fail('FORBIDDEN', 'account feature policy is unavailable')
+  let plan: Awaited<ReturnType<StateStore['getPlan']>> = null
+  let list: Awaited<ReturnType<StateStore['getFeatureList']>> = null
+  try {
+    plan = await store.getPlan(account.planId)
+    if (!plan || (typeof plan.id === 'string' && plan.id !== account.planId)) return fail('FORBIDDEN', 'account feature policy is unavailable')
+    list = await store.getFeatureList(plan.featureListId)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+      return fail('FORBIDDEN', 'account feature policy is unavailable')
+    }
+    throw error
+  }
+  if (!list || (typeof list.id === 'string' && list.id !== plan.featureListId)) return fail('FORBIDDEN', 'account feature policy is unavailable')
   const roleOff = await serverRoleFeatures(store)
   for (const id of toolIds) { const key = toolById.get(id)?.featureKey; if (roleOff.includes(id) || key && roleOff.includes(key)) return fail('FORBIDDEN', 'this feature is not available on this server', { reason: 'server_role_disabled' }) }
   for (const id of toolIds) {
@@ -344,16 +355,32 @@ export const requireMailboxPrincipalAccess = async (store: StateStore, caller: A
   const binding = extractMailboxBinding(caller)
   if (!binding) return fail('FORBIDDEN', 'mailbox principal binding is unavailable')
   // Validated direct reads also support callers holding the authority writer lease.
-  const serviceUser = binding.kind === 'id'
-    ? await store.getServiceUser(binding.value)
-    : await store.getServiceUserByLogin(binding.value)
-  if (!serviceUser) return fail('NOT_FOUND', 'mailbox not found')
+  let serviceUser: Awaited<ReturnType<StateStore['getServiceUser']>> = null
+  try {
+    serviceUser = binding.kind === 'id'
+      ? await store.getServiceUser(binding.value)
+      : await store.getServiceUserByLogin(binding.value)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+      return fail('FORBIDDEN', 'mailbox authorization is unavailable')
+    }
+    throw error
+  }
+  if (!serviceUser) return fail('FORBIDDEN', 'mailbox authorization is unavailable')
   if (caller.principal.kind === 'user' && caller.principal.accountId && serviceUser.accountId !== caller.principal.accountId) {
-    return fail('NOT_FOUND', 'mailbox not found')
+    return fail('FORBIDDEN', 'mailbox authorization is unavailable')
   }
   if (!serviceUser.services.email) return fail('FORBIDDEN', 'mailbox service user email capability is disabled')
-  const account = await store.getAccount(serviceUser.accountId)
-  if (!account) return fail('NOT_FOUND', 'mailbox not found')
+  let account: Account | null = null
+  try {
+    account = await store.getAccount(serviceUser.accountId)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+      return fail('FORBIDDEN', 'mailbox authorization is unavailable')
+    }
+    throw error
+  }
+  if (!account) return fail('FORBIDDEN', 'mailbox authorization is unavailable')
   if (caller.principal.kind === 'reseller') {
     assertCanSeeAccount(caller.principal, account)
   }
@@ -399,7 +426,7 @@ export const assertRequestAuthorized = async (store: StateStore, caller: Authent
   }
   if (caller.principal.kind === 'reseller') {
     const reseller = await store.getReseller(caller.principal.id)
-    if (!reseller) return fail('FORBIDDEN', 'reseller authorization is unavailable')
+    if (!reseller || reseller.username !== caller.principal.username) return fail('FORBIDDEN', 'reseller authorization is unavailable')
     if (policy.acl) assertAcl(caller.principal, reseller, policy.acl)
   }
   if (caller.principal.kind === 'user') {
@@ -412,7 +439,7 @@ export const assertRequestAuthorized = async (store: StateStore, caller: Authent
 
 export const assertAccountAuthorized = async (store: StateStore, caller: AuthenticatedCaller, account: Account, action: string, allowUserSelf = true): Promise<void> => {
   if (isMailboxPrincipal(caller)) return fail('FORBIDDEN', 'mailbox principals cannot access hosting account administration')
-  const current = await store.getAccount(account.id)
+  const current = await store.getAccount(account.id, { username: account.username })
   if (!current) return fail('NOT_FOUND', 'account not found')
   assertCanSeeAccount(caller.principal, current)
   if (caller.principal.kind === 'user' && !allowUserSelf) return fail('FORBIDDEN', 'hosting administrator permission is required')
@@ -421,7 +448,7 @@ export const assertAccountAuthorized = async (store: StateStore, caller: Authent
   if (!policy && caller.principal.kind !== 'root') return fail('PRECONDITION_FAILED', 'request authorization context is unavailable')
   if (caller.principal.kind === 'reseller') {
     const reseller = await store.getReseller(caller.principal.id)
-    if (!reseller) return fail('FORBIDDEN', 'reseller authorization is unavailable')
+    if (!reseller || reseller.username !== caller.principal.username) return fail('FORBIDDEN', 'reseller authorization is unavailable')
     if (policy?.acl) assertAcl(caller.principal, reseller, policy.acl)
   }
   await assertAccountFeatures(store, caller, current, policy?.toolIds ?? [])
@@ -432,7 +459,7 @@ export const ownedAccounts = async (store: StateStore, caller: AuthenticatedCall
   if (caller.principal.kind === 'root') return store.listAccounts()
   if (caller.principal.kind === 'reseller') {
     const reseller = await store.getReseller(caller.principal.id)
-    if (!reseller) return fail('FORBIDDEN', 'reseller authorization is unavailable')
+    if (!reseller || reseller.username !== caller.principal.username) return fail('FORBIDDEN', 'reseller authorization is unavailable')
     const candidates = await store.listAccounts({ ownerId: reseller.id })
     const policy = requestPolicies.get(caller)
     if (!policy) return fail('PRECONDITION_FAILED', 'request authorization context is unavailable')

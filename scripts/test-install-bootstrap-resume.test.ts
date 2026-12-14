@@ -116,7 +116,7 @@ vi.mock('node:child_process', async original => ({
     const text = command === '/usr/bin/getent' ? (port.nss.get(args.join(' ')) ?? nssReply(args)) + '\n'
       : command === '/usr/bin/getfacl' ? fixtureAcl(args)
       : port.loadedUnit === true || port.loadedUnit === args[1] ? 'LoadState=loaded\nActiveState=active\nMainPID=99\nControlPID=0\n'
-        : args[1] === 'xpanel-management-tls.timer' ? 'LoadState=not-found\nActiveState=inactive\n'
+        : args[1] === 'xpanel-management-tls.timer' || args[1] === 'xpanel-lifecycle.socket' ? 'LoadState=not-found\nActiveState=inactive\n'
           : 'LoadState=not-found\nActiveState=inactive\nMainPID=0\nControlPID=0\n'
     queueMicrotask(() => { child.stdout.emit('data', Buffer.from(text)); child.emit('close', 0, null) })
     return child
@@ -382,9 +382,11 @@ describe('read-only admission for the identical early prepared source, with fake
     port.extraThread = false; port.foreignView = true
     await expect(resumePreparedInstallation(input)).rejects.toThrow('INSTALL_RESUME_HOST_VIEW_REQUIRED')
   })
-  it('accepts the real absent timer shape without process properties and still refuses a loaded timer', async () => {
+  it('accepts the real absent timer and socket shapes without process properties and still refuses them when loaded', async () => {
     await expect(resumePreparedInstallation(input)).resolves.toMatchObject({ resumed: true })
     port.loadedUnit = 'xpanel-management-tls.timer'
+    await expect(resumePreparedInstallation(input)).rejects.toThrow('INSTALL_RESUME_UNIT_PRESENT')
+    port.loadedUnit = 'xpanel-lifecycle.socket'
     await expect(resumePreparedInstallation(input)).rejects.toThrow('INSTALL_RESUME_UNIT_PRESENT')
   })
   it('refuses nonempty service data and ownership or mode drift', async () => {

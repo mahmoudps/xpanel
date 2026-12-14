@@ -6,7 +6,7 @@ import { createDb, initializeOperationalMetadata, migrate } from '@xpanel/db'
 import { StateStore } from '@xpanel/state'
 import { awaitLifecycleWriterDrain, createLifecycleBackgroundResources, withLifecycleWriterAdmission } from '../../../scripts/lifecycle-admission.mjs'
 import { createAgentClient } from './agent-client.ts'
-import { closeApiLifecycleParticipant, createDefaultWebRenderer, createQuarantinedApiApp, detectHostOsProfile, prepareApiLifecycleStartup, type PanelServerOptions } from './main.ts'
+import { closeApiLifecycleParticipant, createQuarantinedApiApp, detectHostOsProfile, prepareApiLifecycleStartup, type PanelServerOptions } from './main.ts'
 import { createApiApp, ensureRootPrincipal, listenApiServer } from './server.ts'
 import { assertStateWritable } from './state-access.ts'
 
@@ -64,11 +64,8 @@ export const startPanelServer = async (opts: PanelServerOptions = {}) => {
     const store = new StateStore(stateDir)
     if (!opts.agentApp) client = createLifecycleBackgroundResources(() => createAgentClient({ socketPath: opts.agentSocket ?? process.env.XPANEL_AGENT_SOCKET ?? '/run/xpanel/agent.sock', token: agentToken }))
     const agentApp = opts.agentApp ?? client!
-    const webRenderer = opts.webRenderer ?? await createDefaultWebRenderer({
-      store, db: handle.db, serverSecret, mfaRuntimePolicy, agent: { fetch: request => agentApp.fetch(request), token: agentToken },
-    })
     const app = createLifecycleBackgroundResources(() => createApiApp({
-      db: handle.db, store, agentApp, agentToken, os, webRenderer, serverSecret, mfaRuntimePolicy,
+      db: handle.db, store, agentApp, agentToken, os, serverSecret, mfaRuntimePolicy,
       ...(opts.davExchange ? { davExchange: opts.davExchange } : {}),
       secureCookies: !opts.agentApp,
       allowedOrigins: opts.allowedOrigins ?? (process.env.XPANEL_ALLOWED_ORIGINS?.split(',').filter(Boolean) ?? []),

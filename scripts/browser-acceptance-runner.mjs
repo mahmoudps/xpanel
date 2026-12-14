@@ -46,7 +46,8 @@ export function sourceIdentity(root = ROOT) {
   }
   const commit = git(['rev-parse', 'HEAD'])
   if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new Error('Invalid source revision')
-  const paths = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).sort()
+  const deleted = new Set(git(['ls-files', '--deleted', '-z']).split('\0').filter(Boolean))
+  const paths = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(path => path && !deleted.has(path)).sort()
   if (!paths.length || new Set(paths).size !== paths.length) throw new Error('Invalid source inventory')
   const digest = createHash('sha256')
   for (const path of paths) {

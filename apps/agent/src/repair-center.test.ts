@@ -7,8 +7,7 @@ import {
 } from './repair-center.ts'
 import type { RepairCommandResult, RepairRun } from './repair-center.ts'
 import { RPM_INSTALLED_IDENTITY_ARGV, RPMDB_REBUILD_ARGV } from '../../../packages/os/src/ops-package-recovery-command.ts'
-import { sourceMessage } from '@xpanel/core'
-import { translator } from '../../web/src/i18n.ts'
+import { sourceMessage, translator } from '@xpanel/core'
 
 const out = (stdout: string, code = 0, stderr = ''): RepairCommandResult => ({ ok: code === 0, code, stdout, stderr })
 const head = 'Reading package lists...\nBuilding dependency tree...\nReading state information...\n'

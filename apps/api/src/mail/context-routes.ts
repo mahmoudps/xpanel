@@ -180,7 +180,15 @@ export async function handleMailContextRoutes(
       return fail('VALIDATION', 'unsupported language selector', unchanged)
     }
 
-    const binding = await authorizeMailboxSessionBinding(ports.db, ports.store, caller)
+    let binding: Awaited<ReturnType<typeof authorizeMailboxSessionBinding>>
+    try {
+      binding = await authorizeMailboxSessionBinding(ports.db, ports.store, caller)
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+        return fail('FORBIDDEN', 'mailbox authorization is unavailable', unchanged)
+      }
+      throw error
+    }
     const locale = (ports.resolveLocale ?? defaultResolveLocale)(url, req)
 
     let postfixMain = (ports.readPostfixMain ?? defaultReadPostfixMain)()
@@ -207,10 +215,19 @@ export async function handleMailContextRoutes(
     }
 
     const dkimByDomain = (ports.readDkimSigning ?? defaultReadDkimSigning)()
-    const [snap, preferences] = await Promise.all([
-      ports.store.readSnapshot(),
-      readMailboxPreferenceValues(ports.store, binding.mailbox).catch(() => null),
-    ])
+    let snap: Awaited<ReturnType<StateStore['readSnapshot']>>
+    let preferences: MailboxPreferenceFields | null
+    try {
+      ;[snap, preferences] = await Promise.all([
+        ports.store.readSnapshot(),
+        readMailboxPreferenceValues(ports.store, binding.mailbox).catch(() => null),
+      ])
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+        return fail('FORBIDDEN', 'mailbox authorization is unavailable', unchanged)
+      }
+      throw error
+    }
 
     const metadataTransport: MailboxTransport = {
       ...transport,
@@ -264,7 +281,15 @@ export async function handleMailContextRoutes(
   const uid = mailboxFolderUid(url.searchParams.get('uid'))
   const folder = selectedMailboxFolder(url.searchParams.get('folder'))
 
-  const opened = await openAuthorizedMailboxSession(ports.db, ports.store, ports.serverSecret, caller)
+  let opened: Awaited<ReturnType<typeof openAuthorizedMailboxSession>>
+  try {
+    opened = await openAuthorizedMailboxSession(ports.db, ports.store, ports.serverSecret, caller)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') {
+      return fail('FORBIDDEN', 'mailbox authorization is unavailable', unchanged)
+    }
+    throw error
+  }
   const account = await ports.store.getAccount(opened.record.accountId)
   if (!account || account.status !== 'active') {
     return fail('FORBIDDEN', 'mailbox account is unavailable', unchanged)

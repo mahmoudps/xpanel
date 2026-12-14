@@ -8,7 +8,7 @@ import { renderShellJail, SHELL_JAIL_ENTER, SHELL_JAIL_SUDOERS } from './shell-j
 
 const off = { privateTmp: false, hiddenHomes: false, systemView: false, exceptions: [] }
 
-describe('shell jail', { tags: ['unit'] }, () => {
+describe('shell jail', { tags: ['feature'] }, () => {
   it('renders nothing and leaves the login shell alone while every switch is off', () => {
     expect(renderShellJail(off, ['/home'])).toEqual({ files: [], tests: [], active: false })
     expect(renderJailShellBinary().content).not.toContain('sudo')

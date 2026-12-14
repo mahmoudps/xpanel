@@ -35,7 +35,7 @@ const family = (id: string, scope: UnitFamilyScope, source: string, examples: st
 export const UNIT_FAMILIES: readonly UnitFamily[] = Object.freeze([
   family('control-plane', 'control-plane', String.raw`xpanel-(?:api|agent|management-tls)\.service|xpanel-management-tls\.timer`,
     ['xpanel-api.service', 'xpanel-agent.service', 'xpanel-management-tls.service', 'xpanel-management-tls.timer']),
-  family('coordinator', 'coordinator', String.raw`xpanel-(?:lifecycle|upgrade)\.service`, ['xpanel-lifecycle.service', 'xpanel-upgrade.service']),
+  family('coordinator', 'coordinator', String.raw`xpanel-lifecycle\.(?:service|socket)|xpanel-upgrade\.service`, ['xpanel-lifecycle.service', 'xpanel-lifecycle.socket', 'xpanel-upgrade.service']),
   family('file-worker', 'file-worker', String.raw`xpanel-files-${UID}-[0-9a-f]{32}\.service`, [`xpanel-files-20003-${'a'.repeat(32)}.service`]),
   family('panel-slice', 'host', String.raw`xpanel\.slice`, ['xpanel.slice']),
   family('account-slice', 'account', String.raw`xpanel-${UID}\.slice`, ['xpanel-1000.slice', 'xpanel-65533.slice']),

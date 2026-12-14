@@ -47,7 +47,7 @@ function setup(options: { disabled?: string[]; reply?: (value: Record<string, an
   return { route, readAgent, sent, files, audit }
 }
 
-describe('directory privacy API workspace', { tags: ['unit'] }, () => {
+describe('directory privacy API workspace', { tags: ['feature'] }, () => {
   it('hashes new passwords before the agent, saves one folder and returns the verified view', async () => {
     const t = setup()
     const folder = await (await t.route('GET', undefined, '?path=public_html/private'))!.json() as Record<string, any>

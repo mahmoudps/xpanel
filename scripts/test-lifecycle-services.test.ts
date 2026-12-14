@@ -128,9 +128,12 @@ describe('unit inventory gate', () => {
     expect(() => rejectUnknownUnits(inventory(...controlPlane, `${unit} loaded active running`))).toThrow('UNKNOWN_CONTROL_PLANE_UNIT_REQUIRES_INSPECTION')
     expect(() => rejectUnknownUnits(inventory(...controlPlane, `${unit} not-found inactive dead`))).not.toThrow()
   })
-  it('accepts a coordinator only as the current one', () => {
+  it('accepts a coordinator and its socket activator only as the current one', () => {
     expect(() => rejectUnknownUnits(inventory(...controlPlane, 'xpanel-lifecycle.service loaded active running'), 'xpanel-lifecycle.service')).not.toThrow()
+    expect(() => rejectUnknownUnits(inventory(...controlPlane, 'xpanel-lifecycle.socket loaded active listening', 'xpanel-lifecycle.service loaded inactive dead'), 'xpanel-lifecycle.service')).not.toThrow()
     expect(() => rejectUnknownUnits(inventory(...controlPlane, 'xpanel-lifecycle.service loaded active running'))).toThrow('UNKNOWN_CONTROL_PLANE_UNIT_REQUIRES_INSPECTION')
+    expect(() => rejectUnknownUnits(inventory(...controlPlane, 'xpanel-lifecycle.socket loaded active listening'))).toThrow('UNKNOWN_CONTROL_PLANE_UNIT_REQUIRES_INSPECTION')
+    expect(() => rejectUnknownUnits(inventory(...controlPlane, 'xpanel-lifecycle.socket loaded active listening'), 'xpanel-upgrade.service')).toThrow('UNKNOWN_CONTROL_PLANE_UNIT_REQUIRES_INSPECTION')
     expect(() => rejectUnknownUnits(inventory(...controlPlane, 'xpanel-upgrade.service loaded inactive dead'), 'xpanel-lifecycle.service')).toThrow('UNKNOWN_CONTROL_PLANE_UNIT_REQUIRES_INSPECTION')
   })
   it('reads a host with hundreds of accounts, up to 4096 units', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { validateHostJobPlan } from './host-jobs.ts'
-import { translator } from '../../web/src/i18n.ts'
+import { translator } from '@xpanel/core'
 import { buildMailboxMaintenancePlan, maintenanceMailboxes, parseMailPlugins, parseMailboxStatus, parseQuotaGet, readMailboxMaintenance } from './mailbox-maintenance.ts'
 import type { MaintenanceSnapshot } from './mailbox-maintenance.ts'
 

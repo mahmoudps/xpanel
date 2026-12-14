@@ -1,17 +1,19 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { lstat, open, readFile, readlink, realpath, readdir } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readlink, realpath, readdir, unlink } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { withCoordinatorDatabaseAuthority } from './coordinator-install.mjs'
 import { observePreparedAdoptionSource } from './install-bootstrap.mjs'
 import { assertPreparedReleaseCurrent, preparedReleaseInfo, withExistingPreparedRelease, parsePreparedReleaseInput } from './prepared-release.mjs'
-import { requireLinuxRoot, assertOwnedFile, readInstallationReceipt, readTrustedFile, withTrustedFile } from './lifecycle-ownership.mjs'
-import { COORDINATOR_PATHS as P, renderCoordinatorUnit, parseCoordinatorOwnership, coordinatorHelperFromPrepared, withVerifiedCoordinatorOwnership, coordinatorOwnershipInfo } from './coordinator-ownership.mjs'
-import { captureManagedFile, managedPathAbsent, replaceManagedFile } from './lifecycle-managed-files.mjs'
+import { requireLinuxRoot, assertOwnedFile, assertTrustedDirectory, readInstallationReceipt, readTrustedFile, withTrustedFile } from './lifecycle-ownership.mjs'
+import { COORDINATOR_PATHS as P, renderCoordinatorSocketUnit, renderCoordinatorUnit, renderLegacyCoordinatorUnit, parseCoordinatorOwnership, coordinatorHelperFromPrepared, withVerifiedCoordinatorOwnership, coordinatorOwnershipInfo } from './coordinator-ownership.mjs'
+import { captureManagedFile, managedPathAbsent, replaceManagedFile, replaceManagedLink, syncManagedDirectory } from './lifecycle-managed-files.mjs'
 
 const ROOT = '/var/lib/xpanel-lifecycle', REGISTER = ROOT + '/coordinator-install.json', DATABASE = '/var/lib/xpanel/control.db'
-const UNIT = 'xpanel-lifecycle.service', CGROUP = '/sys/fs/cgroup/system.slice/' + UNIT
+const UNIT = 'xpanel-lifecycle.service', SOCKET_UNIT = 'xpanel-lifecycle.socket', CGROUP = '/sys/fs/cgroup/system.slice/' + UNIT
+const LEGACY_ENABLED = '/etc/systemd/system/multi-user.target.wants/xpanel-lifecycle.service'
+const SOCKETS_WANTS_DIR = '/etc/systemd/system/sockets.target.wants'
 const SHA = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const hash = bytes => createHash('sha256').update(bytes).digest('hex'), json = value => Buffer.from(JSON.stringify(value) + '\n')
 const fail = code => { throw Object.assign(new Error(code), { code }) }
@@ -49,7 +51,11 @@ function parseJournal(value, operationId) {
       && old.entry.mode === (name === 'unit' ? 0o644 : 0o600) && hash(bytesOf(old)) === old.entry.sha256, 'COORDINATOR_ROTATION_PREIMAGE_INVALID')
   }
   const oldReceipt = parseCoordinatorOwnership(JSON.parse(bytesOf(value.previous.receipt)))
-  check(value.previous.unit.entry.sha256 === hash(renderCoordinatorUnit(oldReceipt.runtime.nodePath, oldReceipt.helper.releaseRoot))
+  const oldIsSocketActivated = oldReceipt.files.some(file => file.path === P.socketUnit)
+  const expectedOldUnit = oldIsSocketActivated
+    ? renderCoordinatorUnit(oldReceipt.runtime.nodePath, oldReceipt.helper.releaseRoot)
+    : renderLegacyCoordinatorUnit(oldReceipt.runtime.nodePath, oldReceipt.helper.releaseRoot)
+  check(value.previous.unit.entry.sha256 === hash(expectedOldUnit)
     && value.next.helper.releaseRoot !== oldReceipt.helper.releaseRoot && value.next.runtime.nodePath === oldReceipt.runtime.nodePath
     && value.next.runtime.nodeSha256 === oldReceipt.runtime.nodeSha256 && value.next.unitSha256 === hash(renderCoordinatorUnit(value.next.runtime.nodePath, value.next.helper.releaseRoot)), 'COORDINATOR_ROTATION_SOURCE_INVALID')
   parsePreparedReleaseInput({ artifactPath: value.next.helper.archivePath, expectedArchiveSha256: value.next.helper.archiveSha256 })
@@ -143,6 +149,9 @@ async function persist(scope, patch) {
 
 async function quiesce(scope) {
   const unit = await assertImages(scope)
+  const socketState = await command(scope, ['show', SOCKET_UNIT, '--property=LoadState,ActiveState'])
+  const socketFields = Object.fromEntries(socketState.trim().split('\n').map(line => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)] }))
+  if (socketFields.LoadState === 'loaded' && socketFields.ActiveState === 'active') await command(scope, ['stop', SOCKET_UNIT])
   const before = await observe(scope)
   await assertOwnedFile(unit)
   await persist(scope, { phase: 'quiescing', previousProcess: before, unitCheckpoint: unit })
@@ -153,22 +162,91 @@ async function quiesce(scope) {
   await persist(scope, { phase: 'quiescent' })
 }
 
+async function ensureSocketsWantsDir(assertAuthority) {
+  await assertAuthority()
+  await assertTrustedDirectory('/etc/systemd/system')
+  if (await managedPathAbsent(SOCKETS_WANTS_DIR)) {
+    await mkdir(SOCKETS_WANTS_DIR, { mode: 0o755 })
+    await syncManagedDirectory('/etc/systemd/system')
+  }
+  await assertTrustedDirectory(SOCKETS_WANTS_DIR)
+}
+
+async function removeOwnedLinkIfPresent(path, expectedTarget, assertAuthority) {
+  await assertAuthority()
+  if (await managedPathAbsent(path)) return
+  await assertTrustedDirectory(path.slice(0, path.lastIndexOf('/')))
+  const info = await lstat(path, { bigint: true })
+  check(info.isSymbolicLink() && info.uid === 0n && info.gid === 0n && await readlink(path) === expectedTarget, 'COORDINATOR_ROTATION_FOREIGN_UNIT')
+  await unlink(path)
+  await syncManagedDirectory(path.slice(0, path.lastIndexOf('/')))
+}
+
+async function removeOwnedFileIfPresent(path, expectedSha256, assertAuthority) {
+  await assertAuthority()
+  if (await managedPathAbsent(path)) return
+  const actual = await captureManagedFile(path)
+  check(actual.entry.mode === 0o644 && actual.entry.sha256 === expectedSha256, 'COORDINATOR_ROTATION_FOREIGN_UNIT')
+  await unlink(path)
+  await syncManagedDirectory(path.slice(0, path.lastIndexOf('/')))
+}
+
 async function select(scope, selection) {
   await quiesce(scope)
   await persist(scope, { phase: 'selecting', selection })
   const assertQuiescent = async () => { await scope.assertAuthority(); check((await observe(scope)).state === 'quiescent', 'COORDINATOR_ROTATION_NOT_QUIESCENT') }
   const root = selection === 'next' ? scope.next.releaseRoot : scope.oldReceipt.helper.releaseRoot
-  const unitBytes = Buffer.from(renderCoordinatorUnit(scope.next.runtime.nodePath, root))
+  const oldIsSocketActivated = scope.oldReceipt.files.some(file => file.path === P.socketUnit)
+  const targetIsSocketActivated = selection === 'next' || oldIsSocketActivated
+  const unitBytes = Buffer.from(targetIsSocketActivated
+    ? renderCoordinatorUnit(scope.next.runtime.nodePath, root)
+    : renderLegacyCoordinatorUnit(scope.next.runtime.nodePath, root))
   let unit = await captureManagedFile(P.unit)
   check(classifyCoordinatorRotationImage(unit.entry.sha256, scope.intent.previous.unit.entry.sha256, scope.intent.next.unitSha256) !== 'foreign', 'COORDINATOR_ROTATION_FOREIGN_UNIT')
   if (unit.entry.sha256 !== hash(unitBytes)) unit = await replaceManagedFile(P.unit, unitBytes, 0o644, unit.entry, assertQuiescent)
   await persist(scope, { unitCheckpoint: unit.entry })
+
+  const preservedFiles = scope.oldReceipt.files.filter(file => [P.privateKey, P.publicKey, P.addon].includes(file.path))
+  let nextFiles
+  if (targetIsSocketActivated) {
+    const socketBytes = Buffer.from(renderCoordinatorSocketUnit())
+    let socketUnit
+    if (await managedPathAbsent(P.socketUnit)) {
+      socketUnit = await replaceManagedFile(P.socketUnit, socketBytes, 0o644, null, assertQuiescent)
+    } else {
+      socketUnit = await captureManagedFile(P.socketUnit)
+      check(socketUnit.entry.mode === 0o644 && socketUnit.entry.sha256 === hash(socketBytes), 'COORDINATOR_ROTATION_FOREIGN_UNIT')
+    }
+    await ensureSocketsWantsDir(assertQuiescent)
+    let enabledLink
+    if (await managedPathAbsent(P.enabled)) {
+      enabledLink = await replaceManagedLink(P.enabled, P.socketUnit, null, assertQuiescent)
+    } else {
+      enabledLink = await captureManagedFile(P.enabled)
+      check(enabledLink.entry.kind === 'symlink' && enabledLink.entry.target === P.socketUnit, 'COORDINATOR_ROTATION_FOREIGN_UNIT')
+    }
+    await removeOwnedLinkIfPresent(LEGACY_ENABLED, P.unit, assertQuiescent)
+    nextFiles = [unit.entry, socketUnit.entry, enabledLink.entry, ...preservedFiles]
+  } else {
+    let legacyLink
+    if (await managedPathAbsent(LEGACY_ENABLED)) {
+      legacyLink = await replaceManagedLink(LEGACY_ENABLED, P.unit, null, assertQuiescent)
+    } else {
+      legacyLink = await captureManagedFile(LEGACY_ENABLED)
+      check(legacyLink.entry.kind === 'symlink' && legacyLink.entry.target === P.unit, 'COORDINATOR_ROTATION_FOREIGN_UNIT')
+    }
+    await removeOwnedLinkIfPresent(P.enabled, P.socketUnit, assertQuiescent)
+    await removeOwnedFileIfPresent(P.socketUnit, hash(Buffer.from(renderCoordinatorSocketUnit())), assertQuiescent)
+    nextFiles = [unit.entry, legacyLink.entry, ...preservedFiles]
+  }
+
   const helper = selection === 'next' ? scope.intent.next.helper : scope.oldReceipt.helper
-  const receipt = parseCoordinatorOwnership({ ...scope.oldReceipt, helper,
-    files: scope.oldReceipt.files.map(file => file.path === P.unit ? unit.entry : file) })
+  const receipt = parseCoordinatorOwnership({ ...scope.oldReceipt, helper, files: nextFiles })
   const registration = { ...JSON.parse(bytesOf(scope.intent.previous.registration)), phase: 'registered', helper,
     receiptSha256: hash(json(receipt)), rotationOperationId: scope.intent.operationId,
-    newFiles: [P.privateKey, P.publicKey, P.unit].map(path => { const file = receipt.files.find(item => item.path === path); return { path, sha256: file.sha256, mode: file.mode } }) }
+    enabledTarget: targetIsSocketActivated ? P.socketUnit : P.unit,
+    newFiles: (targetIsSocketActivated ? [P.privateKey, P.publicKey, P.unit, P.socketUnit] : [P.privateKey, P.publicKey, P.unit])
+      .map(path => { const file = receipt.files.find(item => item.path === path); return { path, sha256: file.sha256, mode: file.mode } }) }
   const images = [{ path: P.receipt, bytes: json(receipt), key: 'receipt' }, { path: REGISTER, bytes: json(registration), key: 'registration' }]
   // Both metadata postimages are durable before either rename. A retry admits only these finite images.
   const previousPublication = scope.intent.publication ?? []
@@ -185,6 +263,7 @@ async function select(scope, selection) {
   await assertQuiescent()
   await command(scope, ['daemon-reload'])
   await persist(scope, { phase: 'starting' })
+  if (targetIsSocketActivated) await command(scope, ['start', SOCKET_UNIT])
   await command(scope, ['start', UNIT])
   const active = await observe(scope)
   check(active.state === 'active' && active.source === root, 'COORDINATOR_ROTATION_START_UNVERIFIED')
@@ -236,7 +315,12 @@ export async function rotatePreparedCoordinator(input, prepared) {
         await assertDatabaseAuthority()
         check((await readInstallationReceipt()).sha256 === installed.sha256 && await managedPathAbsent(ROOT + '/writer-barrier.json'), 'COORDINATOR_ROTATION_INSTALLATION_CHANGED')
         await readTrustedFile(ROOT + '/HEAD', { exactMode: 0o600, maxBytes: 16384, sha256: head.sha256 })
-        for (const file of oldReceipt.files) if (file.path !== P.unit) await assertOwnedFile(file)
+        for (const file of oldReceipt.files) {
+          if (file.path === P.unit) continue
+          if (['selecting', 'selected', 'starting', 'verified', 'complete', 'rolled_back'].includes(scope.intent?.phase ?? '')
+            && [LEGACY_ENABLED, P.socketUnit, P.enabled].includes(file.path)) continue
+          await assertOwnedFile(file)
+        }
         for (const file of installed.receipt.files) await assertOwnedFile(file)
       }
       await scope.assertAuthority()

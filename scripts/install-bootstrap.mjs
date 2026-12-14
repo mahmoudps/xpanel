@@ -468,10 +468,10 @@ export async function resumePreparedInstallation(input) {
     await assertTrustedDirectory(LIFECYCLE)
     check((await readdir(LIFECYCLE)).every(name => ['bootstrap.json', 'install-dependencies.json', 'prepared'].includes(name)), 'INSTALL_RESUME_LIFECYCLE_EFFECTS_PRESENT')
     const verifyResumeData = await emptyResumeData()
-    for (const unit of [...OWNED_PANEL_UNITS, 'xpanel-lifecycle.service']) {
+    for (const unit of [...OWNED_PANEL_UNITS, 'xpanel-lifecycle.service', 'xpanel-lifecycle.socket']) {
       const result = await command('/usr/bin/systemctl', ['show', unit, '--property=LoadState,ActiveState,MainPID,ControlPID'])
       const fields = Object.fromEntries(result.text.trim().split('\n').map(line => line.split('=')))
-      const noProcesses = unit === 'xpanel-management-tls.timer'
+      const noProcesses = unit === 'xpanel-management-tls.timer' || unit === 'xpanel-lifecycle.socket'
         ? fields.MainPID === undefined && fields.ControlPID === undefined
         : fields.MainPID === '0' && fields.ControlPID === '0'
       check(fields.LoadState === 'not-found' && fields.ActiveState === 'inactive' && noProcesses, 'INSTALL_RESUME_UNIT_PRESENT')

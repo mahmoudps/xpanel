@@ -8,7 +8,6 @@ import { createStateStore } from '@xpanel/state'
 import type { TestStateStoreHandle } from '@xpanel/state'
 import { authenticateRequest, hashPasswordArgon2id, sealTotpSecret, sha256Hex } from './auth.ts'
 import { createApiApp, listenApiServer } from './server.ts'
-import { createDefaultWebRenderer } from './main.ts'
 import WebSocket from 'ws'
 import { writeSignInLockout } from './testing/sign-in-policy-fixture.ts'
 
@@ -64,25 +63,6 @@ beforeAll(async () => {
   } finally {
     await userDb.close()
     await rm(userDir, { recursive: true, force: true })
-  }
-  const warmDb = createDb(':memory:')
-  warmDb.sqlite.deserialize(userDbSqlite)
-  const warmDir = await mkdtemp(join(MFA_TMP, 'xpanel-mfa-warm-'))
-  const warmStore = createStateStore(warmDir)
-  try {
-    await restoreDir(warmDir, userStateFiles)
-    const root = await createRootPrincipal(warmDb.db, { username: 'root', passwordHash, forcePasswordChange: false })
-    const warmApi = createApiApp({ db: warmDb.db, store: warmStore, serverSecret: SERVER_SECRET, allowedOrigins: [ORIGIN] })
-    const warmRenderer = await createDefaultWebRenderer({ db: warmDb.db, store: warmStore, serverSecret: SERVER_SECRET })
-    for (const [u, p] of [['root', '/whm/security/sign-in'], ['owner', '/security/account']] as const) {
-      const r = await warmApi.fetch(new Request(ORIGIN + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: u, password: PASSWORD }) }))
-      const c = r.headers.get('set-cookie')!.split(';')[0]!
-      await warmRenderer(new Request(ORIGIN + p, { headers: { cookie: c } }))
-      void root
-    }
-  } finally {
-    await warmDb.close()
-    await rm(warmDir, { recursive: true, force: true })
   }
 })
 
@@ -146,10 +126,8 @@ describe('trusted development MFA runtime policy', () => {
     expect((await production.fetch(request())).status).toBe(403)
   })
 
-  it.each(['root', 'reseller', 'user'] as const)('keeps %s password sessions and REST/HTML/WS consistent for configured and unconfigured factors', async kind => {
+  it.each(['root', 'reseller', 'user'] as const)('keeps %s password sessions and REST/WS/auth-context consistent for configured and unconfigured factors', async kind => {
     const principal = await actor(kind, false)
-    vi.stubEnv('NODE_ENV', 'development')
-    const devRenderer = await createDefaultWebRenderer({ db: db.db, store: state.store, serverSecret: SERVER_SECRET })
     for (const enrolled of [false, true]) {
       if (enrolled) {
         await setTotpSecret(db.db, principal.id, new Uint8Array(64), [sha256Hex('unused-fixture-recovery')])
@@ -164,13 +142,12 @@ describe('trusted development MFA runtime policy', () => {
       const cookie = response.headers.get('set-cookie')!.split(';')[0]!
       expect((await sessionRequest(api, cookie, '/api/events/recent')).status).toBe(200)
       expect(await upgrade(api, cookie)).not.toBeNull()
-      const path = kind === 'user' ? '/security/account' : '/whm/security/sign-in'
-      const document = await devRenderer(new Request(ORIGIN + path, { headers: { cookie } }))
-      expect(document.status).toBe(200)
-      const html = await document.text()
-      expect(html).toContain('data-mfa-mode="disabled"')
-      expect(html).toContain(`data-mfa-configured="${enrolled}"`)
-      expect(html).not.toMatch(/<form[^>]*(?:data-auth-setup-form|data-auth-enroll-form)|<[^>]+data-mfa-(?:recommendation|enabled="true")/)
+      const ctx = await api.fetch(new Request(ORIGIN + '/api/auth/context'))
+      expect(ctx.status).toBe(200)
+      expect(await ctx.json()).toMatchObject({ mfaMode: 'disabled' })
+      const me = await sessionRequest(api, cookie, '/api/auth/me')
+      expect(me.status).toBe(200)
+      expect(await me.json()).toMatchObject({ mfaMode: 'disabled', totpEnabled: enrolled, mfaEnrollmentRequired: false })
       for (const endpoint of ['setup', 'enable', 'disable']) {
         const denied = await sessionRequest(api, cookie, '/api/auth/2fa/' + endpoint, result.csrfToken, { password: PASSWORD, code: '123456', recoveryCode: 'unused-fixture-recovery' })
         expect(denied.status).toBe(403)
@@ -181,11 +158,11 @@ describe('trusted development MFA runtime policy', () => {
       expect((await noCsrf.json() as { detail: string }).detail).not.toBe('two-factor changes are disabled in development')
       expect(await getPrincipal(db.db, principal.id)).toMatchObject({ totpEnabled: before!.totpEnabled, totpSecretEnc: before!.totpSecretEnc, totpRecoveryHashes: before!.totpRecoveryHashes, totpLastStep: before!.totpLastStep })
       vi.stubEnv('NODE_ENV', 'production')
-      expect((await sessionRequest(app(), cookie, '/api/events/recent')).status).toBe(enrolled ? 403 : 200)
+      const prodApi = app()
+      expect((await sessionRequest(prodApi, cookie, '/api/events/recent')).status).toBe(enrolled ? 403 : 200)
       if (enrolled) {
-        expect(await upgrade(app(), cookie)).toBeNull()
-        const productionHtml = await createDefaultWebRenderer({ db: db.db, store: state.store, serverSecret: SERVER_SECRET })
-        expect((await productionHtml(new Request(ORIGIN + path, { headers: { cookie } }))).status).toBe(303)
+        expect(await upgrade(prodApi, cookie)).toBeNull()
+        expect(await (await prodApi.fetch(new Request(ORIGIN + '/api/auth/context'))).json()).toMatchObject({ mfaMode: 'optional' })
       }
     }
   })
@@ -200,28 +177,29 @@ describe('trusted development MFA runtime policy', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ mfaMode: environment === 'development' ? 'disabled' : 'optional', mfaEnrollmentRequired: false, totpEnabled: false })
     const cookie = response.headers.get('set-cookie')!.split(';')[0]!
-    const renderer = await createDefaultWebRenderer({ db: db.db, store: state.store, serverSecret: SERVER_SECRET })
     const readSnapshot = vi.spyOn(state.store, 'readSnapshot')
     const readWorkspace = vi.spyOn(state.store, 'readAccountWorkspace')
     const getSettings = vi.spyOn(state.store, 'getServerSettings')
-    // The document uses its startup capture, not a later process environment change.
+    // The running listener uses its startup capture, not a later process environment change.
     vi.stubEnv('NODE_ENV', environment === 'development' ? 'production' : 'development')
-    const document = await renderer(new Request(ORIGIN + '/whm/security/sign-in?accountId=foreign-account-marker&principalId=foreign-actor-marker', { headers: { cookie } }))
-    expect(document.status).toBe(200)
-    const html = await document.text()
-    expect(html).toContain(`data-mfa-mode="${environment === 'development' ? 'disabled' : 'optional'}"`)
-    expect(html).toContain('data-account-security="two-factor"')
-    expect(html).not.toMatch(/foreign-actor-marker|<[^>]+data-mfa-recommendation|Multi-factor enrollment is required/)
-    expect(html).toContain('accountId=foreign-account-marker')
-    expect(html.replace(/href="[^"]*"/g, '')).not.toContain('foreign-account-marker')
-    if (environment === 'development') {
-      expect(html).toContain('data-mfa-configured="false"')
-      expect(html).not.toMatch(/<form[^>]*(?:data-auth-setup-form|data-auth-enroll-form)/)
-    } else {
-      expect(html).toContain('data-auth-state="optional"')
-      expect(html).toMatch(/<form[^>]*data-auth-setup-form/)
-    }
+    const expectedMode = environment === 'development' ? 'disabled' : 'optional'
+    const ctxRes = await api.fetch(new Request(ORIGIN + '/api/auth/context'))
+    expect(ctxRes.status).toBe(200)
+    expect(await ctxRes.json()).toMatchObject({ mfaMode: expectedMode })
+    getSettings.mockClear()
+    const meRes = await sessionRequest(api, cookie, '/api/auth/me?accountId=foreign-account-marker&principalId=foreign-actor-marker')
+    expect(meRes.status).toBe(200)
+    const meText = await meRes.clone().text()
+    expect(meText).not.toContain('foreign-actor-marker')
+    expect(meText).not.toContain('foreign-account-marker')
+    expect(JSON.parse(meText)).toMatchObject({
+      mfaMode: expectedMode,
+      totpEnabled: false,
+      mfaEnrollmentRequired: false,
+      principal: { kind: 'reseller', id: principal.id, username: principal.username },
+    })
     expect((await sessionRequest(api, cookie, '/api/server/settings')).status).toBe(403)
+    expect((await sessionRequest(api, cookie, '/api/server/overview')).status).toBe(403)
     expect(readSnapshot).not.toHaveBeenCalled()
     expect(readWorkspace).not.toHaveBeenCalled()
     expect(getSettings).not.toHaveBeenCalled()

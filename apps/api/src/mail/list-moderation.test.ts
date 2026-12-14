@@ -103,7 +103,7 @@ describe('webmail moderation sign-in', { tags: ['feature'] }, () => {
     expect(await t.webmail({ op: 'act', args: { action: 'approve', ids: [HELD] } })).toMatchObject({ done: 1 })
     expect(t.audits.map(entry => entry.action)).toEqual(['webmail.mailing_list.moderated'])
   })
-  it('needs the list password from anyone else, under the same lock as member administration', async () => {
+  it('needs the list password from anyone else, under the same lock as member administration', { tags: ['slow'] }, async () => {
     const t = await fixture()
     await expect(t.webmail({})).rejects.toMatchObject({ code: 'FORBIDDEN', detail: { reason: 'list_moderator_required' } })
     await expect(t.webmail({ password: 'nope' })).rejects.toMatchObject({ detail: { reason: 'list_password_unset' } })

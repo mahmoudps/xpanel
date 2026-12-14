@@ -163,7 +163,7 @@ describe('mail-filter configuration HTTP security acceptance with disposable sta
   }
   const persisted = async () => JSON.parse(await f.bytes() ?? '[]') as FilterRecord[]
 
-  it('edits and toggles a stable record before deleting it with fresh scope revisions', async () => {
+  it('edits and toggles a stable record before deleting it with fresh scope revisions', { tags: ['slow'] }, async () => {
     const created = await create()
     const initial = created.filter
     let current = await view()

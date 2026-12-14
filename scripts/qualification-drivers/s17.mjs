@@ -71,7 +71,7 @@ export default [
   tool('aapanel-firewall-import-export', {
     prefix: 'S17T02', as: 'root', probe: '/api/firewall',
     paths: /^\/api\/firewall(?:\/(?:export|import))?$/,
-    unit: [{ id: 'S17T02-UNIT-1', file: 'apps/web/src/whm-firewall-import-revision.test.ts', name: 'refuses a stale import confirmation and accepts the accurately reviewed fresh import' }],
+    unit: [{ id: 'S17T02-UNIT-1', file: 'apps/api/src/firewall-workspace.test.ts', name: 'firewall workspace safe apply previews an import with its diff and applies it through the same lockout check' }],
     checks: ['EXPORT-BUNDLE-READ', 'DRYRUN-IMPORT-VALIDATED', 'CORRUPT-BUNDLE-VALIDATION'],
     async run({ root, check, refused }) {
       const view = await root.get('/api/firewall')
@@ -101,7 +101,7 @@ export default [
   tool('aapanel-site-list', {
     prefix: 'S17T04', as: 'root', needs: ['account'], probe: '/api/domains',
     paths: /^\/api\/domains(?:\?accountId=[0-9a-f-]{36}(?:&workspace=[12])?)?$/,
-    unit: [{ id: 'S17T04-UNIT-1', file: 'apps/web/src/themes/v2/pages/xpanel/domains/domains.test.ts', name: 'v2 domain list filter admits server rows and template rows to the shared list filter by kind and keeps it closed without an account' }],
+    unit: [{ id: 'S17T04-UNIT-1', file: 'apps/api/src/completion-domain-workspace-security.test.ts', name: 'conditional domain workspace API with isolated real SQLite and desired state returns a coherent owned view with opaque revision, real caps and primary removal refusal' }],
     checks: ['SAVED-SITES-LISTED', 'ACCOUNT-WORKSPACE-FILTERED', 'INVALID-WORKSPACE-QUERY-VALIDATION'],
     async run({ root, fixture, check, refused }) {
       const all = await root.get('/api/domains')
@@ -523,7 +523,7 @@ export default [
   tool('xpanel-general-info', {
     prefix: 'S17T25', as: 'owner', needs: ['account'], probe: '/api/auth/me',
     paths: /^\/api\/(?:auth\/(?:me|sessions)|accounts|domains)$/,
-    unit: [{ id: 'S17T25-UNIT-1', file: 'apps/web/src/board-port/xpanel-home.test.ts', name: 'xPanel home board port binds the account and leaves unknown usage empty' }],
+    unit: [{ id: 'S17T25-UNIT-1', file: 'apps/api/src/account-home-routes.test.ts', name: 'account home and security summary routes consolidates /api/account/home with all required account-scoped fields' }],
     checks: ['IDENTITY-BOUND-TO-ACCOUNT', 'PRIMARY-DOMAIN-AND-IPS-OBSERVED', 'ACTIVE-SESSIONS-OBSERVED'],
     async run({ owner, fixture, check }) {
       const me = await owner.get('/api/auth/me')
@@ -558,7 +558,7 @@ export default [
   tool('xpanel-server-information', {
     prefix: 'S17T27', as: 'owner', needs: ['account'], probe: '/api/account/server-information',
     paths: /^\/api\/account\/server-information(?:\?extra=1)?$/,
-    unit: [{ id: 'S17T27-UNIT-1', file: 'apps/web/src/whm-server-info-client.test.ts', name: 'server information binding rejects partial or inconsistent host measurements' }],
+    unit: [{ id: 'S17T27-UNIT-1', file: 'apps/api/src/server-observation-workspace.test.ts', name: 'API server observation workspace refuses inconsistent or malformed host observations' }],
     checks: ['HOST-FACTS-AND-SERVICES-OBSERVED', 'QUERY-SELECTOR-VALIDATION'],
     async run({ owner, check, refused }) {
       const info = await owner.get('/api/account/server-information')

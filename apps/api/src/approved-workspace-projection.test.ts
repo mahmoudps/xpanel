@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ResellerAcl, ServerSettings } from '@xpanel/core'
+import { shownFeatureKeys } from '@xpanel/catalog'
 import {
   appendAudit, createResellerPrincipal, createRootPrincipal, createSession, createTestDb, createUserPrincipal,
 } from '@xpanel/db'
@@ -7,24 +8,10 @@ import type { TestDbHandle } from '@xpanel/db'
 import { createTestStateStore } from '@xpanel/state'
 import type { TestStateStoreHandle } from '@xpanel/state'
 import { SESSION_COOKIE_NAME, sha256Hex } from './auth.ts'
-import { createDefaultWebRenderer } from './main.ts'
+import { createApiApp } from './server.ts'
 
-const hydration = vi.hoisted(() => [] as Record<string, unknown>[])
-vi.mock('../../web/src/index.ts', async importOriginal => {
-  const web = await importOriginal<typeof import('../../web/src/index.ts')>()
-  return {
-    ...web,
-    serveWebUi: async (request: Request, provider?: () => Promise<Record<string, unknown>>) => {
-      if (!provider) return web.serveWebUi(request)
-      const data = await provider()
-      hydration.push(data)
-      // These assertions read the classic markup; the captured hydration is the theme-neutral part.
-      return web.serveWebUi(request, () => ({ ...data, uiTheme: 'classic' }) as unknown as import('../../web/src/app.ts').WebAppRenderState)
-    },
-  }
-})
-// Qualification is supplied only to reach the production hydration boundary. No host executor is created.
-// `qualified: false` is a real host before qualification: every document renders its read-only layout.
+// Qualification is supplied only to reach the production API boundary. No host executor is created.
+// `qualified: false` is a real host before qualification: catalog tools remain unqualified.
 const catalogMode = vi.hoisted(() => ({ qualified: true }))
 vi.mock('./host-catalog.ts', async () => {
   const { buildDeliveryCatalog, tools } = await import('@xpanel/catalog')
@@ -52,7 +39,6 @@ describe('approved workspace hydration projection', () => {
   beforeEach(async () => {
     db = await createTestDb()
     state = await createTestStateStore()
-    hydration.length = 0
     catalogMode.qualified = true
   })
   afterEach(async () => { await state.close(); await db.close(); vi.restoreAllMocks() })
@@ -62,8 +48,9 @@ describe('approved workspace hydration projection', () => {
     await createSession(db.db, { principalId, tokenHash: sha256Hex(token), expiresAt: new Date(Date.now() + 60_000).toISOString(), mfaVerified: true })
     return `${SESSION_COOKIE_NAME}=${token}`
   }
-  const renderer = () => createDefaultWebRenderer({ store: state.store, db: db.db, serverSecret: SERVER_SECRET })
-  const request = (path: string, session: string) => new Request(`http://localhost${path}`, { headers: { cookie: session } })
+  const app = () => createApiApp({ store: state.store, db: db.db, serverSecret: SERVER_SECRET })
+  const request = (api: ReturnType<typeof app>, path: string, session: string) =>
+    api.fetch(new Request(`http://localhost${path}`, { headers: { cookie: session } }))
   const rootSession = async () => {
     const principal = await createRootPrincipal(db.db, { username: 'root', passwordHash: PUBLIC_VECTOR, forcePasswordChange: false })
     return cookie(principal.id)
@@ -95,122 +82,125 @@ describe('approved workspace hydration projection', () => {
     const principal = await createResellerPrincipal(db.db, { id: owner.id, username: owner.username, passwordHash: PUBLIC_VECTOR })
     return { owner, principal, ownAccount, otherAccount, rootAccount, defaultFeatures, ownedFeatures, foreignFeatures }
   }
-  const lastWhm = () => hydration.at(-1)?.whm as {
-    accounts: Array<{ id: string }>; domains: Array<{ accountId: string; name: string }>
-    featureLists: Array<{ id: string; name: string; disabled: string[]; ownerId: string | null }>
-    serverSettings?: ServerSettings
-  }
-
   it('gives an authorized root the actual server settings and all account domains', async () => {
-    const fixture = await seedWorkspace()
-    const render = await renderer()
-    const response = await render(request('/whm/accounts', await rootSession()))
-    expect(response.status).toBe(200)
-    const projected = lastWhm()
-    expect(projected.serverSettings).toEqual(settings)
-    expect(new Set(projected.accounts.map(account => account.id))).toEqual(new Set([fixture.ownAccount.id, fixture.otherAccount.id, fixture.rootAccount.id]))
-    expect(new Set(projected.domains.map(domain => domain.accountId))).toEqual(new Set(projected.accounts.map(account => account.id)))
-    expect(projected.domains.map(domain => domain.name).sort()).toEqual(['foreign-projection.example.test', 'own-projection.example.test', 'root-projection.example.test'])
-    expect(new Set(projected.featureLists.map(list => list.id))).toEqual(new Set([fixture.defaultFeatures.id, fixture.ownedFeatures.id, fixture.foreignFeatures.id]))
+    const fixture = await seedWorkspace(['list-accounts', 'manage-feature-lists', 'manage-dns'])
+    const api = app(), session = await rootSession()
+    const overviewRes = await request(api, '/api/server/overview', session)
+    expect(overviewRes.status).toBe(200)
+    const overview = await overviewRes.json() as { serverSettings: ServerSettings }
+    expect(overview.serverSettings).toEqual(settings)
+    const accounts = (await (await request(api, '/api/accounts', session)).json() as { accounts: Array<{ id: string }> }).accounts
+    const domains = (await (await request(api, '/api/domains', session)).json() as { domains: Array<{ accountId: string; name: string }> }).domains
+    const featureLists = (await (await request(api, '/api/feature-lists', session)).json() as { featureLists: Array<{ id: string }> }).featureLists
+    expect(new Set(accounts.map(account => account.id))).toEqual(new Set([fixture.ownAccount.id, fixture.otherAccount.id, fixture.rootAccount.id]))
+    expect(new Set(domains.map(domain => domain.accountId))).toEqual(new Set(accounts.map(account => account.id)))
+    expect(domains.map(domain => domain.name).sort()).toEqual(['foreign-projection.example.test', 'own-projection.example.test', 'root-projection.example.test'])
+    expect(new Set(featureLists.map(list => list.id))).toEqual(new Set([fixture.defaultFeatures.id, fixture.ownedFeatures.id, fixture.foreignFeatures.id]))
   })
 
   it('limits reseller domains to listed accounts and exposes complete default/owned feature-list records', async () => {
-    const fixture = await seedWorkspace()
-    const render = await renderer()
-    // This implemented workspace is independently admitted by feature-list-crud;
-    // unrelated account-page capabilities need not be qualified for this projection test.
-    expect((await render(request('/whm/plans/features', await cookie(fixture.principal.id)))).status).toBe(200)
-    const projected = lastWhm()
-    expect(projected.accounts.map(account => account.id)).toEqual([fixture.ownAccount.id])
-    expect(projected.domains).toHaveLength(1)
-    expect(projected.domains[0]).toMatchObject({ accountId: fixture.ownAccount.id, name: fixture.ownAccount.primaryDomain })
-    expect(projected.featureLists).toHaveLength(2)
-    expect(projected.featureLists).toEqual(expect.arrayContaining([fixture.defaultFeatures, fixture.ownedFeatures]))
-    expect(projected).not.toHaveProperty('serverSettings')
-    expect(JSON.stringify(projected)).not.toContain(fixture.foreignFeatures.id)
-    expect(JSON.stringify(projected)).not.toContain(fixture.otherAccount.primaryDomain)
-    expect(JSON.stringify(projected)).not.toContain(settings.adminEmail)
+    const fixture = await seedWorkspace(['list-accounts', 'manage-feature-lists', 'manage-dns'])
+    const api = app(), session = await cookie(fixture.principal.id)
+    const accountsRes = await request(api, '/api/accounts', session)
+    const domainsRes = await request(api, '/api/domains', session)
+    const featureListsRes = await request(api, '/api/feature-lists', session)
+    expect(accountsRes.status).toBe(200)
+    expect(domainsRes.status).toBe(200)
+    expect(featureListsRes.status).toBe(200)
+    const accounts = (await accountsRes.json() as { accounts: Array<{ id: string }> }).accounts
+    const domains = (await domainsRes.json() as { domains: Array<{ accountId: string; name: string }> }).domains
+    const featureLists = (await featureListsRes.json() as { featureLists: Array<{ id: string }> }).featureLists
+    expect(accounts.map(account => account.id)).toEqual([fixture.ownAccount.id])
+    expect(domains).toHaveLength(1)
+    expect(domains[0]).toMatchObject({ accountId: fixture.ownAccount.id, name: fixture.ownAccount.primaryDomain })
+    expect(featureLists).toHaveLength(2)
+    expect(featureLists).toEqual(expect.arrayContaining([
+      fixture.defaultFeatures,
+      { ...fixture.ownedFeatures, disabled: shownFeatureKeys(fixture.ownedFeatures.disabled) },
+    ]))
+    expect((await request(api, '/api/server/settings', session)).status).toBe(403)
+    expect((await request(api, '/api/server/overview', session)).status).toBe(403)
+    const combined = JSON.stringify({ accounts, domains, featureLists })
+    expect(combined).not.toContain(fixture.foreignFeatures.id)
+    expect(combined).not.toContain(fixture.otherAccount.primaryDomain)
+    expect(combined).not.toContain(settings.adminEmail)
   })
 
   it('allows feature-list management without list-accounts while withholding domains and server settings', async () => {
     const fixture = await seedWorkspace(['manage-feature-lists'])
-    const render = await renderer()
-    const session = await cookie(fixture.principal.id)
-    expect((await render(request('/whm/plans/features', session))).status).toBe(200)
-    const projected = lastWhm()
-    expect(projected.accounts).toEqual([])
-    expect(projected.domains).toEqual([])
-    expect(projected.featureLists).toEqual(expect.arrayContaining([fixture.defaultFeatures, fixture.ownedFeatures]))
-    expect(projected.featureLists).toHaveLength(2)
-    expect(projected).not.toHaveProperty('serverSettings')
-    hydration.length = 0
+    const api = app(), session = await cookie(fixture.principal.id)
+    const featureListsRes = await request(api, '/api/feature-lists', session)
+    expect(featureListsRes.status).toBe(200)
+    const { featureLists } = await featureListsRes.json() as { featureLists: Array<{ id: string }> }
+    expect(featureLists).toEqual(expect.arrayContaining([
+      fixture.defaultFeatures,
+      { ...fixture.ownedFeatures, disabled: shownFeatureKeys(fixture.ownedFeatures.disabled) },
+    ]))
+    expect(featureLists).toHaveLength(2)
     const readSnapshot = vi.spyOn(state.store, 'readSnapshot')
-    expect((await render(request('/whm/accounts', session))).status).toBe(403)
-    expect((await render(request('/whm', session))).status).toBe(403)
+    expect((await request(api, '/api/accounts', session)).status).toBe(403)
+    expect((await request(api, '/api/domains', session)).status).toBe(403)
+    expect((await request(api, '/api/server/settings', session)).status).toBe(403)
+    expect((await request(api, '/api/server/overview', session)).status).toBe(403)
     expect(readSnapshot).not.toHaveBeenCalled()
-    expect(hydration.every(row => !Object.hasOwn(row, 'whm'))).toBe(true)
   })
 
-  it('gives read-only documents bounded saved state, so closed forms show saved values', async () => {
-    const fixture = await seedWorkspace()
-    const render = await renderer()
+  it('gives unverified-catalog reads bounded saved state, so forms keep saved values', async () => {
+    const fixture = await seedWorkspace(['list-accounts', 'manage-feature-lists', 'manage-dns'])
+    const api = app()
     catalogMode.qualified = false
     const snapshot = vi.spyOn(state.store, 'readSnapshot')
     const root = await rootSession()
-    const rootPage = await render(request('/whm/server/setup', root))
-    expect(rootPage.status).toBe(200)
-    const rootHtml = await rootPage.text()
-    expect(rootHtml).toContain('data-tool-availability="unverified"')
-    expect(lastWhm().serverSettings).toEqual(settings)
-    expect(rootHtml).toMatch(/name="hostname"[^>]*disabled/)
+    const catalog = await (await request(api, '/api/catalog', root)).json() as { tools: Array<{ status: string; delivery?: { status: string } }> }
+    expect(catalog.tools.some(tool => tool.status === 'verified' || tool.delivery?.status === 'verified')).toBe(false)
+    const serverSettings = (await (await request(api, '/api/server/settings', root)).json() as { settings: ServerSettings }).settings
+    expect(serverSettings).toEqual(settings)
+    const rootAccounts = (await (await request(api, '/api/accounts', root)).json() as { accounts: Array<{ id: string }> }).accounts
+    expect(new Set(rootAccounts.map(account => account.id))).toEqual(new Set([fixture.ownAccount.id, fixture.otherAccount.id, fixture.rootAccount.id]))
 
-    // Read-only list layouts get the first page of each saved list, scoped as the qualified document scopes it.
-    const accountsPage = await render(request('/whm/accounts', root))
-    expect(accountsPage.status).toBe(200)
-    const accountsHtml = await accountsPage.text()
-    expect(new Set(lastWhm().accounts.map(account => account.id))).toEqual(new Set([fixture.ownAccount.id, fixture.otherAccount.id, fixture.rootAccount.id]))
-    expect(accountsHtml).toContain('data-readonly="true"')
-
-    expect((await render(request('/whm/plans/features', await cookie(fixture.principal.id)))).status).toBe(200)
-    const resellerLists = lastWhm() as ReturnType<typeof lastWhm> & { plans: Array<{ id: string }>; resellers: Array<{ id: string }>; dnsZones: Array<{ accountId: string | null }> }
-    expect(Object.keys(resellerLists).sort()).toEqual(['accounts', 'activeReseller', 'dnsZones', 'domains', 'featureLists', 'plans', 'principal', 'resellers'])
-    expect(resellerLists.accounts.map(account => account.id)).toEqual([fixture.ownAccount.id])
-    expect(resellerLists.resellers.map(reseller => reseller.id)).toEqual([fixture.owner.id])
-    expect(resellerLists.dnsZones.every(zone => zone.accountId === fixture.ownAccount.id)).toBe(true)
-    expect(JSON.stringify(resellerLists)).not.toContain(fixture.otherAccount.primaryDomain)
-    expect(JSON.stringify(resellerLists)).not.toContain(fixture.foreignFeatures.id)
+    const resellerSession = await cookie(fixture.principal.id)
+    const resellerAccounts = (await (await request(api, '/api/accounts', resellerSession)).json() as { accounts: Array<{ id: string }> }).accounts
+    const resellers = (await (await request(api, '/api/resellers', resellerSession)).json() as { resellers: Array<{ id: string }> }).resellers
+    const featureLists = (await (await request(api, '/api/feature-lists', resellerSession)).json() as { featureLists: Array<{ id: string }> }).featureLists
+    const dnsZonesRes = await request(api, '/api/dns/zones', resellerSession)
+    expect(dnsZonesRes.status).toBe(200)
+    const dnsZones = (await dnsZonesRes.json() as { zones: Array<{ accountId: string | null }> }).zones
+    expect(resellerAccounts.map(account => account.id)).toEqual([fixture.ownAccount.id])
+    expect(resellers.map(reseller => reseller.id)).toEqual([fixture.owner.id])
+    expect(dnsZones.every(zone => zone.accountId === fixture.ownAccount.id)).toBe(true)
+    const serializedReseller = JSON.stringify({ resellerAccounts, resellers, featureLists, dnsZones })
+    expect(serializedReseller).not.toContain(fixture.otherAccount.primaryDomain)
+    expect(serializedReseller).not.toContain(fixture.foreignFeatures.id)
 
     const user = await createUserPrincipal(db.db, { username: fixture.ownAccount.username, accountId: fixture.ownAccount.id, passwordHash: PUBLIC_VECTOR })
-    expect((await render(request('/software/php', await cookie(user.id)))).status).toBe(200)
-    const panel = hydration.at(-1)?.panel as { account: { id: string }; domains: Array<{ accountId: string; name: string }> }
-    expect(panel.account.id).toBe(fixture.ownAccount.id)
-    expect(panel.domains.map(domain => [domain.accountId, domain.name])).toEqual([[fixture.ownAccount.id, fixture.ownAccount.primaryDomain]])
+    const homeRes = await request(api, '/api/account/home', await cookie(user.id))
+    expect(homeRes.status).toBe(200)
+    const home = await homeRes.json() as { account: { id: string }; domains: Array<{ accountId: string; name: string }> }
+    expect(home.account.id).toBe(fixture.ownAccount.id)
+    expect(home.domains.map(domain => [domain.accountId, domain.name])).toEqual([[fixture.ownAccount.id, fixture.ownAccount.primaryDomain]])
     expect(snapshot).not.toHaveBeenCalled()
   })
 
   it('denies a user on WHM before reading a snapshot or projecting server data', async () => {
     await state.store.saveServerSettings(settings)
     const principal = await createUserPrincipal(db.db, { username: 'projectuser', passwordHash: PUBLIC_VECTOR, accountId: '10000000-0000-4000-8000-000000000001' })
-    const render = await renderer()
+    const api = app(), session = await cookie(principal.id)
     const readSnapshot = vi.spyOn(state.store, 'readSnapshot')
-    expect((await render(request('/whm/server/setup', await cookie(principal.id)))).status).toBe(403)
+    expect((await request(api, '/api/server/overview', session)).status).toBe(403)
+    expect((await request(api, '/api/server/settings', session)).status).toBe(403)
     expect(readSnapshot).not.toHaveBeenCalled()
-    expect(hydration.at(-1)).not.toHaveProperty('whm')
-    expect(hydration.at(-1)).not.toHaveProperty('panel')
   })
 
   it('rejects an invalid audit instant before reading the hosting snapshot', async () => {
     await state.store.saveServerSettings(settings)
-    const render = await renderer()
+    const api = app()
     const readSnapshot = vi.spyOn(state.store, 'readSnapshot')
-    const response = await render(request('/whm/audit?from=invalid', await rootSession()))
+    const response = await request(api, '/api/audit?from=invalid', await rootSession())
     expect(response.status).toBe(400)
     expect(readSnapshot).not.toHaveBeenCalled()
-    expect(hydration.at(-1)).not.toHaveProperty('whm')
-    expect(hydration.at(-1)).not.toHaveProperty('panel')
   })
 
-  it('applies valid outcome and UTC instant bounds to the hydrated audit records', async () => {
+  it('applies valid outcome and UTC instant bounds to /api/audit', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(new Date('2026-10-25T10:00:00.000Z'))
@@ -219,11 +209,11 @@ describe('approved workspace hydration projection', () => {
       vi.setSystemTime(new Date('2026-10-25T08:00:00.000Z'))
       await appendAudit(db.db, { actor: 'root', action: 'projection.early', target: 'excluded-time', outcome: 'ok' })
     } finally { vi.useRealTimers() }
-    const render = await renderer()
-    const response = await render(request('/whm/audit?outcome=ok&from=2026-10-25T09:00&to=2026-10-25T11:00', await rootSession()))
+    const api = app()
+    const response = await request(api, '/api/audit?outcome=ok&from=2026-10-25T09:00&to=2026-10-25T11:00', await rootSession())
     expect(response.status).toBe(200)
-    const projected = hydration.at(-1)?.whm as { auditEntries: Array<{ action: string; outcome: string }> }
-    expect(projected.auditEntries.map(row => row.action)).toEqual(['projection.match'])
-    expect(projected.auditEntries[0]?.outcome).toBe('ok')
+    const body = await response.json() as { entries: Array<{ action: string; outcome: string }> }
+    expect(body.entries.map(row => row.action)).toEqual(['projection.match'])
+    expect(body.entries[0]?.outcome).toBe('ok')
   })
 })

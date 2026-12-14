@@ -143,15 +143,13 @@ export function renderIngress(config, generation, http2, options = {}) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) fail('INGRESS_OPTIONS_INVALID')
   const spaRoot = options.spaRoot ?? '/opt/xpanel/current/apps/ui/dist'
   if (typeof spaRoot !== 'string' || !/^\/[A-Za-z0-9._\/-]+$/.test(spaRoot) || spaRoot.endsWith('/') || spaRoot.includes('//') || spaRoot.split('/').includes('..')) fail('SPA_ROOT_INVALID')
-  const rawListeners = options.spaListeners ?? []
+  const rawListeners = options.spaListeners ?? ENTRY_POINTS
   if (!Array.isArray(rawListeners) && !(rawListeners instanceof Set)) fail('SPA_LISTENER_INVALID')
   const spaListeners = new Set()
   for (const name of rawListeners) {
     if (!ENTRY_POINTS.includes(name)) fail('SPA_LISTENER_INVALID')
     spaListeners.add(name)
   }
-  const spaPreview = options.spaPreview ?? false
-  if (typeof spaPreview !== 'boolean') fail('SPA_PREVIEW_INVALID')
 
   const shared443 = sharedListen(config, 443, http2 === 'listen' ? ' ssl http2' : ' ssl') + (http2 === 'directive' ? '\n    http2 on;' : '')
   const certificate = `${PATHS.certs}/${generation}`
@@ -249,59 +247,7 @@ ${proxy(point)}
         auth_request off;
 ${proxy(point)}
     }`
-  const previewLocations = point => `${gateLocations(point)}
-    location = /_preview {
-        return 308 /_preview/;
-    }
-    location ^~ /_preview/assets/ {
-        auth_request /_xpanel_gate;
-        error_page 403 = @gate_proxy;
-        root ${spaRoot};
-        rewrite ^/_preview(/assets/.*)$ $1 break;
-        try_files $uri =404;
-${staticSecurityHeaders('public, max-age=31536000, immutable')}
-    }
-    location ^~ /_preview/fonts/ {
-        auth_request /_xpanel_gate;
-        error_page 403 = @gate_proxy;
-        root ${spaRoot};
-        rewrite ^/_preview(/fonts/.*)$ $1 break;
-        try_files $uri =404;
-${staticSecurityHeaders('public, max-age=31536000, immutable')}
-    }
-    location ^~ /_preview/ {
-        auth_request /_xpanel_gate;
-        error_page 403 = @gate_proxy;
-        root ${spaRoot};
-        rewrite ^/_preview(/.*)$ $1 break;
-        try_files $uri @preview_index;
-${staticSecurityHeaders('no-store')}
-    }
-    location @preview_index {
-        internal;
-        root ${spaRoot};
-        try_files /index.html =404;
-${staticSecurityHeaders('no-store')}
-    }
-    location ^~ /fonts/ {
-        auth_request /_xpanel_gate;
-        error_page 403 = @gate_proxy;
-        root ${spaRoot};
-        try_files $uri =404;
-${staticSecurityHeaders('public, max-age=31536000, immutable')}
-    }
-    location ^~ /assets/ {
-        auth_request /_xpanel_gate;
-        error_page 403 = @gate_proxy;
-        root ${spaRoot};
-        try_files $uri @ssr_assets_proxy;
-${staticSecurityHeaders('public, max-age=31536000, immutable')}
-    }
-    location @ssr_assets_proxy {
-        internal;
-${proxy(point)}
-    }`
-  const ssrLocations = point => `${spaPreview ? `${previewLocations(point)}\n` : ''}    location / {
+  const ssrFallbackLocations = point => `    location / {
 ${proxy(point)}
     }
     # These paths carry a credential, so no access log may keep them.
@@ -325,7 +271,7 @@ ${tls}
     proxy_hide_header X-Content-Type-Options;
     add_header X-Content-Type-Options nosniff always;
     add_header Strict-Transport-Security "max-age=31536000" always;
-${spaListeners.has(point.name) ? spaLocations(point) : ssrLocations(point)}
+${spaListeners.has(point.name) ? spaLocations(point) : ssrFallbackLocations(point)}
 }
 `).join('\n')
 }
@@ -568,20 +514,16 @@ function assertOriginalReferences(references) {
 
 // An nginx update between runs changes the style, so an ingress rendered for either one is still this lifecycle's file.
 function managedIngress(text, config, generation) {
-  const names = ['xpanel', 'xwhm', 'xmail']
-  const subsets = [[], ['xpanel'], ['xwhm'], ['xmail'], ['xpanel', 'xwhm'], ['xpanel', 'xmail'], ['xwhm', 'xmail'], names]
-  const modes = subsets.flatMap(spaListeners => spaListeners.length === names.length ? [{ spaListeners }] : [{ spaListeners, spaPreview: false }, { spaListeners, spaPreview: true }])
-  return NGINX_HTTP2_STYLES.some(http2 => modes.some(mode => text === renderIngress(config, generation, http2, mode)))
+  return NGINX_HTTP2_STYLES.some(http2 => text === renderIngress(config, generation, http2))
 }
 
-// Every ingress a release wrote: a plain 443 listen before the HTTP/2 styles, inline protocols before the TLS policy file.
+// Every ingress a release wrote: current SPA ingress, prior SSR ingress, plain 443 listen before HTTP/2 styles, and inline protocols before the TLS policy file.
 function releasedIngress(text, config, generation) {
-  const names = ['xpanel', 'xwhm', 'xmail']
-  const subsets = [[], ['xpanel'], ['xwhm'], ['xmail'], ['xpanel', 'xwhm'], ['xpanel', 'xmail'], ['xwhm', 'xmail'], names]
-  const modes = subsets.flatMap(spaListeners => spaListeners.length === names.length ? [{ spaListeners }] : [{ spaListeners, spaPreview: false }, { spaListeners, spaPreview: true }])
+  const ssr = (http2) => renderIngress(config, generation, http2, { spaListeners: [] })
   const shapes = [
-    ...NGINX_HTTP2_STYLES.flatMap(http2 => modes.map(mode => renderIngress(config, generation, http2, mode))),
-    renderIngress(config, generation, 'directive').replaceAll('\n    http2 on;', ''),
+    ...NGINX_HTTP2_STYLES.map(http2 => renderIngress(config, generation, http2)),
+    ...NGINX_HTTP2_STYLES.map(ssr),
+    ssr('directive').replaceAll('\n    http2 on;', ''),
   ]
   return shapes
     .flatMap(shape => [shape, shape.replaceAll('\n    proxy_hide_header X-Content-Type-Options;', '').replaceAll('\n    add_header Strict-Transport-Security "max-age=31536000" always;', '')])
@@ -797,7 +739,7 @@ async function servedReady(config, certificate, verifyApplication) {
       if (redirect.status !== 308 || redirect.headers.location !== `https://${point.host}:${point.port}/login`) fail('CANONICAL_REDIRECT_INVALID')
       const login = await request(address, point, '/login', true, point.port, certificate.generation, deadline)
       // A rebind checks health only, as does a gated entry point: /api/health stays outside the gate.
-      if (verifyApplication === true && !gated.includes(point.name) && (login.status !== 200 || !login.headers['content-type']?.startsWith('text/html') || !login.body.includes(`data-login-audience="${point.name}"`))) fail('APPLICATION_LOGIN_NOT_READY')
+      if (verifyApplication === true && !gated.includes(point.name) && (login.status !== 200 || !login.headers['content-type']?.startsWith('text/html') || (!login.body.includes(`data-login-audience="${point.name}"`) && !login.body.includes('<div id="root"></div>')))) fail('APPLICATION_LOGIN_NOT_READY')
       // TLS preparation explicitly permits an unavailable backend; it never reports application health.
       if (verifyApplication) {
         const health = await request(address, point, '/api/health', true, point.port, certificate.generation, deadline)
@@ -833,14 +775,7 @@ async function lifecycle(config, phase, configReference, layout = 'flat', served
     // Read before the first nginx -T: that test prints the same warning the reload refuses.
     const http2 = phase === 'verify' ? null : await observeNginxHttp2()
     if (phase !== 'verify') priorCertificate = installedCertificate(served)
-    const priorIngressText = priorCertificate ? managedReferences.get(PATHS.ingress).bytes.toString('utf8') : null
-    const ingressModes = [[], ['xpanel'], ['xwhm'], ['xmail'], ['xpanel', 'xwhm'], ['xpanel', 'xmail'], ['xwhm', 'xmail'], ['xpanel', 'xwhm', 'xmail']].flatMap(
-      spaListeners => spaListeners.length === 3 ? [{ spaListeners }] : [{ spaListeners, spaPreview: false }, { spaListeners, spaPreview: true }],
-    )
-    const ingressOptions = priorIngressText
-      ? ingressModes.find(mode => NGINX_HTTP2_STYLES.some(style => priorIngressText === renderIngress(served, priorCertificate.generation, style, mode)))
-      : undefined
-    staleIngress = Boolean(priorCertificate) && priorIngressText !== renderIngress(served, priorCertificate.generation, http2, ingressOptions)
+    staleIngress = Boolean(priorCertificate) && managedReferences.get(PATHS.ingress).bytes.toString('utf8') !== renderIngress(served, priorCertificate.generation, http2)
     initialConfiguration = await nginxConfigurationDigest(staleIngress)
     if (initialNginx.ActiveState === 'inactive') listenerInventorySha256 = await preflightUnusedListeners(config)
     await dnsPreflight(config)
@@ -879,7 +814,7 @@ async function lifecycle(config, phase, configReference, layout = 'flat', served
     configChanged = true
     // The agent owns this file once WHM saves a policy; the lifecycle only supplies the default. Every current ingress includes it.
     if (!managedReferences.get(PATHS.tlsPolicy)) await transaction.write(PATHS.tlsPolicy, MARKER + 'ssl_protocols TLSv1.2 TLSv1.3;\n', 0o644, 0, false, null)
-    if (staleIngress) await transaction.write(PATHS.ingress, renderIngress(served, priorCertificate.generation, http2, ingressOptions), 0o644, 0, false, managedReferences.get(PATHS.ingress))
+    if (staleIngress) await transaction.write(PATHS.ingress, renderIngress(served, priorCertificate.generation, http2), 0o644, 0, false, managedReferences.get(PATHS.ingress))
     if (initialNginx.ActiveState === 'active') { await assertNginxInvocation(initialNginx); await nginxReload() }
     else {
       const tested = await command('nginx-start-config-test', '/usr/sbin/nginx', ['-t'])
@@ -916,7 +851,7 @@ async function lifecycle(config, phase, configReference, layout = 'flat', served
     await transaction.write(PATHS.include, MARKER + `proxy_set_header X-XPanel-Ingress-Secret "${secret.bytes.toString('utf8').trim()}";\n`, 0o600, 0, false, managedReferences.get(PATHS.include))
     await transaction.write(PATHS.apiEnv, merged, api.st.mode & 0o777, api.st.gid, true, api)
     if (nextAccess) await transaction.write(PATHS.access, nextAccess.bytes, 0o600, 0, true)
-    const ingress = renderIngress(config, certificate.generation, http2, ingressOptions)
+    const ingress = renderIngress(config, certificate.generation, http2)
     if (staleIngress) transaction.rewrite(PATHS.ingress, ingress)
     else await transaction.write(PATHS.ingress, ingress, 0o644, 0, false, managedReferences.get(PATHS.ingress))
     if (phase === 'prepare') {

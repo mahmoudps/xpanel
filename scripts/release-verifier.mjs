@@ -24,12 +24,12 @@ export const RELEASE_VERIFICATION_LIMITS = Object.freeze({
   metadataBytes: 4 * 1024 * 1024, members: 20_000, pathBytes: 255,
   depth: 32, jsonDepth: 64, jsonTokens: 1_000_000,
 })
-export const REQUIRED_RELEASE_ENTRYPOINTS = Object.freeze(['apps/api/src/main.ts', 'apps/agent/src/main.ts', 'apps/api/src/cli.ts', 'apps/web/src/index.ts'])
+export const REQUIRED_RELEASE_ENTRYPOINTS = Object.freeze(['apps/api/src/main.ts', 'apps/agent/src/main.ts', 'apps/api/src/cli.ts'])
 export const REQUIRED_SYSTEMD_UNITS = Object.freeze(['deploy/systemd/xpanel-agent.service', 'deploy/systemd/xpanel-api.service'])
-export const REQUIRED_ROOT_FILES = Object.freeze(['.node-version', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CLA.md', 'scripts/install.sh', 'scripts/management-tls.mjs', 'scripts/release-verifier.mjs', 'scripts/release-verifier.d.mts', 'helpers/account-files/build.mjs', 'helpers/account-files/xpanel-account-files.c', 'helpers/terminal-pty/build.mjs', 'helpers/terminal-pty/xpanel-terminal-pty.c', 'helpers/peer-identity/build.mjs', 'apps/agent/src/peer-identity-source.ts', 'bin/xuapi', 'bin/xwhmapi', 'apps/web/src/vendor/xterm/LICENSE', 'apps/web/src/vendor/xterm/LICENSE-addon-fit'])
+export const REQUIRED_ROOT_FILES = Object.freeze(['.node-version', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CLA.md', 'scripts/install.sh', 'scripts/management-tls.mjs', 'scripts/release-verifier.mjs', 'scripts/release-verifier.d.mts', 'helpers/account-files/build.mjs', 'helpers/account-files/xpanel-account-files.c', 'helpers/terminal-pty/build.mjs', 'helpers/terminal-pty/xpanel-terminal-pty.c', 'helpers/peer-identity/build.mjs', 'apps/agent/src/peer-identity-source.ts', 'bin/xuapi', 'bin/xwhmapi', 'apps/ui/dist/index.html', 'apps/ui/dist/fonts/plex/LICENSE', 'apps/ui/dist/fonts/plex/NOTICE', 'apps/ui/dist/fonts/plex/IBMPlexSans-Regular.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSans-Medium.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSans-SemiBold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSans-Bold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Regular.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Medium.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-SemiBold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexSansArabic-Bold.woff2', 'apps/ui/dist/fonts/plex/IBMPlexMono-Regular.woff2', 'apps/ui/dist/fonts/plex/IBMPlexMono-Medium.woff2', 'apps/ui/dist/fonts/plex/IBMPlexMono-SemiBold.woff2'])
 // Source-artifact authentication does not admit or qualify lifecycle controls.
 export const REQUIRED_LIFECYCLE_CONTROL_FILES = Object.freeze(['scripts/xpanel-ctl.mjs', 'bin/xpanel-ctl', 'scripts/update.sh', 'scripts/upgrade.sh', 'scripts/uninstall.sh', 'scripts/lifecycle-runtime.mjs', 'scripts/lifecycle-ownership.mjs', 'scripts/lifecycle-admission.mjs', 'scripts/lifecycle-admission.d.mts', 'scripts/lifecycle-services.mjs', 'scripts/lifecycle-root-safety.mjs', 'scripts/lifecycle-root-safety.d.mts', 'scripts/release-verifier.mjs'])
-export const DESIGN_REFERENCE_INPUTS = Object.freeze({ directories: Object.freeze(['apps/web/src/design-boards/']), files: Object.freeze(['apps/web/src/live-boards.ts']) })
+export const DESIGN_REFERENCE_INPUTS = Object.freeze({ directories: Object.freeze([]), files: Object.freeze([]) })
 
 /**
  * The offline production dependency install for an authenticated release. The host PATH has no
@@ -151,7 +151,7 @@ const authenticateManifest = (bytes, trust) => {
   if (typeof manifest.runtime.nodeVersion !== 'string' || !EXACT_VERSION.test(manifest.runtime.nodeVersion) || typeof manifest.runtime.packageManager !== 'string' || !/^pnpm@\d+\.\d+\.\d+$/.test(manifest.runtime.packageManager) || typeof manifest.runtime.typescriptVersion !== 'string' || !EXACT_VERSION.test(manifest.runtime.typescriptVersion) || manifest.runtime.executionMode !== 'node-strip-types-source') refuse('MANIFEST_INVALID', 'Invalid pinned runtime declaration')
   keys(manifest.target, ['os', 'arch'], 'target')
   if (manifest.target.os !== 'linux' || manifest.target.arch !== 'x64') refuse('MANIFEST_INVALID', 'Unsupported release target')
-  keys(manifest.entrypoints, ['api', 'agent', 'cli', 'web'], 'entrypoints')
+  keys(manifest.entrypoints, ['api', 'agent', 'cli'], 'entrypoints')
   if (Object.values(manifest.entrypoints).some((path, i) => path !== REQUIRED_RELEASE_ENTRYPOINTS[i])) refuse('MANIFEST_INVALID', 'Entrypoint contract changed')
   keys(manifest.sourcePolicy, ['excludedDesignReferences', 'sourceClosure'], 'source policy')
   keys(manifest.sourcePolicy.excludedDesignReferences, ['directories', 'files'], 'design exclusions')
@@ -184,10 +184,10 @@ const authenticateManifest = (bytes, trust) => {
   const web = new Set()
   for (const asset of manifest.webAssets) {
     keys(asset, ['path', 'sha256', 'bytes'], 'web asset')
-    if (!asset.path?.startsWith('apps/web/src/') || web.has(asset.path) || files.get(asset.path)?.sha256 !== asset.sha256 || files.get(asset.path)?.bytes !== asset.bytes) refuse('MANIFEST_INVALID', 'Web asset inventory differs')
+    if (!asset.path?.startsWith('apps/ui/dist/') || web.has(asset.path) || files.get(asset.path)?.sha256 !== asset.sha256 || files.get(asset.path)?.bytes !== asset.bytes) refuse('MANIFEST_INVALID', 'Web asset inventory differs')
     web.add(asset.path)
   }
-  if ([...files.keys()].filter(path => path.startsWith('apps/web/src/')).length !== web.size) refuse('MANIFEST_INVALID', 'Web asset inventory is incomplete')
+  if ([...files.keys()].filter(path => path.startsWith('apps/ui/dist/')).length !== web.size) refuse('MANIFEST_INVALID', 'Web asset inventory is incomplete')
   if (!Array.isArray(manifest.systemdUnits) || manifest.systemdUnits.length !== REQUIRED_SYSTEMD_UNITS.length) refuse('MANIFEST_INVALID', 'Invalid unit inventory')
   for (const [index, unit] of manifest.systemdUnits.entries()) {
     keys(unit, ['name', 'execStart', 'user', 'group', 'supplementaryGroups', 'umask', 'runtimeDirectory', 'runtimeDirectoryMode', 'runtimeDirectoryPreserve', 'noNewPrivileges', 'path', 'sha256'], 'systemd unit')

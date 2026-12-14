@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Message catalog tooling for the gettext/ICU translation system (apps/web/src/i18n.ts).
+// Message catalog tooling for the gettext/ICU translation system (packages/core/src/i18n/runtime.ts).
 //
 //   node scripts/i18n-catalog.mjs check   report missing, unused and invalid catalog messages
 //   node scripts/i18n-catalog.mjs refs    rewrite the `#:` source references in every PO catalog
-//   node scripts/i18n-catalog.mjs pot     write apps/web/src/locales/messages.pot (template for a new locale)
+//   node scripts/i18n-catalog.mjs pot     write packages/core/src/i18n/locales/messages.pot (template for a new locale)
 //
 // Messages are found the way xgettext finds keywords: the first string literal passed to msgid, xpT,
 // a translator call `translator(locale)(...)` or a local translation helper (t, copy, text, label), and
@@ -13,8 +13,8 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-export const WEB_CATALOG_DIR = join(ROOT, 'apps/web/src/locales')
-export const SOURCE_ROOTS = ['apps/web/src', 'apps/api/src', 'apps/agent/src', 'packages']
+export const WEB_CATALOG_DIR = join(ROOT, 'packages/core/src/i18n/locales')
+export const SOURCE_ROOTS = ['apps/ui/src', 'apps/api/src', 'apps/agent/src', 'packages']
 const HELPERS = new Set(['t', 'copy', 'text', 'label', 'xpT', 'msgid'])
 const CONTEXT_SEPARATOR = '\u0004'
 
@@ -145,27 +145,27 @@ export function sourceFiles(root = ROOT) {
   const files = []
   const walk = dir => {
     for (const name of readdirSync(dir)) {
-      if (name === 'node_modules' || name === 'locales' || name.startsWith('.')) continue
+      if (name === 'node_modules' || name === 'locales' || name === 'dist' || name.startsWith('.')) continue
       const path = join(dir, name)
       if (statSync(path).isDirectory()) walk(path)
-      else if (/\.ts$/.test(name) && !/\.(test|spec)\.ts$|\.d\.ts$/.test(name)) files.push(path)
+      else if (/\.tsx?$/.test(name) && !/\.(test|spec)\.tsx?$|\.d\.ts$/.test(name)) files.push(path)
     }
   }
-  for (const r of SOURCE_ROOTS) walk(join(root, r))
+  for (const r of SOURCE_ROOTS) {
+    const dir = join(root, r)
+    if (existsSync(dir)) walk(dir)
+  }
   return files
 }
 
-/** Theme-only calls belong to the package's exact context; classic shared calls stay in the core catalog. */
-export function splitMessageCalls(file, calls) {
-  const themeId = /^apps\/web\/src\/themes\/([a-z][a-z0-9-]*)\//.exec(file.split('\\').join('/'))?.[1]
+/** Splits shared catalog calls from scoped theme calls. */
+export function splitMessageCalls(_file, calls) {
   const core = [], theme = []
   for (const call of calls) {
-    if (call.context?.startsWith('theme:')) {
-      if (!themeId || call.context !== 'theme:' + themeId) throw new Error('theme_message_source_scope')
-      theme.push(call)
-    } else core.push(call)
+    if (call.context?.startsWith('theme:')) throw new Error('theme_message_source_scope')
+    core.push(call)
   }
-  return { core, theme, ...(themeId ? { themeId } : {}) }
+  return { core, theme }
 }
 
 function collectScopeMessages(root, themeId) {
@@ -189,18 +189,14 @@ function collectScopeMessages(root, themeId) {
 /** Shared product messages, excluding package-owned theme contexts. */
 export const collectMessages = (root = ROOT) => collectScopeMessages(root)
 
-/** Package-owned messages are extracted separately, without dropping shared classic copy. */
+/** Package-owned messages are extracted separately when theme directories exist. */
 export function collectThemeMessages(themeId, root = ROOT) {
   if (!/^[a-z][a-z0-9-]*$/.test(themeId)) throw new Error('theme_message_id')
   return collectScopeMessages(root, themeId)
 }
 
-export function themeCatalogDirectories(root = ROOT) {
-  const directory = join(root, 'apps/web/src/themes')
-  if (!existsSync(directory)) return []
-  return readdirSync(directory, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && /^[a-z][a-z0-9-]*$/.test(entry.name))
-    .map(entry => ({ id: entry.name, directory: join(directory, entry.name, 'locales') }))
+export function themeCatalogDirectories(_root = ROOT) {
+  return []
 }
 
 // ---- CLI
@@ -222,34 +218,6 @@ if (isMain) {
       for (const [key, info] of missing) console.log(`${tag} missing: ${JSON.stringify(key)} (${[...info.files].join(', ')})`)
       for (const e of unused) console.log(`${tag} unused: ${JSON.stringify(catalogKey(e.id, e.context))}`)
       problems += missing.length + unused.length
-    }
-    const { createThemeMessages } = await import('../apps/web/src/theme-messages.ts')
-    for (const theme of themes) {
-      try {
-        const source = readFileSync(join(theme.directory, SOURCE_LOCALE + '.po'), 'utf8')
-        const own = collectThemeMessages(theme.id).used
-        const sourceCatalog = parsePo(source)
-        const sourceKeys = new Set(sourceCatalog.entries.map(entry => catalogKey(entry.id, entry.context)))
-        const missingSource = [...own.keys()].filter(key => !sourceKeys.has(key))
-        const unusedSource = [...sourceKeys].filter(key => !own.has(key))
-        const translations = {}
-        for (const { tag } of LOCALES) {
-          if (tag === SOURCE_LOCALE) continue
-          const text = readFileSync(join(theme.directory, tag + '.po'), 'utf8')
-          translations[tag] = text
-          const keys = new Set(parsePo(text).entries.map(entry => catalogKey(entry.id, entry.context)))
-          const missing = [...own.keys()].filter(key => !keys.has(key))
-          for (const key of missing) console.log('theme ' + theme.id + ' ' + tag + ' missing: ' + JSON.stringify(key))
-          problems += missing.length
-        }
-        createThemeMessages(theme.id, source, translations)
-        for (const key of missingSource) console.log('theme ' + theme.id + ' source missing: ' + JSON.stringify(key))
-        for (const key of unusedSource) console.log('theme ' + theme.id + ' source unused: ' + JSON.stringify(key))
-        problems += missingSource.length + unusedSource.length
-      } catch (error) {
-        console.log('theme ' + theme.id + ' invalid catalog: ' + (error instanceof Error ? error.message : 'invalid'))
-        problems++
-      }
     }
     process.exitCode = problems ? 1 : 0
   } else if (command === 'refs') {

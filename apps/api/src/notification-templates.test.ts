@@ -10,7 +10,7 @@ const ROOT = { principal: { kind: 'root', id: '1', username: 'root' } } as unkno
 const BASE = 'http://api.test/api/server/notification-templates'
 const version = { subject: 'Suspended {account}', body: 'Account {account} on {server}' }
 
-describe('notification templates', { tags: ['unit'] }, () => {
+describe('notification templates', { tags: ['feature'] }, () => {
   let root = ''
   beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'xp-notify-')) })
   afterEach(async () => { await rm(root, { recursive: true, force: true }) })

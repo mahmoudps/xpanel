@@ -85,7 +85,7 @@ export type AutoSslStatus = Awaited<ReturnType<typeof readAutoSslScheduler>>
 
 export interface AccountHomePayload {
   account: Account
-  plan: Plan
+  plan: Omit<Plan, 'featureListId'>
   domains: Domain[]
   certificates: Certificate[]
   generationId: number | null
@@ -359,9 +359,10 @@ export async function handleAccountHomeRoutes(
       .filter(session => session.id !== caller.sessionId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.createdAt ?? null
 
+    const { featureListId: _omitFeatureListId, ...ownerPlan } = plan
     const payload: AccountHomePayload = {
       account,
-      plan,
+      plan: ownerPlan,
       domains,
       certificates,
       generationId: activeGeneration?.id ?? null,

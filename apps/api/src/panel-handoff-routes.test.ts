@@ -5,7 +5,6 @@ import { createResellerPrincipal, createRootPrincipal, createSession, createUser
 import { deriveCsrfToken } from './auth.ts'
 import { sessionCookieName, sessionTokenHash, type EntryPoint } from './entry-points.ts'
 import { handoffTokenHash } from './panel-handoff-protocol.ts'
-import { createDefaultWebRenderer } from './main.ts'
 import { createApiApp, type ApiApp } from './server.ts'
 import { createTeamFixture, MEMBER_PASSWORD, OWNER_PASSWORD, type TeamFixture } from './team-test-fixture.ts'
 
@@ -235,15 +234,12 @@ describe('mid-session revocation of a handed-off session', () => {
     expect(await revokedAt('xpanel', handed)).not.toBeNull()
   })
 
-  it('ends the session and sends documents to this panel sign-in when the target account is suspended', async () => {
+  it('ends the session when the target account is suspended', async () => {
     const handed = await openXpanel(await session(ids.root, 'xwhm'), f.alice.id)
     expect(await me('xpanel', handed)).toBe(200)
-    const render = await createDefaultWebRenderer({ store: f.state.store, db: f.database.db, serverSecret: SECRET, entryPoint: 'xpanel', publicOrigin: ORIGIN.xpanel })
     try {
       await f.state.store.suspendAccount(f.alice.id, 'handoff mid-session fixture')
-      const page = await render(new Request(ORIGIN.xpanel + '/panel', { headers: { cookie: handed.cookie } }))
-      expect(page.status).toBe(303)
-      expect(page.headers.get('location')).toBe('/login')
+      expect(await me('xpanel', handed)).toBe(401)
       expect(await revokedAt('xpanel', handed)).not.toBeNull()
     } finally { await f.state.store.unsuspendAccount(f.alice.id) }
     expect(await me('xpanel', handed)).toBe(401)
@@ -286,19 +282,23 @@ describe('impersonated sessions and xMail confinement', () => {
     expect(await audits('auth.logout', mark)).toMatchObject([{ principalId: f.aliceOwner.id, detail: { impersonator: { principalId: ids.root, login: 'root' } } }])
   })
 
-  it('shows who opened the session on every document of a handed-off session and nowhere else', async () => {
-    const xpanel = await createDefaultWebRenderer({ store: f.state.store, db: f.database.db, serverSecret: SECRET, entryPoint: 'xpanel', publicOrigin: ORIGIN.xpanel })
-    const page = async (render: typeof xpanel, origin: string, path: string, cookie: string) => (await render(new Request(origin + path, { headers: { cookie } }))).text()
-    const owner = await landedAuth('xpanel', await consume('xpanel', (await issue('xwhm', await session(ids.root, 'xwhm'), { accountId: f.alice.id })).grant!.token))
-    for (const path of ['/panel', '/not-a-page']) {
-      const html = await page(xpanel, ORIGIN.xpanel, path, owner.cookie)
-      expect(html, path).toContain('Signed in as <bdi dir="ltr">alice</bdi> by <bdi dir="ltr">root</bdi>')
-      expect(html, path).toContain('data-impersonation-end')
+  it('exposes who opened the handed-off session on /api/auth/me and nowhere else', async () => {
+    const readMe = async (entryPoint: 'xpanel' | 'xmail', auth: Auth) => {
+      const response = await send(entryPoint, '/api/auth/me', { auth })
+      expect(response.status).toBe(200)
+      return response.json() as Promise<Record<string, unknown>>
     }
-    expect(await page(xpanel, ORIGIN.xpanel, '/panel', (await session(f.aliceOwner.id, 'xpanel')).cookie)).not.toContain('data-impersonation')
-    const xmail = await createDefaultWebRenderer({ store: f.state.store, db: f.database.db, serverSecret: SECRET, entryPoint: 'xmail', publicOrigin: ORIGIN.xmail })
+    const owner = await landedAuth('xpanel', await consume('xpanel', (await issue('xwhm', await session(ids.root, 'xwhm'), { accountId: f.alice.id })).grant!.token))
+    expect(await readMe('xpanel', owner)).toMatchObject({
+      principal: { username: 'alice', kind: 'user' },
+      impersonation: { target: 'alice', issuer: 'root' },
+    })
+    expect(await readMe('xpanel', await session(f.aliceOwner.id, 'xpanel'))).not.toHaveProperty('impersonation')
     const mailbox = await landedAuth('xmail', await consume('xmail', (await issue('xpanel', await session(f.aliceOwner.id, 'xpanel'), { mailbox: 'inbox@alice.example.test' })).grant!.token))
-    expect(await page(xmail, ORIGIN.xmail, '/mail/inbox', mailbox.cookie)).toContain('Signed in as <bdi dir="ltr">inbox@alice.example.test</bdi> by <bdi dir="ltr">alice</bdi>')
+    expect(await readMe('xmail', mailbox)).toMatchObject({
+      mailbox: 'inbox@alice.example.test',
+      impersonation: { target: 'inbox@alice.example.test', issuer: 'alice' },
+    })
   })
 
   it('refuses owner credentials and owner sessions on xMail', async () => {

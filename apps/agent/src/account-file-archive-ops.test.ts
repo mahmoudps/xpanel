@@ -124,7 +124,7 @@ describe.runIf(compilable)('account file helper compress and extract', { tags: [
     // The renamed production main loses the implicit return that only main gets.
     execFileSync(COMPILER, [...COMPILER_FLAGS, '-Wno-return-type', source, '-o', harness], { stdio: 'pipe', timeout: 60_000 })
     execFileSync(COMPILER, [...COMPILER_FLAGS, '-Wno-return-type', '-DXP_ZSTD_SONAME="libxpanel-absent-zstd.so.1"', source, '-o', withoutZstd], { stdio: 'pipe', timeout: 60_000 })
-  })
+  }, 30_000)
   afterAll(async () => { if (scratch) await rm(scratch, { recursive: true, force: true }) })
   beforeEach(async () => {
     await rm(join(scratch, 'home'), { recursive: true, force: true })
@@ -244,7 +244,7 @@ describe.runIf(compilable)('account file helper compress and extract', { tags: [
     expect(await modeOf(join(home, 'out', 'ro.txt'))).toBe(0o600)
   })
 
-  it('refuses entry-count, size, quota and ratio bombs before or while extracting, and cleans its staging folder', async () => {
+  it('refuses entry-count, size, quota and ratio bombs before or while extracting, and cleans its staging folder', { tags: ['slow'] }, async () => {
     await put('many.tar', tar(Array.from({ length: 5 }, (_, i) => ({ name: `f${i}.txt`, data: 'x' }))))
     refused(extract('many.tar', 'out'), 'LIMIT_EXCEEDED', { maxEntries: 4 })
     await put('big.tar', tar([{ name: 'big.bin', data: Buffer.alloc(2 * MiB) }]))

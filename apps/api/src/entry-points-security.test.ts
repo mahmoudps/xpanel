@@ -228,7 +228,7 @@ describe('interactive entry point isolation on real HTTP and WebSocket listeners
     assert.equal((await f.request('xpanel', '/api/auth/me', { cookie: panel.cookie })).status, 401)
   })
 
-  it('keeps the existing self-password boundary at seven rejected and eight accepted on the xPanel listener', async () => {
+  it('keeps the existing self-password boundary at seven rejected and eight accepted on the xPanel listener', { tags: ['slow'] }, async () => {
     const panel = await f.login('xpanel')
     assert.equal(panel.response.status, 200)
     assert.ok(typeof panel.data.csrfToken === 'string')
@@ -307,7 +307,7 @@ describe('interactive entry point isolation on real HTTP and WebSocket listeners
     assert.equal((await f.request('xpanel', '/api/auth/me', { cookie: kept.cookie })).status, 200)
   })
 
-  it('logs out only the current profile session, and an owner credential change never touches the separate mailbox identity', async () => {
+  it('logs out only the current profile session, and an owner credential change never touches the separate mailbox identity', { tags: ['slow'] }, async () => {
     const panel = await f.login('xpanel'); const mail = await f.login('xmail')
     const logout = await f.request('xpanel', '/api/auth/logout', { method: 'POST', cookie: panel.cookie, csrf: panel.data.csrfToken })
     assert.equal(logout.status, 200); assert.match(logout.headers.get('set-cookie')!, /^__Host-xpanel_session=;/)
@@ -405,17 +405,16 @@ describe('interactive entry point isolation on real HTTP and WebSocket listeners
     assert.equal((await app.fetch(new Request(`${origin('xmail')}/api/accounts`))).status, 404)
   })
 
-  it('protects HTML as well as API traffic with authenticated HTTPS ingress', async () => {
-    let rendered = 0
+  it('protects context, branding, and API traffic with authenticated HTTPS ingress', async () => {
     const ingressSecret = 'public_test_ingress_credential_32_bytes_minimum'
-    const app = createApiApp({ db: f.database.db, store: f.state.store, serverSecret: SECRET, entryPoint: 'xpanel', publicOrigin: origin('xpanel'), allowedOrigins: [origin('xpanel')], requireSecureCookies: true, secureCookies: true, ingressSecret,
-      webRenderer: () => { rendered++; return new Response('protected renderer fixture') } })
-    const request = (headers: Record<string, string> = {}) => app.fetch(new Request(`${origin('xpanel')}/login`, { headers }), { remoteAddress: '127.0.0.1' })
-    assert.equal((await request()).status, 403)
-    assert.equal((await request({ 'x-forwarded-proto': 'https' })).status, 403)
-    assert.equal(rendered, 0)
-    assert.equal((await request({ 'x-forwarded-proto': 'https', 'x-xpanel-ingress-secret': ingressSecret })).status, 200)
-    assert.equal(rendered, 1)
+    const app = createApiApp({ db: f.database.db, store: f.state.store, serverSecret: SECRET, entryPoint: 'xpanel', publicOrigin: origin('xpanel'), allowedOrigins: [origin('xpanel')], requireSecureCookies: true, secureCookies: true, ingressSecret })
+    const request = (path: string, headers: Record<string, string> = {}) => app.fetch(new Request(`${origin('xpanel')}${path}`, { headers }), { remoteAddress: '127.0.0.1' })
+    assert.equal((await request('/api/auth/context')).status, 403)
+    assert.equal((await request('/api/auth/context', { 'x-forwarded-proto': 'https' })).status, 403)
+    assert.equal((await request('/api/auth/context', { 'x-forwarded-proto': 'https', 'x-forwarded-for': '192.0.2.10', 'x-xpanel-ingress-secret': ingressSecret })).status, 200)
+    assert.equal((await request('/branding/logo')).status, 403)
+    assert.equal((await request('/branding/logo', { 'x-forwarded-proto': 'https' })).status, 403)
+    assert.equal((await request('/branding/logo', { 'x-forwarded-proto': 'https', 'x-forwarded-for': '192.0.2.10', 'x-xpanel-ingress-secret': ingressSecret })).status, 404)
   })
 
   it('serves the mailbox own filters on the xMail listener through the webmail base only', async () => {

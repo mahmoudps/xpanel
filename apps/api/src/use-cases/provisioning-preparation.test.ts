@@ -100,7 +100,7 @@ describe.skipIf(!posix)('exact API service state ancestor trust', { tags: ['feat
     expect(await h.store.load(saved.reference, input.actorKey)).toEqual(saved)
   })
 
-  it('admits the narrowed 02750 installed data root produced by protected startup', async () => {
+  it('admits the narrowed 02750 installed data root produced by protected startup', { tags: ['slow'] }, async () => {
     const h = await shared(), input = request()
     await chmod(h.stateRoot, 0o2750)
     const saved = await h.store.prepare(input)

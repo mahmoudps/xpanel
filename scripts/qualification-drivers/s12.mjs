@@ -22,7 +22,7 @@ export default [
   tool('account-usage-stats', {
     prefix: 'S12T01', as: 'owner', also: ['root'], needs: ['account'], probe: '/api/domains',
     paths: new RegExp(String.raw`^\/api\/(?:accounts|plans|domains|databases|service-users(?:\/${ID})?|analytics\/io)$`), requests: 25,
-    unit: [{ id: 'S12T01-UNIT-1', file: 'apps/web/src/resources-traffic-ssr.test.ts', name: 'SSR wiring for account resources and traffic analytics passes the existing account-usage observation to /resources and keeps it distinct from stored plan limits' }],
+    unit: [{ id: 'S12T01-UNIT-1', file: 'apps/api/src/account-resources-live.test.ts', name: 'live account resources reader returns measured usage, plan limits, and counts for the authenticated owner' }],
     checks: ['PLAN-LIMITS-SCOPED', 'MAILBOX-COUNT-INCREMENTS', 'ADMIN-IO-UNEXPOSED'],
     async run({ root, owner, fixture, tag, check, refused, undo }) {
       const [accts, plans, domains, dbs, beforeUsers] = await Promise.all([
@@ -65,7 +65,7 @@ export default [
   tool('resource-usage', {
     prefix: 'S12T02', as: 'owner', also: ['root'], needs: ['account'], probe: '/api/domains',
     paths: /^\/api\/(?:accounts|plans|domains|analytics\/io|server\/monitoring\/io)$/, requests: 16,
-    unit: [{ id: 'S12T02-UNIT-1', file: 'apps/web/src/themes/v2/pages/xpanel/resources.test.ts', name: 'v2 account resources retains history, limits, events, processes and folder sections without manufacturing readings' }],
+    unit: [{ id: 'S12T02-UNIT-1', file: 'apps/api/src/account-resources-live.test.ts', name: 'live account resources reader reports unavailable honestly when the host agent returns no observation' }],
     checks: ['SLICE-CAPS-REPORTED', 'ANALYTICS-IO-UNEXPOSED', 'SERVER-IO-UNEXPOSED'],
     async run({ owner, root, fixture, check, refused }) {
       const [accts, plans] = await Promise.all([owner.get('/api/accounts'), root.get('/api/plans')])
@@ -375,7 +375,7 @@ export default [
   tool('php-version-selector', {
     prefix: 'S12T13', as: 'owner', needs: ['account'], probe: '/api/domains',
     paths: new RegExp(String.raw`^\/api\/(?:domains(?:\/${ID})?|account\/php-selector)$`), requests: 15,
-    unit: [{ id: 'S12T13-UNIT-1', file: 'apps/web/src/board-port/approved-xpanel-workspaces.test.ts', name: 'account workspace structures and native binding boundaries requires the narrow PHP capability and the selected active owner before exposing the PATCH form' }],
+    unit: [{ id: 'S12T13-UNIT-1', file: 'apps/api/src/php-workspace.test.ts', name: 'PHP root workspace contracts groups actual desired domain assignments without presenting them as installed runtimes' }],
     checks: ['MULTIPHP-DOMAIN-REPORTED', 'MISSING-DOMAIN-NOT-FOUND', 'SELECTOR-ROUTE-UNEXPOSED'],
     async run({ owner, fixture, check, refused }) {
       const listed = await owner.get('/api/domains')

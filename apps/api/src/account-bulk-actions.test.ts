@@ -123,7 +123,7 @@ describe('WHM bulk account actions', { tags: ['feature'] }, () => {
     expect(await f.status(a.a1.id)).toBe('active')
   })
 
-  it('replays the recorded result for the same operation id and refuses its reuse for another request', async () => {
+  it('replays the recorded result for the same operation id and refuses its reuse for another request', { tags: ['slow'] }, async () => {
     const a = await f.accounts('four'), jobs = (await f.jobs()).length
     const request = { operationId: randomUUID(), accounts: ids(a.a1, a.a2), planId: f.plan.id }
     await f.store.suspendAccount(a.a1.id, 'Synthetic')
@@ -141,7 +141,7 @@ describe('WHM bulk account actions', { tags: ['feature'] }, () => {
     expect(await f.jobs()).toHaveLength(jobs + 1)
   })
 
-  it('terminates only accounts whose typed username confirmation matches', async () => {
+  it('terminates only accounts whose typed username confirmation matches', { tags: ['slow'] }, async () => {
     const a = await f.accounts('five')
     const missing = await f.call(f.tokens.root, 'DELETE', '/api/accounts/bulk-actions', { operationId: randomUUID(), accounts: ids(a.a1) })
     expect(missing.status).toBe(422)

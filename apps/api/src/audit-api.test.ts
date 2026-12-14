@@ -4,7 +4,6 @@ import { defaultPlan, type AuditEntry } from '@xpanel/core'
 import { appendAudit, createApiToken, createResellerPrincipal, createRootPrincipal, createSession, createTestDb, createUserPrincipal } from '@xpanel/db'
 import { createTestStateStore } from '@xpanel/state'
 import { createApiApp } from './server.ts'
-import { createDefaultWebRenderer } from './main.ts'
 import { SESSION_COOKIE_NAME, sha256Hex } from './auth.ts'
 
 const hash = '$argon2id$v=19$m=65536,t=3,p=4$MIIRqgvgQbgj220jfp0MPA$YfwJSVjtjSU0zzV/P3S9nnQ/USre2wvJMjfCIjrTQbg'
@@ -156,7 +155,7 @@ describe('authenticated audit query HTTP contract', () => {
     expect((await entries(await call({ from: at, to: at }, resellerToken))).map(entry => entry.id)).toEqual([childEntry, resellerEntry])
   })
 
-  it.each(['owner7', 'child7'])('does not expose sibling-prefix audit activity in the authenticated %s home HTML', async username => {
+  it.each(['owner7', 'child7'])('does not expose sibling-prefix audit activity in the authenticated %s home payload', async username => {
     const at = '2026-10-25T08:00:00.000Z'
     const ownMarker = `${username}-owned-scope-marker`
     const actorMarker = `${username}-actor-scope-marker`
@@ -168,15 +167,14 @@ describe('authenticated audit query HTTP contract', () => {
     await add(at, 'root', `prefix:account:${username}:${embeddedMarker}`, 'ok')
     const raw = 'audit-home-scope-' + randomUUID()
     await createSession(database.db, { principalId: principalIds.get(username)!, tokenHash: sha256Hex(raw), expiresAt: new Date(Date.now() + 60_000).toISOString(), mfaVerified: true })
-    const renderer = await createDefaultWebRenderer({ db: database.db, store: state.store, serverSecret: 'audit-http-fixture-secret-at-least-32-bytes' })
-    const response = await renderer(new Request('http://localhost/panel?lang=en', { headers: { cookie: `${SESSION_COOKIE_NAME}=${raw}` } }))
+    const response = await app.fetch(new Request('http://localhost/api/account/home', { headers: { cookie: `${SESSION_COOKIE_NAME}=${raw}` } }))
     expect(response.status).toBe(200)
-    const html = await response.text()
-    expect(html).toContain('data-panel-home')
-    expect(html).toContain(ownMarker)
-    expect(html).toContain(actorMarker)
-    expect(html).not.toContain(siblingMarker)
-    expect(html).not.toContain(embeddedMarker)
+    const body = await response.json() as { recentAudit: AuditEntry[] }
+    const serializedAudit = JSON.stringify(body.recentAudit)
+    expect(serializedAudit).toContain(ownMarker)
+    expect(serializedAudit).toContain(actorMarker)
+    expect(serializedAudit).not.toContain(siblingMarker)
+    expect(serializedAudit).not.toContain(embeddedMarker)
   })
 
   it('exposes monotonic seq, recorded client IP and SHA-256 chain verification status on /api/audit', async () => {

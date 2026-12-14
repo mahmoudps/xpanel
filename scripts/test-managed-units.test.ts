@@ -7,21 +7,20 @@ import { renderRenewalUnits } from './management-tls.mjs'
 const options = (programRoot = '/opt/xpanel/releases/0.1.1', lifecycleParticipants = true) => ({ nodePath: '/usr/bin/node', programRoot, lifecycleParticipants })
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 
-// Frozen from the pre-extraction installer heredocs and TLS template at fd60318,
-// normalized to LF; they are independent of the shared renderer implementation. The API units size
-// the V8 heap to --max-old-space-size=160 --max-semi-space-size=2 while keeping prior vectors in API_HEAP_ARGUMENTS.
+// Frozen unit checksums for current heap limits; the API units size the V8 heap to
+// --max-old-space-size=80 --max-semi-space-size=1 (agent 48/1) while keeping prior vectors in API_HEAP_ARGUMENTS / AGENT_HEAP_ARGUMENTS.
 const legacy = {
   flat: [
     { unitName: 'xpanel.slice', contentSha256: 'ae4f6f23c8446818e3b6192c2a6c96a3906fbe749adf160ee06fc879d1bf6414' },
-    { unitName: 'xpanel-agent.service', contentSha256: 'c7a5d965169b0ae6a4eb31b960c43846e2ab6353208e69fae9ce444cc0fc4d96' },
-    { unitName: 'xpanel-api.service', contentSha256: '0a1488546c09f1fc02b132697fbaf3784387230701f635c2888263d31d144795' },
+    { unitName: 'xpanel-agent.service', contentSha256: '5d9f109c270355bac5a6fca3ad4c7c0b59a1cc627ae00e52a5cebb1550411c49' },
+    { unitName: 'xpanel-api.service', contentSha256: '1a1c368e14f787787a569a99ecf76deaafb0ec9f01c398b0330b5721b83846f5' },
     { unitName: 'xpanel-management-tls.service', contentSha256: 'ac6f9a81099e8837ac41c6b7d73bf4ef6680636ed360d901eded7ad6dd5572f2' },
     { unitName: 'xpanel-management-tls.timer', contentSha256: 'db51768489a1636b96635c165727b9c64b0fc06d7029cb5fe47000711c856acc' },
   ],
   current: [
     { unitName: 'xpanel.slice', contentSha256: 'ae4f6f23c8446818e3b6192c2a6c96a3906fbe749adf160ee06fc879d1bf6414' },
-    { unitName: 'xpanel-agent.service', contentSha256: '808aabb5036d0995d12de1f42c13b038d7d998740862509b4b7b14b31df2d8fd' },
-    { unitName: 'xpanel-api.service', contentSha256: '3b1a2a91b20d355f18e706637410c8d5463309d3b82a2e662ec675545dbe74d2' },
+    { unitName: 'xpanel-agent.service', contentSha256: '2308c9db00c4b6b23ad2540ab676543c08fa3b301ee5a4ca99f075dcf189bbc3' },
+    { unitName: 'xpanel-api.service', contentSha256: '0d0153837d55588fd8388c339cf95fba33a02449c36af72885f608cad6e901a6' },
     { unitName: 'xpanel-management-tls.service', contentSha256: '020d5b946294bf638dc5e63ef140dbc02ec973d3c4c67b766ae703db4a16b3f6' },
     { unitName: 'xpanel-management-tls.timer', contentSha256: 'db51768489a1636b96635c165727b9c64b0fc06d7029cb5fe47000711c856acc' },
   ],
@@ -121,13 +120,17 @@ describe('unit images installed releases wrote', () => {
       .toContain('097d9b88aff40319b594a38fb6af92ab7c5208a3c22c8c788f3d76490535ee93')
   })
 
-  it('accepts writer argv from the current and each installed API unit, and the one agent vector', () => {
+  it('accepts writer argv from the current and each installed API and agent unit', () => {
     const entry = '/opt/xpanel/releases/0.1.1/apps/api/src/main.ts'
     expect(managedWriterArguments('api', '/usr/bin/node', entry)).toEqual([
-      ['/usr/bin/node', '--max-old-space-size=160', '--max-semi-space-size=2', entry],
+      ['/usr/bin/node', '--max-old-space-size=80', '--max-semi-space-size=1', entry],
       ['/usr/bin/node', '--max-old-space-size=96', '--max-semi-space-size=1', entry],
+      ['/usr/bin/node', '--max-old-space-size=160', '--max-semi-space-size=2', entry],
       ['/usr/bin/node', '--max-old-space-size=96', entry],
     ])
-    expect(managedWriterArguments('agent', '/usr/bin/node', 'main.ts')).toEqual([['/usr/bin/node', '--max-old-space-size=64', 'main.ts']])
+    expect(managedWriterArguments('agent', '/usr/bin/node', 'main.ts')).toEqual([
+      ['/usr/bin/node', '--max-old-space-size=48', '--max-semi-space-size=1', 'main.ts'],
+      ['/usr/bin/node', '--max-old-space-size=64', 'main.ts'],
+    ])
   })
 })

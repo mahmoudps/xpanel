@@ -135,7 +135,7 @@ export default [
     paths: new RegExp(String.raw`^\/api\/(?:domains|${FILES})$`), requests: 40,
     unit: [
       { id: 'FTED-UNIT-1', file: 'apps/api/src/file-workspace-validation.test.ts', name: 'pure file workspace requests uses UTF8 text bytes and preserves explicit empty and NUL-containing text' },
-      { id: 'FTED-UNIT-CHARSET', file: 'apps/web/src/file-workspace-client.test.ts', name: 'editor character set opens by bytes and saves with to_charset, verifying the single-byte write' },
+      { id: 'FTED-UNIT-CHARSET', file: 'apps/api/src/file-workspace-validation.test.ts', name: 'text save in a chosen character set writes single-byte text as bytes and keeps UTF-8 as the plain text write' },
     ],
     checks: ['OPEN-OVER-1MB-TOO-LARGE', 'LATIN1-SINGLE-BYTE', 'UNREPRESENTABLE-ENCODING-ERROR', 'FILE-UNCHANGED-AFTER-ERROR'],
     async run({ owner, fixture, tag, check, refused, undo }) {
@@ -280,7 +280,7 @@ export default [
     paths: new RegExp(String.raw`^\/api\/(?:account\/git|${FILES})$`), requests: 30,
     unit: [
       { id: 'GITV-UNIT-1', file: 'apps/api/src/git-workspace.test.ts', name: 'account Git API boundary binds every dispatch to the current account and projects only the reviewed reply fields' },
-      { id: 'GITV-UNIT-DEPLOY', file: 'apps/web/src/account-git-client.test.ts', name: 'Git account page and controller deploys the read repository after a confirmation that names the risk, and shows the recorded commit' },
+      { id: 'GITV-UNIT-DEPLOY', file: 'apps/api/src/git-workspace.test.ts', name: 'account Git API boundary projects deployment release history, rollback target and webhook info' },
     ],
     checks: ['CLONE-CREDENTIALS-REJECTED', 'INIT-CREATED-REPOSITORY', 'DEPLOY-DIRTY-TREE', 'DEPLOY-EMPTY-BRANCH-REFUSED'],
     async run({ owner, fixture, tag, check, refused, undo }) {

@@ -30,34 +30,24 @@ const receipts = () => [1, 2, 3].map(shard => ({
 }))
 
 describe('canonical browser acceptance partitions', () => {
-  it('covers the original 18 commands and all completion workspaces exactly once', () => {
-    expect(validateManifest().entries).toBe(26)
-    expect(REQUIRED_IDS).toHaveLength(26)
+  it('covers application acceptance and built SPA surfaces across three shards', () => {
+    expect(validateManifest().entries).toBe(4)
+    expect(REQUIRED_IDS).toHaveLength(4)
     const plans = [1, 2, 3].map(shard => buildPlan(shard, 'ci-1'))
     expect(plans.flatMap(plan => plan.steps.map(step => step.id)).sort()).toEqual([...REQUIRED_IDS].sort())
-    expect(new Set(plans.flatMap(plan => plan.steps.map(step => step.output))).size).toBe(26)
-    expect(plans[0]!.steps.map(step => step.id)).toEqual(['composed', 'account-contact'])
+    expect(new Set(plans.flatMap(plan => plan.steps.map(step => step.output))).size).toBe(4)
+    expect(plans[0]!.steps.map(step => step.id)).toEqual(['application', 'spa-xpanel'])
     const entries = Object.fromEntries(BROWSER_ACCEPTANCE.map(entry => [entry.id, entry]))
     expect(entries.application!.command).toEqual(['pnpm', 'test:browser'])
-    expect(entries['mail-refresh']!.command).toEqual(['pnpm', 'exec', 'vitest', 'run', 'apps/web/src/xmail-live-refresh.test.ts', '--maxWorkers=1'])
-    expect(entries['mail-refresh']!.env).toEqual({ XPANEL_REQUIRE_BROWSER_TESTS: '1' })
-    expect(BROWSER_ACCEPTANCE.filter(entry => entry.command[0] === 'node').map(entry => entry.command[1]).sort()).toEqual([
-      'accounts-acceptance', 'completion-account-contact', 'completion-domain-workspace', 'completion-database-workspace', 'completion-mail-folder-workspace', 'completion-mail-contacts', 'completion-email-filters', 'completion-file-workspace', 'completion-forwarders', 'composed-acceptance', 'extensions-acceptance', 'ip-allocation-acceptance',
-      'login-surface-acceptance', 'mail-compose-functional', 'mail-layout-acceptance', 'mfa-runtime-acceptance',
-      'native-control-states-acceptance', 'native-workflows-acceptance', 'navigation-acceptance', 'phase1-acceptance',
-      'resource-usage-acceptance', 'shell-motion-acceptance', 'shell-motion-exception-acceptance', 'technical-values-acceptance',
-    ].map(name => 'tests/browser/' + name + '.mjs').sort())
-    for (const entry of BROWSER_ACCEPTANCE.filter(entry => entry.command[0] === 'node')) expect(entry.command).toHaveLength(2)
-    for (const entry of BROWSER_ACCEPTANCE.filter(entry => entry.id !== 'mail-refresh')) expect(entry.env).toEqual({})
+    expect(entries['spa-xpanel']!.command).toEqual(['node', 'tests/ui/playwright-spa-smoke.mjs', '--surface=xpanel', '--dist=apps/ui/dist'])
+    expect(entries['spa-xwhm']!.command).toEqual(['node', 'tests/ui/playwright-spa-smoke.mjs', '--surface=xwhm', '--dist=apps/ui/dist'])
+    expect(entries['spa-xmail']!.command).toEqual(['node', 'tests/ui/playwright-spa-smoke.mjs', '--surface=xmail', '--dist=apps/ui/dist'])
+    for (const entry of BROWSER_ACCEPTANCE) expect(entry.env).toEqual({})
     const steps = plans.flatMap(plan => plan.steps)
-    expect(steps.find(step => step.id === 'mail-layout')!.command.at(-1)).toMatch(/^--output=test-results\//)
-    expect(steps.find(step => step.id === 'application')!.env.XPANEL_BROWSER_OUTPUT).toContain('shard-3')
-    expect(steps.find(step => step.id === 'forwarders')!.env.XPANEL_FORWARDERS_OUTPUT).toContain('shard-3')
-    expect(steps.find(step => step.id === 'email-filters')!.env.XPANEL_FILTERS_OUTPUT).toContain('shard-3')
-    expect(steps.find(step => step.id === 'file-workspace')!.env.XPANEL_FILE_WORKSPACE_OUTPUT).toContain('shard-3')
-    expect(steps.find(step => step.id === 'account-contact')!.env.XPANEL_ACCOUNT_CONTACT_OUTPUT).toContain('shard-1')
-    expect(steps.find(step => step.id === 'mail-compose')!.command.at(-2)).toBe('--out')
-    expect(steps.find(step => step.id === 'mail-refresh')!.command.at(-2)).toBe('--reporter=json')
+    expect(steps.find(step => step.id === 'spa-xpanel')!.command.at(-1)).toMatch(/^--output=test-results\//)
+    expect(steps.find(step => step.id === 'spa-xwhm')!.command.at(-1)).toMatch(/^--output=test-results\//)
+    expect(steps.find(step => step.id === 'spa-xmail')!.command.at(-1)).toMatch(/^--output=test-results\//)
+    expect(steps.find(step => step.id === 'application')!.env.XPANEL_BROWSER_OUTPUT).toContain('shard-1')
   })
   it.each([
     (entries: any[]) => entries.slice(1),
@@ -77,7 +67,7 @@ describe('canonical browser acceptance partitions', () => {
   it('validates coverage in a dry CLI without starting browsers or creating output', () => {
     const child = spawnSync(process.execPath, [resolve(import.meta.dirname, 'browser-acceptance-runner.mjs'), '--validate'], { encoding: 'utf8', windowsHide: true })
     expect(child.status).toBe(0)
-    expect(JSON.parse(child.stdout)).toMatchObject({ status: 'coverage_validated', proof_executed: false, entries: 26, shards: 3 })
+    expect(JSON.parse(child.stdout)).toMatchObject({ status: 'coverage_validated', proof_executed: false, entries: 4, shards: 3 })
   })
   it('serializes commands, isolates fixture environments and refuses overwritten evidence', async () => {
     const root = await fixture(), plan = buildPlan(2, 'unit-serial', root)
@@ -130,12 +120,12 @@ describe('canonical browser acceptance partitions', () => {
     const command = [resolve(import.meta.dirname, 'browser-acceptance-runner.mjs'), '--aggregate=' + directory, '--run-id=ci-1']
     const child = spawnSync(process.execPath, command, { encoding: 'utf8', windowsHide: true, env })
     expect(child.status, child.stderr).toBe(0)
-    expect(JSON.parse(child.stdout)).toMatchObject({ status: 'passed', commands: 26, ...actual })
+    expect(JSON.parse(child.stdout)).toMatchObject({ status: 'passed', commands: 4, ...actual })
     await rm(join(directory, 'shard-1', 'partition-receipt.json'))
     expect(spawnSync(process.execPath, command, { encoding: 'utf8', windowsHide: true, env }).status).toBe(1)
   })
   it('accepts only the complete same-source successful three-shard union', () => {
-    expect(aggregateReceipts(receipts(), { runId: 'ci-1', identity })).toMatchObject({ status: 'passed', commands: 26, shards: 3 })
+    expect(aggregateReceipts(receipts(), { runId: 'ci-1', identity })).toMatchObject({ status: 'passed', commands: 4, shards: 3 })
   })
   it.each([
     (items: any[]) => items.slice(1),

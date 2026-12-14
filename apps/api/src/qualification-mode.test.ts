@@ -10,7 +10,6 @@ import { HOST_PROBES } from '../../../packages/catalog/src/host-qualification.ts
 import { hashPasswordArgon2id } from './auth.ts'
 import { createQualifiedCatalogProvider, type HostCatalogSource } from './host-catalog.ts'
 import { QUALIFICATION_MODE_FILE, readQualificationMode, type QualificationHostFacts } from './qualification-mode.ts'
-import { createDefaultWebRenderer } from './main.ts'
 import { createApiApp } from './server.ts'
 import { TEST_SERVER_SECRET } from './testing.ts'
 
@@ -139,7 +138,7 @@ describe('qualification mode requests', () => {
   }), { remoteAddress: '192.0.2.40' })
   const rows = async () => (await listAudit(db.db, { action: 'qualification.operation' })).map(entry => ({ actor: entry.actor, target: entry.target, outcome: entry.outcome }))
 
-  it('records a request in the mode before it runs, and no request outside it', async () => {
+  it('records a request in the mode before it runs, and no request outside it', { tags: ['slow'] }, async () => {
     assert.equal((await login(app(() => false))).status, 200)
     assert.deepEqual(await rows(), [])
     assert.equal((await login(app(() => true))).status, 200)
@@ -161,13 +160,18 @@ describe('qualification mode requests', () => {
     assert.equal(response.headers.get('set-cookie'), null)
   })
 
-  it('shows the banner on rendered documents only while the switch is on', async () => {
-    const page = async (mode: boolean) => {
-      const render = await createDefaultWebRenderer({ store: state.store, db: db.db, serverSecret: TEST_SERVER_SECRET, catalogProvider: createQualifiedCatalogProvider(undefined, () => mode) })
-      return (await render(new Request('http://localhost/login', { headers: { accept: 'text/html' } }))).text()
+  it('reports qualificationMode on /api/auth/me only while the switch is on', async () => {
+    const authMe = async (mode: boolean) => {
+      const api = app(() => mode)
+      const signedIn = await login(api)
+      assert.equal(signedIn.status, 200)
+      const cookie = signedIn.headers.get('set-cookie')!.split(';')[0]!
+      const me = await api.fetch(new Request('http://localhost/api/auth/me', { headers: { cookie } }), { remoteAddress: '192.0.2.40' })
+      assert.equal(me.status, 200)
+      return (await me.json() as { qualificationMode: boolean }).qualificationMode
     }
-    assert.equal((await page(true)).includes('data-qualification-mode'), true)
-    assert.equal((await page(false)).includes('data-qualification-mode'), false)
+    assert.equal(await authMe(true), true)
+    assert.equal(await authMe(false), false)
   })
 
   it('cannot be turned on by a request', async () => {

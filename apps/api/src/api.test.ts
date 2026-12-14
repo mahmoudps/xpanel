@@ -882,18 +882,30 @@ describe('@xpanel/api HTTP integration with explicit fake host execution', () =>
     assert.equal((await transferRes.json() as { code: string }).code, 'PRECONDITION_FAILED')
 
     // Verify HTTP server listen + 500 internal error redaction contract
+    const origQuery = dbHandle.db.query
+    let failOnce = true
+    const failingDb = Object.assign(Object.create(Object.getPrototypeOf(dbHandle.db)), dbHandle.db, {
+      query: (...args: Parameters<typeof origQuery>) => {
+        if (failOnce) {
+          failOnce = false
+          return Promise.reject(new Error('SENSITIVE_SQL_CONNECTION_STRING_SECRET_12345'))
+        }
+        return origQuery.apply(dbHandle.db, args)
+      },
+    })
     const failingApp = createApiApp({
       serverSecret: TEST_SERVER_SECRET,
-      db: dbHandle.db,
+      db: failingDb,
       store: stateHandle.store,
       os: UBUNTU_OS,
-      webRenderer: () => {
-        throw new Error('SENSITIVE_SQL_CONNECTION_STRING_SECRET_12345')
-      },
     })
     const { port, close } = await listenApiServer(failingApp)
     try {
-      const errRes = await fetch(`http://127.0.0.1:${port}/dashboard`)
+      const errRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'root', password: 'unused-fixture-password' }),
+      })
       assert.equal(errRes.status, 500)
       const errJson = (await errRes.json()) as { detail: string; code: string }
       assert.equal(errJson.detail, 'Internal server error')

@@ -28,7 +28,7 @@ vi.mock('./prepared-release.mjs', () => ({
   assertPreparedReleaseCurrent: async () => {}, withVisiblePreparedRelease: (_prepared: unknown, callback: () => unknown) => callback(),
 }))
 
-import { COORDINATOR_PATHS as P, coordinatorOwnershipInfo, renderCoordinatorUnit, withVerifiedCoordinatorOwnership } from './coordinator-ownership.mjs'
+import { COORDINATOR_PATHS as P, coordinatorOwnershipInfo, renderCoordinatorSocketUnit, renderCoordinatorUnit, withVerifiedCoordinatorOwnership } from './coordinator-ownership.mjs'
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 const sha = 'a'.repeat(64), SYSTEMCTL = '/usr/bin/systemctl'
@@ -42,12 +42,12 @@ beforeEach(() => {
   fake.nodes.clear()
   fake.nodes.set('/usr/bin/node', file('node', 0o755, 10n))
   fake.nodes.set(SYSTEMCTL, file('systemctl at install time', 0o755, 11n))
-  const owned: [string, string, number][] = [[P.unit, renderCoordinatorUnit('/usr/bin/node', helper.releaseRoot), 0o644], [P.privateKey, 'private', 0o600], [P.publicKey, 'public', 0o644], [P.addon, 'addon', 0o755]]
+  const owned: [string, string, number][] = [[P.unit, renderCoordinatorUnit('/usr/bin/node', helper.releaseRoot), 0o644], [P.socketUnit, renderCoordinatorSocketUnit(), 0o644], [P.privateKey, 'private', 0o600], [P.publicKey, 'public', 0o644], [P.addon, 'addon', 0o755]]
   owned.forEach(([path, bytes, mode], index) => fake.nodes.set(path, file(bytes, mode, BigInt(20 + index))))
-  fake.nodes.set(P.enabled, { kind: 'symlink', bytes: Buffer.alloc(0), mode: 0o777, uid: 0, gid: 0, nlink: 1, inode: 30n, target: P.unit })
-  const files = [P.unit, P.enabled, P.privateKey, P.publicKey, P.addon].map(path => {
+  fake.nodes.set(P.enabled, { kind: 'symlink', bytes: Buffer.alloc(0), mode: 0o777, uid: 0, gid: 0, nlink: 1, inode: 30n, target: P.socketUnit })
+  const files = [P.unit, P.socketUnit, P.enabled, P.privateKey, P.publicKey, P.addon].map(path => {
     const node = fake.nodes.get(path)!, link = node.kind === 'symlink'
-    return { path, kind: node.kind, device: '1', inode: String(node.inode), size: node.bytes.length, mode: node.mode, sha256: link ? null : digest(node.bytes), target: link ? P.unit : null }
+    return { path, kind: node.kind, device: '1', inode: String(node.inode), size: node.bytes.length, mode: node.mode, sha256: link ? null : digest(node.bytes), target: link ? P.socketUnit : null }
   })
   const receipt = { schemaVersion: 1, product: 'xpanel', unit: 'xpanel-lifecycle.service', createdAt: '2026-11-03T00:00:00.000Z', helper,
     runtime: { nodePath: '/usr/bin/node', nodeVersion: '26.12.1', nodeSha256: digest('node'), systemctlSha256: digest('systemctl at install time') }, files }

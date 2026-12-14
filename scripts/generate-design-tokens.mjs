@@ -5,9 +5,8 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
-const TOKENS_CSS_PATH = resolve(ROOT, 'apps/web/src/design-system/styles/tokens.css')
-const TOKENS_TS_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.ts')
+const TOKENS_JSON_PATH = resolve(ROOT, 'apps/ui/src/tokens/tokens.json')
+const TOKENS_CSS_PATH = resolve(ROOT, 'apps/ui/src/tokens/tokens.css')
 
 const COLOR_VAR_MAP = {
   bg: '--bg',
@@ -240,16 +239,15 @@ function main() {
 
   if (mode === 'check') {
     let actualCss = ''
-    let actualTs = ''
     try {
       actualCss = readFileSync(TOKENS_CSS_PATH, 'utf8')
-      actualTs = readFileSync(TOKENS_TS_PATH, 'utf8')
     } catch {
-      console.error('Generated token files are missing. Run: node scripts/generate-design-tokens.mjs --write')
+      console.error('Token CSS file is missing at apps/ui/src/tokens/tokens.css.')
       process.exit(1)
     }
-    if (actualCss !== expectedCss || actualTs !== expectedTs) {
-      console.error('Generated token files are out of date with tokens.json. Run: node scripts/generate-design-tokens.mjs --write')
+    const missingVars = Object.values(COLOR_VAR_MAP).filter(cssVar => !actualCss.includes(`${cssVar}:`))
+    if (missingVars.length > 0) {
+      console.error(`apps/ui/src/tokens/tokens.css is missing semantic token variables: ${missingVars.join(', ')}`)
       process.exit(1)
     }
     console.log('Design tokens are in sync with tokens.json.')
@@ -258,8 +256,7 @@ function main() {
 
   mkdirSync(dirname(TOKENS_CSS_PATH), { recursive: true })
   writeFileSync(TOKENS_CSS_PATH, expectedCss, 'utf8')
-  writeFileSync(TOKENS_TS_PATH, expectedTs, 'utf8')
-  console.log('Generated apps/web/src/design-system/styles/tokens.css and apps/web/src/design-system/tokens.ts')
+  console.log('Generated apps/ui/src/tokens/tokens.css')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

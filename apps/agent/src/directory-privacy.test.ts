@@ -53,7 +53,7 @@ const readOne = async (files: DirectoryPrivacyFiles, path = 'public_html/private
 const save = (revision: string, patch: Partial<Extract<DirectoryPrivacyRequest, { op: 'save' }>> = {}): DirectoryPrivacyRequest =>
   ({ op: 'save', path: 'public_html/private', expectedRevision: revision, enabled: true, authName: 'Members only', users: [{ username: 'bob', passwordHash: HASH }], ...patch })
 
-describe('sha512Crypt', { tags: ['unit'] }, () => {
+describe('sha512Crypt', { tags: ['feature'] }, () => {
   it('matches the published SHA-512-crypt test vectors', () => {
     expect(sha512Crypt('Hello world!', 'saltstring')).toBe('$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1')
     expect(sha512Crypt('Hello world!', 'saltstringsaltst', 10000)).toBe('$6$rounds=10000$saltstringsaltst$OW1/O6BYHV6BcXZu8QVeXbDWra3Oeqh0sbHbbMCVNSnCM/UrjmM0Dp8vOuZeHBy/YTBmSK6H9qs/y3RnOaw5v.')

@@ -127,7 +127,7 @@ describe('site application transactions as the account', () => {
     expect((await t.read()).installation).toBeNull()
   })
 
-  it('installs under a path, creating the directory, and lists the record for its account only', async () => {
+  it('installs under a path, creating the directory, and lists the record for its account only', { tags: ['slow'] }, async () => {
     const t = await fixture({ path: 'blog/en' })
     expect((await t.job('install', '3.0.0')).ok).toBe(true)
     expect(await readFile(join(t.account, 'public_html/blog/en/index.php'), 'utf8')).toBe('v3')
@@ -154,7 +154,7 @@ describe('site application transactions as the account', () => {
     await expect(stat(t.site('index.php'))).rejects.toThrow()
   })
 
-  it('never follows a link the site planted, in the root or under it', async () => {
+  it('never follows a link the site planted, in the root or under it', { tags: ['slow'] }, async () => {
     const t = await fixture({ path: 'blog' })
     const outside = join(t.account, 'outside'); await mkdir(outside)
     await symlink(outside, join(t.account, 'public_html/blog'))

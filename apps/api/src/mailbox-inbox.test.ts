@@ -388,7 +388,7 @@ describe('mailbox retirement failure boundaries (real fixture stores, no native 
 })
 
 describe('xMail mailbox inbox', () => {
-  it('signs in with the mailbox password and lists, reads, sends and deletes only that mailbox', async () => {
+  it('signs in with the mailbox password and lists, reads, sends and deletes only that mailbox', { tags: ['slow'] }, async () => {
     const boxes = new Map<string, Box>([
       ['inbox@alpha.example.test', { password: 'alpha-secret', messages: [message(7, 'Alpha note', 'Hello from alpha')], sent: [] }],
       ['other@beta.example.test', { password: 'beta-secret', messages: [message(9, 'Beta note', 'Hello from beta')], sent: [] }],

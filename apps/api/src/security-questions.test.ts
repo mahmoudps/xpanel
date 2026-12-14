@@ -66,7 +66,7 @@ describe('verified-address sign-in', () => {
     return { recordFailure, run: () => checkSecurityQuestions(h.helpers, { principalId, username: 'root', ip: input.ip ?? '198.51.100.7', answers: input.answers, secondFactorVerified: input.secondFactorVerified ?? false, external: input.external ?? false, recordFailure }) }
   }
 
-  it('asks an unverified address, verifies it on correct answers and counts wrong answers as failures', async () => {
+  it('asks an unverified address, verifies it on correct answers and counts wrong answers as failures', { tags: ['slow'] }, async () => {
     const h = harness()
     expect(await reason(() => h.send('/api/auth/security-questions', 'PUT', { currentPassword: 'wrong', questions: [{ question: 'First pet name?', answer: 'Rex' }, { question: 'City of birth?', answer: 'Amman' }] }))).toBe('UNAUTHENTICATED:')
     expect(h.events).toContain('failure:invalid_security_questions_reauthentication')

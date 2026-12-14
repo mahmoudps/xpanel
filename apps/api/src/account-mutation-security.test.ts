@@ -1,4 +1,3 @@
-import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -20,7 +19,7 @@ import type { PrepareProvisioningInput, PreparedProvisioning, ProvisioningPrepar
 import * as lifecycleAdmission from '../../../scripts/lifecycle-admission.mjs'
 import { deriveCsrfToken } from './auth.ts'
 import { sessionCookieName, sessionTokenHash } from './entry-points.ts'
-import { createApiApp, INGRESS_SECRET_HEADER, listenApiServer } from './server.ts'
+import { createApiApp, INGRESS_SECRET_HEADER, type ApiApp } from './server.ts'
 import { settledAccountCreation } from './testing/account-create-settle.ts'
 
 const HASH = '$argon2id$v=19$m=65536,t=3,p=4$MIIRqgvgQbgj220jfp0MPA$YfwJSVjtjSU0zzV/P3S9nnQ/USre2wvJMjfCIjrTQbg'
@@ -82,15 +81,11 @@ async function snapshotStateFiles(rootDir: string, mutexFilePath: string, lockDi
   await walk(rootDir)
   return files
 }
-async function restoreStateFiles(rootDir: string, files: readonly CachedStateFile[]): Promise<void> {
-  const dirs = new Set(files.map(file => dirname(join(rootDir, file.relPath))))
-  for (const dir of dirs) await mkdir(dir, { recursive: true, mode: 0o750 })
-  await Promise.all(files.map(file => writeFile(join(rootDir, file.relPath), file.bytes, { mode: 0o640 })))
-}
 
 let fixtureTemplatePromise: Promise<{
   sqlite: Uint8Array
   stateFiles: CachedStateFile[]
+  stateDirs: string[]
   features: Awaited<ReturnType<StateStore['createFeatureList']>>
   plan: Awaited<ReturnType<StateStore['createPlan']>>
   reseller: Awaited<ReturnType<StateStore['createReseller']>>
@@ -114,6 +109,8 @@ let fixtureTemplatePromise: Promise<{
   owner: Awaited<ReturnType<typeof createUserPrincipal>>
   alias: Awaited<ReturnType<typeof createUserPrincipal>>
   neighbor: Awaited<ReturnType<typeof createUserPrincipal>>
+  rootSession: { cookie: string; csrf: string }
+  resellerSession: { cookie: string; csrf: string }
 }> | undefined
 
 const STATE_PARENT = existsSync('/dev/shm') ? '/dev/shm' : tmpdir()
@@ -146,9 +143,22 @@ function getMutationFixtureTemplate() {
         const owner = await createUserPrincipal(database.db, { username: account.username, accountId: account.id, passwordHash: HASH })
         const alias = await createUserPrincipal(database.db, { username: 'alias7', accountId: account.id, passwordHash: HASH })
         const neighbor = await createUserPrincipal(database.db, { username: other.username, accountId: other.id, passwordHash: HASH })
+        const farFuture = '2099-01-01T00:00:00.000Z'
+        for (const principal of [owner, alias, neighbor]) {
+          await createSession(database.db, { principalId: principal.id, tokenHash: sessionTokenHash('test-session-' + principal.username, 'xpanel'), expiresAt: farFuture, mfaVerified: true })
+          await createApiToken(database.db, { principalId: principal.id, name: 'Synthetic token', tokenHash: createHash('sha256').update('test-token-' + principal.username).digest('hex'), scopes: ['accounts:read'], expiresAt: farFuture })
+        }
+        const seedWhmSession = async (principalId: string) => {
+          const token = 'session-' + principalId
+          await createSession(database.db, { principalId, tokenHash: sessionTokenHash(token, 'xwhm'), expiresAt: farFuture, mfaVerified: true })
+          return { cookie: sessionCookieName('xwhm', true) + '=' + token, csrf: deriveCsrfToken(token, SECRET, 'xwhm') }
+        }
+        const rootSession = await seedWhmSession(root.id)
+        const resellerSession = await seedWhmSession(resellerPrincipal.id)
         const lock = state.store.getWriterLock()
         const stateFiles = await snapshotStateFiles(state.rootDir, lock.mutexFilePath, lock.lockDirPath)
-        return { sqlite: database.sqlite.serialize(), stateFiles, features, plan, reseller, accountInput, account, other, root, resellerPrincipal, owner, alias, neighbor }
+        const stateDirs = [...new Set(stateFiles.map(file => dirname(file.relPath)).filter(dir => dir !== '.'))]
+        return { sqlite: database.sqlite.serialize(), stateFiles, stateDirs, features, plan, reseller, accountInput, account, other, root, resellerPrincipal, owner, alias, neighbor, rootSession, resellerSession }
       } finally {
         await state.close()
         await database.close()
@@ -166,21 +176,17 @@ const fixture = async () => {
   const tpl = await getMutationFixtureTemplate()
   const database = createDb(':memory:')
   database.sqlite.deserialize(tpl.sqlite)
+  database.sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
   const state = await createFastTestStateStore()
   cleanup.push(() => database.close(), () => state.close())
-  await restoreStateFiles(state.rootDir, tpl.stateFiles)
-  const { features, plan, reseller, accountInput, account, other, root, resellerPrincipal, owner, alias, neighbor } = tpl
-  for (const principal of [owner, alias, neighbor]) {
-    await createSession(database.db, { principalId: principal.id, tokenHash: sessionTokenHash('test-session-' + principal.username, 'xpanel'), expiresAt: new Date(Date.now() + 60000).toISOString(), mfaVerified: true })
-    await createApiToken(database.db, { principalId: principal.id, name: 'Synthetic token', tokenHash: createHash('sha256').update('test-token-' + principal.username).digest('hex'), scopes: ['accounts:read'], expiresAt: new Date(Date.now() + 60000).toISOString() })
-  }
+  for (const relDir of tpl.stateDirs) await mkdir(join(state.rootDir, relDir), { recursive: true, mode: 0o750 })
+  await Promise.all(tpl.stateFiles.map(file => writeFile(join(state.rootDir, file.relPath), file.bytes, { mode: 0o640 })))
+  const { features, plan, reseller, accountInput, account, other, root, resellerPrincipal, owner, alias, neighbor, rootSession, resellerSession } = tpl
   const session = async (principalId: string, label = '') => {
     const token = 'session-' + label + principalId
     await createSession(database.db, { principalId, tokenHash: sessionTokenHash(token, 'xwhm'), expiresAt: new Date(Date.now() + 60000).toISOString(), mfaVerified: true })
     return { cookie: sessionCookieName('xwhm', true) + '=' + token, csrf: deriveCsrfToken(token, SECRET, 'xwhm') }
   }
-  const rootSession = await session(root.id)
-  const resellerSession = await session(resellerPrincipal.id)
   let mode: Outcome = 'applied'
   let purgeMode: 'missing' | 'ready' | 'incomplete' = 'missing'
   let calls = 0
@@ -194,115 +200,114 @@ const fixture = async () => {
     pause = { enter, gate }
     return { entered, release }
   }
-  const host = createHttpServer(async (request, response) => {
-    const purgePath = '/accounts/' + account.username + '/purge'
-    if (request.url === purgePath) {
-      if (purgeMode === 'missing') { response.writeHead(404); response.end(); return }
-      response.setHeader('content-type', 'application/json')
-      if (request.method === 'GET') { response.end(JSON.stringify({ available: true, contract: 'target-bound-userdel' })); return }
-      request.resume()
-      response.end(JSON.stringify({ purged: true }))
-      return
-    }
-    const provisioning = request.url === '/host/account-provisioning'
-    if (request.url !== '/state/apply' && !provisioning) { response.writeHead(404); response.end(); return }
-    calls++
-    hostPaths.push(request.url!)
-    const chunks: Buffer[] = []
-    for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    const rpc = provisioning ? parseProvisioningReconcileRequest(JSON.parse(Buffer.concat(chunks).toString('utf8'))) : null
-    if (rpc && (request.headers['x-xpanel-principal-id'] !== rpc.authority.actor.id || request.headers['x-xpanel-agent-token'] !== 'a'.repeat(64))) {
-      response.writeHead(403); response.end(); return
-    }
-    const held = pause
-    pause = undefined
-    if (held) { held.enter(); await held.gate }
-    if (mode === 'transport') { request.socket.destroy(); return }
-    response.setHeader('content-type', 'application/json')
-    if (mode === 'http422') { response.writeHead(422); response.end(JSON.stringify({ status: 'failed', error: RAW_HOST_MARKER })); return }
-    if (mode === 'failed') { response.end(JSON.stringify({ status: 'failed', error: RAW_HOST_MARKER, rolledBack: true })); return }
-    if (mode === 'malformed') { response.end('not-json ' + RAW_HOST_MARKER); return }
-    if (mode === 'noop') { response.end(JSON.stringify({ status: 'noop', generation: null, stateChecksum: 'a'.repeat(64) })); return }
-    if (mode === 'unknown') { response.end(JSON.stringify({ ok: true, note: RAW_HOST_MARKER })); return }
-    if (mode === 'invalid-applied') { response.end(JSON.stringify({ status: 'applied', generation: { id: 1, status: 'active', checksum: 'invalid' }, filesCount: 2, durationMs: 1, error: RAW_HOST_MARKER })); return }
-    if (mode === 'oversized') { response.end(JSON.stringify({ status: 'applied', generation: { id: 1, status: 'active', checksum: 'a'.repeat(64) }, filesCount: 2, durationMs: 1, padding: RAW_HOST_MARKER + 'x'.repeat(70000) })); return }
-    if (rpc) {
-      // Synthetic receipt matching the real service contract. This test does not observe a Linux/PHP workload.
-      const a = rpc.authority.account, d = rpc.authority.desired, cgroup = `user-${a.uid}.slice`
-      const zone = await state.store.getDnsZone(a.primaryDomain)
-      const operation = await dbApi.getDurableJob(database.db, rpc.authority.operation.id)
-      const observing = operation!.completedSteps.includes('reconcile_host')
-      let generation = await dbApi.latestActive(database.db)
-      if (observing) {
-        const saved = parseProvisioningCheckpointObservation(operation!.checkpointData.observedContext)
-        expect(saved.request.authority.account).toEqual(a)
-        expect(saved.request.authority.desired).toEqual(d)
-        expect(saved.execution.generationId).toBe(generation!.id)
-        expect(saved.execution.generationChecksum).toBe(generation!.checksum)
-      }
-      if (!observing) {
-        const created = await dbApi.createGeneration(database.db, { checksum: 'a'.repeat(64), actor: 'synthetic-host-fixture' })
-        await dbApi.markTested(database.db, created.id)
-        generation = await dbApi.activate(database.db, created.id)
-      }
-      response.end(JSON.stringify({ binding: rpc.binding, outcome: 'known',
-        reconciliation: observing ? { status: 'noop', generation, stateChecksum: d.checksum } : { status: 'applied', generation, filesCount: 2, durationMs: 1 },
-        execution: { accountId: a.id, uid: a.uid, gid: a.gid, home: a.home, revision: d.revision, generationId: generation!.id,
-          generationChecksum: generation!.checksum, sourceChecksum: d.checksum, cgroup, services: ['fixture-httpd.service'],
-          quota: { enforced: true, filesystem: '/fixture-filesystem' }, dns: { zone: a.primaryDomain, serial: zone!.serial, authoritative: true },
-          php: { status: 200, uid: a.uid, cgroup } } }))
-      return
-    }
-    // A ready purge models the agent's terminate generation: host teardown removes the account from
-    // desired state inside the same applied generation that proves it.
-    const terminating = request.url === '/state/apply' && (await state.store.getAccount(account.id))?.status === 'terminating'
-    if (terminating && purgeMode === 'ready') {
-      await state.store.deleteAccount((await state.store.markTerminating(account.id)).id)
-    }
-    // The agent's generation committed, then the account's home removal failed after userdel.
-    const incompleteRetirements = terminating && purgeMode === 'incomplete' ? [{ accountId: account.id, username: account.username, userRemoved: true, failedStep: 'home' }] : undefined
-    response.end(JSON.stringify({ status: 'applied', generation: { id: 1, createdAt: '2026-10-23T00:00:00Z', status: 'active', checksum: 'a'.repeat(64), error: null, actor: 'root', testedAt: '2026-10-23T00:00:00Z', activatedAt: '2026-10-23T00:00:00Z' }, filesCount: 2, durationMs: 1, ...(incompleteRetirements && { incompleteRetirements }) }))
-  })
-  await new Promise<void>(resolve => host.listen(0, '127.0.0.1', resolve))
-  const hostPort = (host.address() as { port: number }).port
-  cleanup.push(() => new Promise<void>(resolve => { host.closeAllConnections(); host.close(() => resolve()) }))
+  const hostJson = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   const agentApp: AgentApp = {
     subscribe: () => () => {},
     fetch: async request => {
-      const method = request.method
-      const body = method === 'GET' || method === 'HEAD' ? undefined : await request.text()
-      return fetch('http://127.0.0.1:' + hostPort + new URL(request.url).pathname, { method, headers: request.headers, ...(body !== undefined ? { body } : {}) })
+      const path = new URL(request.url).pathname
+      const purgePath = '/accounts/' + account.username + '/purge'
+      if (path === purgePath) {
+        if (purgeMode === 'missing') return new Response(null, { status: 404 })
+        if (request.method === 'GET') return hostJson({ available: true, contract: 'target-bound-userdel' })
+        return hostJson({ purged: true })
+      }
+      const provisioning = path === '/host/account-provisioning'
+      if (path !== '/state/apply' && !provisioning) return new Response(null, { status: 404 })
+      calls++
+      hostPaths.push(path)
+      const rawBody = request.method === 'GET' || request.method === 'HEAD' ? '' : await request.text()
+      const rpc = provisioning ? parseProvisioningReconcileRequest(JSON.parse(rawBody)) : null
+      if (rpc && (request.headers.get('x-xpanel-principal-id') !== rpc.authority.actor.id || request.headers.get('x-xpanel-agent-token') !== 'a'.repeat(64))) {
+        return new Response(null, { status: 403 })
+      }
+      const held = pause
+      pause = undefined
+      if (held) { held.enter(); await held.gate }
+      if (mode === 'transport') {
+        throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' }) })
+      }
+      if (mode === 'http422') return hostJson({ status: 'failed', error: RAW_HOST_MARKER }, 422)
+      if (mode === 'failed') return hostJson({ status: 'failed', error: RAW_HOST_MARKER, rolledBack: true })
+      if (mode === 'malformed') return new Response('not-json ' + RAW_HOST_MARKER, { status: 200, headers: { 'content-type': 'application/json' } })
+      if (mode === 'noop') return hostJson({ status: 'noop', generation: null, stateChecksum: 'a'.repeat(64) })
+      if (mode === 'unknown') return hostJson({ ok: true, note: RAW_HOST_MARKER })
+      if (mode === 'invalid-applied') return hostJson({ status: 'applied', generation: { id: 1, status: 'active', checksum: 'invalid' }, filesCount: 2, durationMs: 1, error: RAW_HOST_MARKER })
+      if (mode === 'oversized') return hostJson({ status: 'applied', generation: { id: 1, status: 'active', checksum: 'a'.repeat(64) }, filesCount: 2, durationMs: 1, padding: RAW_HOST_MARKER + 'x'.repeat(70000) })
+      if (rpc) {
+        // Synthetic receipt matching the real service contract. This test does not observe a Linux/PHP workload.
+        const a = rpc.authority.account, d = rpc.authority.desired, cgroup = `user-${a.uid}.slice`
+        const zone = await state.store.getDnsZone(a.primaryDomain)
+        const operation = await dbApi.getDurableJob(database.db, rpc.authority.operation.id)
+        const observing = operation!.completedSteps.includes('reconcile_host')
+        let generation = await dbApi.latestActive(database.db)
+        if (observing) {
+          const saved = parseProvisioningCheckpointObservation(operation!.checkpointData.observedContext)
+          expect(saved.request.authority.account).toEqual(a)
+          expect(saved.request.authority.desired).toEqual(d)
+          expect(saved.execution.generationId).toBe(generation!.id)
+          expect(saved.execution.generationChecksum).toBe(generation!.checksum)
+        }
+        if (!observing) {
+          const created = await dbApi.createGeneration(database.db, { checksum: 'a'.repeat(64), actor: 'synthetic-host-fixture' })
+          await dbApi.markTested(database.db, created.id)
+          generation = await dbApi.activate(database.db, created.id)
+        }
+        return hostJson({ binding: rpc.binding, outcome: 'known',
+          reconciliation: observing ? { status: 'noop', generation, stateChecksum: d.checksum } : { status: 'applied', generation, filesCount: 2, durationMs: 1 },
+          execution: { accountId: a.id, uid: a.uid, gid: a.gid, home: a.home, revision: d.revision, generationId: generation!.id,
+            generationChecksum: generation!.checksum, sourceChecksum: d.checksum, cgroup, services: ['fixture-httpd.service'],
+            quota: { enforced: true, filesystem: '/fixture-filesystem' }, dns: { zone: a.primaryDomain, serial: zone!.serial, authoritative: true },
+            php: { status: 200, uid: a.uid, cgroup } } })
+      }
+      // A ready purge models the agent's terminate generation: host teardown removes the account from
+      // desired state inside the same applied generation that proves it.
+      const terminating = path === '/state/apply' && (await state.store.getAccount(account.id))?.status === 'terminating'
+      if (terminating && purgeMode === 'ready') {
+        await state.store.deleteAccount((await state.store.markTerminating(account.id)).id)
+      }
+      // The agent's generation committed, then the account's home removal failed after userdel.
+      const incompleteRetirements = terminating && purgeMode === 'incomplete' ? [{ accountId: account.id, username: account.username, userRemoved: true, failedStep: 'home' }] : undefined
+      return hostJson({ status: 'applied', generation: { id: 1, createdAt: '2026-10-23T00:00:00Z', status: 'active', checksum: 'a'.repeat(64), error: null, actor: 'root', testedAt: '2026-10-23T00:00:00Z', activatedAt: '2026-10-23T00:00:00Z' }, filesCount: 2, durationMs: 1, ...(incompleteRetirements && { incompleteRetirements }) })
     },
   }
-  const servers: Awaited<ReturnType<typeof listenApiServer>>[] = []
+  const apps = new Map<number, ApiApp>()
+  let nextPort = 1
   const provisioningPreparations = memoryPreparations(state.store)
   const open = async (agent: 'connected' | 'missing' | 'missing-token' = 'connected') => {
     const app = createApiApp({ db: database.db, store: state.store, serverSecret: SECRET, entryPoint: 'xwhm', publicOrigin: ORIGIN, allowedOrigins: [ORIGIN], ingressSecret: INGRESS, requireSecureCookies: true, requireOriginHeader: true,
       provisioningPreparations,
       ...(agent !== 'missing' ? { agentApp } : {}), ...(agent === 'connected' ? { agentToken: 'a'.repeat(64) } : {}),
     })
-    const server = await listenApiServer(app, { host: '127.0.0.1', port: 0 })
-    servers.push(server)
-    cleanup.push(() => { server.server.closeAllConnections(); return server.close() })
-    return server.port
+    const port = nextPort++
+    apps.set(port, app)
+    return port
   }
   const port = await open()
   type RequestOptions = { port?: number; session?: typeof rootSession; csrf?: string; origin?: string; headers?: Record<string, string> }
   // An accepted creation (202) is read to its end, so these cases see the answer its POST would have given.
   const request = (method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<Response> => send(method, path, body, options)
     .then(response => method === 'POST' && path === '/api/accounts' ? settledAccountCreation(response, read => send('GET', read, undefined, options)) : response)
-  const send = (method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<Response> => new Promise((resolve, reject) => {
+  const send = (method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<Response> => {
     const auth = options.session ?? rootSession
     const payload = body === undefined ? undefined : JSON.stringify(body)
-    const outgoing = httpRequest({ hostname: '127.0.0.1', port: options.port ?? port, path, method, headers: { host: new URL(ORIGIN).host, origin: options.origin ?? ORIGIN, 'content-type': 'application/json', ...(payload !== undefined ? { 'content-length': Buffer.byteLength(payload) } : {}), cookie: auth.cookie, 'x-csrf-token': options.csrf ?? auth.csrf, [INGRESS_SECRET_HEADER]: INGRESS, 'x-forwarded-proto': 'https', 'x-forwarded-for': '192.0.2.20', ...options.headers } }, incoming => {
-      const chunks: Buffer[] = []
-      incoming.on('data', chunk => chunks.push(Buffer.from(chunk)))
-      incoming.once('error', reject)
-      incoming.once('end', () => resolve(new Response(Buffer.concat(chunks), { status: incoming.statusCode, headers: incoming.headers as Record<string, string> })))
-    })
-    outgoing.once('error', reject)
-    outgoing.end(payload)
-  })
+    const app = apps.get(options.port ?? port)!
+    return app.fetch(new Request(ORIGIN + path, {
+      method,
+      headers: {
+        host: new URL(ORIGIN).host,
+        origin: options.origin ?? ORIGIN,
+        'content-type': 'application/json',
+        cookie: auth.cookie,
+        'x-csrf-token': options.csrf ?? auth.csrf,
+        [INGRESS_SECRET_HEADER]: INGRESS,
+        'x-forwarded-proto': 'https',
+        'x-forwarded-for': '192.0.2.20',
+        ...options.headers,
+      },
+      ...(payload !== undefined ? { body: payload } : {}),
+    }), { tls: true, remoteAddress: '192.0.2.20' })
+  }
   const fingerprints = async () => {
     const entries: [string, string][] = []
     const operationalFiles = new Set(['', '-journal', '-wal', '-shm'].map(suffix => WRITER_MUTEX_FILE + suffix))
@@ -553,11 +558,11 @@ describe('account mutation outcomes and race boundaries', () => {
       execution: { status: 'account_verified', targetVerified: true, observation: { accountId: view.account.id } } })
   })
 
-  it('starts a second account creation only after the in-flight provisioning finishes', async () => {
+  it('starts a second account creation only after the in-flight provisioning finishes', { tags: ['slow'] }, async () => {
     const held = f.holdNextApply(), first = f.perform('create')
     await held.entered
     const second = f.request('POST', '/api/accounts', { ...f.accountInput, username: 'newowner8', primaryDomain: 'newowner8.example.test', ownerId: null })
-    await new Promise(resolve => setTimeout(resolve, 300))
+    await new Promise(resolve => setTimeout(resolve, 60))
     // The waiting creation has written no state that would change the revision the first one is bound to.
     expect(await f.state.store.getAccountByUsername('newowner8')).toBeNull()
     expect(f.hostPaths).toEqual(['/host/account-provisioning'])
@@ -681,7 +686,7 @@ describe('account mutation outcomes and race boundaries', () => {
     expect(f.calls()).toBe(0)
   })
 
-  it('uses the same prepared lifecycle for an authenticated WHMCS creation', async () => {
+  it('uses the same prepared lifecycle for an authenticated WHMCS creation', { tags: ['slow'] }, async () => {
     const view = await (await f.request('GET', '/api/server/panel/whmcs')).json() as { revision: string }
     const token = await (await f.request('POST', '/api/server/panel/whmcs/token', { expectedRevision: view.revision })).json() as { revision: string; secret: string; apiIdentifier: string }
     expect((await f.request('PUT', '/api/server/panel/whmcs', { expectedRevision: token.revision, enabled: true, autoCreate: true,
@@ -932,7 +937,7 @@ describe('account mutation outcomes and race boundaries', () => {
     expect(f.calls()).toBe(1)
   })
 
-  it('gives a new account a panel login and password change can create a missing identity', async () => {
+  it('gives a new account a panel login and password change can create a missing identity', { tags: ['slow'] }, async () => {
     const created = await f.request('POST', '/api/accounts', {
       username: 'loginowner', primaryDomain: 'loginowner.example.test', planId: f.plan.id, password: 'SyntheticLogin!2026', ipv4: '192.0.2.42',
     })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SUPPORTED_PHP_VERSIONS, profileFor } from '@xpanel/os'
 import { isSoftwareCenterPackageName } from '../../../packages/os/src/software-center-command.ts'
-import { translator } from '../../web/src/i18n.ts'
+import { translator } from '@xpanel/core'
 import { isProtectedPackage, phpModuleComponents, protectedPackageNames, SOFTWARE_CENTER_CATALOG, softwareCenterComponents } from './software-center-catalog.ts'
 
 const everything = softwareCenterComponents(SUPPORTED_PHP_VERSIONS)

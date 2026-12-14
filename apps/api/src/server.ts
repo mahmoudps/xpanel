@@ -238,12 +238,10 @@ import {
   parseOwnerDatabaseStateRequest,
   projectDatabaseWorkspaceUser,
   LOCALES,
-  documentSecurityHeaders,
   localePolicy,
   publicContactEmail,
   registeredUiThemeIds,
   requestLocale,
-  requestPrefersHtml,
   resolveUiTheme,
   translator,
 } from '@xpanel/core'
@@ -391,7 +389,6 @@ import { executeFileWorkspaceRequest } from './file-workspace-proxy.ts'
 import { assertAccountAuthorized, assertAccountFeatures, assertApiScope, assertRequestAuthorized, isMailboxPrincipal, requireDomainAccount, ownedAccounts, serverRoleFeatures } from './authorization.ts'
 import { LiveEventHub, WS_AUTHORIZATION_UNAVAILABLE } from './ws.ts'
 import type { EventSubscriber, UpgradeAuthorization } from './ws.ts'
-import { renderWebApp } from '../../web/src/app.ts'
 import { ENTRY_POINTS, entryPointAdmitsPrincipal, entryPointAllowsApiRoute, isMailboxPrincipalUsername, sessionTokenHash } from './entry-points.ts'
 import { createDavAuthorizeRoute, DAV_AUTHORIZE_PATH } from './dav-authorize.ts'
 import { createMailboxLocks, openDavSession } from './mail/dav-store.ts'
@@ -583,7 +580,6 @@ export interface ApiServerDeps {
   assertSshKeyMutationQualified?: () => Promise<void>
   /** Trusted startup mail settings, captured once for transports and live watches. */
   mailboxEnvironment?: Readonly<NodeJS.ProcessEnv>
-  webRenderer?: (req: Request) => Promise<Response> | Response
   /**
    * One-time handoff configuration, never rendered: the exact HTTPS origin this listener may open
    * (xWHM: xPanel, xPanel: xMail) and the exact origin whose handoffs it consumes (xPanel: xWHM, xMail: xPanel).
@@ -715,37 +711,6 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
   const nodeLink = createNodeLink({ store: deps.store, db: deps.db, serverSecret, publicOrigin: entryPoint === 'xwhm' ? publicOrigin ?? null : null, version: nodePackageVersion,
     audit: (action, target, detail, outcome) => emitAudit({ actor: 'system', action, target, detail, outcome }) })
   if (entryPoint === 'xwhm') setInterval(() => { void nodeLink.announcePin().catch(() => undefined) }, NODE_PIN_WATCH_MS).unref()
-  const prefersDocumentHtml = (request: Request, pathname: string, method: string): boolean =>
-    (method === 'GET' || method === 'HEAD') && !pathname.startsWith('/api/') && requestPrefersHtml(request)
-  const renderTransportStatus = (request: Request, status: 403 | 421 | 500 | 503): Response => {
-    const pageUrl = new URL(request.url, 'http://localhost')
-    const locale = requestLocale(pageUrl, request)
-    const theme = pageUrl.searchParams.get('theme') === 'dark' ? 'dark' as const : 'light' as const
-    const density = pageUrl.searchParams.get('density') === 'compact' ? 'compact' as const : 'comfortable' as const
-    // A transport status page brands and links only this listener's own panel.
-    const html = renderWebApp({
-      surface: statusSurface,
-      locale,
-      theme,
-      density,
-      activeRoute: pageUrl.pathname,
-      error: {
-        status,
-        surface: statusSurface,
-        ...(status === 500 || status === 503 ? { retryHref: `${pageUrl.pathname}${pageUrl.search}` } : {}),
-      },
-    })
-    return new Response(html, {
-      status,
-      headers: {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-        'x-frame-options': 'SAMEORIGIN',
-        ...documentSecurityHeaders(html),
-      },
-    })
-  }
 
   const hasValidIngressSecret = (req: Request): boolean => {
     if (!ingressSecret) return false
@@ -893,7 +858,8 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
 
   const resolveResellerForCaller = async (caller: AuthenticatedCaller): Promise<Reseller | null> => {
     if (caller.principal.kind !== 'reseller') return null
-    return deps.store.getReseller(caller.principal.id)
+    const reseller = await deps.store.getReseller(caller.principal.id)
+    return reseller && reseller.username === caller.principal.username ? reseller : null
   }
 
   const resolveResellerId = async (caller: AuthenticatedCaller): Promise<Id | null> => {
@@ -907,7 +873,8 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
       return { kind: 'root', id: caller.principal.id, username: caller.principal.username }
     }
     if (caller.principal.kind === 'reseller') {
-      const resellerId = (await resolveResellerId(caller)) ?? caller.principal.id
+      const resellerId = await resolveResellerId(caller)
+      if (!resellerId) return fail('FORBIDDEN', 'reseller authorization is unavailable')
       const owned = await readRecoveredAccountProjection(() => deps.store.listAccounts({ ownerId: resellerId }))
       return {
         kind: 'reseller',
@@ -2208,7 +2175,6 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
 
     try {
       if (publicOrigin && url.host !== new URL(publicOrigin).host) {
-        if (prefersDocumentHtml(req, pathname, method)) return renderTransportStatus(req, 421)
         return transportProblem(421, 'MISDIRECTED_REQUEST', 'request host does not match this entry point', pathname)
       }
       const cliPeer = transportPeers.get(req)?.cliPeer
@@ -2240,7 +2206,6 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
       // sec: saved panel-access allowlist for this entry point, checked before sign-in on the socket or trusted-ingress address.
       // It filters network clients; the local command-line socket has no network peer.
       if (entryPoint && pathname !== '/api/health' && !cliPeer && !await secPanelAccessGate(deps.store.rootDir, entryPoint, () => extractClientIp(req))) {
-        if (prefersDocumentHtml(req, pathname, method)) return renderTransportStatus(req, 403)
         return transportProblem(403, 'FORBIDDEN', 'this address is not allowed on this entry point', pathname)
       }
       if (entryPoint && !cliPeer) { const gated = await panelGate({ rootDir: deps.store.rootDir, listener: entryPoint, request: req, pathname, search: url.search, method, secret: serverSecret, secure: useSecureCookies(req), client: () => extractClientIp(req) ?? '127.0.0.1', hasSession: async () => !!await authenticateTransport(deps.db, req, { serverSecret, clientIp: extractClientIp(req), touchSession: false, entryPoint, mfaRuntimePolicy, teamMember, handoffAuthority }).catch(() => null) }); if (gated) return gated }
@@ -5720,9 +5685,19 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
         const domainId = webAnalyticsMatch[1]!.toLowerCase()
         const domain = await deps.store.getDomain(domainId)
         if (!domain) return fail('NOT_FOUND', `domain "${domainId}" not found`)
+        if (caller.principal.kind === 'user' && domain.accountId !== caller.principal.accountId) {
+          return fail('NOT_FOUND', 'domain not found')
+        }
         const account = await deps.store.getAccount(domain.accountId)
-        if (!account) return fail('NOT_FOUND', `account "${domain.accountId}" not found`)
-        await assertCanAccessAccount(caller, account, 'analytics.websites')
+        if (!account) return fail('NOT_FOUND', 'domain not found')
+        try {
+          await assertCanAccessAccount(caller, account, 'analytics.websites')
+        } catch (error) {
+          if (isXpanelError(error) && error.code === 'NOT_FOUND') {
+            return fail('NOT_FOUND', 'domain not found')
+          }
+          throw error
+        }
         const window = url.searchParams.get('window') ?? '24h'
         return callAgent(`/analytics/websites/${domainId}?window=${encodeURIComponent(window)}`, {
           method: 'GET',
@@ -5779,7 +5754,7 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
         } catch (error) {
           if (isXpanelError(error) && error.code === 'VALIDATION') {
             const problem = problemResponse(error, pathname, method)
-            return new Response(JSON.stringify({ ...await problem.json(), status: 400 }), {
+            return new Response(JSON.stringify({ ...(await problem.json() as Record<string, unknown>), status: 400 }), {
               status: 400, headers: problem.headers,
             })
           }
@@ -5894,11 +5869,6 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
         if (res) return res
       }
 
-      // ---- Optional Web UI Renderer Fallback -----------------------------------------
-      if (deps.webRenderer && !pathname.startsWith('/api/')) {
-        return await deps.webRenderer(req)
-      }
-
       return fail('NOT_FOUND', `route ${method} ${pathname} not found`)
     } catch (err) {
       if (!isXpanelError(err)) {
@@ -5910,13 +5880,7 @@ export const createApiApp = (deps: ApiServerDeps): ApiApp => {
           outcome: 'failed',
         }).catch(() => undefined)
       }
-      const status = isXpanelError(err)
-        ? (err.detail.lockedOut === true ? 429 : (STATUS_BY_CODE[err.code] ?? 400))
-        : 500
       if (isReportableError(err)) void reportedBody().then(body => errorReporter.capture(err, { component: pathname.startsWith('/api/') ? (err instanceof Error && /agent/i.test(err.message) ? 'agent' : 'api') : 'web', method, path: pathname, ...(body === undefined ? {} : { body }) })).catch(() => undefined)
-      if ((status === 500 || status === 503) && prefersDocumentHtml(req, pathname, method)) {
-        try { return renderTransportStatus(req, status) } catch { /* keep the problem document */ }
-      }
       return problemResponse(err, pathname, method)
     }
   }

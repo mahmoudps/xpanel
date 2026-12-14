@@ -11,7 +11,7 @@ import { pearUnitName } from '../apps/agent/src/account-packages.ts'
 import { ctrLoginUnit } from '../apps/agent/src/ctr-command.ts'
 import { FTP_ANONYMOUS_UNIT } from '../apps/agent/src/ftp-server.ts'
 import { IP_ALIASES_UNIT } from '../apps/agent/src/ip-aliases.ts'
-import { NATIVE_UPGRADE_UNIT } from '../apps/agent/src/ops-upgrade-native-observation.ts'
+import { NATIVE_UPGRADE_SOCKET_UNIT, NATIVE_UPGRADE_UNIT } from '../apps/agent/src/ops-upgrade-native-observation.ts'
 import { perlUnitName } from '../apps/agent/src/owner-tools.ts'
 import { RESTART_API } from '../apps/agent/src/panel-access.ts'
 import { PMA_UNIT } from '../apps/agent/src/phpmyadmin-access.ts'
@@ -33,10 +33,10 @@ describe('unit family registry', () => {
     expect(new Set(UNIT_FAMILIES.map(entry => entry.id)).size).toBe(UNIT_FAMILIES.length)
   })
 
-  it('names the receipt-owned control plane and the two coordinators exactly', () => {
+  it('names the receipt-owned control plane and the coordinators exactly', () => {
     expect([...UNIT_FAMILIES.find(entry => entry.scope === 'control-plane')!.examples].sort()).toEqual([...OWNED_PANEL_UNITS].sort())
     expect(UNIT_FAMILIES.filter(entry => entry.scope === 'control-plane')).toHaveLength(1)
-    expect([...UNIT_FAMILIES.find(entry => entry.scope === 'coordinator')!.examples].sort()).toEqual([NATIVE_UPGRADE_UNIT, UPGRADE_UNIT].sort())
+    expect([...UNIT_FAMILIES.find(entry => entry.scope === 'coordinator')!.examples].sort()).toEqual([NATIVE_UPGRADE_SOCKET_UNIT, NATIVE_UPGRADE_UNIT, UPGRADE_UNIT].sort())
   })
 
   it.each([

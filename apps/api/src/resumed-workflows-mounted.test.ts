@@ -14,7 +14,6 @@ import { pgpRevision } from '../../agent/src/account-pgp.ts'
 import { deriveCsrfToken } from './auth.ts'
 import { sessionCookieName, sessionTokenHash } from './entry-points.ts'
 import { createApiApp } from './server.ts'
-import { createDefaultWebRenderer } from './main.ts'
 import { TEST_AGENT_TOKEN, TEST_SERVER_SECRET } from './testing.ts'
 
 // Real SQLite, StateStore, listener admission, sessions, API routing and agent routing.
@@ -53,14 +52,6 @@ beforeAll(async () => {
     const account = await tplStore.createAccount({ username: 'mountowner', passwordHash: HASH, primaryDomain: 'mount.example.test', planId: plan.id, ownerId: null,
       contactEmail: 'owner@mount.example.test', ipv4: '192.0.2.64', shell: 'none',
       php: { version: '8.3', handler: 'fpm', fpm: { mode: 'ondemand', maxChildren: 2, startServers: 1, minSpareServers: 1, maxSpareServers: 1, maxRequests: 50, processIdleTimeoutSec: 10 }, ini: {} } })
-    const warmRoot = await db.createRootPrincipal(tplDb.db, { username: 'root', passwordHash: HASH, forcePasswordChange: false })
-    const warmRaw = randomUUID() + randomUUID(), warmOrigin = 'https://whm.example.test:2087'
-    await db.createSession(tplDb.db, { principalId: warmRoot.id, tokenHash: sessionTokenHash(warmRaw, 'xwhm'), expiresAt: new Date(Date.now() + 3600000).toISOString(), mfaVerified: true })
-    const warmApp = createApiApp({ db: tplDb.db, store: tplStore, serverSecret: TEST_SERVER_SECRET, entryPoint: 'xwhm', publicOrigin: warmOrigin, allowedOrigins: [warmOrigin], secureCookies: true, requireSecureCookies: true,
-      webRenderer: await createDefaultWebRenderer({ db: tplDb.db, store: tplStore, serverSecret: TEST_SERVER_SECRET, entryPoint: 'xwhm' }) })
-    for (const p of ['/whm/preferences?lang=en', '/whm/preferences?lang=ar', '/whm/accounts']) {
-      await warmApp.fetch(new Request(warmOrigin + p, { headers: { origin: warmOrigin, cookie: sessionCookieName('xwhm', true) + '=' + warmRaw } }), { tls: true, remoteAddress: '198.51.100.9' })
-    }
     mountedSeed = { features, account }
   } finally {
     await tplDb.close()
@@ -92,11 +83,10 @@ async function fixture() {
   let hostReply: ((request: Request) => Promise<Response>) | undefined
   const hostCalls: Request[] = []
   const transport = { subscribe: agent.subscribe, fetch: async (request: Request) => { hostCalls.push(request); return hostReply ? hostReply(request) : agent.fetch(request) } }
-  async function session(principalId: string, surface: 'xwhm' | 'xpanel', documents = false) {
+  async function session(principalId: string, surface: 'xwhm' | 'xpanel') {
     const raw = randomUUID() + randomUUID(), origin = surface === 'xwhm' ? 'https://whm.example.test:2087' : 'https://panel.example.test:2083'
     const record = await db.createSession(database.db, { principalId, tokenHash: sessionTokenHash(raw, surface), expiresAt: new Date(Date.now() + 3600000).toISOString(), mfaVerified: true })
     const app = createApiApp({ db: database.db, store: state.store, serverSecret: TEST_SERVER_SECRET, entryPoint: surface, publicOrigin: origin, allowedOrigins: [origin], secureCookies: true, requireSecureCookies: true,
-      ...(documents ? { webRenderer: await createDefaultWebRenderer({ db: database.db, store: state.store, serverSecret: TEST_SERVER_SECRET, entryPoint: surface }) } : {}),
       agentApp: transport, agentToken: TEST_AGENT_TOKEN })
     const request = (path: string, method = 'GET', body?: unknown, extra: Record<string, string> = {}) => app.fetch(new Request(origin + path, { method,
       headers: { origin, cookie: sessionCookieName(surface, true) + '=' + raw, 'x-csrf-token': deriveCsrfToken(raw, TEST_SERVER_SECRET, surface), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...extra },
@@ -159,28 +149,31 @@ describe('resumed workflows through real API and agent mounts', () => {
     expect(await (await fresh.request('/api/admin/preferences')).json()).toMatchObject({ state: 'default' })
   })
 
-  it('hydrates saved appearance and explicit URL overrides through the production document renderer', async () => {
-    const f = await fixture(), s = await f.session(f.root.id, 'xwhm', true), initial = await (await s.request('/api/admin/preferences')).json()
+  it('returns saved appearance on /api/auth/me and /api/admin/preferences and rejects query overrides', async () => {
+    const f = await fixture(), s = await f.session(f.root.id, 'xwhm'), initial = await (await s.request('/api/admin/preferences')).json()
     expect((await s.request('/api/admin/preferences', 'PUT', { language: 'ar', theme: 'dark', density: 'compact', expectedRevision: initial.revision })).status).toBe(200)
-    const saved = await s.request('/whm/preferences')
-    expect(saved.status).toBe(200); expect(await saved.text()).toContain('<html lang="ar" dir="rtl" data-theme="dark" data-density="compact"')
-    const explicit = await s.request('/whm/preferences?lang=en&theme=light&density=comfortable')
-    expect(explicit.status).toBe(200); expect(await explicit.text()).toContain('<html lang="en" dir="ltr" data-theme="light" data-density="comfortable"')
-    expect((await s.request('/whm/preferences?accountId=' + f.account.id)).status).toBe(400)
+    const me = await s.request('/api/auth/me')
+    expect(me.status).toBe(200)
+    expect(await me.json()).toMatchObject({ adminPreferences: { language: 'ar', theme: 'dark', density: 'compact' } })
+    const prefs = await s.request('/api/admin/preferences')
+    expect(prefs.status).toBe(200)
+    expect(await prefs.json()).toMatchObject({ state: 'saved', preferences: { language: 'ar', theme: 'dark', density: 'compact' } })
+    expect((await s.request('/api/admin/preferences?accountId=' + f.account.id)).status).toBe(422)
     expect(f.hostCalls).toHaveLength(0)
   })
 
-  it('permits reseller own preferences with empty ACL while preserving administrative page denial', async () => {
+  it('permits reseller own preferences with empty ACL while preserving administrative route denial', async () => {
     const f = await fixture(), reseller = await f.state.store.createReseller({ username: 'prefreseller', passwordHash: HASH, acl: [], maxAccounts: 10,
       totalDiskMb: 10000, totalBandwidthMb: 'unlimited', oversell: { disk: false, bandwidth: false }, nameservers: [], delegatedIps: [] })
     const principal = await db.createResellerPrincipal(f.database.db, { id: reseller.id, username: reseller.username, passwordHash: HASH })
-    const s = await f.session(principal.id, 'xwhm', true), initial = await s.request('/api/admin/preferences')
+    const s = await f.session(principal.id, 'xwhm'), initial = await s.request('/api/admin/preferences')
     expect(initial.status).toBe(200)
     const view = await initial.json()
     expect((await s.request('/api/admin/preferences', 'PUT', { language: 'ar', theme: 'dark', density: 'compact', expectedRevision: view.revision })).status).toBe(200)
-    const page = await s.request('/whm/preferences')
-    expect(page.status).toBe(200); expect(await page.text()).toContain('<html lang="ar" dir="rtl" data-theme="dark" data-density="compact"')
-    expect((await s.request('/whm/accounts')).status).toBe(403)
+    const me = await s.request('/api/auth/me')
+    expect(me.status).toBe(200)
+    expect(await me.json()).toMatchObject({ adminPreferences: { language: 'ar', theme: 'dark', density: 'compact' } })
+    expect((await s.request('/api/accounts')).status).toBe(403)
     const root = await f.session(f.root.id, 'xwhm')
     expect(await (await root.request('/api/admin/preferences')).json()).toMatchObject({ state: 'default' })
     expect(f.hostCalls).toHaveLength(0)

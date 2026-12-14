@@ -210,7 +210,7 @@ describe('writer OS mutex and recovery', () => {
     expect(JSON.parse(await readFile(join(root, 'one.json'), 'utf8'))).toEqual({ original: 'one.json' })
     expect(JSON.parse(await readFile(join(root, 'two.json'), 'utf8'))).toEqual({ original: 'two.json' })
   })
-  it('recovers a real killed writer and serializes simultaneous reclaimers', async () => {
+  it('recovers a real killed writer and serializes simultaneous reclaimers', { tags: ['journey', 'slow'], timeout: 15000 }, async () => {
     const held = await childWriter('hold')
     expect(held.result.ready).toBe(true)
     expect(held.child.exitCode).toBeNull()
@@ -228,7 +228,7 @@ describe('writer OS mutex and recovery', () => {
     expect(reclaimers.map(value => value.result.revision).sort()).toEqual([1, 2])
     await expect(readFile(join(root, 'partial.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect((await lock().readAuthorityAtBarrier()).revision).toBe(2)
-  }, 15000)
+  })
 })
 
 

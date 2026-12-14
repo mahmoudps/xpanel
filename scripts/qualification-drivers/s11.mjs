@@ -129,7 +129,7 @@ export default [
     prefix: 'S11T01', as: 'owner', needs: ['account'], probe: '/api/domains',
     page: { route: '/files/trash', read: '/api/domains', shows: () => ['Trash'] },
     paths: new RegExp(String.raw`^\/api\/(?:domains|${FILES})$`), requests: 35,
-    unit: [{ id: 'S11T01-UNIT-1', file: 'apps/web/src/account-owner-tools-client.test.ts', name: 'HTML editor round trip keeps every byte outside the edited markup, scripts included' }],
+    unit: [{ id: 'S11T01-UNIT-1', file: 'apps/api/src/completion-file-workspace-security.test.ts', name: 'file workspace API boundary with explicitly fake agent transport preserves exact browse/read/bare-write DTOs and allows explicit saved-content readback' }],
     checks: ['OUTSIDE-HOME-REFUSED', 'MARKUP-SAVED-MODE-KEPT', 'SCRIPT-BYTES-ROUNDTRIP'],
     async run({ owner, fixture, tag, check, refused, undo }) {
       const site = await siteOf(owner), send = filesOf(owner, fixture)
@@ -187,7 +187,7 @@ export default [
   tool('disk-usage', {
     prefix: 'S11T03', as: 'owner', needs: ['account'], probe: '/api/domains',
     paths: new RegExp(String.raw`^\/api\/(?:accounts|domains|${FILES})$`), requests: 30,
-    unit: [{ id: 'S11T03-UNIT-1', file: 'apps/web/src/themes/v2/pages/xpanel/resources.test.ts', name: 'v2 account resources separates plan values, applied readback and measured values' }],
+    unit: [{ id: 'S11T03-UNIT-1', file: 'packages/core/src/rules/resource-usage.test.ts', name: 'resource utilization semantics distinguishes zero allocation, zero measured use, and excess use' }],
     checks: ['ACCOUNT-SCOPED-READ', 'HOME-FILE-SIZE-OBSERVED', 'OUTSIDE-HOME-REFUSED'],
     async run({ owner, fixture, tag, check, refused, undo }) {
       const accounts = await owner.get('/api/accounts')
@@ -823,7 +823,7 @@ export default [
   tool('email-archive', {
     prefix: 'S11T26', as: 'owner', needs: ['account', 'mailbox'], probe: '/api/account/mailx/archive',
     paths: /^\/api\/account\/mailx\/archive(?:\/retention|\?bad=1)?$/, requests: 25,
-    unit: [{ id: 'S11T26-UNIT-1', file: 'apps/web/src/mailx-archive-client.test.ts', name: 'email archive client paints owned domains, saves only selected rows and confirms retention before submitting a job' }],
+    unit: [{ id: 'S11T26-UNIT-1', file: 'apps/api/src/mailx-workspace.test.ts', name: 'account email archive workspace lets the owner archive only their own domains into their own mailboxes and runs retention as a job' }],
     checks: ['ARCHIVE-CHOICES-READ', 'FOREIGN-TARGET-REFUSED', 'UNARCHIVED-RETENTION-NOT-FOUND', 'SAVE-POLICY-AND-CLEAR'],
     async run({ owner, fixture, check, refused, undo }) {
       const addr = fixture.mailbox?.address ?? `xq@${fixture.domain}`

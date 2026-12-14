@@ -43,7 +43,7 @@ export default [
     prefix: 'S18T03', as: 'root', probe: '/api/server/mailx/spamd',
     page: { route: '/whm/email/spam', read: '/api/server/mailx/spamd', shows: () => ['Inbound spam protection'] },
     paths: /^\/api\/server\/mailx\/spamd$/,
-    unit: [{ id: 'S18T03-UNIT-1', file: 'apps/web/src/themes/v2/pages/xpanel/email-tools/email-tools.test.ts', name: 'v2 account email tool family keeps spam thresholds bounded and separates saved policy from observed native mailbox effects' }],
+    unit: [{ id: 'S18T03-UNIT-1', file: 'apps/api/src/mailx-owner-routes.test.ts', name: 'server sections refuses 0 child processes before anything is saved' }],
     checks: ['SPAMD-POLICY-OBSERVED', 'ZERO-CHILDREN-VALIDATION', 'INVALID-ALLOWED-IP-VALIDATION'],
     async run({ root, check, refused }) {
       const view = await root.get('/api/server/mailx/spamd')
@@ -170,7 +170,7 @@ export default [
   tool('theme-manager', {
     prefix: 'S18T11', as: 'root', probe: '/api/server/themes',
     paths: /^\/api\/server\/themes(?:\/[a-z][a-z0-9-]{1,31}(?:\/(?:clone|package))?)?$/,
-    unit: [{ id: 'S18T11-UNIT-1', file: 'apps/web/src/themes/v2/document.test.ts', name: 'v2 document contract preserves validated branding attributes and styles without inventing a new title or favicon' }],
+    unit: [{ id: 'S18T11-UNIT-1', file: 'apps/api/src/theme-packages.test.ts', name: 'theme manager installs, clones, downloads and deletes packages, and lists the built-in themes' }],
     checks: ['THEMES-INVENTORY-OBSERVED', 'MISSING-TOKEN-PACKAGE-VALIDATION', 'CLONE-ROUNDTRIP-VERIFIED', 'BUILTIN-DELETE-FORBIDDEN'],
     async run({ root, tag, undo, check, refused }) {
       const view = await root.get('/api/server/themes')
@@ -380,7 +380,7 @@ export default [
     prefix: 'S18T21', as: 'root', probe: '/api/server/monitoring/processes',
     page: { route: '/whm', read: '/api/server/settings', shows: data => data?.settings?.hostname ? [data.settings.hostname] : ['Server dashboard'] },
     paths: /^\/api\/(?:server\/monitoring\/(?:processes|disk|performance\?window=invalid)|domains)$/,
-    unit: [{ id: 'S18T21-UNIT-1', file: 'apps/web/src/board-port/xwhm-dashboard.test.ts', name: 'xWHM dashboard board port uses observed assigned-cap evidence and never treats delegated controllers as enforcement proof' }],
+    unit: [{ id: 'S18T21-UNIT-1', file: 'apps/api/src/server-observation-workspace.test.ts', name: 'API server observation workspace summarizes the saved role apart from observed services' }],
     checks: ['LIVE-PROCESSES-OBSERVED', 'FILESYSTEM-DISK-OBSERVED', 'HOSTED-SITES-COUNTER-READ', 'INVALID-PERFORMANCE-WINDOW-VALIDATION'],
     async run({ root, check, refused }) {
       const procs = await root.get('/api/server/monitoring/processes')

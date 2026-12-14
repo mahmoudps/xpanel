@@ -662,7 +662,7 @@ describe('WebSocket authentication against real API and SQLite authority', () =>
     }
   })
 
-  it('honors X-Forwarded-For and X-Forwarded-Proto only over a verified UNIX ingress socket or ingressSecret channel', async () => {
+  it('honors X-Forwarded-For and X-Forwarded-Proto only over a verified UNIX ingress socket or ingressSecret channel', { tags: ['slow'] }, async () => {
     const database = await createTestDb()
     const state = await createTestStateStore()
     const dir = await mkdtemp(join(tmpdir(), 'xpanel-ingress-'))

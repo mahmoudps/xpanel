@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, statSync, symlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname, basename } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
@@ -31,18 +31,26 @@ let original: Buffer
 beforeAll(async () => {
   const sourceRoot = temp(), workspace = resolve(import.meta.dirname, '..')
   const write = (path: string, bytes: string | Buffer) => { mkdirSync(dirname(join(sourceRoot, path)), { recursive: true }); writeFileSync(join(sourceRoot, path), bytes) }
+  const readFixture = (path: string): string | Buffer => {
+    const exact = join(workspace, path)
+    if (existsSync(exact)) return readFileSync(exact)
+    if (path === 'apps/ui/dist/index.html') return '<!doctype html><html lang="en"><head><meta charset="UTF-8" /></head><body><div id="root"></div></body></html>\n'
+    if (path.startsWith('apps/ui/dist/fonts/plex/')) return readFileSync(join(workspace, path.replace('apps/ui/dist/fonts/plex/', 'apps/ui/public/fonts/plex/')))
+    return readFileSync(exact)
+  }
   for (const path of [...REQUIRED_ROOT_FILES, ...REQUIRED_SYSTEMD_UNITS, 'scripts/management-tls-activation.mjs']) {
-    write(path, isolatedNativeControlFixtures.has(path) ? 'export {}\n' : readFileSync(join(workspace, path)))
+    write(path, isolatedNativeControlFixtures.has(path) ? 'export {}\n' : readFixture(path))
   }
   // Synthetic historical control inventory tests presence only. These stubs are never installed or run.
   for (const path of REQUIRED_LIFECYCLE_CONTROL_FILES.filter(path => !path.startsWith('scripts/install-bootstrap.'))) {
     if (!REQUIRED_ROOT_FILES.includes(path)) write(path, path.endsWith('.sh') || path === 'bin/xpanel-ctl' ? '#!/bin/sh\nexit 0\n' : 'export {}\n')
   }
   for (const path of REQUIRED_RELEASE_ENTRYPOINTS) write(path, 'export {}\n')
-  for (const name of ['api', 'agent', 'web']) {
+  for (const name of ['api', 'agent']) {
     write(`apps/${name}/package.json`, JSON.stringify({ name: `@xpanel/${name}`, type: 'module', exports: { '.': './src/index.ts' } }))
     write(`apps/${name}/src/index.ts`, 'export {}\n')
   }
+  write('apps/ui/package.json', JSON.stringify({ name: '@xpanel/ui', version: '0.1.0', private: true, type: 'module' }))
   write('packages/db/src/migrations/0001_init.sql', 'CREATE TABLE verifier_diagnostic_fixture (id INTEGER);\n')
   const built = await buildReleaseArtifact({ sourceRoot, outputDir: temp(), signingKey: key, keyId })
   original = readFileSync(built.archivePath!)
@@ -170,7 +178,7 @@ describe('strict authenticated runtime release verifier, diagnostic archives onl
       [{ name: 'apps', content: Buffer.from('x') }],
     ]) await expect(verify(rewrite(entries => entries.push(...extras)))).rejects.toThrow()
   })
-  it.each(['.secrets/password', '.env', 'cert.key', 'apps/web/src/live-boards.ts'])('rejects forbidden payload %s', async path => {
+  it.each(['.secrets/password', '.env', 'cert.key', 'agent.token'])('rejects forbidden payload %s', async path => {
     await expect(verify(rewrite(entries => entries.push({ name: path, content: Buffer.from('x') })))).rejects.toMatchObject({ code: 'FORBIDDEN_FILE' })
   })
   it('refuses content, mode, missing-file and unexpected-file deviations from authenticated closure', async () => {
@@ -185,7 +193,7 @@ describe('strict authenticated runtime release verifier, diagnostic archives onl
     const bytes = rewrite(entries => { const entry = entries.find(e => e.name === 'release-manifest.json'); entry.content = Buffer.from(entry.content.toString().replace('"schemaVersion": 1,', '"schemaVersion": 1, "schemaVersion": 1,')) })
     await expect(verify(bytes)).rejects.toMatchObject({ code: 'MANIFEST_INVALID' })
   })
-  it('rejects signed but inconsistent manifest format/schema/files/units/runtime/source metadata', async () => {
+  it('rejects signed but inconsistent manifest format/schema/files/units/runtime/source metadata', { tags: ['slow'] }, async () => {
     for (const mutation of [
       (m: any) => { m.schemaVersion = 2 },
       (m: any) => { m.controlDbSchemaVersion++ },
@@ -489,7 +497,7 @@ describe('retained archive FD lifetime diagnostics with explicit filesystem iden
     await expect(f.mod.verifyAuthenticatedReleaseArchive(f.path, options(original))).rejects.toMatchObject({ code: 'DESCRIPTOR_UNCERTAIN' })
     expect(f.fileCloses()).toBe(1)
   })
-  it('admits verifications nested in one archive lifetime past the concurrency ceiling and bounds their depth', async () => {
+  it('admits verifications nested in one archive lifetime past the concurrency ceiling and bounds their depth', { tags: ['slow'] }, async () => {
     const f = await fixture()
     let innermost: any
     const nest = (levels: number): Promise<any> => levels === 0

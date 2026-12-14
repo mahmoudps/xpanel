@@ -155,32 +155,35 @@ describe('three real HTTP listeners with a fixture host agent, not public TLS qu
       outgoing.once('error', reject)
       outgoing.end()
     })
+    const crossedRoutes: Record<EntryPoint, string> = {
+      xpanel: '/api/account/home',
+      xwhm: '/api/server/overview',
+      xmail: '/api/webmail/context',
+    }
     for (const name of names) {
-      const login = await request(name, '/login?surface=xwhm&target=xwhm&audience=xwhm', { 'x-xpanel-entry-point': 'xwhm' })
-      expect(login.status).toBe(200)
-      const html = await login.text()
-      expect(html).toContain(`data-login-audience="${name}"`)
-      expect(html).not.toContain('data-action="switch-surface"')
-      // A listener renders its own address only: no other panel's origin appears on any of its pages.
-      expect(html).toContain(new URL(origins[name]).host)
-      for (const other of names.filter(candidate => candidate !== name)) expect(html).not.toContain(new URL(origins[other]).host)
-      expect((await request(name, '/')).headers.get('location')).toBe('/login')
+      const ctx = await request(name, '/api/auth/context?surface=xwhm&target=xwhm&audience=xwhm', { 'x-xpanel-entry-point': 'xwhm' })
+      expect(ctx.status).toBe(200)
+      const ctxJson = await ctx.json() as { surface: string; entryPoint: string; publicOrigin: string | null }
+      expect(ctxJson.surface).toBe(name)
+      expect(ctxJson.entryPoint).toBe(name)
+      const ctxText = JSON.stringify(ctxJson)
+      // A listener returns its own address only: no other panel's origin appears on any of its responses.
+      expect(ctxText).toContain(new URL(origins[name]).host)
+      for (const other of names.filter(candidate => candidate !== name)) expect(ctxText).not.toContain(new URL(origins[other]).host)
+      expect((await request(name, '/')).status).toBe(404)
       for (const other of names.filter(candidate => candidate !== name)) {
-        const crossed = await request(name, ENTRY_POINTS[other].home, { accept: 'text/html' })
+        const crossed = await request(name, crossedRoutes[other])
         expect(crossed.status).toBe(404)
         const page = await crossed.text()
         for (const origin of Object.values(origins)) expect(page).not.toContain(new URL(origin).host)
       }
-      expect((await request(name, '/login', { host: 'attacker.example.test:2083' })).status).toBe(421)
-      const misdirected = await request(name, '/login?lang=ar', { host: '192.0.2.10', accept: 'text/html' })
+      expect((await request(name, '/api/auth/context', { host: 'attacker.example.test:2083' })).status).toBe(421)
+      const misdirected = await request(name, '/api/auth/context?lang=ar', { host: '192.0.2.10' })
       expect(misdirected.status).toBe(421)
-      expect(misdirected.headers.get('content-type')).toContain('text/html')
-      const misdirectedHtml = await misdirected.text()
-      expect(misdirectedHtml).toContain('data-status-page="421"')
-      expect(misdirectedHtml).toContain('dir="rtl"')
-      for (const origin of Object.values(origins)) expect(misdirectedHtml).not.toContain(new URL(origin).host)
-      expect(misdirectedHtml).toContain(`data-surface="${name}"`)
-      expect(misdirectedHtml).not.toContain('MISDIRECTED_REQUEST')
+      expect(misdirected.headers.get('content-type')).toContain('application/problem+json')
+      const misdirectedBody = await misdirected.text()
+      expect(JSON.parse(misdirectedBody)).toMatchObject({ status: 421, detail: 'request host does not match this entry point' })
+      for (const origin of Object.values(origins)) expect(misdirectedBody).not.toContain(new URL(origin).host)
     }
     expect(readSnapshot).not.toHaveBeenCalled()
     const root = await findPrincipalByUsername(server.db, 'root')
@@ -188,17 +191,18 @@ describe('three real HTTP listeners with a fixture host agent, not public TLS qu
     const token = 'startup-public-session-fixture'
     await createSession(server.db, { principalId: root!.id, tokenHash: sessionTokenHash(token, 'xwhm'), mfaVerified: true, expiresAt: new Date(Date.now() + 60_000).toISOString() })
     const cookie = `${sessionCookieName('xwhm', true)}=${token}`
-    const redirect = await request('xwhm', '/?lang=ar&theme=dark&density=compact', { cookie })
-    expect(redirect.status).toBe(303)
-    expect(redirect.headers.get('location')).toBe('/whm?lang=ar&theme=dark&density=compact')
+    const me = await request('xwhm', '/api/auth/me?lang=ar&theme=dark&density=compact', { cookie })
+    expect(me.status).toBe(200)
+    expect(await me.json()).toMatchObject({ surface: 'xwhm', principal: { kind: 'root', username: 'root' } })
     for (const name of ['xpanel', 'xmail'] as const) {
-      expect((await request(name, '/', { cookie: `${sessionCookieName(name, true)}=${token}` })).headers.get('location')).toBe('/login')
+      expect((await request(name, '/api/auth/me', { cookie: `${sessionCookieName(name, true)}=${token}` })).status).toBe(401)
     }
     expect(readSnapshot).not.toHaveBeenCalled()
-    const signedIn = await (await request('xwhm', '/whm', { cookie, accept: 'text/html' })).text()
-    expect(signedIn).toContain('data-user-menu')
+    const overviewRes = await request('xwhm', '/api/server/overview', { cookie })
+    expect(overviewRes.status).toBe(200)
+    const signedIn = await overviewRes.text()
+    expect(signedIn).toContain('panelHostname')
     for (const other of ['xpanel', 'xmail'] as const) expect(signedIn).not.toContain(new URL(origins[other]).host)
-    expect(signedIn).not.toContain('data-panel-switch')
     await Promise.all([server.close(), server.close()])
     expect(subscriptions.closed).toBe(3)
     for (const name of names) {

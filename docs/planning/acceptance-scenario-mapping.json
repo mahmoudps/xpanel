@@ -1995,7 +1995,7 @@
       "title": "Owner switches PHP version/handler/worker cap and exercises htaccess/alias/subdomain/wildcard",
       "independentOracle": "Real HTTP/PHP reflect choices; rewrite works; unavailable handlers explicitly denied. Guard against false acceptance: Generated configuration alone is insufficient; verify actual pool and worker caps without neighbor damage.",
       "harnesses": [
-        "apps/web/src/account-htaccess-client.test.ts",
+        "apps/api/src/htaccess-workspace.test.ts",
         "apps/api/src/htaccess-owner-contract.test.ts",
         "apps/agent/src/htaccess-server.test.ts"
       ],
@@ -2008,11 +2008,11 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/web/src/account-htaccess-client.test.ts",
-          "testName": "sends the captured revision and requires matching fresh file readback",
-          "assertions": "The controller sends the captured current file revision and requires exact authoritative file readback after a save through declared fake transport.",
-          "oracle": "Expected verb order, matching content/revision and retained draft state are compared against explicit fixture responses.",
-          "limitations": "In-process supporting assertions with mocked transport; no real browser release, Apache parser, live serving effect, tenant UID/cgroup or native profile evidence.",
+          "path": "apps/api/src/htaccess-workspace.test.ts",
+          "testName": "preserves known unchanged refusals and locks unverifiable mutations",
+          "assertions": "Verifies protected .htaccess workspace reply binding, preserves known unchanged refusals, and locks unverifiable mutations.",
+          "oracle": "Expected workspace validation and refusal status are compared against explicit fixture responses.",
+          "limitations": "In-process supporting assertions with fake transport; no real browser SPA journey, Apache parser, live serving effect, tenant UID/cgroup or native profile evidence.",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -3070,7 +3070,7 @@
       "title": "EN/AR at 360/390/768/1280px; empty/loading/error/denied and available print/PDF",
       "independentOracle": "Value under label at same edge; isolated LTR stays at RTL edge; ASCII digits/no overflow; screenshots and boxes. Guard against false acceptance: DOM order/dir alone is insufficient; include displayed opening balances, references, dates. Required cross-cutting subcases: actual header/value edges with declared tolerance; no document overflow at 390x844. Large tables need labeled keyboard-reachable scroll wrappers. Cover numeric/unit fragments, email/path/LTR messages, no Arabic letter spacing/header clipping, axe zero serious/critical for EN/AR core surfaces, progressbar names, header scope, contrast, landmarks, Tab/Shift+Tab/Escape and modal focus return. Retain manual review.",
       "harnesses": [
-        "apps/web/src/q02-ux-rtl.test.ts"
+        "apps/ui/src/__tests__/formatters.test.ts"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3081,15 +3081,15 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/web/src/q02-ux-rtl.test.ts",
+          "path": "apps/ui/src/__tests__/formatters.test.ts",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "A29 & A56: normalizes and formats all numbers, bytes, percentages, dates, and i18n interpolations as Western ASCII digits (0-9)",
-          "assertions": "Checks ASCII digit formatter output and Node-rendered markup.",
-          "oracle": "Assertions compare the returned state or configuration against explicit expected values.",
-          "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
+          "testName": "normalizes Arabic-Indic and Extended Arabic-Indic numerals to strict ASCII 0-9",
+          "assertions": "Checks ASCII 0-9 digit normalization across en and ar formatters.",
+          "oracle": "Assertions compare formatted output against explicit expected ASCII strings.",
+          "limitations": "Unit assertions only; browser RTL geometry and digit checks are executed via tests/ui/playwright-spa-smoke.mjs and scripts/design-qa-gates.mjs --browser."
         }
       ],
       "acceptanceGaps": [
@@ -3111,7 +3111,7 @@
       "title": "Keyboard/screen-reader core workflows, light/dark, 200% zoom",
       "independentOracle": "Focus/labels/modal return/announcements/contrast/actions; axe plus manual real-workflow review. Guard against false acceptance: Automated checks or aria regex alone do not establish WCAG conformance. Required cross-cutting subcases: actual header/value edges with declared tolerance; no document overflow at 390x844. Large tables need labeled keyboard-reachable scroll wrappers. Cover numeric/unit fragments, email/path/LTR messages, no Arabic letter spacing/header clipping, axe zero serious/critical for EN/AR core surfaces, progressbar names, header scope, contrast, landmarks, Tab/Shift+Tab/Escape and modal focus return. Retain manual review.",
       "harnesses": [
-        "apps/web/src/q02-ux-rtl.test.ts"
+        "apps/ui/src/__tests__/routes-parity.test.ts"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3122,15 +3122,15 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/web/src/q02-ux-rtl.test.ts",
+          "path": "apps/ui/src/__tests__/routes-parity.test.ts",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "A29, A56, A57 & A58: wraps all data tables in keyboard-focusable scrollable regions (role=\"region\" tabindex=\"0\" aria-label) with <th scope=\"col\"> and responsive 360px/200% zoom rules",
-          "assertions": "Checks accessible table markup and declared responsiveness in Node HTML.",
-          "oracle": "Assertions compare the returned state or configuration against explicit expected values.",
-          "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
+          "testName": "resolves default home routes and bilingual EN/AR nav translation keys for all 200 pages and 27 sections",
+          "assertions": "Checks bilingual EN/AR navigation keys and surface route parity across all 200 canonical pages and 27 sections.",
+          "oracle": "Assertions compare resolved route and locale catalog entries against packages/catalog.",
+          "limitations": "Unit parity assertions only; keyboard, contrast, WCAG 2.2 AA axe-core, and responsive geometry checks are executed via tests/ui/playwright-spa-smoke.mjs and scripts/design-qa-gates.mjs --browser."
         }
       ],
       "acceptanceGaps": [
@@ -3154,7 +3154,7 @@
       "independentOracle": "Stable short server-allocated persisted reference or explicit unnumbered state; ASCII digits. Guard against false acceptance: No UUID/UI-generated fallback; authorized technical IDs remain technical fields; preserve external references. Required cross-cutting subcases: failed apply restores the last observed generation badge; no client reference allocation. File creation uses authorized account/directory; no fixed fixture path or CSRF fallback.",
       "harnesses": [
         "packages/catalog/src/native-bindings.test.ts",
-        "apps/web/src/q02-ux-rtl.test.ts"
+        "apps/ui/src/__tests__/api-client.test.ts"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3176,15 +3176,15 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/web/src/q02-ux-rtl.test.ts",
+          "path": "apps/ui/src/__tests__/api-client.test.ts",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "A30, A57 & A58: classifies HTTP 202 / queued / unverified responses as pending (never deceptive success) and renders accessible action states in en and ar",
-          "assertions": "Checks truthful pending states instead of interpreting queued/unverified responses as success.",
-          "oracle": "Assertions compare the returned state or configuration against explicit expected values.",
-          "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
+          "testName": "enforces unknownOutcome truthfulness on 503 responses, explicit unknownOutcome payloads, and network errors",
+          "assertions": "Checks truthful unknownOutcome handling on 503 responses, explicit unknownOutcome payloads, and network errors instead of fabricating success.",
+          "oracle": "Assertions verify thrown ApiError metadata and non-optimistic state preservation against explicit HTTP responses.",
+          "limitations": "Supporting unit assertions only; end-to-end job/backup/transfer reference journeys require real host and browser execution."
         }
       ],
       "acceptanceGaps": [

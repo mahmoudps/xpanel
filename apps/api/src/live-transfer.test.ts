@@ -150,7 +150,7 @@ describe('live transfer', () => {
     expect(await source.store.getAccountByUsername('alice')).toMatchObject({ status: 'active' })
     expect(suspensions).toEqual(['suspend', 'unsuspend'])
   })
-  it('releases the source and removes the copy when the final sync fails', async () => {
+  it('releases the source and removes the copy when the final sync fails', { tags: ['slow'] }, async () => {
     let restores = 0
     const ports = execution({ failOn: body => body.kind === 'restore' && ++restores === 2 })
     const outcome = await run(ports, await session())

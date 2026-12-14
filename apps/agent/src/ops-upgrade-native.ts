@@ -14,11 +14,60 @@ import type { UpgradeLauncherPorts } from './ops-upgrade-launcher.ts'
 import { decodeUpgradeIpcFrame, encodeUpgradeIpcFrame, parseLauncherKeyPair, parseUpgradeIpcRequest, signUpgradeIpcResponse, UPGRADE_IPC_LIMIT, verifyUpgradeIpcResponse,
   type UpgradeIpcRequest, type UpgradeIpcResponse, type UpgradeLauncherIdentity } from './ops-upgrade-ipc.ts'
 
-import { observeLauncher, unitProperties, processFacts, kernelPeer, socketIdentity, NATIVE_UPGRADE_SOCKET } from './ops-upgrade-native-observation.ts'
+import { observeCoordinatorReady, observeLauncher, unitProperties, processFacts, kernelPeer, socketIdentity, NATIVE_UPGRADE_SOCKET } from './ops-upgrade-native-observation.ts'
 
 const PRIVATE_KEY = '/etc/xpanel/lifecycle-launcher.key'
 const IPC_TIMEOUT = 65000
+export const DEFAULT_COORDINATOR_IDLE_GRACE_MS = 15_000
 const refuse = (): never => { throw new Error('UPGRADE_LAUNCHER_UNAVAILABLE') }
+
+export interface SystemdSocketActivation {
+  readonly activated: boolean
+  readonly fd: number | null
+}
+
+/** Pure sd_listen_fds(3) check for single-socket activation on fd 3. */
+export function detectSystemdSocketActivation(env: NodeJS.ProcessEnv = process.env, pid = process.pid): SystemdSocketActivation {
+  if (env.LISTEN_PID !== String(pid)) return { activated: false, fd: null }
+  if (env.LISTEN_FDS !== '1') return refuse()
+  return { activated: true, fd: 3 }
+}
+
+export interface CoordinatorIdleController {
+  onConnectionOpened(): void
+  onConnectionClosed(): void
+  schedule(): void
+  dispose(): void
+  activeConnections(): number
+}
+
+export function createCoordinatorIdleController(options: {
+  idleGraceMs?: number
+  isBusy: () => boolean
+  onIdle: () => void | Promise<void>
+}): CoordinatorIdleController {
+  const idleGraceMs = options.idleGraceMs ?? DEFAULT_COORDINATOR_IDLE_GRACE_MS
+  if (!Number.isSafeInteger(idleGraceMs) || idleGraceMs < 0) return refuse()
+  let connections = 0, closed = false, timer: ReturnType<typeof setTimeout> | undefined
+  const clearTimer = () => { if (timer !== undefined) { clearTimeout(timer); timer = undefined } }
+  const schedule = () => {
+    clearTimer()
+    if (closed || connections > 0 || options.isBusy()) return
+    timer = setTimeout(() => {
+      timer = undefined
+      if (closed || connections > 0 || options.isBusy()) { schedule(); return }
+      void options.onIdle()
+    }, idleGraceMs)
+  }
+  return {
+    onConnectionOpened() { connections += 1; clearTimer() },
+    onConnectionClosed() { if (connections > 0) connections -= 1; schedule() },
+    schedule,
+    dispose() { closed = true; clearTimer() },
+    activeConnections() { return connections },
+  }
+}
+
 async function exchange(request: UpgradeIpcRequest): Promise<UpgradeIpcResponse> {
   return withVerifiedCoordinatorOwnership(async ownership => {
     const before = await observeLauncher(ownership), addon = await loadInstalledPeerIdentityAddon(), socketPin = await socketIdentity(), started = Date.now()
@@ -53,7 +102,7 @@ async function exchange(request: UpgradeIpcRequest): Promise<UpgradeIpcResponse>
 export function createNativeUpgradeIpcPorts(): UpgradeLauncherPorts | null {
   if (process.platform !== 'linux' || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return null
   const responses = new WeakMap<object, { nonce: string; full: UpgradeIpcResponse; received: number }>()
-  const ready = async () => { try { await withVerifiedCoordinatorOwnership(observeLauncher); return true } catch { return false } }
+  const ready = async () => { try { await withVerifiedCoordinatorOwnership(observeCoordinatorReady); return true } catch { return false } }
   return {
     launcherUnitActive: ready, pinnedRuntimeReady: ready,
     hostedUidQualified: async () => { try { await exchange({ kind: 'hello', nonce: randomUUID() }); return true } catch { return false } },
@@ -98,16 +147,47 @@ export async function verifyCoordinatorStartup<T>(verify: () => Promise<T>, slee
 }
 
 /** Dedicated same-MainPID executable. Per-message qualification retires SH admission before native admission. */
-export async function startNativeUpgradeIpcServer() {
+export async function startNativeUpgradeIpcServer(options?: { idleGraceMs?: number; onIdleExit?: () => void }) {
   requireLinuxRoot()
+  const activation = detectSystemdSocketActivation()
+  if (activation.activated) {
+    delete process.env.LISTEN_PID
+    delete process.env.LISTEN_FDS
+    delete process.env.LISTEN_FDNAMES
+  }
   const initial = await verifyCoordinatorStartup(() => withVerifiedCoordinatorOwnership(observeLauncher))
   if (initial.identity.pid !== process.pid || await realpath(fileURLToPath(import.meta.url)) !== initial.receipt.sourcePath) return refuse()
   const addon = await loadInstalledPeerIdentityAddon(), workerId = 'upgrade-coordinator-' + randomUUID(), usedJobs = new Set<string>()
   let operation: Promise<unknown> | undefined, qualifying = false
   await assertTrustedDirectory('/run/xpanel-lifecycle')
   if (((await lstat('/run/xpanel-lifecycle')).mode & 0o7777) !== 0o700) return refuse()
-  try { await lstat(NATIVE_UPGRADE_SOCKET); return refuse() } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-  const server = createServer({ allowHalfOpen: false }, socket => {
+  if (activation.activated) {
+    await socketIdentity(NATIVE_UPGRADE_SOCKET)
+  } else {
+    try { await lstat(NATIVE_UPGRADE_SOCKET); return refuse() } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  }
+  let operatorServer!: Awaited<ReturnType<typeof startNativeRootOperatorServer>>
+  let server!: ReturnType<typeof createServer>
+  const close = async () => {
+    if (operation || qualifying || coordinatorRequestActive()) return refuse()
+    idle.dispose()
+    await Promise.all([server, operatorServer].filter(Boolean).map(listener => new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))))
+  }
+  const idle = createCoordinatorIdleController({
+    idleGraceMs: options?.idleGraceMs,
+    isBusy: () => Boolean(operation || qualifying || coordinatorRequestActive()),
+    onIdle: async () => {
+      try {
+        await close()
+        options?.onIdleExit?.()
+      } catch {
+        idle.schedule()
+      }
+    },
+  })
+  server = createServer({ allowHalfOpen: false }, socket => {
+    idle.onConnectionOpened()
+    socket.once('close', () => idle.onConnectionClosed())
     if (operation || qualifying) { socket.destroy(); return }
     let bytes = Buffer.alloc(0), handled = false
     const deadline = setTimeout(() => socket.destroy(), IPC_TIMEOUT)
@@ -142,24 +222,34 @@ export async function startNativeUpgradeIpcServer() {
           usedJobs.add(request.binding.jobId)
           let begin!: () => void
           const admitted = new Promise<void>(resolve => { begin = resolve })
-          operation = admitted.then(() => runNativeUpgradeCoordinatorBootstrap(request.binding)).catch(() => { claim.attention() }).finally(() => { operation = undefined })
+          operation = admitted.then(() => runNativeUpgradeCoordinatorBootstrap(request.binding)).catch(() => { claim.attention() }).finally(() => { operation = undefined; idle.schedule() })
           claim.retainUntil(operation)
           // Lost ACK is never retried. The existing durable consumer CAS consumes this exact binding once.
           try { socket.end(acknowledgement) } finally { begin() }
         })
-      }).catch(() => socket.destroy()).finally(() => { qualifying = false; claim.release() })
+      }).catch(() => socket.destroy()).finally(() => { qualifying = false; claim.release(); idle.schedule() })
     })
   })
   server.maxConnections = 8
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(NATIVE_UPGRADE_SOCKET, () => { server.off('error', reject); resolve() }) })
-  await chmod(NATIVE_UPGRADE_SOCKET, 0o600); await socketIdentity()
-  const operatorServer = await startNativeRootOperatorServer()
-  return { server, operatorServer, async close() {
-    if (operation || qualifying || coordinatorRequestActive()) return refuse()
-    await Promise.all([server, operatorServer].map(listener => new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))))
-  } }
+  if (activation.activated && activation.fd !== null) {
+    operatorServer = await startNativeRootOperatorServer()
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen({ fd: activation.fd }, () => { server.off('error', reject); resolve() }) })
+  } else {
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(NATIVE_UPGRADE_SOCKET, () => { server.off('error', reject); resolve() }) })
+    await chmod(NATIVE_UPGRADE_SOCKET, 0o600); await socketIdentity()
+    operatorServer = await startNativeRootOperatorServer()
+  }
+  operatorServer.on('connection', socket => {
+    idle.onConnectionOpened()
+    socket.once('close', () => idle.onConnectionClosed())
+  })
+  idle.schedule()
+  return { server, operatorServer, close }
 }
 if (process.argv[1] && await realpath(process.argv[1]).catch(() => '') === await realpath(fileURLToPath(import.meta.url))) {
   if (process.argv.length !== 2) refuse()
-  await startNativeUpgradeIpcServer()
+  const handle = await startNativeUpgradeIpcServer({ onIdleExit: () => process.exit(0) })
+  const shutdown = () => { void handle.close().then(() => process.exit(0), () => {}) }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
 }

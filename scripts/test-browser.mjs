@@ -36,7 +36,23 @@ if (state.status === 'blocked' || process.argv.includes('--preflight')) {
     const { chromium, expect } = await import('@playwright/test')
     const { runBrowserAcceptance } = await import('../tests/browser/acceptance.mjs')
     const result = await runBrowserAcceptance({ chromium, expect })
-    const files = ['tests/browser/acceptance.mjs', 'tests/browser/fixture.mjs', 'scripts/test-browser.mjs', 'apps/web/src/app.ts', 'apps/web/src/surfaces/login.ts', 'apps/web/src/tokens.ts', 'apps/web/src/ws-client.ts', 'apps/web/src/login-client.ts', 'packages/db/src/repos/principals.ts', 'apps/api/src/main.ts', 'apps/api/src/server.ts', 'apps/api/src/auth.ts']
+    const files = [
+      'tests/browser/acceptance.mjs',
+      'tests/browser/fixture.mjs',
+      'tests/ui/playwright-spa-smoke.mjs',
+      'scripts/test-browser.mjs',
+      'apps/ui/package.json',
+      'apps/ui/index.html',
+      'apps/ui/src/main.tsx',
+      'apps/ui/src/App.tsx',
+      'apps/ui/src/lib/api-client.ts',
+      'apps/ui/src/lib/ws-client.ts',
+      'apps/ui/src/surfaces/login/LoginPage.tsx',
+      'packages/db/src/repos/principals.ts',
+      'apps/api/src/main.ts',
+      'apps/api/src/server.ts',
+      'apps/api/src/auth.ts',
+    ]
     const fingerprints = await Promise.all(files.map(async path => ({ path, sha256: createHash('sha256').update(await readFile(join(root, path))).digest('hex') })))
     const passed = result.outcomes.filter(item => item.status === 'passed').length
     const failedCases = result.outcomes.filter(item => item.status === 'failed')

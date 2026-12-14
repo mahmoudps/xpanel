@@ -4,7 +4,6 @@ import type { AuthenticatedCaller } from './auth.ts'
 import { sha256Hex } from './auth.ts'
 import { accountAnnouncements, announcementPhase, audienceIncludes, handleAnnouncementsRoute, parseAnnouncementInput, readSavedAnnouncements } from './announcements-workspace.ts'
 import type { Announcement, AnnouncementsHelpers } from './announcements-workspace.ts'
-import { ACCOUNT_ANNOUNCEMENT_SEVERITY_LABELS } from '../../web/src/board-port/account-announcements-banner.ts'
 import { ANNOUNCEMENT_SEVERITIES } from './announcements-workspace.ts'
 
 const PLAN = '33333333-3333-4333-8333-333333333333', OTHER_PLAN = '44444444-4444-4444-8444-444444444444', RESELLER = '22222222-2222-4222-8222-222222222222'
@@ -54,8 +53,8 @@ const call = (method: string, h: AnnouncementsHelpers, path = ROUTE, body?: unkn
 const read = async (response: Response | null) => { expect(response?.status).toBe(200); return await response!.json() as Record<string, unknown> & { revision: string; announcements: Record<string, unknown>[] } }
 
 describe('announcement grammar', () => {
-  it('accepts exactly the severities the web labels', () => {
-    expect(Object.keys(ACCOUNT_ANNOUNCEMENT_SEVERITY_LABELS)).toEqual([...ANNOUNCEMENT_SEVERITIES])
+  it('accepts the exact declared announcement severities', () => {
+    expect([...ANNOUNCEMENT_SEVERITIES]).toEqual(['info', 'warning', 'maintenance'])
   })
 
   it('normalizes bilingual plain text and validates every field strictly', () => {

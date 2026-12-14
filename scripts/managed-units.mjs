@@ -18,12 +18,17 @@ const releaseRoot = value => typeof value === 'string'
 // --max-semi-space-size=1 (0.1.48): Node 26 grows the young generation to ~56 MB beside the 96 MB old space.
 // --max-old-space-size=160 --max-semi-space-size=2: keeps full route/catalog evaluation comfortably inside the API heap.
 export const API_HEAP_ARGUMENTS = Object.freeze([
-  Object.freeze(['--max-old-space-size=160', '--max-semi-space-size=2']),
+  Object.freeze(['--max-old-space-size=80', '--max-semi-space-size=1']),
   Object.freeze(['--max-old-space-size=96', '--max-semi-space-size=1']),
+  Object.freeze(['--max-old-space-size=160', '--max-semi-space-size=2']),
   Object.freeze(['--max-old-space-size=96']),
 ])
+export const AGENT_HEAP_ARGUMENTS = Object.freeze([
+  Object.freeze(['--max-old-space-size=48', '--max-semi-space-size=1']),
+  Object.freeze(['--max-old-space-size=64']),
+])
 
-function render(options, plan, apiHeap = API_HEAP_ARGUMENTS[0]) {
+function render(options, plan, apiHeap = API_HEAP_ARGUMENTS[0], agentHeap = AGENT_HEAP_ARGUMENTS[0]) {
   const keys = ['nodePath', 'programRoot', 'lifecycleParticipants']
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(options))
@@ -71,7 +76,7 @@ Environment=XPANEL_GENERATIONS_DIR=/var/lib/xpanel/generations
 Environment=XPANEL_LOG_DIR=/var/log/xpanel
 Environment=XPANEL_RUN_DIR=/run/xpanel
 ExecStartPre=/usr/bin/test -f /var/lib/xpanel/control.db${participantPre}
-ExecStart=${nodePath} --max-old-space-size=64 ${programRoot}/apps/agent/src/main.ts
+ExecStart=${nodePath} ${agentHeap.join(' ')} ${programRoot}/apps/agent/src/main.ts
 Restart=always
 RestartSec=2
 UMask=0007
@@ -155,11 +160,14 @@ WantedBy=timers.target
 export const renderManagedUnits = options => render(options, false)
 
 /** Every unit image a supported release renders for these options, current first; validates images an installed release wrote. */
-export const renderInstalledManagedUnitImages = options => API_HEAP_ARGUMENTS.map(heap => render(options, false, heap))
+export const renderInstalledManagedUnitImages = options => [
+  ...API_HEAP_ARGUMENTS.map(heap => render(options, false, heap, AGENT_HEAP_ARGUMENTS[0])),
+  ...AGENT_HEAP_ARGUMENTS.slice(1).flatMap(agentHeap => API_HEAP_ARGUMENTS.map(apiHeap => render(options, false, apiHeap, agentHeap))),
+]
 
 /** Exact argv a managed writer daemon runs with under the current or an installed release's unit. */
 export const managedWriterArguments = (role, nodePath, entry) =>
-  (role === 'agent' ? [['--max-old-space-size=64']] : API_HEAP_ARGUMENTS).map(heap => [nodePath, ...heap, entry])
+  (role === 'agent' ? AGENT_HEAP_ARGUMENTS : API_HEAP_ARGUMENTS).map(heap => [nodePath, ...heap, entry])
 
 /** Diagnostic preview before an authenticated release version is available. */
 export const renderManagedUnitPlan = options => render(options, true)

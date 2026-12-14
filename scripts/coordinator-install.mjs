@@ -8,7 +8,7 @@ import { withLifecycleWriterAdmission } from './lifecycle-admission.mjs'
 import { observePreparedAdoptionSource } from './install-bootstrap.mjs'
 import { assertPreparedReleaseCurrent, preparedReleaseInfo } from './prepared-release.mjs'
 import { requireLinuxRoot, readInstallationReceipt, assertOwnedFile, readTrustedFile, withTrustedFile, withTrustedDirectory } from './lifecycle-ownership.mjs'
-import { COORDINATOR_PATHS as PATHS, coordinatorHelperFromPrepared, parseCoordinatorOwnership, renderCoordinatorUnit, withVerifiedCoordinatorOwnership, assertCoordinatorOwnershipCurrent, coordinatorOwnershipInfo } from './coordinator-ownership.mjs'
+import { COORDINATOR_PATHS as PATHS, coordinatorHelperFromPrepared, parseCoordinatorOwnership, renderCoordinatorSocketUnit, renderCoordinatorUnit, withVerifiedCoordinatorOwnership, assertCoordinatorOwnershipCurrent, coordinatorOwnershipInfo } from './coordinator-ownership.mjs'
 import { captureManagedFile, managedPathAbsent, replaceManagedFile, replaceManagedLink } from './lifecycle-managed-files.mjs'
 
 const JOURNAL = '/var/lib/xpanel-lifecycle/coordinator-install.json', DATABASE = '/var/lib/xpanel/control.db'
@@ -98,8 +98,8 @@ export async function installPreparedCoordinator(prepared) {
       || journal.helper?.archiveSha256 !== helper.archiveSha256) fail('COORDINATOR_REGISTRATION_RECOVERY_REQUIRED')
     const assertAuthority = async () => { await assertOrigin(); await assertCoordinatorOwnershipCurrent(capability); await readTrustedFile(JOURNAL, { exactMode: 0o600, maxBytes: 65536, sha256: registration.sha256 }) }
     if (journal.phase === 'prepared') {
-      if (!Array.isArray(journal.newFiles) || journal.newFiles.length !== 3 || journal.enabledTarget !== PATHS.unit) fail('COORDINATOR_REGISTRATION_RECOVERY_REQUIRED')
-      for (const path of [PATHS.privateKey, PATHS.publicKey, PATHS.unit]) {
+      if (!Array.isArray(journal.newFiles) || journal.newFiles.length !== 4 || journal.enabledTarget !== PATHS.socketUnit) fail('COORDINATOR_REGISTRATION_RECOVERY_REQUIRED')
+      for (const path of [PATHS.privateKey, PATHS.publicKey, PATHS.unit, PATHS.socketUnit]) {
         const planned = journal.newFiles.find(file => file.path === path), actual = await captureManagedFile(path)
         if (!planned || actual.entry.sha256 !== planned.sha256 || actual.entry.mode !== planned.mode) fail('COORDINATOR_REGISTRATION_IMAGE_CHANGED')
       }
@@ -113,12 +113,16 @@ export async function installPreparedCoordinator(prepared) {
     const state = await systemctl(['show', current.unit, '--property=MainPID,ControlPID,ActiveState,FragmentPath,DropInPaths'], assertAuthority)
     const fields = Object.fromEntries(state.trim().split('\n').map(line => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)] }))
     if (fields.FragmentPath !== PATHS.unit || fields.DropInPaths || fields.ControlPID !== '0') fail('COORDINATOR_REGISTRATION_STATE_UNKNOWN')
+    const socketState = await systemctl(['show', 'xpanel-lifecycle.socket', '--property=ActiveState,FragmentPath,DropInPaths'], assertAuthority)
+    const socketFields = Object.fromEntries(socketState.trim().split('\n').map(line => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)] }))
+    if (socketFields.FragmentPath !== PATHS.socketUnit || socketFields.DropInPaths) fail('COORDINATOR_REGISTRATION_STATE_UNKNOWN')
     let started = false
-    if (fields.ActiveState === 'inactive' && fields.MainPID === '0') {
+    if (socketFields.ActiveState === 'inactive') {
       await systemctl(['daemon-reload'], assertAuthority)
-      await systemctl(['start', current.unit], assertAuthority)
+      await systemctl(['start', 'xpanel-lifecycle.socket'], assertAuthority)
       started = true
-    } else if (fields.ActiveState !== 'active' || !/^[1-9][0-9]*$/.test(fields.MainPID)) fail('COORDINATOR_REGISTRATION_STATE_UNKNOWN')
+    } else if (socketFields.ActiveState !== 'active') fail('COORDINATOR_REGISTRATION_STATE_UNKNOWN')
+    if (!(fields.ActiveState === 'inactive' && fields.MainPID === '0') && !(fields.ActiveState === 'active' && /^[1-9][0-9]*$/.test(fields.MainPID))) fail('COORDINATOR_REGISTRATION_STATE_UNKNOWN')
     return Object.freeze({ status: 'registered', unit: current.unit, sourceVersion: current.helper.version, started, ready: false, ipcQualificationRequired: true })
   }))
   const interrupted = await managedPathAbsent(JOURNAL) ? null : await captureManagedFile(JOURNAL)
@@ -149,11 +153,15 @@ export async function installPreparedCoordinator(prepared) {
           || priorIntent.installedReceiptSha256 !== installed.sha256 || priorIntent.headSha256 !== baseline.sha256
           || JSON.stringify(priorIntent.helper) !== JSON.stringify(coordinatorHelperFromPrepared(helper, helper.artifactPath))) fail('COORDINATOR_REGISTRATION_RECOVERY_REQUIRED')
         await assertOwnedFile(interrupted.entry)
-      } else for (const path of [PATHS.unit, PATHS.enabled, PATHS.privateKey, PATHS.publicKey, PATHS.receipt]) if (!await managedPathAbsent(path)) fail('COORDINATOR_FOREIGN_PATH_PRESERVED')
+      } else for (const path of [PATHS.unit, PATHS.socketUnit, PATHS.enabled, PATHS.privateKey, PATHS.publicKey, PATHS.receipt]) if (!await managedPathAbsent(path)) fail('COORDINATOR_FOREIGN_PATH_PRESERVED')
       const priorState = await systemctl(['show', 'xpanel-lifecycle.service', '--property=LoadState,ActiveState,MainPID,ControlPID'], assertAuthority)
       const fields = Object.fromEntries(priorState.trim().split('\n').map(line => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)] }))
       if ((!priorIntent && fields.LoadState !== 'not-found') || !['not-found', 'loaded'].includes(fields.LoadState)
         || fields.ActiveState !== 'inactive' || fields.MainPID !== '0' || fields.ControlPID !== '0') fail('COORDINATOR_EXISTING_UNIT_PRESERVED')
+      const priorSocketState = await systemctl(['show', 'xpanel-lifecycle.socket', '--property=LoadState,ActiveState'], assertAuthority)
+      const priorSocketFields = Object.fromEntries(priorSocketState.trim().split('\n').map(line => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)] }))
+      if ((!priorIntent && priorSocketFields.LoadState !== 'not-found') || !['not-found', 'loaded'].includes(priorSocketFields.LoadState)
+        || priorSocketFields.ActiveState !== 'inactive') fail('COORDINATOR_EXISTING_UNIT_PRESERVED')
       const addon = await captureManagedFile(PATHS.addon)
       let privateKey, publicKey
       if (priorIntent && !await managedPathAbsent(PATHS.privateKey)) {
@@ -164,24 +172,25 @@ export async function installPreparedCoordinator(prepared) {
         publicKey = Buffer.from(createPublicKey(parsedKey).export({ type: 'spki', format: 'pem' }))
       } else {
         // A journal with no key is restartable only if no registration file was ever published.
-        for (const path of [PATHS.unit, PATHS.enabled, PATHS.privateKey, PATHS.publicKey, PATHS.receipt]) if (!await managedPathAbsent(path)) fail('COORDINATOR_REGISTRATION_IMAGE_UNKNOWN')
+        for (const path of [PATHS.unit, PATHS.socketUnit, PATHS.enabled, PATHS.privateKey, PATHS.publicKey, PATHS.receipt]) if (!await managedPathAbsent(path)) fail('COORDINATOR_REGISTRATION_IMAGE_UNKNOWN')
         const pair = generateKeyPairSync('ed25519')
         privateKey = Buffer.from(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }))
         publicKey = Buffer.from(pair.publicKey.export({ type: 'spki', format: 'pem' }))
       }
       const unit = Buffer.from(renderCoordinatorUnit(helper.runtime.nodePath, helper.releaseRoot))
+      const socketUnit = Buffer.from(renderCoordinatorSocketUnit())
       let intent = { schemaVersion: 1, operationId: randomUUID(), phase: 'prepared', createdAt: new Date().toISOString(),
         installedReceiptSha256: installed.sha256, headSha256: baseline.sha256, helper: coordinatorHelperFromPrepared(helper, helper.artifactPath),
-        newFiles: [{ path: PATHS.privateKey, sha256: sha(privateKey), mode: 0o600 }, { path: PATHS.publicKey, sha256: sha(publicKey), mode: 0o644 }, { path: PATHS.unit, sha256: sha(unit), mode: 0o644 }], enabledTarget: PATHS.unit }
+        newFiles: [{ path: PATHS.privateKey, sha256: sha(privateKey), mode: 0o600 }, { path: PATHS.publicKey, sha256: sha(publicKey), mode: 0o644 }, { path: PATHS.unit, sha256: sha(unit), mode: 0o644 }, { path: PATHS.socketUnit, sha256: sha(socketUnit), mode: 0o644 }], enabledTarget: PATHS.socketUnit }
       if (priorIntent && !await managedPathAbsent(PATHS.privateKey)) {
-        if (JSON.stringify(intent.newFiles) !== JSON.stringify(priorIntent.newFiles) || priorIntent.enabledTarget !== PATHS.unit) fail('COORDINATOR_REGISTRATION_IMAGE_CHANGED')
+        if (JSON.stringify(intent.newFiles) !== JSON.stringify(priorIntent.newFiles) || priorIntent.enabledTarget !== PATHS.socketUnit) fail('COORDINATOR_REGISTRATION_IMAGE_CHANGED')
         intent = priorIntent
       } else if (priorIntent) intent = { ...intent, supersededUnpublishedIntentSha256: interrupted.entry.sha256 }
       let journal = interrupted && intent === priorIntent ? interrupted : await replaceManagedFile(JOURNAL, json(intent), 0o600, interrupted?.entry ?? null, assertAuthority)
       const files = []
       try {
         // Intent contains hashes only, never private key bytes. Unknown outcomes retain this journal.
-        for (const [path, bytes, mode] of [[PATHS.privateKey, privateKey, 0o600], [PATHS.publicKey, publicKey, 0o644], [PATHS.unit, unit, 0o644]]) {
+        for (const [path, bytes, mode] of [[PATHS.privateKey, privateKey, 0o600], [PATHS.publicKey, publicKey, 0o644], [PATHS.unit, unit, 0o644], [PATHS.socketUnit, socketUnit, 0o644]]) {
           if (await managedPathAbsent(path)) files.push((await replaceManagedFile(path, bytes, mode, null, assertAuthority)).entry)
           else {
             const actual = await captureManagedFile(path)
@@ -189,8 +198,8 @@ export async function installPreparedCoordinator(prepared) {
             files.push(actual.entry)
           }
         }
-        if (await managedPathAbsent(PATHS.enabled)) files.push((await replaceManagedLink(PATHS.enabled, PATHS.unit, null, assertAuthority)).entry)
-        else { const enabled = await captureManagedFile(PATHS.enabled); if (!priorIntent || enabled.entry.kind !== 'symlink' || enabled.entry.target !== PATHS.unit) fail('COORDINATOR_REGISTRATION_IMAGE_CHANGED'); files.push(enabled.entry) }
+        if (await managedPathAbsent(PATHS.enabled)) files.push((await replaceManagedLink(PATHS.enabled, PATHS.socketUnit, null, assertAuthority)).entry)
+        else { const enabled = await captureManagedFile(PATHS.enabled); if (!priorIntent || enabled.entry.kind !== 'symlink' || enabled.entry.target !== PATHS.socketUnit) fail('COORDINATOR_REGISTRATION_IMAGE_CHANGED'); files.push(enabled.entry) }
         files.push(addon.entry)
         const receipt = parseCoordinatorOwnership({ schemaVersion: 1, product: 'xpanel', unit: 'xpanel-lifecycle.service', createdAt: intent.createdAt,
           helper: intent.helper, runtime: { nodePath: helper.runtime.nodePath, nodeVersion: helper.runtime.nodeVersion, nodeSha256: helper.runtime.nodeSha256, systemctlSha256: installed.receipt.runtime.systemctlSha256 }, files })
@@ -198,7 +207,7 @@ export async function installPreparedCoordinator(prepared) {
         journal = await replaceManagedFile(JOURNAL, json({ ...intent, phase: 'registered', receiptSha256: sha(json(receipt)) }), 0o600, journal.entry, assertAuthority)
         await withVerifiedCoordinatorOwnership(async () => { await assertAuthority() })
         await systemctl(['daemon-reload'], assertAuthority)
-        await systemctl(['start', receipt.unit], assertAuthority)
+        await systemctl(['start', 'xpanel-lifecycle.socket'], assertAuthority)
         await replaceManagedFile(JOURNAL, json({ ...intent, phase: 'start_requested', receiptSha256: sha(json(receipt)) }), 0o600, journal.entry, assertAuthority)
         // IPC/process/source qualification remains independently required; systemctl exit is not readiness.
         return Object.freeze({ status: 'registered', unit: receipt.unit, sourceVersion: helper.version, started: true, ready: false })

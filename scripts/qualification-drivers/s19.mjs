@@ -71,7 +71,7 @@ export default [
   tool('aapanel-docker-networks', {
     prefix: 'S19T04', as: 'root', probe: '/api/server/software/containers/engine',
     paths: /^\/api\/server\/software\/containers\/(?:engine|scope|op)$/,
-    unit: [{ id: 'S19T04-UNIT-1', file: 'apps/web/src/sw-containers-client.test.ts', name: 'container workspaces paints engine facts, images, registries and networks while every engine write stays disabled' }],
+    unit: [{ id: 'S19T04-UNIT-1', file: 'apps/agent/src/sw-containers.test.ts', name: 'container routes reads present engines, marks absent ones and never claims unavailable output as read' }],
     checks: ['ENGINE-NETWORKS-OBSERVED', 'SCOPE-NETWORKS-OBSERVED', 'NETWORK-CREATE-NAME-VALIDATION'],
     async run({ root, check, refused }) {
       const engine = await root.get('/api/server/software/containers/engine')
@@ -123,7 +123,7 @@ export default [
   tool('aapanel-docker-settings', {
     prefix: 'S19T07', as: 'root', probe: '/api/server/software/containers/engine',
     paths: /^\/api\/server\/software\/containers\/(?:engine|policy|op)$/,
-    unit: [{ id: 'S19T07-UNIT-1', file: 'apps/web/src/sw-containers-client.test.ts', name: 'container workspaces reads containers, keeps absent engines honest and submits a confirmed lifecycle job once' }],
+    unit: [{ id: 'S19T07-UNIT-1', file: 'apps/agent/src/sw-containers.test.ts', name: 'container routes enforces root, strict bodies, the observed revision and an admitted state transition' }],
     checks: ['DAEMONLESS-ENGINE-SETTINGS-OBSERVED', 'REGISTRIES-CONFIG-PATH-OBSERVED', 'ENGINE-REPAIR-EXTRA-FIELD-VALIDATION'],
     async run({ root, check, refused }) {
       const engine = await root.get('/api/server/software/containers/engine')
@@ -406,7 +406,7 @@ export default [
   tool('aapanel-web-terminal', {
     prefix: 'S19T19', as: 'root', probe: '/api/server/terminal',
     paths: /^\/api\/server\/terminal(?:\?host=remote)?$/,
-    unit: [{ id: 'S19T19-UNIT-1', file: 'apps/web/src/ops-terminal-client.test.ts', name: 'root terminal client re-authenticates, opens the socket with the ticket and terminal size, relays commands and output, then closes' }],
+    unit: [{ id: 'S19T19-UNIT-1', file: 'apps/api/src/ops-terminal-workspace.test.ts', name: 'server terminal API workspace issues a single-use ticket bound to the session and page origin after a fresh password re-authentication' }],
     checks: ['TERMINAL-CAPABILITY-OBSERVED', 'REMOTE-SELECTOR-VALIDATION', 'EMPTY-CREDENTIAL-OPEN-VALIDATION'],
     async run({ root, check, refused }) {
       const view = await root.get('/api/server/terminal')

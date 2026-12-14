@@ -26,7 +26,7 @@ describe('sec panel-access gate in the API request pipeline', () => {
     expect(await denied.json()).toMatchObject({ code: 'FORBIDDEN', detail: 'this address is not allowed on this entry point' })
     const page = await get('/login', '198.51.100.1', 'text/html')
     expect(page.status).toBe(403)
-    expect(await page.text()).toContain('data-status-page="403"')
+    expect(await page.json()).toMatchObject({ code: 'FORBIDDEN', detail: 'this address is not allowed on this entry point' })
     expect((await get('/api/auth/me', '203.0.113.7')).status).not.toBe(403)
     expect((await get('/api/health', '198.51.100.1')).status).toBe(200)
   })

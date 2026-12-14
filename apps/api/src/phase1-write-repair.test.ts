@@ -48,19 +48,26 @@ describe('phase-1 write repair', () => {
         ? { uid: process.getuid(), gid: process.getgid() } : null
       setStateOwnershipDepsForTests({ lookup: name => name === 'xpanel' ? fixtureOwner : null })
       await expect(state.store.getWriterLock().waitForUnlocked()).resolves.toBeUndefined()
+      const querySpy = vi.fn(database.db.query.bind(database.db)).mockRejectedValueOnce(new Error(secret))
+      const fakeDb = {
+        ...database.db,
+        query: querySpy as unknown as typeof database.db.query,
+      }
       const app = createApiApp({
         serverSecret: TEST_SERVER_SECRET,
-        db: database.db,
+        db: fakeDb,
         store: state.store,
-        webRenderer: () => { throw new Error(secret) },
       })
-      const response = await app.fetch(new Request('http://panel.local/whm/accounts', { method: 'GET' }))
+      const response = await app.fetch(new Request('http://panel.local/api/accounts', {
+        method: 'GET',
+        headers: { cookie: 'xpanel_session=probe-read-failure' },
+      }))
       expect(response.status).toBe(500)
       const body = await response.json() as { code: string; detail: string; details?: { stateChanged?: boolean } }
       expect(body).toMatchObject({ code: 'INTERNAL_ERROR', detail: 'Internal server error' })
       expect(body.details).toBeUndefined()
       expect(JSON.stringify(body)).not.toContain(secret)
-      expect(errors.some(line => String(line[0]).includes('GET /whm/accounts') && String(line[0]).includes(secret))).toBe(true)
+      expect(errors.some(line => String(line[0]).includes('GET /api/accounts') && String(line[0]).includes(secret))).toBe(true)
     } finally {
       setStateOwnershipDepsForTests(null)
       spy.mockRestore()

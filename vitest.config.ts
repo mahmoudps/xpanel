@@ -10,17 +10,11 @@ const root = import.meta.dirname
 const selectedLayer = process.env.XPANEL_TEST_LAYER
 const layer = testLayerConfig(selectedLayer)
 const JSDOM_ENV_PATTERN = /@vitest-environment\s+jsdom\b/
-const JSDOM_THREAD_ONLY_FILES = new Set(['apps/web/src/approved-account-creation-client.test.ts'])
-const JSDOM_VM_ONLY_FILES = new Set([
-  'apps/web/src/mail-compose-editor-client.test.ts',
-  'apps/web/src/mail-contacts-tools-client.test.ts',
-])
+const JSDOM_THREAD_ONLY_FILES = new Set<string>()
+const JSDOM_VM_ONLY_FILES = new Set<string>()
 const FORKS_ONLY_PATTERN = /\bprocess\.(?:chdir|umask)\b/
 const FORKS_ONLY_FILES = new Set<string>()
-const FORKS_SHARED_FILES = new Set([
-  'apps/web/src/themes/contract.test.ts',
-  'apps/web/src/themes/v2-controller-conformance.test.ts',
-])
+const FORKS_SHARED_FILES = new Set<string>()
 const HAS_NAMESPACE_IMPORT = /\bimport\s+\*\s+as\b/
 const STRICT_ISOLATED_PATTERN = /\bvi\.(?:mock|doMock|stubEnv)\b|setStateOwnershipDepsForTests|completeOperationalMigrations|markOperationalMigrationsApplied|\bprocess\.env\.[A-Za-z0-9_]+\s*=(?!=)|\bdelete\s+process\.env\.|\b(?:setLocalePolicy|installLocaleOverrides|installRuntimeLocale|registerLocale|installSavedLanguages|handlePanelLanguagesRoute)\b/
 const NODE_EXTRA_ISOLATED_PATTERN = /@vitest-environment\s+(?!node\b)|builtinEnvironments|\bglobalThis\s+as\b|\bglobalThis\.[A-Za-z0-9_$]+\s*=(?!=)|Object\.defineProperty\(\s*globalThis|Reflect\.set\(\s*globalThis|delete\s+globalThis\./
@@ -29,12 +23,9 @@ const needsModuleIsolation = (src: string): boolean =>
   STRICT_ISOLATED_PATTERN.test(src) || (/\bvi\.spyOn\b/.test(src) && HAS_NAMESPACE_IMPORT.test(src))
 
 const HEAVY_HEAD_FILES = new Set([
-  'apps/web/src/themes/v2-controller-conformance.test.ts',
   'apps/api/src/ui-preferences-integration.test.ts',
   'apps/api/src/web-boundary.test.ts',
   'apps/api/src/mfa-runtime-policy.test.ts',
-  'apps/web/src/whm-firewall-import-revision.test.ts',
-  'apps/web/src/mail-calendar-view-client.test.ts',
   'apps/api/src/account-mutation-security.test.ts',
   'apps/api/src/completion-domain-workspace-security.test.ts',
   'apps/api/src/completion-security-email-filters.test.ts',
@@ -43,19 +34,10 @@ const HEAVY_HEAD_FILES = new Set([
   'apps/api/src/completion-mail-contacts-security.test.ts',
   'apps/api/src/entry-points-security.test.ts',
   'apps/api/src/mounted-routes.test.ts',
-  'apps/web/src/whm-php-client.test.ts',
-  'apps/web/src/whm-backups-client.test.ts',
-  'apps/web/src/accounts-actions.test.ts',
-  'apps/web/src/transfer-selected-theme-client.test.ts',
-  'apps/web/src/whm-finite-template-preflight.test.ts',
-  'apps/web/src/whm-backup-destinations-client.test.ts',
-  'apps/web/src/whm-backups-operations.test.ts',
   'apps/api/src/panel-languages.test.ts',
   'apps/agent/src/systemd-file-worker.test.ts',
   'apps/api/src/completion-database-state-security.test.ts',
-  'apps/web/src/account-filters-templates.test.ts',
   'scripts/test-install-package-profile.test.ts',
-  'apps/web/src/form-state-census.test.ts',
 ])
 const PROJECT_ORDER: Record<string, number> = { forks: 0, isolated: 1, 'jsdom-vm': 2, 'forks-shared': 3, jsdom: 4, shared: 5 }
 
@@ -152,7 +134,7 @@ export default defineConfig({
     allowOnly: process.env.XPANEL_TEST_LANE ? false : undefined,
     reporters: process.env.XPANEL_TEST_LANE ? ['default', new TestLaneReporter()] : ['default'],
     setupFiles: ['./scripts/vitest-i18n-setup.ts'],
-    maxWorkers: Math.min(availableParallelism(), 5),
+    maxWorkers: Math.min(availableParallelism(), 4),
     testTimeout: 30_000,
     ...(useProjects ? { projects: activeProjects } : activeProjects.length === 1 ? activeProjects[0]!.test : {}),
   },

@@ -10,7 +10,6 @@ import { sessionCookieName, sessionTokenHash } from './entry-points.ts'
 import { assertRequestAuthorized, hasApiScope, policyForRequest } from './authorization.ts'
 import { API_TOKEN_MAX_ACTIVE, API_TOKEN_SCOPE_RESOURCES, handlePanelTokensWorkspaceRoute, parseApiTokenCreate } from './panel-tokens-workspace.ts'
 import type { PanelTokensWorkspaceHelpers } from './panel-tokens-workspace.ts'
-import { PANEL_TOKEN_SCOPE_LABELS } from '../../web/src/board-port/whm-panel-tokens-workspace.ts'
 
 const hash = '$argon2id$v=19$m=65536,t=3,p=4$MIIRqgvgQbgj220jfp0MPA$YfwJSVjtjSU0zzV/P3S9nnQ/USre2wvJMjfCIjrTQbg'
 const BASE = '/api/server/panel/api-tokens'
@@ -162,7 +161,6 @@ describe('API token scope vocabulary', () => {
     }
     expect(Object.keys(sample).sort()).toEqual([...API_TOKEN_SCOPE_RESOURCES].sort())
     for (const [resource, path] of Object.entries(sample)) expect(policyForRequest(path, 'GET').resource, path).toBe(resource)
-    expect(Object.keys(PANEL_TOKEN_SCOPE_LABELS).sort()).toEqual([...API_TOKEN_SCOPE_RESOURCES].sort())
   })
 
   it.each([

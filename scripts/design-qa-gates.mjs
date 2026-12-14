@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { injectTestScript, recordCspViolations } from '../tests/browser/csp-violations.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
+const TOKENS_JSON_PATH = resolve(ROOT, 'apps/ui/src/tokens/tokens.json')
 
 const RATCHET_LIMITS = {
   notReadMax: 0,
@@ -44,9 +44,7 @@ function walkFiles(dir, predicate) {
 export function scanStaticDesignCompliance(options = {}) {
   const root = options.root ? resolve(options.root) : ROOT
   const scope = options.scope ?? 'ratchet'
-  const uiTokensPath = resolve(root, 'apps/ui/src/tokens/tokens.json')
-  const legacyTokensPath = resolve(root, 'apps/web/src/design-system/tokens.json')
-  const tokensPath = existsSync(uiTokensPath) ? uiTokensPath : legacyTokensPath
+  const tokensPath = resolve(root, 'apps/ui/src/tokens/tokens.json')
   const tokens = JSON.parse(readFileSync(tokensPath, 'utf8'))
 
   const findings = {
@@ -65,29 +63,16 @@ export function scanStaticDesignCompliance(options = {}) {
     violations: [],
   }
 
-  const strictRoots = [
-    resolve(root, 'apps/web/src/design-system'),
-    resolve(root, 'apps/web/src/data'),
-    resolve(root, 'apps/web/src/features'),
-    ...(existsSync(resolve(root, 'apps/ui/src')) ? [resolve(root, 'apps/ui/src')] : []),
-  ]
-  const webSrcRoot = resolve(root, 'apps/web/src')
-  const inspectFiles = scope === 'design-system'
-    ? strictRoots.flatMap(dir => walkFiles(dir, (_p, name) => /\.(?:ts|tsx|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx')))
-    : [
-        ...walkFiles(webSrcRoot, (_p, name) => /\.(?:ts|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('-fixture.ts')),
-        ...(existsSync(resolve(root, 'apps/ui/src')) ? walkFiles(resolve(root, 'apps/ui/src'), (_p, name) => /\.(?:ts|tsx|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx')) : []),
-      ]
+  const uiSrcRoot = resolve(root, 'apps/ui/src')
+  const inspectFiles = walkFiles(
+    uiSrcRoot,
+    (_p, name) => /\.(?:ts|tsx|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx'),
+  )
 
   for (const file of inspectFiles) {
     const rel = relative(root, file).replaceAll('\\', '/')
     const text = readFileSync(file, 'utf8')
-    const inStrictZone = rel.startsWith('apps/web/src/design-system/')
-      || rel.startsWith('apps/web/src/data/')
-      || rel.startsWith('apps/web/src/features/')
-      || rel.startsWith('apps/ui/src/')
-    const inV2SurfaceZone = rel.startsWith('apps/web/src/themes/v2/pages/')
-      || rel === 'apps/web/src/themes/v2/tool-card-view.ts'
+    const inStrictZone = rel.startsWith('apps/ui/src/')
 
     const base = rel.split('/').pop().replace(/\.(?:tsx|ts|css|json)$/, '')
     if (inStrictZone && FORBIDDEN_NAMING_RE.test(base)) {
@@ -107,15 +92,6 @@ export function scanStaticDesignCompliance(options = {}) {
     findings.metrics.inlineStyleCount += inStyle
     findings.metrics.rawSecondsConcatCount += rawSec
 
-    if (inV2SurfaceZone) {
-      if (notRead > 0 || notObs > 0) {
-        findings.violations.push({ gate: 'G4', file: rel, detail: `v2 surface contains Not read (${notRead}) / Not observed (${notObs})` })
-      }
-      if (inStyle > 0) {
-        findings.violations.push({ gate: 'G6', file: rel, detail: `v2 surface contains ${inStyle} inline style= attribute(s)` })
-      }
-    }
-
     if (inStrictZone) {
       if (notRead > 0 || notObs > 0) {
         findings.violations.push({ gate: 'G4', file: rel, detail: `Found Not read (${notRead}) / Not observed (${notObs})` })
@@ -129,7 +105,7 @@ export function scanStaticDesignCompliance(options = {}) {
       if (inStyle > 0) {
         findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${inStyle} inline style= attribute(s)` })
       }
-      if (rel !== 'apps/web/src/design-system/styles/tokens.css' && rel !== 'apps/web/src/design-system/tokens.ts' && !rel.startsWith('apps/ui/src/tokens/')) {
+      if (!rel.startsWith('apps/ui/src/tokens/')) {
         const hexMatches = text.match(HEX_COLOR_RE) ?? []
         if (hexMatches.length > 0) {
           findings.metrics.rawHexCount += hexMatches.length
@@ -154,31 +130,31 @@ export function scanStaticDesignCompliance(options = {}) {
     && semanticColorCount <= 35
 
   if (!validScales) {
-    findings.violations.push({ gate: 'G6', file: 'apps/web/src/design-system/tokens.json', detail: 'Token scales or semantic color cap violated' })
+    findings.violations.push({ gate: 'G6', file: 'apps/ui/src/tokens/tokens.json', detail: 'Token scales or semantic color cap violated' })
   }
 
   if (scope === 'strict') {
     if (findings.metrics.notReadCount > 0 || findings.metrics.notObservedCount > 0) {
-      findings.violations.push({ gate: 'G4', file: 'apps/web/src', detail: `Repo Not read/Not observed count non-zero (${findings.metrics.notReadCount}/${findings.metrics.notObservedCount})` })
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Repo Not read/Not observed count non-zero (${findings.metrics.notReadCount}/${findings.metrics.notObservedCount})` })
     }
     if (findings.metrics.importantCount > 0) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `Repo !important count non-zero (${findings.metrics.importantCount})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `Repo !important count non-zero (${findings.metrics.importantCount})` })
     }
     if (findings.metrics.inlineStyleCount > 0) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `Repo inline style= count non-zero (${findings.metrics.inlineStyleCount})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `Repo inline style= count non-zero (${findings.metrics.inlineStyleCount})` })
     }
   } else if (scope === 'ratchet') {
     if (findings.metrics.notReadCount > RATCHET_LIMITS.notReadMax) {
-      findings.violations.push({ gate: 'G4', file: 'apps/web/src', detail: `Not read exceeded ratchet (${findings.metrics.notReadCount} > ${RATCHET_LIMITS.notReadMax})` })
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Not read exceeded ratchet (${findings.metrics.notReadCount} > ${RATCHET_LIMITS.notReadMax})` })
     }
     if (findings.metrics.notObservedCount > RATCHET_LIMITS.notObservedMax) {
-      findings.violations.push({ gate: 'G4', file: 'apps/web/src', detail: `Not observed exceeded ratchet (${findings.metrics.notObservedCount} > ${RATCHET_LIMITS.notObservedMax})` })
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Not observed exceeded ratchet (${findings.metrics.notObservedCount} > ${RATCHET_LIMITS.notObservedMax})` })
     }
     if (findings.metrics.importantCount > RATCHET_LIMITS.importantMax) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `!important exceeded ratchet (${findings.metrics.importantCount} > ${RATCHET_LIMITS.importantMax})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `!important exceeded ratchet (${findings.metrics.importantCount} > ${RATCHET_LIMITS.importantMax})` })
     }
     if (findings.metrics.inlineStyleCount > RATCHET_LIMITS.inlineStyleMax) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `style= exceeded ratchet (${findings.metrics.inlineStyleCount} > ${RATCHET_LIMITS.inlineStyleMax})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `style= exceeded ratchet (${findings.metrics.inlineStyleCount} > ${RATCHET_LIMITS.inlineStyleMax})` })
     }
   }
 
@@ -222,21 +198,6 @@ export function scanStaticDesignCompliance(options = {}) {
     const aliasCount = aliasLitCount - aliasParenCount
     if (aliasCount !== 18) {
       findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/navigation.ts', detail: `Expected 18 registered document aliases, found ${aliasCount}` })
-    }
-  }
-
-  const pagesRoot = resolve(root, 'apps/web/src/themes/v2/pages')
-  if (existsSync(pagesRoot)) {
-    const pageFiles = walkFiles(pagesRoot, (_p, name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
-    for (const file of pageFiles) {
-      const rel = relative(root, file).replaceAll('\\', '/')
-      const text = readFileSync(file, 'utf8')
-      if (rel === 'apps/web/src/themes/v2/pages/xpanel/home.ts' && /route:\s*'\/home'[^}]*Welcome back/.test(text)) {
-        findings.violations.push({ gate: 'G2', file: rel, detail: '/home pageHeader title drifts from canonical navName ("Home")' })
-      }
-      if (rel === 'apps/web/src/themes/v2/pages/xwhm/overview/index.ts' && /breadcrumb:\s*\[\s*\{\s*label:\s*t\('Home'\)\s*\}\s*,\s*\{\s*label:\s*t\('Dashboard'\)\s*\}\s*\]/.test(text)) {
-        findings.violations.push({ gate: 'G2', file: rel, detail: '/whm pageHeader breadcrumb drifts from canonical navName ("Server dashboard")' })
-      }
     }
   }
 
