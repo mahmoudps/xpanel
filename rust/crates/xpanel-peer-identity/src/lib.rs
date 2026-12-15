@@ -1,21 +1,15 @@
 //! Pure-Rust AF_UNIX socket ownership, `SO_PEERCRED`, and `NETLINK_SOCK_DIAG`
 //! peer verification (`openListener`, `acceptPeer`, `verifyListenerSocket`,
-//! `closeListener`, `closeFd`, `getSocketPeerCred`, `getUnixSocketPeer`),
-//! with an optional `napi` feature for Phase 4A Node integration.
+//! `closeListener`, `closeFd`, `getSocketPeerCred`, `getUnixSocketPeer`).
 
 mod linux;
 mod policy;
-
-#[cfg(feature = "napi")]
-pub mod napi_addon;
 
 use std::os::fd::{OwnedFd, RawFd};
 use std::path::PathBuf;
 use xpanel_core::Result;
 
-pub use linux::{
-    PeerListener, close_fd, get_socket_peer_cred, get_unix_socket_peer,
-};
+pub use linux::{PeerListener, close_fd, get_socket_peer_cred, get_unix_socket_peer};
 pub use policy::{
     assert_valid_kernel_peer_credentials, normalize_allowed_peer_uids,
     resolve_provisioned_peer_uids, resolve_service_primary_gid,

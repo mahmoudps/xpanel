@@ -11,8 +11,7 @@ coverage/
 .env.*
 !.env.example
 deploy/.data/
-apps/web/dist/
-helpers/*/bin/
+apps/ui/dist/
 rust/bin/
 .vite/
 playwright-report/

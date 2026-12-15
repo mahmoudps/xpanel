@@ -15,10 +15,11 @@ use crate::atomic::{
 };
 use crate::types::{
     BackupDestination, BackupSchedule, BackupSnapshotRecord, CalDavCalendar, CardDavContact,
-    ClusterNodeRecord, ContainerRecord, DeliveryRecord, DnsTemplate, DomainForwarder, EmailAuthProvisionRecord,
-    EmailFilter, EmailForwarder, FilesystemQuotaState, GitRepoRecord, HotlinkProtectionConfig,
-    InstalledAppRecord, MailingList, SetupWizardState, SpamSettings, TransferSession,
-    VacationResponder, WebDiskConfig, WebExtrasConfig, WebmailIdentity, WebmailMessage,
+    ClusterNodeRecord, ContainerRecord, DeliveryRecord, DnsTemplate, DomainForwarder,
+    EmailAuthProvisionRecord, EmailFilter, EmailForwarder, FilesystemQuotaState, GitRepoRecord,
+    HotlinkProtectionConfig, InstalledAppRecord, MailingList, SetupWizardState, SpamSettings,
+    TransferSession, VacationResponder, WebDiskConfig, WebExtrasConfig, WebmailIdentity,
+    WebmailMessage,
 };
 
 #[derive(Debug, Clone)]
@@ -51,9 +52,9 @@ fn sanitize_key(raw: &str) -> Result<String> {
         || s.len() > 190
         || s.starts_with('.')
         || s.contains("..")
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'@' | b'-'))
+        || !s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'@' | b'-')
+        })
     {
         return Err(XpanelError::new(
             ErrorCode::Validation,
@@ -113,12 +114,7 @@ impl ExtendedFeaturesStore {
         self.write_json_with_mode(rel, data, 0o600)
     }
 
-    pub fn write_json_with_mode<T: Serialize>(
-        &self,
-        rel: &str,
-        data: &T,
-        mode: u32,
-    ) -> Result<()> {
+    pub fn write_json_with_mode<T: Serialize>(&self, rel: &str, data: &T, mode: u32) -> Result<()> {
         let path = self.resolve_rel(rel)?;
         if let Some(parent) = path.parent() {
             ensure_state_dir(parent, self.state_gid)?;

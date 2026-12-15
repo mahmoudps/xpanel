@@ -619,9 +619,9 @@ pub struct StoredAccount {
     pub ipv6: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_ips: Option<Vec<String>>,
+    pub shell: ShellAccess,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_remote_access: Option<Vec<DatabaseRemoteAccessEntry>>,
-    pub shell: ShellAccess,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bandwidth_limited_month: Option<String>,

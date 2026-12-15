@@ -448,15 +448,21 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         store.get_cron_job(&cj1.id).unwrap().unwrap().comment,
         "updated"
     );
-    store.delete_cron_job(&cj2.id, &opts).expect("delete cron job");
+    store
+        .delete_cron_job(&cj2.id, &opts)
+        .expect("delete cron job");
     assert_eq!(store.list_cron_jobs(Some(&acc.id)).unwrap().len(), 1);
 
     let routing = MailRoutingState {
-        forwarders: vec![serde_json::json!({ "source": "a@alice.example.com", "dest": "b@alice.example.com" })],
+        forwarders: vec![
+            serde_json::json!({ "source": "a@alice.example.com", "dest": "b@alice.example.com" }),
+        ],
         domain_forwarders: Vec::new(),
         default_addresses: Vec::new(),
         filters: Vec::new(),
-        vacations: vec![serde_json::json!({ "mailbox": "info@alice.example.com", "enabled": true })],
+        vacations: vec![
+            serde_json::json!({ "mailbox": "info@alice.example.com", "enabled": true }),
+        ],
         autoresponders: None,
     };
     store

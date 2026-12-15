@@ -8,21 +8,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use xpanel_core::{Account, Limit, OsFamily, ResourceLimits, Result, ShellAccess};
 
+use crate::RenderedFile;
 use crate::crypto::{hex_lower, sha256};
 use crate::types::{
     AccountRef, ConfigTest, FirewallProtocol, FirewallRule, FirewallRuleKind, HostAction,
     SystemdVerb,
 };
 use crate::validate::{
-    assert_abs_path, assert_account, assert_account_id, assert_account_ref, assert_id,
-    assert_line, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6, format_cidr,
-    format_ip, invalid, normalize_hostname, parse_cidr_strict, parse_forward_target, parse_ip,
-    parse_port_spec, sh_quote, to_systemd_io_device, validate_home, validate_username,
-    validation_err, DAV_PUBLIC_PORTS,
+    DAV_PUBLIC_PORTS, assert_abs_path, assert_account, assert_account_id, assert_account_ref,
+    assert_id, assert_line, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6,
+    format_cidr, format_ip, invalid, normalize_hostname, parse_cidr_strict, parse_forward_target,
+    parse_ip, parse_port_spec, sh_quote, to_systemd_io_device, validate_home, validate_username,
+    validation_err,
 };
-use crate::web::{cert_paths, XP_FPM_LOG_DIR, XP_FPM_RUN_DIR};
+use crate::web::{XP_FPM_LOG_DIR, XP_FPM_RUN_DIR, cert_paths};
 use crate::web_backend::{fpm_conf_dir, fpm_unit_name};
-use crate::RenderedFile;
 
 pub const ACCOUNT_SLICE_PREFIX: &str = "xpanel-";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
@@ -130,10 +130,7 @@ pub fn slice_control_dirs(
     Ok(dirs)
 }
 
-pub fn slice_body_lines(
-    limits: &ResourceLimits,
-    io_device: Option<&str>,
-) -> Result<Vec<String>> {
+pub fn slice_body_lines(limits: &ResourceLimits, io_device: Option<&str>) -> Result<Vec<String>> {
     Ok(slice_control_dirs(limits, io_device)?
         .into_iter()
         .map(|(k, v)| format!("{k}={v}"))
@@ -168,10 +165,7 @@ Before=slices.target\n\n\
     })
 }
 
-pub fn slice_properties(
-    limits: &ResourceLimits,
-    io_device: Option<&str>,
-) -> Result<Vec<String>> {
+pub fn slice_properties(limits: &ResourceLimits, io_device: Option<&str>) -> Result<Vec<String>> {
     slice_body_lines(limits, io_device)
 }
 
@@ -274,10 +268,7 @@ pub struct UnitIsolationOptions {
     pub allow_execmem: bool,
 }
 
-pub fn isolation(
-    username: &str,
-    opts: &UnitIsolationOptions,
-) -> Result<Vec<String>> {
+pub fn isolation(username: &str, opts: &UnitIsolationOptions) -> Result<Vec<String>> {
     let user = validate_username(username)?;
     let home = validate_home(&opts.home, Some(&user))?;
     let slice = account_slice_name(&user)?;
@@ -568,14 +559,14 @@ pub struct CachePaths {
     pub data_dir: String,
 }
 
-pub fn cache_paths(
-    account: &Account,
-    engine: &str,
-    unit_dir: Option<&str>,
-) -> Result<CachePaths> {
+pub fn cache_paths(account: &Account, engine: &str, unit_dir: Option<&str>) -> Result<CachePaths> {
     assert_account(account)?;
     if !matches!(engine, "redis" | "valkey" | "memcached") {
-        return Err(invalid("cache engine", engine, "must be redis, valkey, or memcached"));
+        return Err(invalid(
+            "cache engine",
+            engine,
+            "must be redis, valkey, or memcached",
+        ));
     }
     let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
     let unit_name = format!("xpanel-{engine}-{}.service", account.username);
@@ -596,7 +587,11 @@ pub fn render_cache_unit(
 ) -> Result<Vec<RenderedFile>> {
     let paths = cache_paths(account, engine, unit_dir)?;
     if !(16..=65_536).contains(&memory_mb) {
-        return Err(invalid("memory_mb", &memory_mb.to_string(), "must be in 16..=65536"));
+        return Err(invalid(
+            "memory_mb",
+            &memory_mb.to_string(),
+            "must be in 16..=65536",
+        ));
     }
     let iso = isolation(
         &account.username,
@@ -761,7 +756,7 @@ pub fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
                 dom: "*".into(),
                 month: "*".into(),
                 dow: "*".into(),
-            })
+            });
         }
         "@daily" | "@midnight" => {
             return Ok(CronSchedule {
@@ -770,7 +765,7 @@ pub fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
                 dom: "*".into(),
                 month: "*".into(),
                 dow: "*".into(),
-            })
+            });
         }
         "@weekly" => {
             return Ok(CronSchedule {
@@ -779,7 +774,7 @@ pub fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
                 dom: "*".into(),
                 month: "*".into(),
                 dow: "0".into(),
-            })
+            });
         }
         "@monthly" => {
             return Ok(CronSchedule {
@@ -788,7 +783,7 @@ pub fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
                 dom: "1".into(),
                 month: "*".into(),
                 dow: "*".into(),
-            })
+            });
         }
         "@yearly" | "@annually" => {
             return Ok(CronSchedule {
@@ -797,7 +792,7 @@ pub fn parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
                 dom: "1".into(),
                 month: "1".into(),
                 dow: "*".into(),
-            })
+            });
         }
         _ => {}
     }
@@ -1009,11 +1004,7 @@ pub fn web_disk_instance(username: &str, domain: &str) -> Result<String> {
     Ok(format!("{u}-{h}"))
 }
 
-pub fn web_disk_paths(
-    account: &Account,
-    domain: &str,
-    unit_dir: Option<&str>,
-) -> Result<DavPaths> {
+pub fn web_disk_paths(account: &Account, domain: &str, unit_dir: Option<&str>) -> Result<DavPaths> {
     assert_account(account)?;
     let inst = web_disk_instance(&account.username, domain)?;
     let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
@@ -1204,7 +1195,10 @@ server {{\n\
 // Account provisioning/termination, FTP, SSHD, nftables (system/{account,ftp,ssh,nftables}.ts)
 // =================================================================================================
 
-pub fn account_provision_actions(account: &Account, os_family: OsFamily) -> Result<Vec<HostAction>> {
+pub fn account_provision_actions(
+    account: &Account,
+    os_family: OsFamily,
+) -> Result<Vec<HostAction>> {
     assert_account(account)?;
     let shell_bin = match account.shell {
         ShellAccess::None => match os_family {
@@ -1439,24 +1433,24 @@ pub fn parse_auth_failures(log_text: &str) -> Vec<AuthFailureEvent> {
         if !is_fail {
             continue;
         }
-        if let Some(cap) = re.captures(line) {
-            if let Some(m) = cap.get(1) {
-                let raw = m.as_str();
-                if let Some(parsed) = parse_ip(raw) {
-                    let svc = if line.contains("sshd") {
-                        "sshd"
-                    } else if line.contains("dovecot") {
-                        "dovecot"
-                    } else if line.contains("postfix") {
-                        "postfix"
-                    } else {
-                        "auth"
-                    };
-                    events.push(AuthFailureEvent {
-                        ip: format_ip(parsed),
-                        service: svc.to_string(),
-                    });
-                }
+        if let Some(cap) = re.captures(line)
+            && let Some(m) = cap.get(1)
+        {
+            let raw = m.as_str();
+            if let Some(parsed) = parse_ip(raw) {
+                let svc = if line.contains("sshd") {
+                    "sshd"
+                } else if line.contains("dovecot") {
+                    "dovecot"
+                } else if line.contains("postfix") {
+                    "postfix"
+                } else {
+                    "auth"
+                };
+                events.push(AuthFailureEvent {
+                    ip: format_ip(parsed),
+                    service: svc.to_string(),
+                });
             }
         }
     }
@@ -1572,14 +1566,22 @@ pub fn render_nftables(
                 };
                 match rule.protocol.unwrap_or(FirewallProtocol::Tcp) {
                     FirewallProtocol::Tcp => {
-                        input_lines.push(format!("    {src_clause}tcp dport {port_expr} {verdict}{comment}"));
+                        input_lines.push(format!(
+                            "    {src_clause}tcp dport {port_expr} {verdict}{comment}"
+                        ));
                     }
                     FirewallProtocol::Udp => {
-                        input_lines.push(format!("    {src_clause}udp dport {port_expr} {verdict}{comment}"));
+                        input_lines.push(format!(
+                            "    {src_clause}udp dport {port_expr} {verdict}{comment}"
+                        ));
                     }
                     FirewallProtocol::Both => {
-                        input_lines.push(format!("    {src_clause}tcp dport {port_expr} {verdict}{comment}"));
-                        input_lines.push(format!("    {src_clause}udp dport {port_expr} {verdict}{comment}"));
+                        input_lines.push(format!(
+                            "    {src_clause}tcp dport {port_expr} {verdict}{comment}"
+                        ));
+                        input_lines.push(format!(
+                            "    {src_clause}udp dport {port_expr} {verdict}{comment}"
+                        ));
                     }
                 }
             }
@@ -1593,7 +1595,10 @@ pub fn render_nftables(
                     crate::validate::IpVersion::V4 => "ip",
                     crate::validate::IpVersion::V6 => "ip6",
                 };
-                input_lines.push(format!("    {fam} saddr {} {verdict}{comment}", format_cidr(cidr)));
+                input_lines.push(format!(
+                    "    {fam} saddr {} {verdict}{comment}",
+                    format_cidr(cidr)
+                ));
             }
             FirewallRuleKind::Icmp => {
                 input_lines.push(format!("    ip protocol icmp {verdict}{comment}"));
@@ -1763,7 +1768,11 @@ pub fn render_quota_init_actions(mount_point: &str) -> Result<Vec<HostAction>> {
     let mnt = assert_abs_path("mount_point", mount_point)?;
     Ok(vec![
         HostAction::Exec {
-            argv: vec!["quotacheck".to_string(), "-cugm".to_string(), mnt.to_string()],
+            argv: vec![
+                "quotacheck".to_string(),
+                "-cugm".to_string(),
+                mnt.to_string(),
+            ],
             run_as_user: None,
             creates: None,
         },
@@ -1845,7 +1854,11 @@ pub fn render_directory_privacy_files(
     let dir = validate_home(protected_dir, Some(&account.username))?;
     assert_str_max("realm", realm, 128)?;
     assert_no_control("realm", realm, 128)?;
-    let htpasswd_path = format!("{}/.htpasswds/{}.passwd", account.home, hex_lower(&sha256(dir.as_bytes())));
+    let htpasswd_path = format!(
+        "{}/.htpasswds/{}.passwd",
+        account.home,
+        hex_lower(&sha256(dir.as_bytes()))
+    );
     let mut clean_lines = Vec::with_capacity(htpasswd_lines.len());
     for l in htpasswd_lines {
         assert_line("htpasswd line", l, 256)?;
@@ -1885,7 +1898,9 @@ pub fn render_hotlink_protection_directives(
     allow_direct: bool,
 ) -> Result<String> {
     if extensions.is_empty() {
-        return Err(validation_err("hotlink protection requires at least one extension"));
+        return Err(validation_err(
+            "hotlink protection requires at least one extension",
+        ));
     }
     let mut clean_exts = Vec::with_capacity(extensions.len());
     for ext in extensions {
@@ -1915,4 +1930,903 @@ pub fn render_hotlink_protection_directives(
     ));
     lines.push("# END xPanel Hotlink Protection".to_string());
     Ok(format!("{}\n", lines.join("\n")))
+}
+
+// =================================================================================================
+// Scheduled host tasks, scripts, hooks & systemd units (packages/render/src/system/host-tools.ts)
+// =================================================================================================
+
+pub const HOST_TASK_DIR: &str = "/etc/xpanel/tasks";
+pub const HOST_TASK_LOG_DIR: &str = "/var/log/xpanel-tasks";
+pub const HOST_TASK_PROGRAM: &str = "/usr/local/sbin/xpanel-host-task";
+pub const HOST_TASK_BACKUP_DIR: &str = "/var/lib/xpanel/task-backups";
+
+const TIMER_WEEKDAYS: &[&str] = &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+pub fn is_host_tool_id(id: &str) -> bool {
+    id.len() == 12
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn assert_host_tool_id<'a>(id: &'a str, what: &str) -> Result<&'a str> {
+    if is_host_tool_id(id) {
+        Ok(id)
+    } else {
+        Err(invalid(what, id, "must be 12 lowercase letters or digits"))
+    }
+}
+
+pub fn host_task_unit(id: &str) -> Result<String> {
+    let clean = assert_host_tool_id(id, "host task id")?;
+    Ok(format!("xpanel-task-{clean}.service"))
+}
+
+pub fn host_task_timer(id: &str) -> Result<String> {
+    let clean = assert_host_tool_id(id, "host task id")?;
+    Ok(format!("xpanel-task-{clean}.timer"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostTaskType {
+    Command,
+    Script,
+    SiteBackup,
+    DatabaseBackup,
+    DirectoryBackup,
+    LogRotation,
+    TimeSync,
+    MemoryRelease,
+    Url,
+}
+
+impl HostTaskType {
+    pub const fn is_backup(self) -> bool {
+        matches!(
+            self,
+            Self::SiteBackup | Self::DatabaseBackup | Self::DirectoryBackup
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostTaskCycle {
+    Manual,
+    Seconds,
+    Minutes,
+    Hourly,
+    Hours,
+    Daily,
+    Days,
+    Weekly,
+    Monthly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostScriptLanguage {
+    Bash,
+    Python,
+}
+
+impl HostScriptLanguage {
+    pub const fn interpreter(self) -> &'static str {
+        match self {
+            Self::Bash => "/bin/bash",
+            Self::Python => "/usr/bin/python3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostScriptReturn {
+    String,
+    Integer,
+    Float,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostTriggerMatch {
+    Include,
+    Exclude,
+    Equal,
+    NotEqual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTask {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub task_type: HostTaskType,
+    pub cycle: HostTaskCycle,
+    pub every: u32,
+    pub minute: u8,
+    pub hour: u8,
+    pub weekday: u8,
+    pub day: u8,
+    pub enabled: bool,
+    pub chained: bool,
+    pub alert: bool,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub script_id: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub keep: u32,
+    #[serde(default)]
+    pub exclude: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostScript {
+    pub id: String,
+    pub name: String,
+    pub language: HostScriptLanguage,
+    pub returns: HostScriptReturn,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub remark: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTrigger {
+    pub id: String,
+    pub name: String,
+    pub task_id: String,
+    #[serde(rename = "match")]
+    pub match_kind: HostTriggerMatch,
+    pub value: String,
+    pub target_id: String,
+    #[serde(default)]
+    pub remark: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHook {
+    pub id: String,
+    pub name: String,
+    pub script_id: String,
+    pub key_hash: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostScheduler {
+    #[serde(default)]
+    pub tasks: Vec<HostTask>,
+    #[serde(default)]
+    pub scripts: Vec<HostScript>,
+    #[serde(default)]
+    pub triggers: Vec<HostTrigger>,
+    #[serde(default)]
+    pub hooks: Vec<HostHook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTaskStep {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTaskRetention {
+    pub dir: String,
+    pub keep: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTaskTriggerSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "match")]
+    pub match_kind: HostTriggerMatch,
+    pub value: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTaskSpec {
+    pub id: String,
+    pub name: String,
+    pub steps: Vec<HostTaskStep>,
+    pub stamped: bool,
+    pub returns: HostScriptReturn,
+    pub alert: bool,
+    pub retention: Option<HostTaskRetention>,
+    pub triggers: Vec<HostTaskTriggerSpec>,
+    pub refuse: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostTasksRenderInput {
+    pub program: String,
+    pub family: OsFamily,
+    pub domains: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTasksRenderBundle {
+    pub files: Vec<RenderedFile>,
+    pub pre_actions: Vec<HostAction>,
+    pub post_actions: Vec<HostAction>,
+}
+
+fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
+    let lines: Vec<String> = command
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r').trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() || lines.len() > 64 {
+        return Err(validation_err(
+            "task command must contain 1 to 64 lines (binary path followed by arguments)",
+        ));
+    }
+    for line in &lines {
+        assert_line("host task command line", line, 1024)?;
+    }
+    assert_abs_path("host task command binary", &lines[0])?;
+    Ok(lines)
+}
+
+fn assert_task_directory_path(path: &str) -> Result<String> {
+    let p = assert_abs_path("host task target directory", path)?;
+    let first = p[1..].split('/').next().unwrap_or("");
+    if matches!(first, "proc" | "sys" | "dev" | "run") {
+        return Err(validation_err(
+            "host task target directory must be outside /proc, /sys, /dev and /run",
+        ));
+    }
+    Ok(p.to_string())
+}
+
+fn assert_task_http_url(url: &str) -> Result<String> {
+    assert_line("host task url", url, 2000)?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(validation_err("an http or https URL is required"));
+    }
+    let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(validation_err(
+            "an http or https URL without credentials is required",
+        ));
+    }
+    Ok(url.to_string())
+}
+
+pub fn host_task_schedule(task: &HostTask) -> Result<Vec<String>> {
+    if task.minute > 59 {
+        return Err(invalid(
+            "minute",
+            &task.minute.to_string(),
+            "must be 0..=59",
+        ));
+    }
+    if task.hour > 23 {
+        return Err(invalid("hour", &task.hour.to_string(), "must be 0..=23"));
+    }
+    if task.weekday > 6 {
+        return Err(invalid(
+            "weekday",
+            &task.weekday.to_string(),
+            "must be 0..=6",
+        ));
+    }
+    let clock = format!("{:02}:{:02}:00 UTC", task.hour, task.minute);
+    Ok(match task.cycle {
+        HostTaskCycle::Manual => Vec::new(),
+        HostTaskCycle::Seconds => {
+            if !(10..=3600).contains(&task.every) {
+                return Err(invalid(
+                    "every",
+                    &task.every.to_string(),
+                    "must be 10..=3600",
+                ));
+            }
+            vec![
+                format!("OnActiveSec={}s", task.every),
+                format!("OnUnitActiveSec={}s", task.every),
+            ]
+        }
+        HostTaskCycle::Minutes => {
+            if !(1..=59).contains(&task.every) {
+                return Err(invalid("every", &task.every.to_string(), "must be 1..=59"));
+            }
+            vec![format!("OnCalendar=*-*-* *:00/{}:00 UTC", task.every)]
+        }
+        HostTaskCycle::Hourly => {
+            vec![format!("OnCalendar=*-*-* *:{:02}:00 UTC", task.minute)]
+        }
+        HostTaskCycle::Hours => {
+            if !(1..=23).contains(&task.every) {
+                return Err(invalid("every", &task.every.to_string(), "must be 1..=23"));
+            }
+            vec![format!(
+                "OnCalendar=*-*-* 00/{}:{:02}:00 UTC",
+                task.every, task.minute
+            )]
+        }
+        HostTaskCycle::Daily => vec![format!("OnCalendar=*-*-* {clock}")],
+        HostTaskCycle::Days => {
+            if !(2..=30).contains(&task.every) {
+                return Err(invalid("every", &task.every.to_string(), "must be 2..=30"));
+            }
+            vec![format!("OnCalendar=*-*-01/{} {clock}", task.every)]
+        }
+        HostTaskCycle::Weekly => vec![format!(
+            "OnCalendar={} *-*-* {clock}",
+            TIMER_WEEKDAYS[task.weekday as usize]
+        )],
+        HostTaskCycle::Monthly => {
+            if !(1..=31).contains(&task.day) {
+                return Err(invalid("day", &task.day.to_string(), "must be 1..=31"));
+            }
+            vec![format!("OnCalendar=*-*-{:02} {clock}", task.day)]
+        }
+    })
+}
+
+pub fn render_host_task_spec_file(spec: &HostTaskSpec) -> Result<RenderedFile> {
+    let id = assert_host_tool_id(&spec.id, "host task id")?;
+    let json = serde_json::to_string(spec)
+        .map_err(|e| validation_err(format!("failed serializing host task spec: {e}")))?;
+    Ok(RenderedFile {
+        path: format!("{HOST_TASK_DIR}/{id}.json"),
+        content: format!("{json}\n"),
+        mode: 0o600,
+    })
+}
+
+pub fn render_host_task_service(id: &str, unit_dir: Option<&str>) -> Result<RenderedFile> {
+    let clean = assert_host_tool_id(id, "host task id")?;
+    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
+    let unit = host_task_unit(clean)?;
+    let content = format!(
+        "# Managed by xPanel — host task {clean}\n\
+[Unit]\n\
+Description=xPanel host task {clean}\n\n\
+[Service]\n\
+Type=oneshot\n\
+ExecStart={HOST_TASK_PROGRAM} {clean}\n\
+StandardInput=null\n\
+Nice=10\n\
+CPUWeight=50\n\
+IOSchedulingClass=best-effort\n\
+IOSchedulingPriority=7\n\
+TimeoutStartSec=6h\n"
+    );
+    Ok(RenderedFile {
+        path: format!("{dir}/{unit}"),
+        content,
+        mode: 0o644,
+    })
+}
+
+pub fn render_host_task_timer(task: &HostTask, unit_dir: Option<&str>) -> Result<RenderedFile> {
+    let clean = assert_host_tool_id(&task.id, "host task id")?;
+    if task.cycle == HostTaskCycle::Manual {
+        return Err(validation_err("manual host task does not use a timer unit"));
+    }
+    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
+    let timer = host_task_timer(clean)?;
+    let unit = host_task_unit(clean)?;
+    let sched = host_task_schedule(task)?;
+    let content = format!(
+        "# Managed by xPanel — host task schedule {clean}\n\
+[Unit]\n\
+Description=xPanel host task schedule {clean}\n\n\
+[Timer]\n\
+{}\n\
+AccuracySec=1s\n\
+Persistent=false\n\
+Unit={unit}\n\n\
+[Install]\n\
+WantedBy=timers.target\n",
+        sched.join("\n")
+    );
+    Ok(RenderedFile {
+        path: format!("{dir}/{timer}"),
+        content,
+        mode: 0o644,
+    })
+}
+
+fn task_tar_steps(task: &HostTask, directory: &str, backup_dir: &str) -> Result<Vec<HostTaskStep>> {
+    let mut argv = vec![
+        "/usr/bin/tar".to_string(),
+        "--create".to_string(),
+        "--zstd".to_string(),
+        format!("--file={backup_dir}/{{stamp}}.tar.zst"),
+    ];
+    for line in task.exclude.split('\n').filter(|l| !l.trim().is_empty()) {
+        assert_line("host task exclude", line, 256)?;
+        argv.push(format!("--exclude={line}"));
+    }
+    argv.push(format!("--directory={directory}"));
+    argv.push("--".to_string());
+    argv.push(".".to_string());
+    Ok(vec![HostTaskStep {
+        argv: Some(argv),
+        url: None,
+    }])
+}
+
+fn build_task_steps(
+    task: &HostTask,
+    input: &HostTasksRenderInput,
+    script_argvs: &BTreeMap<String, Vec<String>>,
+) -> Result<(Vec<HostTaskStep>, Option<String>)> {
+    let backup_dir = format!("{HOST_TASK_BACKUP_DIR}/{}", task.id);
+    match task.task_type {
+        HostTaskType::Command => Ok((
+            vec![HostTaskStep {
+                argv: Some(assert_host_command_argv(&task.command)?),
+                url: None,
+            }],
+            None,
+        )),
+        HostTaskType::Script => {
+            let argv = script_argvs.get(&task.script_id).ok_or_else(|| {
+                validation_err(format!("referenced script {} not found", task.script_id))
+            })?;
+            Ok((
+                vec![HostTaskStep {
+                    argv: Some(argv.clone()),
+                    url: None,
+                }],
+                None,
+            ))
+        }
+        HostTaskType::Url => Ok((
+            vec![HostTaskStep {
+                argv: None,
+                url: Some(assert_task_http_url(&task.target)?),
+            }],
+            None,
+        )),
+        HostTaskType::LogRotation => Ok((
+            vec![HostTaskStep {
+                argv: Some(vec![
+                    "/usr/sbin/logrotate".to_string(),
+                    "--force".to_string(),
+                    "/etc/logrotate.d/xpanel".to_string(),
+                ]),
+                url: None,
+            }],
+            None,
+        )),
+        HostTaskType::MemoryRelease => Ok((
+            vec![
+                HostTaskStep {
+                    argv: Some(vec!["/usr/bin/sync".to_string()]),
+                    url: None,
+                },
+                HostTaskStep {
+                    argv: Some(vec![
+                        "/usr/sbin/sysctl".to_string(),
+                        "-w".to_string(),
+                        "vm.drop_caches=3".to_string(),
+                    ]),
+                    url: None,
+                },
+            ],
+            None,
+        )),
+        HostTaskType::TimeSync => {
+            let argv = if input.family == OsFamily::Rhel {
+                vec!["/usr/bin/chronyc".to_string(), "makestep".to_string()]
+            } else {
+                vec![
+                    "/usr/bin/systemctl".to_string(),
+                    "restart".to_string(),
+                    "systemd-timesyncd.service".to_string(),
+                ]
+            };
+            Ok((
+                vec![HostTaskStep {
+                    argv: Some(argv),
+                    url: None,
+                }],
+                None,
+            ))
+        }
+        HostTaskType::DirectoryBackup => {
+            let dir = assert_task_directory_path(&task.target)?;
+            Ok((task_tar_steps(task, &dir, &backup_dir)?, None))
+        }
+        HostTaskType::SiteBackup => match input.domains.get(&task.target) {
+            Some(root) => {
+                let clean_root = assert_abs_path("site doc root", root)?;
+                Ok((task_tar_steps(task, clean_root, &backup_dir)?, None))
+            }
+            None => Ok((Vec::new(), Some("site_not_found".to_string()))),
+        },
+        HostTaskType::DatabaseBackup => {
+            if task.target.is_empty()
+                || task.target.len() > 64
+                || !task
+                    .target
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-'))
+            {
+                return Err(validation_err("a database name is required"));
+            }
+            Ok((
+                vec![
+                    HostTaskStep {
+                        argv: Some(vec![
+                            "/usr/bin/mariadb-dump".to_string(),
+                            "--single-transaction".to_string(),
+                            "--quick".to_string(),
+                            format!("--result-file={backup_dir}/{{stamp}}.sql"),
+                            "--databases".to_string(),
+                            task.target.clone(),
+                        ]),
+                        url: None,
+                    },
+                    HostTaskStep {
+                        argv: Some(vec![
+                            "/usr/bin/zstd".to_string(),
+                            "--rm".to_string(),
+                            "--quiet".to_string(),
+                            format!("{backup_dir}/{{stamp}}.sql"),
+                        ]),
+                        url: None,
+                    },
+                ],
+                None,
+            ))
+        }
+    }
+}
+
+pub fn render_host_tasks(
+    scheduler: &HostScheduler,
+    input: &HostTasksRenderInput,
+) -> Result<HostTasksRenderBundle> {
+    let total_units = scheduler.tasks.len() + scheduler.scripts.len() + scheduler.hooks.len();
+    if total_units == 0 {
+        return Ok(HostTasksRenderBundle::default());
+    }
+    if input.program.is_empty() {
+        return Err(validation_err("host task program is required"));
+    }
+
+    let mut files = vec![RenderedFile {
+        path: HOST_TASK_PROGRAM.to_string(),
+        content: input.program.clone(),
+        mode: 0o755,
+    }];
+    let mut post_actions = vec![HostAction::SystemdDaemonReload];
+
+    let mut scripts_by_id: BTreeMap<String, &HostScript> = BTreeMap::new();
+    let mut script_argvs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for item in &scheduler.scripts {
+        let id = assert_host_tool_id(&item.id, "script id")?;
+        assert_line("script name", &item.name, 80)?;
+        let script_path = format!("{HOST_TASK_DIR}/{id}.script");
+        let normalized_content = if item.content.ends_with('\n') {
+            item.content.clone()
+        } else {
+            format!("{}\n", item.content)
+        };
+        let mut argv = vec![item.language.interpreter().to_string(), script_path.clone()];
+        for arg in item
+            .args
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r').trim())
+            .filter(|l| !l.is_empty())
+        {
+            assert_line("script arg", arg, 1024)?;
+            argv.push(arg.to_string());
+        }
+        scripts_by_id.insert(id.to_string(), item);
+        script_argvs.insert(id.to_string(), argv.clone());
+
+        files.push(RenderedFile {
+            path: script_path,
+            content: normalized_content,
+            mode: 0o700,
+        });
+        files.push(render_host_task_spec_file(&HostTaskSpec {
+            id: id.to_string(),
+            name: item.name.clone(),
+            steps: vec![HostTaskStep {
+                argv: Some(argv),
+                url: None,
+            }],
+            stamped: false,
+            returns: item.returns,
+            alert: false,
+            retention: None,
+            triggers: Vec::new(),
+            refuse: None,
+        })?);
+        files.push(render_host_task_service(id, None)?);
+    }
+
+    for hook in &scheduler.hooks {
+        let id = assert_host_tool_id(&hook.id, "hook id")?;
+        assert_line("hook name", &hook.name, 80)?;
+        let script = scripts_by_id.get(&hook.script_id).ok_or_else(|| {
+            validation_err(format!("hook references missing script {}", hook.script_id))
+        })?;
+        let argv = script_argvs
+            .get(&hook.script_id)
+            .ok_or_else(|| validation_err("hook script argv missing"))?
+            .clone();
+        files.push(render_host_task_spec_file(&HostTaskSpec {
+            id: id.to_string(),
+            name: hook.name.clone(),
+            steps: vec![HostTaskStep {
+                argv: Some(argv),
+                url: None,
+            }],
+            stamped: false,
+            returns: script.returns,
+            alert: false,
+            retention: None,
+            triggers: Vec::new(),
+            refuse: None,
+        })?);
+        files.push(render_host_task_service(id, None)?);
+    }
+
+    for task in &scheduler.tasks {
+        let id = assert_host_tool_id(&task.id, "task id")?;
+        assert_line("task name", &task.name, 80)?;
+        let (steps, refuse) = build_task_steps(task, input, &script_argvs)?;
+        let backup = task.task_type.is_backup();
+        let returns = if task.task_type == HostTaskType::Script {
+            scripts_by_id
+                .get(&task.script_id)
+                .map(|s| s.returns)
+                .unwrap_or(HostScriptReturn::String)
+        } else {
+            HostScriptReturn::String
+        };
+        let mut triggers = Vec::new();
+        for trig in scheduler.triggers.iter().filter(|t| t.task_id == id) {
+            let tid = assert_host_tool_id(&trig.id, "trigger id")?;
+            assert_line("trigger name", &trig.name, 80)?;
+            triggers.push(HostTaskTriggerSpec {
+                id: tid.to_string(),
+                name: trig.name.clone(),
+                match_kind: trig.match_kind,
+                value: trig.value.clone(),
+                target: host_task_unit(&trig.target_id)?,
+            });
+        }
+        files.push(render_host_task_spec_file(&HostTaskSpec {
+            id: id.to_string(),
+            name: task.name.clone(),
+            steps,
+            stamped: backup,
+            returns,
+            alert: task.alert,
+            retention: if backup {
+                Some(HostTaskRetention {
+                    dir: format!("{HOST_TASK_BACKUP_DIR}/{id}"),
+                    keep: task.keep,
+                })
+            } else {
+                None
+            },
+            triggers,
+            refuse,
+        })?);
+        files.push(render_host_task_service(id, None)?);
+
+        if task.cycle != HostTaskCycle::Manual {
+            let timer = host_task_timer(id)?;
+            files.push(render_host_task_timer(task, None)?);
+            if task.enabled {
+                post_actions.push(HostAction::Systemd {
+                    verb: SystemdVerb::Enable,
+                    unit: timer.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: SystemdVerb::Start,
+                    unit: timer,
+                });
+            } else {
+                post_actions.push(HostAction::Systemd {
+                    verb: SystemdVerb::Stop,
+                    unit: timer.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: SystemdVerb::Disable,
+                    unit: timer,
+                });
+            }
+        }
+    }
+
+    Ok(HostTasksRenderBundle {
+        files,
+        pre_actions: vec![HostAction::EnsureDir {
+            path: HOST_TASK_DIR.to_string(),
+            mode: 0o700,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        }],
+        post_actions,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_command_task(id: &str, cycle: HostTaskCycle, enabled: bool) -> HostTask {
+        HostTask {
+            id: id.to_string(),
+            name: "Daily cleanup".to_string(),
+            task_type: HostTaskType::Command,
+            cycle,
+            every: if cycle == HostTaskCycle::Minutes {
+                15
+            } else {
+                0
+            },
+            minute: 30,
+            hour: 2,
+            weekday: 1,
+            day: 5,
+            enabled,
+            chained: false,
+            alert: true,
+            remark: String::new(),
+            command: "/usr/bin/true\n--verbose".to_string(),
+            script_id: String::new(),
+            target: String::new(),
+            keep: 0,
+            exclude: String::new(),
+        }
+    }
+
+    #[test]
+    fn render_host_tasks_emits_task_spec_service_and_timer() {
+        let mut domains = BTreeMap::new();
+        domains.insert(
+            "example.com".to_string(),
+            "/home/alice/public_html".to_string(),
+        );
+        let scheduler = HostScheduler {
+            tasks: vec![
+                sample_command_task("task00000001", HostTaskCycle::Daily, true),
+                HostTask {
+                    id: "task00000002".to_string(),
+                    name: "Missing site backup".to_string(),
+                    task_type: HostTaskType::SiteBackup,
+                    cycle: HostTaskCycle::Manual,
+                    every: 0,
+                    minute: 0,
+                    hour: 0,
+                    weekday: 0,
+                    day: 1,
+                    enabled: false,
+                    chained: false,
+                    alert: false,
+                    remark: String::new(),
+                    command: String::new(),
+                    script_id: String::new(),
+                    target: "gone.example".to_string(),
+                    keep: 7,
+                    exclude: String::new(),
+                },
+            ],
+            scripts: Vec::new(),
+            triggers: Vec::new(),
+            hooks: Vec::new(),
+        };
+
+        let bundle = render_host_tasks(
+            &scheduler,
+            &HostTasksRenderInput {
+                program: "#!/bin/sh\nexit 0\n".to_string(),
+                family: OsFamily::Debian,
+                domains,
+            },
+        )
+        .unwrap();
+
+        let spec = bundle
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/xpanel/tasks/task00000001.json")
+            .unwrap();
+        assert_eq!(spec.mode, 0o600);
+        let spec_json: serde_json::Value = serde_json::from_str(spec.content.trim()).unwrap();
+        assert_eq!(
+            spec_json["steps"][0]["argv"],
+            serde_json::json!(["/usr/bin/true", "--verbose"])
+        );
+
+        let svc = bundle
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/systemd/system/xpanel-task-task00000001.service")
+            .unwrap();
+        assert_eq!(svc.mode, 0o644);
+        assert!(svc.content.contains("Type=oneshot"));
+        assert!(
+            svc.content
+                .contains("ExecStart=/usr/local/sbin/xpanel-host-task task00000001")
+        );
+
+        let timer = bundle
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/systemd/system/xpanel-task-task00000001.timer")
+            .unwrap();
+        assert!(timer.content.contains("OnCalendar=*-*-* 02:30:00 UTC"));
+        assert!(
+            timer
+                .content
+                .contains("Unit=xpanel-task-task00000001.service")
+        );
+
+        // Manual task has no timer
+        assert!(
+            !bundle
+                .files
+                .iter()
+                .any(|f| f.path == "/etc/systemd/system/xpanel-task-task00000002.timer")
+        );
+        let missing_spec = bundle
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/xpanel/tasks/task00000002.json")
+            .unwrap();
+        let missing_json: serde_json::Value =
+            serde_json::from_str(missing_spec.content.trim()).unwrap();
+        assert_eq!(missing_json["refuse"], serde_json::json!("site_not_found"));
+    }
+
+    #[test]
+    fn host_task_rejects_bad_id_and_relative_binary() {
+        let bad_id = sample_command_task("../evil", HostTaskCycle::Manual, true);
+        assert!(render_host_task_service(&bad_id.id, None).is_err());
+
+        let mut bad_cmd = sample_command_task("task00000003", HostTaskCycle::Manual, true);
+        bad_cmd.command = "rm -rf /".to_string();
+        let res = render_host_tasks(
+            &HostScheduler {
+                tasks: vec![bad_cmd],
+                ..HostScheduler::default()
+            },
+            &HostTasksRenderInput {
+                program: "#!/bin/sh\nexit 0\n".to_string(),
+                family: OsFamily::Debian,
+                domains: BTreeMap::new(),
+            },
+        );
+        assert!(res.is_err());
+    }
 }

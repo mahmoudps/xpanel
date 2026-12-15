@@ -11,14 +11,15 @@ SupplementaryGroups=xpanel
 RuntimeDirectory=xpanel
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=no
-WorkingDirectory=/opt/xpanel
-Environment=NODE_ENV=production
+WorkingDirectory=/opt/xpanel/current
+Environment=XPANEL_ENV=production
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=/etc/xpanel/runtime.env
 Environment=XPANEL_GENERATIONS_DIR=/var/lib/xpanel/generations
 Environment=XPANEL_LOG_DIR=/var/log/xpanel
 Environment=XPANEL_RUN_DIR=/run/xpanel
 ExecStartPre=/usr/bin/test -f /var/lib/xpanel/control.db
-ExecStart=/opt/xpanel/rust/bin/xpanel-agent
+ExecStart=/opt/xpanel/current/rust/bin/xpanel-agent
 Restart=always
 RestartSec=2
 UMask=0007

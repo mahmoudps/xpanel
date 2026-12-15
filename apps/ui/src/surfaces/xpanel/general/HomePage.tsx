@@ -448,7 +448,9 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         />
       ) : data ? (
         <>
-          <StatStrip items={stats} />
+          <div data-ds-dashboard="true">
+            <StatStrip items={stats} />
+          </div>
 
           {data.announcements.length > 0 && (
             <section aria-label={bi(locale, 'Announcements', 'الإعلانات')} className="space-y-3">

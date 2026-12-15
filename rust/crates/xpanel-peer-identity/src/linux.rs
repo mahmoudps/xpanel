@@ -100,21 +100,13 @@ fn last_errno() -> i32 {
 fn lstat_cpath(cpath: &CString) -> std::result::Result<libc::stat, i32> {
     let mut st: libc::stat = unsafe { zeroed() };
     let rc = unsafe { libc::lstat(cpath.as_ptr(), &mut st) };
-    if rc == 0 {
-        Ok(st)
-    } else {
-        Err(last_errno())
-    }
+    if rc == 0 { Ok(st) } else { Err(last_errno()) }
 }
 
 fn fstat_fd(fd: RawFd) -> std::result::Result<libc::stat, i32> {
     let mut st: libc::stat = unsafe { zeroed() };
     let rc = unsafe { libc::fstat(fd, &mut st) };
-    if rc == 0 {
-        Ok(st)
-    } else {
-        Err(last_errno())
-    }
+    if rc == 0 { Ok(st) } else { Err(last_errno()) }
 }
 
 fn is_socket_mode(st_mode: libc::mode_t) -> bool {
@@ -125,11 +117,13 @@ fn unlink_if_matching(cpath: &CString, dev: u64, ino: u64) {
     if cpath.as_bytes().is_empty() {
         return;
     }
-    if let Ok(st) = lstat_cpath(cpath) {
-        if is_socket_mode(st.st_mode) && (st.st_dev as u64) == dev && (st.st_ino as u64) == ino {
-            unsafe {
-                libc::unlink(cpath.as_ptr());
-            }
+    if let Ok(st) = lstat_cpath(cpath)
+        && is_socket_mode(st.st_mode)
+        && st.st_dev == dev
+        && st.st_ino == ino
+    {
+        unsafe {
+            libc::unlink(cpath.as_ptr());
         }
     }
 }
@@ -273,7 +267,7 @@ impl PeerListener {
                 if is_socket_mode(st.st_mode)
                     && st.st_uid == 0
                     && st.st_gid == config.gid
-                    && ((st.st_mode & 0o7777) as u32) == expected_mode =>
+                    && (st.st_mode & 0o7777) == expected_mode =>
             {
                 st
             }
@@ -324,11 +318,11 @@ impl PeerListener {
             return false;
         };
         is_socket_mode(st.st_mode)
-            && (st.st_dev as u64) == self.dev
-            && (st.st_ino as u64) == self.ino
+            && st.st_dev == self.dev
+            && st.st_ino == self.ino
             && st.st_uid == 0
             && st.st_gid == self.gid
-            && ((st.st_mode & 0o7777) as u32) == self.mode
+            && (st.st_mode & 0o7777) == self.mode
     }
 
     /// Accepts one pending peer connection, verifying listener integrity and `SO_PEERCRED`.
@@ -338,7 +332,9 @@ impl PeerListener {
         self.accept_native().map_err(XpanelError::from)
     }
 
-    pub(crate) fn accept_native(&self) -> std::result::Result<Option<AcceptedPeer>, PeerKernelError> {
+    pub(crate) fn accept_native(
+        &self,
+    ) -> std::result::Result<Option<AcceptedPeer>, PeerKernelError> {
         let listen_fd = match (&self.listen_fd, self.closed) {
             (Some(fd), false) => fd.as_raw_fd(),
             _ => {
@@ -920,9 +916,9 @@ mod tests {
         append_attr(&mut attrs, UNIX_DIAG_PEER, &99u32.to_ne_bytes());
         append_attr(&mut attrs, UNIX_DIAG_SHUTDOWN, &[0u8]);
 
-        let nlmsg_len =
-            (align4(size_of::<libc::nlmsghdr>()) + align4(size_of::<UnixDiagMsg>()) + attrs.len())
-                as u32;
+        let nlmsg_len = (align4(size_of::<libc::nlmsghdr>())
+            + align4(size_of::<UnixDiagMsg>())
+            + attrs.len()) as u32;
         let header = libc::nlmsghdr {
             nlmsg_len,
             nlmsg_type: SOCK_DIAG_BY_FAMILY,
@@ -931,7 +927,10 @@ mod tests {
             nlmsg_pid: 0,
         };
         msg.extend_from_slice(unsafe {
-            std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<libc::nlmsghdr>())
+            std::slice::from_raw_parts(
+                (&raw const header).cast::<u8>(),
+                size_of::<libc::nlmsghdr>(),
+            )
         });
         msg.extend_from_slice(unsafe {
             std::slice::from_raw_parts((&raw const record).cast::<u8>(), size_of::<UnixDiagMsg>())
@@ -957,9 +956,9 @@ mod tests {
         append_attr(&mut attrs, UNIX_DIAG_PEER, &99u32.to_ne_bytes());
         append_attr(&mut attrs, UNIX_DIAG_SHUTDOWN, &[1u8]);
 
-        let nlmsg_len =
-            (align4(size_of::<libc::nlmsghdr>()) + align4(size_of::<UnixDiagMsg>()) + attrs.len())
-                as u32;
+        let nlmsg_len = (align4(size_of::<libc::nlmsghdr>())
+            + align4(size_of::<UnixDiagMsg>())
+            + attrs.len()) as u32;
         let header = libc::nlmsghdr {
             nlmsg_len,
             nlmsg_type: SOCK_DIAG_BY_FAMILY,
@@ -968,7 +967,10 @@ mod tests {
             nlmsg_pid: 0,
         };
         msg.extend_from_slice(unsafe {
-            std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<libc::nlmsghdr>())
+            std::slice::from_raw_parts(
+                (&raw const header).cast::<u8>(),
+                size_of::<libc::nlmsghdr>(),
+            )
         });
         msg.extend_from_slice(unsafe {
             std::slice::from_raw_parts((&raw const record).cast::<u8>(), size_of::<UnixDiagMsg>())

@@ -72,6 +72,13 @@ pub enum HostAction {
         owner: String,
         group: String,
     },
+    CopyFile {
+        src: String,
+        path: String,
+        mode: u32,
+        owner: String,
+        group: String,
+    },
     RemovePath {
         path: String,
     },
@@ -125,9 +132,7 @@ impl LinuxHostExecutor {
             ));
         }
         let bin = &argv[0];
-        if !bin.starts_with('/')
-            || bin.contains("..")
-            || bin.bytes().any(|b| b < 0x20 || b == 0x7f)
+        if !bin.starts_with('/') || bin.contains("..") || bin.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
             return Err(xpanel_err(
                 ErrorCode::Validation,
@@ -140,6 +145,7 @@ impl LinuxHostExecutor {
             "/bin/",
             "/sbin/",
             "/usr/local/bin/",
+            "/usr/local/sbin/",
             "/usr/local/lsws/bin/",
             "/opt/xpanel/bin/",
         ];
@@ -351,7 +357,10 @@ impl LinuxHostExecutor {
         tokio::task::spawn_blocking(move || {
             let target = Path::new(&path_owned);
             let parent = target.parent().ok_or_else(|| {
-                xpanel_err(ErrorCode::Validation, "target path requires parent directory")
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "target path requires parent directory",
+                )
             })?;
             fs::create_dir_all(parent).map_err(|e| {
                 xpanel_err(
@@ -408,6 +417,128 @@ impl LinuxHostExecutor {
         .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "writeFile task failed"))?
     }
 
+    pub async fn copy_file(
+        &self,
+        src: &str,
+        path: &str,
+        mode: u32,
+        owner: &str,
+        group: &str,
+    ) -> Result<()> {
+        let s = Path::new(src);
+        let p = Path::new(path);
+        if !s.is_absolute()
+            || src.contains("..")
+            || src.contains('\0')
+            || !p.is_absolute()
+            || path == "/"
+            || path.contains("..")
+            || path.contains('\0')
+        {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "copyFile requires safe absolute paths",
+            ));
+        }
+        let src_owned = src.to_string();
+        let path_owned = path.to_string();
+        let owner_owned = owner.to_string();
+        let group_owned = group.to_string();
+        tokio::task::spawn_blocking(move || {
+            let source_path = Path::new(&src_owned);
+            let target = Path::new(&path_owned);
+            let parent = target.parent().ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "target path requires parent directory",
+                )
+            })?;
+            fs::create_dir_all(parent).map_err(|e| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("failed creating parent directory {}: {e}", parent.display()),
+                )
+            })?;
+            let (uid, gid) = resolve_owner_group(&owner_owned, &group_owned)?;
+            let mut src_opts = OpenOptions::new();
+            src_opts.read(true).custom_flags(libc::O_NOFOLLOW);
+            let mut reader = src_opts.open(source_path).map_err(|e| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("failed opening source file {}: {e}", source_path.display()),
+                )
+            })?;
+            let tmp = parent.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
+            {
+                let mut opts = OpenOptions::new();
+                opts.write(true)
+                    .create_new(true)
+                    .mode(mode)
+                    .custom_flags(libc::O_NOFOLLOW);
+                let mut f = opts.open(&tmp).map_err(|e| {
+                    xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("failed creating staged file {}: {e}", tmp.display()),
+                    )
+                })?;
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = match reader.read(&mut buf) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            let _ = fs::remove_file(&tmp);
+                            return Err(xpanel_err(
+                                ErrorCode::PreconditionFailed,
+                                format!(
+                                    "failed reading source file {}: {e}",
+                                    source_path.display()
+                                ),
+                            ));
+                        }
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    if let Err(e) = f.write_all(&buf[..n]) {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(xpanel_err(
+                            ErrorCode::PreconditionFailed,
+                            format!("failed writing staged file: {e}"),
+                        ));
+                    }
+                }
+                if let Err(e) = f.sync_all() {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("failed syncing staged file: {e}"),
+                    ));
+                }
+            }
+            chown_path(&tmp, uid, gid)?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("chmod failed on {}: {e}", tmp.display()),
+                )
+            })?;
+            if let Err(e) = fs::rename(&tmp, target) {
+                let _ = fs::remove_file(&tmp);
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("rename failed into {}: {e}", target.display()),
+                ));
+            }
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "copyFile task failed"))?
+    }
+
     pub async fn remove_path(&self, path: &str) -> Result<()> {
         let p = Path::new(path);
         if !p.is_absolute() || path == "/" || path.contains("..") || path.contains('\0') {
@@ -459,17 +590,17 @@ impl LinuxHostExecutor {
                 if !res.ok {
                     return Err(xpanel_err(
                         ErrorCode::ConfigTestFailed,
-                        format!(
-                            "systemctl {verb} {unit} failed: {}",
-                            res.stderr.trim()
-                        ),
+                        format!("systemctl {verb} {unit} failed: {}", res.stderr.trim()),
                     ));
                 }
                 Ok(())
             }
             HostAction::SystemdDaemonReload => {
                 let res = self
-                    .run_command(&["/usr/bin/systemctl".to_string(), "daemon-reload".to_string()])
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        "daemon-reload".to_string(),
+                    ])
                     .await?;
                 if !res.ok {
                     return Err(xpanel_err(
@@ -516,6 +647,13 @@ impl LinuxHostExecutor {
                 owner,
                 group,
             } => self.write_file(path, content, *mode, owner, group).await,
+            HostAction::CopyFile {
+                src,
+                path,
+                mode,
+                owner,
+                group,
+            } => self.copy_file(src, path, *mode, owner, group).await,
             HostAction::RemovePath { path } => self.remove_path(path).await,
             HostAction::Exec { argv, run_as_user } => {
                 let res = self.run_command_as(argv, run_as_user.as_deref()).await?;
@@ -562,7 +700,10 @@ impl LinuxHostExecutor {
         if !Path::new(&base).exists() {
             return Ok(None);
         }
-        let cpu_stat = self.read_file(&format!("{base}/cpu.stat")).await?.unwrap_or_default();
+        let cpu_stat = self
+            .read_file(&format!("{base}/cpu.stat"))
+            .await?
+            .unwrap_or_default();
         let mem_cur = self
             .read_file(&format!("{base}/memory.current"))
             .await?
@@ -571,7 +712,10 @@ impl LinuxHostExecutor {
             .read_file(&format!("{base}/pids.current"))
             .await?
             .unwrap_or_default();
-        let io_stat = self.read_file(&format!("{base}/io.stat")).await?.unwrap_or_default();
+        let io_stat = self
+            .read_file(&format!("{base}/io.stat"))
+            .await?
+            .unwrap_or_default();
 
         let cpu_usage_usec = cpu_stat
             .lines()
@@ -585,10 +729,16 @@ impl LinuxHostExecutor {
         let mut io_write_bytes = 0u64;
         for line in io_stat.lines() {
             for token in line.split_whitespace() {
-                if let Some(v) = token.strip_prefix("rbytes=").and_then(|s| s.parse::<u64>().ok()) {
+                if let Some(v) = token
+                    .strip_prefix("rbytes=")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
                     io_read_bytes = io_read_bytes.saturating_add(v);
                 }
-                if let Some(v) = token.strip_prefix("wbytes=").and_then(|s| s.parse::<u64>().ok()) {
+                if let Some(v) = token
+                    .strip_prefix("wbytes=")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
                     io_write_bytes = io_write_bytes.saturating_add(v);
                 }
             }
@@ -687,4 +837,38 @@ fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinuxHostExecutor;
+
+    #[test]
+    fn validate_argv_allows_usr_local_sbin_host_programs() {
+        assert!(
+            LinuxHostExecutor::validate_argv(&[
+                "/usr/local/sbin/xpanel-sieve-execute/xpanel-boxtrapper".to_string(),
+                "lists".to_string(),
+            ])
+            .is_ok()
+        );
+        assert!(
+            LinuxHostExecutor::validate_argv(&[
+                "/usr/local/sbin/xpanel-sieve-execute/xpanel-list-gate".to_string(),
+                "queue".to_string(),
+            ])
+            .is_ok()
+        );
+        assert!(
+            LinuxHostExecutor::validate_argv(&[
+                "/usr/local/sbin/xpanel-host-task".to_string(),
+                "task-1".to_string(),
+            ])
+            .is_ok()
+        );
+        assert!(
+            LinuxHostExecutor::validate_argv(&["/usr/local/sbin/../bin/sh".to_string(),]).is_err()
+        );
+        assert!(LinuxHostExecutor::validate_argv(&["/tmp/untrusted-bin".to_string(),]).is_err());
+    }
 }

@@ -688,14 +688,20 @@ export function FileManagerPage(props: WorkspacePageProps) {
           tone: 'ok',
         })
       } else if (modal.kind === 'share') {
-        const fullPath = `${accountHome.replace(/\/+$/, '')}/${modal.entry.path}`
-        const current = await apiGet<{ revision: string }>('/api/server/file-sharing/links', { silentAuth: true })
-        const created = await apiPost<{ path: string }>('/api/server/file-sharing/links', {
+        const baseHome = (accountHome || (username ? `/home/${username}` : '')).replace(/\/+$/, '')
+        const relPath = modal.entry.path.replace(/^\/+/, '')
+        const fullPath = baseHome ? `${baseHome}/${relPath}` : `/${relPath}`
+        const current = await apiGet<{ revision?: string; links?: unknown[] }>('/api/server/file-sharing/links', { silentAuth: true })
+        const created = await apiPost<{ path?: string; link?: { path?: string } }>('/api/server/file-sharing/links', {
           path: fullPath,
-          expiresHours: Number(shareHours),
-          expectedRevision: current.revision,
+          expiresHours: Number(shareHours) || 24,
+          expectedRevision: current?.revision ?? '',
         })
-        const absolute = new URL(created.path, window.location.origin).href
+        const createdPath = created?.path ?? created?.link?.path
+        if (!createdPath) {
+          throw new Error(bi(locale, 'Share link could not be generated.', 'تعذر إنشاء رابط المشاركة.'))
+        }
+        const absolute = new URL(createdPath, window.location.origin).href
         setShareResultUrl(absolute)
         pushToast({ title: bi(locale, 'Share link created', 'تم إنشاء رابط المشاركة'), tone: 'ok' })
       }

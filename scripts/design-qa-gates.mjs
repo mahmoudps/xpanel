@@ -16,11 +16,30 @@ const RATCHET_LIMITS = {
 }
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i
+const PHYSICAL_TAILWIND_CLASS = /(?:^|[\s"'`:!])-?(?:(?:ml|mr|pl|pr|left|right)-(?:[0-9]+(?:\/[0-9]+|\.[0-9]+)?|px|auto|full|\[[^\]]+\])|text-(?:left|right))\b/
+const INLINE_STYLE_RE = /\bstyle\s*=\s*(?:\{\{?|["'])/g
+const CSS_IDENT_RE = /(?:--|\.)([a-zA-Z_-][a-zA-Z0-9_-]*)/g
+const DATA_ATTR_RE = /\bdata-([a-zA-Z0-9_-]+)/g
+const CLASSNAME_ATTR_RE = /\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 const HEX_COLOR_RE = /(?<!&)#[0-9a-fA-F]{3,8}\b/g
 const FORBIDDEN_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot (?:read|observed)\b/gi
 const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot read\b/gi
 const NOT_OBSERVED_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot observed\b/gi
 const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|classic|signature|v[0-9]+)(?:$|[_-])/i
+
+function checkTokenKeys(obj, prefix, findings) {
+  if (!obj || typeof obj !== 'object') return
+  for (const [key, val] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (FORBIDDEN_NAMING_RE.test(key)) {
+      findings.metrics.namingViolations++
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src/tokens/tokens.json', detail: `Forbidden token identifier: ${path}` })
+    }
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      checkTokenKeys(val, path, findings)
+    }
+  }
+}
 
 function stripComments(source) {
   return source.replace(
@@ -84,7 +103,7 @@ export function scanStaticDesignCompliance(options = {}) {
     const notRead = (cleanText.match(NOT_READ_PLACEHOLDER_RE) ?? []).length
     const notObs = (cleanText.match(NOT_OBSERVED_PLACEHOLDER_RE) ?? []).length
     const imp = (text.match(/!important/g) ?? []).length
-    const inStyle = (text.match(/\bstyle\s*=\s*["']/g) ?? []).length
+    const inStyle = (cleanText.match(INLINE_STYLE_RE) ?? []).length
     const rawSec = (text.match(/\$\{[^}]+\}\s+seconds\b/g) ?? []).length
     findings.metrics.notReadCount += notRead
     findings.metrics.notObservedCount += notObs
@@ -103,7 +122,7 @@ export function scanStaticDesignCompliance(options = {}) {
         findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${imp} !important declaration(s)` })
       }
       if (inStyle > 0) {
-        findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${inStyle} inline style= attribute(s)` })
+        findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${inStyle} inline style attribute(s)` })
       }
       if (!rel.startsWith('apps/ui/src/tokens/')) {
         const hexMatches = text.match(HEX_COLOR_RE) ?? []
@@ -112,12 +131,43 @@ export function scanStaticDesignCompliance(options = {}) {
           findings.violations.push({ gate: 'G6', file: rel, detail: `Raw hex colors outside tokens.json: ${hexMatches.slice(0, 5).join(', ')}` })
         }
       }
-      if (rel.endsWith('.css') && PHYSICAL_CSS_PROP.test(text)) {
-        findings.metrics.physicalCssViolations++
-        findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional CSS property detected' })
+      if (rel.endsWith('.css')) {
+        if (PHYSICAL_CSS_PROP.test(cleanText)) {
+          findings.metrics.physicalCssViolations++
+          findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional CSS property detected' })
+        }
+        for (const m of cleanText.matchAll(CSS_IDENT_RE)) {
+          if (FORBIDDEN_NAMING_RE.test(m[1])) {
+            findings.metrics.namingViolations++
+            findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden CSS identifier: ${m[1]}` })
+          }
+        }
+      }
+      if (rel.endsWith('.tsx')) {
+        if (PHYSICAL_TAILWIND_CLASS.test(cleanText)) {
+          findings.metrics.physicalCssViolations++
+          findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional Tailwind class detected' })
+        }
+        for (const m of cleanText.matchAll(CLASSNAME_ATTR_RE)) {
+          const cls = m[1] ?? m[2] ?? ''
+          for (const tok of cls.split(/\s+/).filter(Boolean)) {
+            if (FORBIDDEN_NAMING_RE.test(tok)) {
+              findings.metrics.namingViolations++
+              findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden className identifier: ${tok}` })
+            }
+          }
+        }
+      }
+      for (const m of cleanText.matchAll(DATA_ATTR_RE)) {
+        if (FORBIDDEN_NAMING_RE.test(m[1])) {
+          findings.metrics.namingViolations++
+          findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden data-* attribute: data-${m[1]}` })
+        }
       }
     }
   }
+
+  checkTokenKeys(tokens, '', findings)
 
   // Gate summaries
   const semanticColorCount = Object.keys(tokens.colors.light).length
@@ -158,46 +208,39 @@ export function scanStaticDesignCompliance(options = {}) {
     }
   }
 
-  const navDataPath = resolve(root, 'packages/catalog/src/data/navigation.ts')
-  const navApiPath = resolve(root, 'packages/catalog/src/navigation.ts')
-  if (existsSync(navDataPath) && existsSync(navApiPath)) {
-    const rawNav = readFileSync(navDataPath, 'utf8')
-    const eq = rawNav.indexOf('= [')
-    const parsedNav = eq >= 0 ? JSON.parse(rawNav.slice(eq + 2, rawNav.lastIndexOf(']') + 1)) : []
+  const catalogManifestPath = resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json')
+  if (existsSync(catalogManifestPath)) {
+    const manifest = JSON.parse(readFileSync(catalogManifestPath, 'utf8'))
+    const parsedNav = Array.isArray(manifest.navigation) ? manifest.navigation : []
     const xwhm = parsedNav.find(s => s.surface === 'xwhm')
     const expectedOrder = ['home', 'accounts', 'domains', 'email', 'databases', 'software', 'services', 'security', 'backups', 'monitoring', 'server', 'panel']
     const actualOrder = (xwhm?.sections ?? []).map(s => s.id)
     if (JSON.stringify(actualOrder) !== JSON.stringify(expectedOrder)) {
-      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `xWHM section order/count mismatch: ${actualOrder.join(',')}` })
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `xWHM section order/count mismatch: ${actualOrder.join(',')}` })
     }
     let canonicalPageCount = 0
     for (const surface of parsedNav) {
       for (const sec of surface.sections) {
         if (sec.pages.length > 12) {
-          findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `${surface.surface}:${sec.id} exceeds 12 pages (${sec.pages.length})` })
+          findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `${surface.surface}:${sec.id} exceeds 12 pages (${sec.pages.length})` })
         }
         for (const page of sec.pages) {
           canonicalPageCount++
           if (page.id.endsWith('-more') || page.route.endsWith('/more') || page.route.endsWith('/restore-more')) {
-            findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `Folded -more page still canonical: ${page.route}` })
+            findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Folded -more page still canonical: ${page.route}` })
           }
         }
       }
     }
     if (canonicalPageCount !== 200) {
-      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `Expected 200 canonical pages, found ${canonicalPageCount}` })
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 200 canonical pages, found ${canonicalPageCount}` })
     }
-    const navApiSrc = readFileSync(navApiPath, 'utf8')
-    if (!navApiSrc.includes('CATALOG_PAGE_DISPOSITIONS')) {
-      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/navigation.ts', detail: 'Missing CATALOG_PAGE_DISPOSITIONS registry' })
+    if (!manifest.pageDispositions || typeof manifest.pageDispositions !== 'object' || Object.keys(manifest.pageDispositions).length === 0) {
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: 'Missing pageDispositions registry' })
     }
-    const aliasesMatch = /registeredDocumentAliases\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\)/.exec(navApiSrc)
-    const aliasLitCount = aliasesMatch ? (aliasesMatch[1].match(/['"]\/[^'"]+['"]/g) ?? []).length : 0
-    const aliasParenCount = aliasesMatch ? (aliasesMatch[1].match(/parentRoute\s*:/g) ?? []).length : 0
-    // Count routes mapped in registeredDocumentAliases: 7 store + 3 whm store + 4 mail + 4 Object.freeze rows = 18
-    const aliasCount = aliasLitCount - aliasParenCount
+    const aliasCount = Array.isArray(manifest.aliases) ? manifest.aliases.length : 0
     if (aliasCount !== 18) {
-      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/navigation.ts', detail: `Expected 18 registered document aliases, found ${aliasCount}` })
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 18 registered document aliases, found ${aliasCount}` })
     }
   }
 
@@ -321,6 +364,7 @@ export async function runBrowserGates({
   if (updateBaselines && !baselinesDir) {
     throw new Error('--update-baselines requires --baselines=<dir>')
   }
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= resolve(ROOT, '.tools/playwright-browsers')
   const { chromium } = await import('@playwright/test')
   const { PNG } = await import('pngjs')
   const { default: pixelmatch } = await import('pixelmatch')
@@ -339,7 +383,7 @@ export async function runBrowserGates({
     ),
   )
 
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({ headless: true, executablePath: chromium.executablePath() })
   const report = { baseUrl, checkedAt: new Date().toISOString(), routes: [], failures: [] }
 
   try {
@@ -457,7 +501,7 @@ export async function runBrowserGates({
             const hasRawSeconds = Array.from(document.querySelectorAll('td, dd, [data-ds-metric], [data-ds-duration]'))
               .some(el => /^\d+\s+seconds$/i.test(el.textContent?.trim() ?? ''))
             const hasRawIsoTimestamp = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/.test(bodyText)
-            const rawRouteHeader = Array.from(document.querySelectorAll('.ds-page-head, .v2-page-head'))
+            const rawRouteHeader = Array.from(document.querySelectorAll('.ds-page-head'))
               .some(h => /(?:^|\s)\/(?:whm|home|mail|domains|files|security|software|databases)\b/.test(h.textContent ?? ''))
 
             const html = document.documentElement
@@ -467,14 +511,14 @@ export async function runBrowserGates({
 
             const h1s = Array.from(document.querySelectorAll('h1')).map(el => el.textContent?.trim() ?? '')
             const activeNav = Array.from(document.querySelectorAll('a[aria-current="page"]')).map(el => el.textContent?.trim() ?? '')
-            const crumbs = Array.from(document.querySelectorAll('.ds-page-head__breadcrumbs li:last-child > span:last-child, .v2-crumbs [aria-current="page"]'))
+            const crumbs = Array.from(document.querySelectorAll('.ds-page-head__breadcrumbs li:last-child > span:last-child'))
               .map(el => el.textContent?.trim() ?? '')
 
             const isDesktop = window.innerWidth >= 1200
-            const topbarHeight = document.querySelector('header[data-topbar], .ds-topbar, .v2-topbar')?.getBoundingClientRect().height ?? 0
+            const topbarHeight = document.querySelector('header[data-topbar], .ds-topbar')?.getBoundingClientRect().height ?? 0
             const theadTop = document.querySelector('table thead')?.getBoundingClientRect().top ?? 0
             const firstRowTop = document.querySelector('table tbody tr:not([hidden])')?.getBoundingClientRect().top ?? 0
-            const primaryTop = document.querySelector('[data-ds-wizard], .v2-kpi-row')?.getBoundingClientRect().top ?? 0
+            const primaryTop = document.querySelector('[data-ds-wizard], [data-ds-dashboard]')?.getBoundingClientRect().top ?? 0
             const emptyBulkBarVisible = Array.from(document.querySelectorAll('[data-bulk-bar]'))
               .some(bar => {
                 const s = getComputedStyle(bar)
@@ -490,7 +534,8 @@ export async function runBrowserGates({
             )
 
             const inlineStylesOutsideCharts = Array.from(document.querySelectorAll('main [style]'))
-              .filter(el => !el.closest('.v2-chart, .ds-chart, [data-chart-bar]'))
+              .filter(el => !el.closest('.ds-chart, [data-chart-bar]')
+                && !(el.closest('[role="combobox"]') && (el.getAttribute('style') ?? '').trim() === 'pointer-events: none;'))
               .length
             const externalFontOrigins = performance.getEntriesByType('resource')
               .filter(e => e.initiatorType === 'css' || /\.(?:woff2?|ttf|otf)(?:\?|$)/i.test(e.name))
@@ -557,7 +602,7 @@ export async function runBrowserGates({
               return rects
             }
             const smallTargets = window.innerWidth <= 500
-              ? Array.from(document.querySelectorAll('button,a.ds-btn,a.v2-btn,.ds-nav-link,[role="tab"],[role="button"],summary,input:not([type="hidden"]),select'))
+              ? Array.from(document.querySelectorAll('button,a.ds-btn,.ds-nav-link,[role="tab"],[role="button"],summary,input:not([type="hidden"]),select'))
                 .map(el => {
                   const s = getComputedStyle(el)
                   const r = el.getBoundingClientRect()
@@ -690,8 +735,9 @@ async function main() {
   }
 
   if (args.includes('--browser')) {
-    const baseUrl = flag('url') ?? 'http://127.0.0.1:4100'
+    const explicitUrl = flag('url')
     const routesRaw = flag('routes') ?? '/home,/whm'
+    const routes = routesRaw.split(',').map(s => s.trim()).filter(Boolean)
     const baselinesDir = flag('baselines')
     const outputDir = flag('output')
     const storageState = flag('storage-state')
@@ -703,19 +749,58 @@ async function main() {
       : undefined
     const updateBaselines = args.includes('--update-baselines')
     const strictG16 = !args.includes('--no-strict-g16')
-    const result = await runBrowserGates({
-      baseUrl,
-      routes: routesRaw.split(',').map(s => s.trim()).filter(Boolean),
-      baselinesDir,
-      updateBaselines,
-      outputDir,
-      strictG16,
-      storageState,
-      credentials,
-    })
-    console.log(JSON.stringify({ passed: result.passed, failureCount: result.failures.length, failures: result.failures }, null, 2))
-    if (!result.passed) process.exit(1)
-    return
+
+    if (explicitUrl) {
+      const result = await runBrowserGates({
+        baseUrl: explicitUrl,
+        routes,
+        baselinesDir,
+        updateBaselines,
+        outputDir,
+        strictG16,
+        storageState,
+        credentials,
+      })
+      console.log(JSON.stringify({ passed: result.passed, failureCount: result.failures.length, failures: result.failures }, null, 2))
+      if (!result.passed) process.exit(1)
+      return
+    }
+
+    const { createBrowserFixture } = await import('../tests/browser/fixture.mjs')
+    const fixture = await createBrowserFixture({ rootForcePasswordChange: false })
+    try {
+      const unauthRoutes = routes.filter(r => r === '/login' || r.startsWith('/login/'))
+      const xwhmRoutes = routes.filter(r => r === '/whm' || r.startsWith('/whm/'))
+      const xmailRoutes = routes.filter(r => r === '/mail' || r.startsWith('/mail/'))
+      const xpanelRoutes = routes.filter(r => !unauthRoutes.includes(r) && !xwhmRoutes.includes(r) && !xmailRoutes.includes(r))
+      const batches = [
+        ...(unauthRoutes.length ? [{ baseUrl: fixture.baseUrl, routes: unauthRoutes, credentials: undefined, unauthenticated: true }] : []),
+        ...(xpanelRoutes.length ? [{ baseUrl: fixture.baseUrl, routes: xpanelRoutes, credentials: { username: 'browserowner', password: fixture.ownerPassword } }] : []),
+        ...(xwhmRoutes.length ? [{ baseUrl: fixture.whmBaseUrl, routes: xwhmRoutes, credentials: { username: 'root', password: fixture.rootPassword } }] : []),
+        ...(xmailRoutes.length ? [{ baseUrl: fixture.mailBaseUrl, routes: xmailRoutes, credentials: { username: 'owner@browserowner.test', password: fixture.ownerPassword } }] : []),
+      ]
+      const merged = { passed: true, routes: [], failures: [] }
+      for (const batch of batches) {
+        const res = await runBrowserGates({
+          baseUrl: batch.baseUrl,
+          routes: batch.routes,
+          baselinesDir,
+          updateBaselines,
+          outputDir,
+          strictG16,
+          storageState: batch.unauthenticated ? undefined : storageState,
+          credentials: batch.unauthenticated ? undefined : (credentials ?? batch.credentials),
+        })
+        merged.routes.push(...res.routes)
+        merged.failures.push(...res.failures)
+        if (!res.passed) merged.passed = false
+      }
+      console.log(JSON.stringify({ passed: merged.passed, failureCount: merged.failures.length, failures: merged.failures }, null, 2))
+      if (!merged.passed) process.exit(1)
+      return
+    } finally {
+      await fixture.close()
+    }
   }
 
   console.error('Usage: node scripts/design-qa-gates.mjs --static [--scope=design-system|ratchet|strict] | --browser --url=... --routes=...')

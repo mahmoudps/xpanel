@@ -1,0 +1,15 @@
+[Unit]
+Description=xPanel native lifecycle coordinator socket
+
+[Socket]
+ListenStream=/run/xpanel-lifecycle/upgrade.sock
+ListenStream=/run/xpanel-lifecycle/operator.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0700
+Accept=no
+Service=xpanel-lifecycle.service
+
+[Install]
+WantedBy=sockets.target

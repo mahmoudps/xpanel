@@ -585,8 +585,8 @@ pub struct WebIncludes {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerWebSettings {
-    pub timeout_sec: u32,
-    pub client_max_body_mb: u32,
+    pub timeout_sec: u64,
+    pub client_max_body_mb: u64,
     pub tls_protocols: Vec<TlsProtocol>,
     pub tls_ciphers: String,
     pub gzip: GzipSettings,
@@ -798,6 +798,67 @@ pub struct EdgeExtras {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PhpFunctionException {
+    pub account: String,
+    pub functions: Vec<String>,
+    pub reason: String,
+    pub granted_at: String,
+    pub granted_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassivePorts {
+    pub min: u16,
+    pub max: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerFtpSettings {
+    pub enabled: bool,
+    pub tls: String,
+    pub tls_cipher_suite: String,
+    pub anonymous: bool,
+    pub anonymous_uploads: bool,
+    pub max_idle_minutes: u64,
+    pub max_connections: u64,
+    pub max_connections_per_ip: u64,
+    pub passive_ports: PassivePorts,
+    pub broken_clients: bool,
+    pub listing_limit: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellJailException {
+    pub username: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellJailPolicy {
+    pub private_tmp: bool,
+    pub hidden_homes: bool,
+    pub system_view: bool,
+    pub exceptions: Vec<ShellJailException>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSshSettings {
+    pub password_auth: bool,
+    pub pubkey_auth: bool,
+    pub root_login: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_port: Option<u16>,
+    pub login_alarm: bool,
+    pub jail: ShellJailPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerSettings {
     pub hostname: String,
     pub nameservers: Vec<String>,
@@ -815,11 +876,15 @@ pub struct ServerSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_php_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_function_exceptions: Option<Vec<PhpFunctionException>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<ServerWebSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edge: Option<EdgeExtras>,
+    pub ftp: Option<ServerFtpSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_ttl: Option<u32>,
+    pub ssh: Option<ServerSshSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ttl: Option<u64>,
 }
 
 // ---- Firewall ----------------------------------------------------------------------------------

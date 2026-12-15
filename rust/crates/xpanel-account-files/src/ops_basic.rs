@@ -2,24 +2,23 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, RenameFlags};
-use nix::sys::stat::{fchmod, fstat, fstatat, mkdirat, FileStat, Mode};
-use nix::unistd::{fsync, getpid, syncfs, unlinkat, UnlinkatFlags};
+use nix::sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, mkdirat};
+use nix::unistd::{UnlinkatFlags, fsync, getpid, syncfs, unlinkat};
 use serde_json::Value;
+use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
     FileBytes, FileEntry, FileEntryKind, FileText, MAX_BINARY_BYTES, MAX_COPY_BYTES,
 };
-use xpanel_core::ErrorCode;
 
 use crate::error::{HelperError, HelperResult};
 use crate::path::{
-    assert_safe_rel_path, file_entry_value, format_iso8601_utc, generate_random_hex,
-    open_confined_dir, rel_path_within, split_rel_path, sweep_stale_staging, StagingGuard,
-    XP_MAX_TREE_DEPTH,
+    StagingGuard, XP_MAX_TREE_DEPTH, assert_safe_rel_path, file_entry_value, format_iso8601_utc,
+    generate_random_hex, open_confined_dir, rel_path_within, split_rel_path, sweep_stale_staging,
 };
 use crate::syscall::{is_dir_mode, is_lnk_mode, is_reg_mode, xp_openat2, xp_renameat2};
 
@@ -61,11 +60,7 @@ pub fn require_managed_entry(st: &FileStat, uid: u32) -> HelperResult<()> {
     Ok(())
 }
 
-pub fn respond_entry_at(
-    dir_fd: BorrowedFd<'_>,
-    name: &str,
-    rel_path: &str,
-) -> HelperResult<Value> {
+pub fn respond_entry_at(dir_fd: BorrowedFd<'_>, name: &str, rel_path: &str) -> HelperResult<Value> {
     let st = fstatat(dir_fd, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|e| {
         HelperError::new(
             ErrorCode::ServiceUnavailable,
@@ -169,10 +164,11 @@ pub fn scan_copy_source(
         .as_fd()
         .try_clone_to_owned()
         .map_err(|e| HelperError::from_io(&e, "dup copy source failed"))?;
-    let mut dir =
-        Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "fdopendir copy source failed"))?;
+    let mut dir = Dir::from_fd(scan_fd)
+        .map_err(|e| HelperError::from_nix(e, "fdopendir copy source failed"))?;
     for entry_res in dir.iter() {
-        let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir copy source failed"))?;
+        let entry =
+            entry_res.map_err(|e| HelperError::from_nix(e, "readdir copy source failed"))?;
         let child_name = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
             HelperError::new(
                 ErrorCode::Validation,
@@ -283,8 +279,13 @@ pub fn op_list(
     }
 
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    serde_json::to_value(items)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize list"))
+    serde_json::to_value(items).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize list",
+        )
+    })
 }
 
 pub fn op_read(
@@ -367,8 +368,13 @@ pub fn op_read(
         size_bytes,
         mtime: format_iso8601_utc(st.st_mtime, st.st_mtime_nsec),
     };
-    serde_json::to_value(payload)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize file text"))
+    serde_json::to_value(payload).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize file text",
+        )
+    })
 }
 
 struct WriteCondition<'a> {
@@ -433,7 +439,8 @@ fn check_write_preimage(
 
     let after = fstat(file.as_fd()).ok();
     let named = fstatat(parent_fd, base_name, AtFlags::AT_SYMLINK_NOFOLLOW).ok();
-    let matches = bytes.len() == expected_len && bytes.as_slice() == condition.expected_content.as_bytes();
+    let matches =
+        bytes.len() == expected_len && bytes.as_slice() == condition.expected_content.as_bytes();
     let unchanged = match (after, named) {
         (Some(after), Some(named)) => {
             matches
@@ -462,6 +469,7 @@ fn check_write_preimage(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish_regular_bytes(
     home_dirfd: BorrowedFd<'_>,
     uid: u32,
@@ -482,17 +490,18 @@ fn publish_regular_bytes(
     }
     let (parent_rel, base_name) = split_rel_path(path)?;
     let parent_fd = open_confined_dir(home_dirfd, parent_rel, uid)?;
-    let locked_parent = Flock::lock(parent_fd, FlockArg::LockExclusiveNonblock).map_err(|(_, e)| {
-        if e == Errno::EWOULDBLOCK || e == Errno::EAGAIN {
-            HelperError::new(
-                ErrorCode::Conflict,
-                e as i32,
-                "file publication directory is busy",
-            )
-        } else {
-            HelperError::from_nix(e, "lock file publication directory failed")
-        }
-    })?;
+    let locked_parent =
+        Flock::lock(parent_fd, FlockArg::LockExclusiveNonblock).map_err(|(_, e)| {
+            if e == Errno::EWOULDBLOCK || e == Errno::EAGAIN {
+                HelperError::new(
+                    ErrorCode::Conflict,
+                    e as i32,
+                    "file publication directory is busy",
+                )
+            } else {
+                HelperError::from_nix(e, "lock file publication directory failed")
+            }
+        })?;
     let pfd = locked_parent.as_fd();
 
     let mut existing_st: Option<FileStat> = None;
@@ -549,7 +558,14 @@ fn publish_regular_bytes(
     }
 
     if let Some(cond) = condition {
-        check_write_preimage(pfd, base_name, uid, cond, target_exists, existing_st.as_ref())?;
+        check_write_preimage(
+            pfd,
+            base_name,
+            uid,
+            cond,
+            target_exists,
+            existing_st.as_ref(),
+        )?;
         if cond.remove {
             if target_exists {
                 unlinkat(pfd, base_name, UnlinkatFlags::NoRemoveDir)
@@ -566,7 +582,11 @@ fn publish_regular_bytes(
         }
     }
 
-    let tmp_name = format!(".xpanel-tmp-{}-{}", getpid().as_raw(), generate_random_hex());
+    let tmp_name = format!(
+        ".xpanel-tmp-{}-{}",
+        getpid().as_raw(),
+        generate_random_hex()
+    );
     let tmp_fd = xp_openat2(
         pfd,
         &tmp_name,
@@ -581,12 +601,16 @@ fn publish_regular_bytes(
         tmp_file
             .write_all(bytes)
             .map_err(|e| HelperError::from_io(&e, "write temporary file failed"))?;
-        fchmod(tmp_file.as_fd(), Mode::from_bits_truncate(mode as libc::mode_t))
-            .map_err(|e| HelperError::from_nix(e, "fchmod temporary file failed"))?;
+        fchmod(
+            tmp_file.as_fd(),
+            Mode::from_bits_truncate(mode as libc::mode_t),
+        )
+        .map_err(|e| HelperError::from_nix(e, "fchmod temporary file failed"))?;
         tmp_file
             .sync_all()
             .map_err(|e| HelperError::from_io(&e, "fsync temporary file failed"))?;
-        fstat(tmp_file.as_fd()).map_err(|e| HelperError::from_nix(e, "fstat temporary file failed"))?
+        fstat(tmp_file.as_fd())
+            .map_err(|e| HelperError::from_nix(e, "fstat temporary file failed"))?
     };
 
     if let Some(cond) = condition {
@@ -873,8 +897,13 @@ pub fn op_get_bytes(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> Helper
         size_bytes: buf.len() as u64,
         mtime: format_iso8601_utc(st.st_mtime, st.st_mtime_nsec),
     };
-    serde_json::to_value(payload)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize file bytes"))
+    serde_json::to_value(payload).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize file bytes",
+        )
+    })
 }
 
 pub fn op_mkdir(
@@ -1114,6 +1143,7 @@ fn copy_regular_fd(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_directory_fd(
     src: OwnedFd,
     st: &FileStat,
@@ -1138,10 +1168,11 @@ fn copy_directory_fd(
         .as_fd()
         .try_clone_to_owned()
         .map_err(|e| HelperError::from_io(&e, "dup copy source failed"))?;
-    let mut dir =
-        Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "fdopendir copy source failed"))?;
+    let mut dir = Dir::from_fd(scan_fd)
+        .map_err(|e| HelperError::from_nix(e, "fdopendir copy source failed"))?;
     for entry_res in dir.iter() {
-        let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir copy source failed"))?;
+        let entry =
+            entry_res.map_err(|e| HelperError::from_nix(e, "readdir copy source failed"))?;
         let child_name = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
             HelperError::new(
                 ErrorCode::Validation,
@@ -1173,6 +1204,7 @@ fn copy_directory_fd(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_entry_at(
     src_parent: BorrowedFd<'_>,
     src_name: &str,
@@ -1198,8 +1230,10 @@ fn copy_entry_at(
         0,
     )
     .map_err(|e| HelperError::from_nix(e, "openat2 copy source failed"))?;
-    let st = fstat(src.as_fd()).map_err(|e| HelperError::from_nix(e, "fstat copy source failed"))?;
-    if st.st_uid != uid || !(is_dir_mode(st.st_mode) || (is_reg_mode(st.st_mode) && st.st_nlink == 1))
+    let st =
+        fstat(src.as_fd()).map_err(|e| HelperError::from_nix(e, "fstat copy source failed"))?;
+    if st.st_uid != uid
+        || !(is_dir_mode(st.st_mode) || (is_reg_mode(st.st_mode) && st.st_nlink == 1))
     {
         return Err(HelperError::new(
             ErrorCode::Forbidden,
@@ -1266,7 +1300,11 @@ pub fn op_copy(
     };
     scan_copy_source(src_fd.as_fd(), src_name, uid, 0, &mut scanned)?;
 
-    let staging_name = format!(".xpanel-tmp-{}-{}", getpid().as_raw(), generate_random_hex());
+    let staging_name = format!(
+        ".xpanel-tmp-{}-{}",
+        getpid().as_raw(),
+        generate_random_hex()
+    );
     let mut guard = StagingGuard::new(dst_fd.as_fd(), staging_name.clone());
 
     let mut budget = CopyBudget {

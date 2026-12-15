@@ -91,26 +91,29 @@ export async function updateMessageFlag(
 
 export async function moveMessage(
   uid: number,
-  from: string,
+  folder: string,
   to: string,
   uidValidity: number,
 ): Promise<FolderMoveResponse> {
   return apiPost<FolderMoveResponse>(`/api/webmail/inbox/${uid}/move`, {
-    from,
-    folder: to,
+    folder,
+    targetFolder: to,
     uidValidity,
   })
 }
 
 export async function reportSpamOrHam(
   uid: number,
-  from: string,
+  folder: string,
   to: 'Junk' | 'INBOX',
   uidValidity: number,
+  reason?: string,
 ): Promise<FolderReportResponse> {
+  const classification = to === 'Junk' ? 'spam' : 'ham'
   return apiPost<FolderReportResponse>(`/api/webmail/inbox/${uid}/report`, {
-    from,
-    folder: to,
+    folder,
+    classification,
+    reason: reason ?? (to === 'Junk' ? 'user-marked-spam' : 'user-marked-not-spam'),
     uidValidity,
   })
 }
@@ -121,7 +124,10 @@ export async function deleteMessage(
   uidValidity: number,
   confirmPermanent = false,
 ): Promise<{ ok: boolean; permanent?: boolean }> {
-  const search = new URLSearchParams({ folder })
+  const search = new URLSearchParams({
+    folder,
+    uidValidity: String(uidValidity),
+  })
   if (confirmPermanent) search.set('confirm', 'delete')
   return apiDelete<{ ok: boolean; permanent?: boolean }>(
     `/api/webmail/inbox/${uid}?${search.toString()}`,

@@ -140,7 +140,12 @@ pub fn format_ascii_date(iso: &str, include_time: bool, readable_only: bool) -> 
                 utc.minute()
             )
         } else {
-            format!("{:04}-{:02}-{:02}", utc.year(), utc.month() as u8, utc.day())
+            format!(
+                "{:04}-{:02}-{:02}",
+                utc.year(),
+                utc.month() as u8,
+                utc.day()
+            )
         };
     }
 
@@ -148,7 +153,12 @@ pub fn format_ascii_date(iso: &str, include_time: bool, readable_only: bool) -> 
         let fmt = time::macros::format_description!("[year]-[month]-[day]");
         if let Ok(d) = Date::parse(&normalized, fmt) {
             return if include_time {
-                format!("{:04}-{:02}-{:02} 00:00 UTC", d.year(), d.month() as u8, d.day())
+                format!(
+                    "{:04}-{:02}-{:02} 00:00 UTC",
+                    d.year(),
+                    d.month() as u8,
+                    d.day()
+                )
             } else {
                 format!("{:04}-{:02}-{:02}", d.year(), d.month() as u8, d.day())
             };
@@ -208,9 +218,7 @@ pub fn format_ascii_bytes(bytes: f64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    let mut decimals = if unit == 0 {
-        0
-    } else if value >= 100.0 {
+    let mut decimals = if unit == 0 || value >= 100.0 {
         0
     } else if value >= 10.0 {
         1

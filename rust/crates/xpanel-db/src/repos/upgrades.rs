@@ -156,7 +156,9 @@ fn get_upgrade_tx(conn: &Connection, id: &str) -> Result<Option<UpgradeRecord>> 
 
 fn in_flight_upgrade_tx(conn: &Connection) -> Result<Option<UpgradeRecord>> {
     conn.query_row(
-        &format!("SELECT {UPGRADE_COLS} FROM upgrades WHERE status IN ('pending', 'running') LIMIT 1"),
+        &format!(
+            "SELECT {UPGRADE_COLS} FROM upgrades WHERE status IN ('pending', 'running') LIMIT 1"
+        ),
         [],
         from_row,
     )
@@ -168,9 +170,7 @@ pub fn create_upgrade(db: &Db, input: &CreateUpgradeInput) -> Result<UpgradeReco
     let from_version = assert_semver(&input.from_version, "fromVersion")?;
     let to_version = assert_semver(&input.to_version, "toVersion")?;
     if from_version == to_version {
-        return Err(fail_validation(
-            "fromVersion and toVersion are the same",
-        ));
+        return Err(fail_validation("fromVersion and toVersion are the same"));
     }
     let id = match input.id.as_deref() {
         Some(raw) => assert_id(raw, "upgrade id")?,

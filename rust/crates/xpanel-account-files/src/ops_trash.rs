@@ -5,17 +5,17 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, RenameFlags};
-use nix::sys::stat::{fchmod, fstat, fstatat, mkdirat, Mode};
-use nix::unistd::{fsync, unlinkat, UnlinkatFlags};
+use nix::sys::stat::{Mode, fchmod, fstat, fstatat, mkdirat};
+use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
 use serde_json::Value;
 use time::OffsetDateTime;
-use xpanel_core::protocol::{FileEntryKind, TrashItem};
 use xpanel_core::ErrorCode;
+use xpanel_core::protocol::{FileEntryKind, TrashItem};
 
 use crate::error::{HelperError, HelperResult};
 use crate::path::{
-    assert_safe_rel_path, file_entry_value, format_iso8601_utc, generate_uuid_v4,
-    open_confined_dir, split_rel_path, validate_uuid_v4, StagingGuard, XP_MAX_TREE_DEPTH,
+    StagingGuard, XP_MAX_TREE_DEPTH, assert_safe_rel_path, file_entry_value, format_iso8601_utc,
+    generate_uuid_v4, open_confined_dir, split_rel_path, validate_uuid_v4,
 };
 use crate::syscall::{is_dir_mode, is_lnk_mode, is_reg_mode, xp_openat2, xp_renameat2};
 
@@ -301,7 +301,11 @@ pub fn op_trash(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> HelperResu
         &item_name,
         RenameFlags::RENAME_NOREPLACE,
     ) {
-        let _ = unlinkat(trash_fd.as_fd(), meta_name.as_str(), UnlinkatFlags::NoRemoveDir);
+        let _ = unlinkat(
+            trash_fd.as_fd(),
+            meta_name.as_str(),
+            UnlinkatFlags::NoRemoveDir,
+        );
         return Err(HelperError::from_nix(e, "move target to trash failed"));
     }
 
@@ -315,8 +319,13 @@ pub fn op_trash(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> HelperResu
         size_bytes,
         deleted_at,
     };
-    serde_json::to_value(tm)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize trash item"))
+    serde_json::to_value(tm).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize trash item",
+        )
+    })
 }
 
 pub fn op_list_trash(
@@ -356,8 +365,13 @@ pub fn op_list_trash(
     }
 
     items.sort_by(|a, b| a.id.cmp(&b.id));
-    serde_json::to_value(items)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize trash list"))
+    serde_json::to_value(items).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize trash list",
+        )
+    })
 }
 
 pub fn op_restore(
@@ -404,8 +418,8 @@ pub fn op_restore(
         0,
     )
     .map_err(|e| HelperError::from_nix(e, "openat2 trashed item failed"))?;
-    let mut item_st =
-        fstat(item_fd.as_fd()).map_err(|e| HelperError::from_nix(e, "fstat trashed item failed"))?;
+    let mut item_st = fstat(item_fd.as_fd())
+        .map_err(|e| HelperError::from_nix(e, "fstat trashed item failed"))?;
     let is_dir = is_dir_mode(item_st.st_mode);
     let ceiling = if is_dir {
         max_dir_mode as u32
@@ -448,7 +462,12 @@ pub fn op_restore(
             }
         }
         Err(Errno::ENOENT) => {}
-        Err(e) => return Err(HelperError::from_nix(e, "fstatat restore destination failed")),
+        Err(e) => {
+            return Err(HelperError::from_nix(
+                e,
+                "fstatat restore destination failed",
+            ));
+        }
     }
 
     let rename_flags = if overwrite {
@@ -464,7 +483,11 @@ pub fn op_restore(
         rename_flags,
     )
     .map_err(|e| HelperError::from_nix(e, "restore renameat2 failed"))?;
-    let _ = unlinkat(trash_fd.as_fd(), meta_name.as_str(), UnlinkatFlags::NoRemoveDir);
+    let _ = unlinkat(
+        trash_fd.as_fd(),
+        meta_name.as_str(),
+        UnlinkatFlags::NoRemoveDir,
+    );
     let _ = fsync(parent_fd.as_fd());
     let _ = fsync(trash_fd.as_fd());
 
@@ -503,7 +526,12 @@ fn remove_tree_at(
     let st = match fstatat(parent_fd, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
         Ok(st) => st,
         Err(Errno::ENOENT) => return Ok(()),
-        Err(e) => return Err(HelperError::from_nix(e, "fstatat during trash removal failed")),
+        Err(e) => {
+            return Err(HelperError::from_nix(
+                e,
+                "fstatat during trash removal failed",
+            ));
+        }
     };
     if st.st_uid != uid {
         return Err(HelperError::new(
@@ -536,8 +564,8 @@ fn remove_tree_at(
     loop {
         batch.clear();
         for entry_res in dir.iter() {
-            let entry =
-                entry_res.map_err(|e| HelperError::from_nix(e, "readdir trash subdirectory failed"))?;
+            let entry = entry_res
+                .map_err(|e| HelperError::from_nix(e, "readdir trash subdirectory failed"))?;
             let bytes = entry.file_name().to_bytes();
             if bytes == b"." || bytes == b".." {
                 continue;
@@ -623,7 +651,11 @@ pub fn op_empty_trash(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> Help
         let item_name = format!("{id}.item");
         let meta_name = format!("{id}.meta");
         remove_tree_at(trash_fd.as_fd(), item_name.as_str(), uid, 0)?;
-        match unlinkat(trash_fd.as_fd(), meta_name.as_str(), UnlinkatFlags::NoRemoveDir) {
+        match unlinkat(
+            trash_fd.as_fd(),
+            meta_name.as_str(),
+            UnlinkatFlags::NoRemoveDir,
+        ) {
             Ok(()) | Err(Errno::ENOENT) => {}
             Err(e) => return Err(HelperError::from_nix(e, "unlinkat trash metadata failed")),
         }
@@ -673,11 +705,20 @@ pub fn op_purge_trash(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> Help
     let item_name = format!("{trash_id}.item");
     let meta_name = format!("{trash_id}.meta");
     remove_tree_at(trash_fd.as_fd(), &item_name, uid, 0)?;
-    match unlinkat(trash_fd.as_fd(), meta_name.as_str(), UnlinkatFlags::NoRemoveDir) {
+    match unlinkat(
+        trash_fd.as_fd(),
+        meta_name.as_str(),
+        UnlinkatFlags::NoRemoveDir,
+    ) {
         Ok(()) | Err(Errno::ENOENT) => {}
         Err(e) => return Err(HelperError::from_nix(e, "unlinkat trash metadata failed")),
     }
     let _ = fsync(trash_fd.as_fd());
-    serde_json::to_value(tm.into_trash_item())
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize trash item"))
+    serde_json::to_value(tm.into_trash_item()).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize trash item",
+        )
+    })
 }

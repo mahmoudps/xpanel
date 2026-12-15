@@ -17,8 +17,8 @@ use std::process::{Command, Stdio};
 use nix::unistd::geteuid;
 use serde_json::Value;
 use xpanel_core::protocol::{
-    AccountFileContextPayload, AccountFileRequest, HelperResponseEnvelope, HelperStdinPayload,
-    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, MAX_ARCHIVE_BYTES, MAX_CONFINED_ACCOUNT_ID,
+    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileContextPayload, AccountFileRequest,
+    HelperResponseEnvelope, HelperStdinPayload, MAX_ARCHIVE_BYTES, MAX_CONFINED_ACCOUNT_ID,
     MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDIN_BYTES,
     MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID,
 };
@@ -30,9 +30,7 @@ use crate::ops_basic::{
     op_chmod, op_copy, op_get_bytes, op_list, op_mkdir, op_move, op_put_bytes, op_read, op_write,
     op_write_checked,
 };
-use crate::ops_trash::{
-    op_empty_trash, op_list_trash, op_purge_trash, op_restore, op_trash,
-};
+use crate::ops_trash::{op_empty_trash, op_list_trash, op_purge_trash, op_restore, op_trash};
 use crate::syscall::{
     close_extra_fds, current_worker_telemetry, drop_privileges_irreversibly,
     open_and_verify_home_root, verify_account_cgroup,
@@ -160,12 +158,13 @@ impl AccountFileDispatcher for ConfinedAccountFileDispatcher {
             )
         })?;
 
-        let envelope: HelperResponseEnvelope = serde_json::from_slice(&stdout_bytes).map_err(|_| {
-            XpanelError::new(
-                ErrorCode::ConfigTestFailed,
-                "confined file helper returned malformed JSON",
-            )
-        })?;
+        let envelope: HelperResponseEnvelope =
+            serde_json::from_slice(&stdout_bytes).map_err(|_| {
+                XpanelError::new(
+                    ErrorCode::ConfigTestFailed,
+                    "confined file helper returned malformed JSON",
+                )
+            })?;
         if envelope.protocol_version != ACCOUNT_FILE_HELPER_PROTOCOL_VERSION {
             return Err(XpanelError::new(
                 ErrorCode::ConfigTestFailed,
@@ -319,13 +318,7 @@ fn run_operation(
             max_list_entries,
             archive_quota_bytes,
         ),
-        "extract" => op_extract(
-            home_dirfd,
-            uid,
-            req,
-            max_list_entries,
-            archive_quota_bytes,
-        ),
+        "extract" => op_extract(home_dirfd, uid, req, max_list_entries, archive_quota_bytes),
         "trash" => op_trash(home_dirfd, uid, req),
         "list-trash" => op_list_trash(home_dirfd, uid, max_list_entries),
         "restore" => op_restore(home_dirfd, uid, req, max_file_mode, max_dir_mode),
@@ -457,9 +450,7 @@ fn execute_context_and_request(
             "confined systemd file worker context is required",
         ));
     };
-    if !require_cgroup
-        || cgroup_path.bytes().any(|b| b == 0)
-        || worker_unit.bytes().any(|b| b == 0)
+    if !require_cgroup || cgroup_path.bytes().any(|b| b == 0) || worker_unit.bytes().any(|b| b == 0)
     {
         return Err(HelperError::new(
             ErrorCode::PreconditionFailed,

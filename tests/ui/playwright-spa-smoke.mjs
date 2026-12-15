@@ -831,7 +831,8 @@ export async function runSpaSmoke({
   baseUrl,
   distDir = DEFAULT_DIST_DIR,
   surface = 'xpanel',
-  credentials = { username: 'owner', password: 'SmokePassword123!' },
+  useRustFixture = false,
+  credentials,
   outputDir,
 } = {}) {
   process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(ROOT, '.tools/playwright-browsers')
@@ -839,12 +840,32 @@ export async function runSpaSmoke({
   const axePath = fileURLToPath(import.meta.resolve('axe-core/axe.min.js'))
   const axeSource = readFileSync(axePath, 'utf8')
 
-  const ownedServer = baseUrl ? null : await createSpaSmokeServer({ distDir, surface })
-  const targetOrigin = baseUrl ?? ownedServer.baseUrl
-  const browser = await chromium.launch({ headless: true })
+  let ownedServer = null
+  let rustFixture = null
+  let resolvedCredentials = credentials ?? { username: 'owner', password: 'SmokePassword123!' }
+  let targetOrigin = baseUrl
+  if (!targetOrigin && useRustFixture) {
+    const { createBrowserFixture } = await import('../browser/fixture.mjs')
+    rustFixture = await createBrowserFixture({ distDir, rootForcePasswordChange: false })
+    if (surface === 'xwhm') {
+      targetOrigin = rustFixture.whmBaseUrl
+      resolvedCredentials = credentials ?? { username: 'root', password: rustFixture.rootPassword }
+    } else if (surface === 'xmail') {
+      targetOrigin = rustFixture.mailBaseUrl
+      resolvedCredentials = credentials ?? { username: 'owner@browserowner.test', password: rustFixture.ownerPassword }
+    } else {
+      targetOrigin = rustFixture.baseUrl
+      resolvedCredentials = credentials ?? { username: 'browserowner', password: rustFixture.ownerPassword }
+    }
+  } else if (!targetOrigin) {
+    ownedServer = await createSpaSmokeServer({ distDir, surface })
+    targetOrigin = ownedServer.baseUrl
+  }
+  const browser = await chromium.launch({ headless: true, executablePath: chromium.executablePath() })
   const report = {
     baseUrl: targetOrigin,
     surface,
+    mode: baseUrl ? 'live-url' : useRustFixture ? 'rust-fixture' : 'standalone-mock',
     checkedAt: new Date().toISOString(),
     checks: [],
   }
@@ -896,8 +917,8 @@ export async function runSpaSmoke({
       const collectors = await attachErrorCollectors(page)
 
       await page.goto(`${targetOrigin}/login?lang=en&theme=light`, { waitUntil: 'networkidle' })
-      await page.locator('#login-username').fill(credentials.username)
-      await page.locator('#login-password').fill(credentials.password)
+      await page.locator('#login-username').fill(resolvedCredentials.username)
+      await page.locator('#login-password').fill(resolvedCredentials.password)
       await page.locator('[data-login-form="true"] button[type="submit"]').click()
 
       const routes = SURFACE_ROUTES[surface] ?? SURFACE_ROUTES.xpanel
@@ -982,6 +1003,7 @@ export async function runSpaSmoke({
   } finally {
     await browser.close()
     if (ownedServer) await ownedServer.close()
+    if (rustFixture) await rustFixture.close()
   }
 
   report.passed = report.checks.every(c => c.passed)
@@ -995,10 +1017,14 @@ export async function runSpaSmoke({
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
   const flag = name => args.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3)
+  const username = flag('username') ?? process.env.XPANEL_AUDIT_USER
+  const password = flag('password') ?? process.env.XPANEL_AUDIT_PASS
   const report = await runSpaSmoke({
     baseUrl: flag('url'),
     distDir: flag('dist') ?? DEFAULT_DIST_DIR,
     surface: flag('surface') ?? 'xpanel',
+    useRustFixture: args.includes('--rust'),
+    ...(username && password ? { credentials: { username, password } } : {}),
     outputDir: flag('output'),
   })
   console.log(JSON.stringify({ passed: report.passed, checks: report.checks.length }, null, 2))

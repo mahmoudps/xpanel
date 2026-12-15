@@ -44,10 +44,10 @@ pub mod xpanel;
 pub mod xwhm;
 
 use crate::AppState;
+use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Router;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -334,8 +334,9 @@ pub fn parse_json_object(bytes: &Bytes) -> Result<Map<String, Value>, ApiError> 
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    let parsed: Value = serde_json::from_slice(bytes)
-        .map_err(|_| ApiError::unchanged(ErrorCode::Validation, "request body must be valid JSON"))?;
+    let parsed: Value = serde_json::from_slice(bytes).map_err(|_| {
+        ApiError::unchanged(ErrorCode::Validation, "request body must be valid JSON")
+    })?;
     match parsed {
         Value::Object(map) => Ok(map),
         _ => Err(ApiError::unchanged(
@@ -384,10 +385,10 @@ pub fn parse_query_pairs(raw_query: Option<&str>) -> Vec<(String, String)> {
 
 /// Rejects any query string parameters on routes that accept no query selectors.
 pub fn ensure_no_query(raw_query: Option<&str>, message: &str) -> Result<(), ApiError> {
-    if let Some(q) = raw_query {
-        if !q.is_empty() {
-            return Err(ApiError::unchanged(ErrorCode::Validation, message));
-        }
+    if let Some(q) = raw_query
+        && !q.is_empty()
+    {
+        return Err(ApiError::unchanged(ErrorCode::Validation, message));
     }
     Ok(())
 }
@@ -410,26 +411,26 @@ pub fn ensure_allowed_single_query(
 
 /// Enforces listener entry-point confinement when the server is bound to a specific entry point.
 pub fn require_entry_point(state: &AppState, expected: EntryPoint) -> Result<(), ApiError> {
-    if let Some(ep) = state.entry_point() {
-        if ep != expected {
-            return Err(ApiError::unchanged(
-                ErrorCode::NotFound,
-                "route is unavailable on this entry point",
-            ));
-        }
+    if let Some(ep) = state.entry_point()
+        && ep != expected
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "route is unavailable on this entry point",
+        ));
     }
     Ok(())
 }
 
 /// Enforces that the current listener is one of `allowed`.
 pub fn require_any_entry_point(state: &AppState, allowed: &[EntryPoint]) -> Result<(), ApiError> {
-    if let Some(ep) = state.entry_point() {
-        if !allowed.contains(&ep) {
-            return Err(ApiError::unchanged(
-                ErrorCode::NotFound,
-                "route is unavailable on this entry point",
-            ));
-        }
+    if let Some(ep) = state.entry_point()
+        && !allowed.contains(&ep)
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "route is unavailable on this entry point",
+        ));
     }
     Ok(())
 }
@@ -457,7 +458,10 @@ pub fn is_valid_username(input: &str) -> bool {
 /// Validates an ASCII hostname / domain name (`<= 253` chars, non-empty labels).
 pub fn normalize_domain_name(input: &str) -> Result<String, ApiError> {
     let trimmed = input.trim().trim_end_matches('.').to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed.len() > xpanel_core::rules::DOMAIN_MAX || !trimmed.contains('.') {
+    if trimmed.is_empty()
+        || trimmed.len() > xpanel_core::rules::DOMAIN_MAX
+        || !trimmed.contains('.')
+    {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
             "domain name must be a valid FQDN",
@@ -497,9 +501,7 @@ pub fn forbid_mailbox_principal(caller: &CallerContext, message: &str) -> Result
 
 /// Validates a control-plane text token (bounded length, no ASCII control bytes).
 pub fn is_safe_bounded_text(s: &str, max_len: usize) -> bool {
-    !s.is_empty()
-        && s.len() <= max_len
-        && !s.bytes().any(|b| b < 0x20 || b == 0x7f)
+    !s.is_empty() && s.len() <= max_len && !s.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
 
 /// Composes the complete Axum router covering 100% of `/api/*` and public hook routes.

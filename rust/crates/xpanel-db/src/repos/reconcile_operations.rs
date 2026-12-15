@@ -167,10 +167,7 @@ fn read_operation_tx(conn: &Connection, job_id: &str) -> Result<Option<Reconcile
     .map_db()
 }
 
-pub fn get_reconcile_operation(
-    db: &Db,
-    job_id: &str,
-) -> Result<Option<ReconcileOperationRecord>> {
+pub fn get_reconcile_operation(db: &Db, job_id: &str) -> Result<Option<ReconcileOperationRecord>> {
     if !is_uuid(job_id) {
         return Ok(None);
     }
@@ -374,10 +371,7 @@ pub fn confirm_reconcile_intent(
     })
 }
 
-pub fn request_reconcile_cancellation(
-    db: &Db,
-    job_id: &str,
-) -> Result<ReconcileOperationRecord> {
+pub fn request_reconcile_cancellation(db: &Db, job_id: &str) -> Result<ReconcileOperationRecord> {
     if !db.is_strict() {
         return Err(fail_precondition(
             "a verified strict file-backed database transaction is required",

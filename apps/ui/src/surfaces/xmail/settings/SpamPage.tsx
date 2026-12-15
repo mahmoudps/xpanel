@@ -12,7 +12,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
-import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatNumber } from '../../../lib/formatters.ts'
 import {
   bi,
   formatApiError,

@@ -113,7 +113,7 @@ pub enum PanelHandoffRefusal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsumePanelHandoffResult {
-    Consumed(PanelHandoffRecord),
+    Consumed(Box<PanelHandoffRecord>),
     Refused(PanelHandoffRefusal),
 }
 
@@ -308,7 +308,7 @@ pub fn consume_panel_handoff(
             .map_db()?;
         if let Some(rec) = updated {
             purge_expired_tx(tx, &at)?;
-            return Ok(ConsumePanelHandoffResult::Consumed(rec));
+            return Ok(ConsumePanelHandoffResult::Consumed(Box::new(rec)));
         }
 
         let existing = tx

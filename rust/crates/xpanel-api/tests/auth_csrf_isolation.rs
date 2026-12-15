@@ -230,7 +230,10 @@ async fn handle_ingress_gate(
             StatusCode::UNAUTHORIZED,
             [
                 ("cache-control", "no-store"),
-                ("www-authenticate", "Basic realm=\"Restricted\", charset=\"UTF-8\""),
+                (
+                    "www-authenticate",
+                    "Basic realm=\"Restricted\", charset=\"UTF-8\"",
+                ),
             ],
         )
             .into_response(),
@@ -274,7 +277,9 @@ async fn handle_api_fallback(
         if req_origin != Some(expected_origin) {
             return (
                 StatusCode::FORBIDDEN,
-                axum::Json(json!({ "code": "FORBIDDEN", "detail": "cross-origin request rejected" })),
+                axum::Json(
+                    json!({ "code": "FORBIDDEN", "detail": "cross-origin request rejected" }),
+                ),
             )
                 .into_response();
         }
@@ -283,23 +288,37 @@ async fn handle_api_fallback(
             .get("x-xpanel-csrf")
             .or_else(|| req.headers().get("x-csrf-token"))
             .and_then(|v| v.to_str().ok());
-        if !verify_csrf_token(&state.session_token, csrf, &state.server_secret, state.entry_point) {
+        if !verify_csrf_token(
+            &state.session_token,
+            csrf,
+            &state.server_secret,
+            state.entry_point,
+        ) {
             return (
                 StatusCode::FORBIDDEN,
-                axum::Json(json!({ "code": "FORBIDDEN", "detail": "invalid or missing CSRF token" })),
+                axum::Json(
+                    json!({ "code": "FORBIDDEN", "detail": "invalid or missing CSRF token" }),
+                ),
             )
                 .into_response();
         }
     }
 
-    (StatusCode::OK, axum::Json(json!({ "ok": true, "path": path }))).into_response()
+    (
+        StatusCode::OK,
+        axum::Json(json!({ "ok": true, "path": path })),
+    )
+        .into_response()
 }
 
 fn build_contract_router(state: Arc<ContractAppState>) -> Router {
     Router::new()
         .route("/api/auth/context", any(handle_auth_context))
         .route("/api/internal/ingress-gate", any(handle_ingress_gate))
-        .route("/api/accounts", get(handle_api_fallback).post(handle_api_fallback))
+        .route(
+            "/api/accounts",
+            get(handle_api_fallback).post(handle_api_fallback),
+        )
         .route("/api/accounts/disk-quotas", get(handle_api_fallback))
         .route("/api/webmail/context", get(handle_api_fallback))
         .route("/api/webmail/folders", get(handle_api_fallback))
@@ -505,8 +524,18 @@ async fn csrf_token_verification_is_audience_bound_and_origin_checked() {
         TEST_SECRET,
         EntryPoint::Xpanel
     ));
-    assert!(!verify_csrf_token(session, None, TEST_SECRET, EntryPoint::Xpanel));
-    assert!(!verify_csrf_token(session, Some(""), TEST_SECRET, EntryPoint::Xpanel));
+    assert!(!verify_csrf_token(
+        session,
+        None,
+        TEST_SECRET,
+        EntryPoint::Xpanel
+    ));
+    assert!(!verify_csrf_token(
+        session,
+        Some(""),
+        TEST_SECRET,
+        EntryPoint::Xpanel
+    ));
 
     let state = Arc::new(ContractAppState {
         entry_point: EntryPoint::Xwhm,

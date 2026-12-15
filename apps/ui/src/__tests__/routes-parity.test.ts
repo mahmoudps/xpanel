@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import catalogManifest from '../../../../rust/crates/xpanel-core/src/catalog_manifest.json' with { type: 'json' }
 import arMessages from '../lib/locales/ar.json' with { type: 'json' }
 import enMessages from '../lib/locales/en.json' with { type: 'json' }
 import type { CapabilityState, Surface, SurfaceRouteManifest } from '../lib/types.ts'
@@ -35,13 +36,10 @@ interface CatalogAlias {
 
 type CatalogDisposition = 'live' | 'host-gated' | 'unavailable'
 
-interface CatalogNavModule {
+interface CatalogManifest {
   readonly navigation: readonly CatalogSurface[]
-}
-
-interface CatalogNavApiModule {
-  readonly registeredDocumentAliases: readonly CatalogAlias[]
-  readonly CATALOG_PAGE_DISPOSITIONS: Readonly<Record<string, CatalogDisposition>>
+  readonly aliases: readonly CatalogAlias[]
+  readonly pageDispositions: Readonly<Record<string, CatalogDisposition>>
 }
 
 function toCapabilityState(raw: CatalogDisposition | undefined): CapabilityState {
@@ -58,21 +56,12 @@ function lookupTranslation(tree: Record<string, unknown>, dottedKey: string): st
   return typeof current === 'string' && current.trim().length > 0 ? current : null
 }
 
-describe('SPA route manifest parity with packages/catalog', () => {
-  let catalogSurfaces: readonly CatalogSurface[] = []
-  let catalogAliases: readonly CatalogAlias[] = []
-  let catalogDispositions: Readonly<Record<string, CatalogDisposition>> = {}
+describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_manifest.json', () => {
+  const manifest = catalogManifest as unknown as CatalogManifest
+  const catalogSurfaces = manifest.navigation
+  const catalogAliases = manifest.aliases
+  const catalogDispositions = manifest.pageDispositions
   const manifests: readonly SurfaceRouteManifest[] = [xpanelManifest, xwhmManifest, xmailManifest]
-
-  beforeAll(async () => {
-    const navDataUrl = new URL('../../../../packages/catalog/src/data/navigation.ts', import.meta.url).href
-    const navApiUrl = new URL('../../../../packages/catalog/src/navigation.ts', import.meta.url).href
-    const navDataMod = (await import(/* @vite-ignore */ navDataUrl)) as CatalogNavModule
-    const navApiMod = (await import(/* @vite-ignore */ navApiUrl)) as CatalogNavApiModule
-    catalogSurfaces = navDataMod.navigation
-    catalogAliases = navApiMod.registeredDocumentAliases
-    catalogDispositions = navApiMod.CATALOG_PAGE_DISPOSITIONS
-  })
 
   it('covers 100% of the 200 canonical pages across xpanel, xwhm, and xmail with zero duplicates or orphans', () => {
     expect(catalogSurfaces.map(s => s.surface)).toEqual(['xpanel', 'xwhm', 'xmail'])

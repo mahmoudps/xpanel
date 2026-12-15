@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError, apiGet, apiPost, apiPut, onListenerMismatch, onUnauthorizedSession, setCsrfToken } from './api-client.ts'
-import { isSupportedLocale, useI18n } from './i18n.tsx'
+import { isSupportedLocale, LOCALE_STORAGE_KEY, useI18n } from './i18n.tsx'
 import type {
   AuthContextResponse,
   AuthMeResponse,
@@ -171,6 +171,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   }, [density])
 
   useEffect(() => {
+    if (context.branding.faviconUrl) {
+      document.querySelector('link[rel="icon"]')?.setAttribute('href', context.branding.faviconUrl)
+    }
+  }, [context.branding.faviconUrl])
+
+  useEffect(() => {
     const unsubUnauth = onUnauthorizedSession(() => {
       setMe(null)
       setCsrfToken(null)
@@ -205,7 +211,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       } else if (isSupportedLocale(ctx.defaultLocale)) {
         let hasSavedLang = false
         try {
-          hasSavedLang = isSupportedLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY_READ))
+          hasSavedLang = isSupportedLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY))
         } catch {
           hasSavedLang = false
         }
@@ -476,8 +482,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
-
-const LOCALE_STORAGE_KEY_READ = 'xpanel_ui_locale'
 
 export function useAuth(): AuthStateValue {
   const ctx = useContext(AuthContext)

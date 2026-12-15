@@ -9,14 +9,13 @@ use std::path::{Path, PathBuf};
 use nix::unistd::{Gid, Group, Uid, User};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
-use crate::{MutationOptions, WriterLease};
 use crate::atomic::{
     atomic_write_json, confined_state_path, ensure_state_dir, list_json_files, now_iso_utc,
     read_json_if_exists, sha256_hex,
 };
 use crate::lock::WriterLock;
 use crate::types::{
-    AppliedGenerationState, ConfigDriftItem, ConfigDriftReport, ConfigDriftReason, CronJobState,
+    AppliedGenerationState, ConfigDriftItem, ConfigDriftReason, ConfigDriftReport, CronJobState,
     Database, DnsZoneState, Domain, DomainCustomConfig, FeatureList, FileMetaExpectation,
     GenerationActiveRef, GenerationDesiredState, GenerationIdentity, GenerationManifest,
     GenerationRollbackAdmission, GenerationRollbackRequest, GenerationTargetRef, Plan,
@@ -33,6 +32,7 @@ use crate::validate::{
     validate_stored_firewall_state, validate_stored_reseller, validate_stored_server,
     validate_uid_allocator,
 };
+use crate::{MutationOptions, WriterLease};
 
 pub const ROLLBACK_CONFIRMATION_PREFIX: &str = "ROLLBACK GENERATION ";
 
@@ -78,8 +78,16 @@ pub(crate) fn encode_uri_component(input: &str) -> String {
             out.push('%');
             let hi = (byte >> 4) & 0x0f;
             let lo = byte & 0x0f;
-            out.push(char::from_digit(hi as u32, 16).unwrap().to_ascii_uppercase());
-            out.push(char::from_digit(lo as u32, 16).unwrap().to_ascii_uppercase());
+            out.push(
+                char::from_digit(hi as u32, 16)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+            );
+            out.push(
+                char::from_digit(lo as u32, 16)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+            );
         }
     }
     out
@@ -118,7 +126,10 @@ pub fn generation_manifest_path(root: &Path, generation_id: u64) -> Result<PathB
     if generation_id == 0 {
         return Err(validation("generation id must be >= 1"));
     }
-    confined_state_path(root, &format!("generations/manifests/gen-{generation_id}.json"))
+    confined_state_path(
+        root,
+        &format!("generations/manifests/gen-{generation_id}.json"),
+    )
 }
 
 pub fn applied_generation_path(root: &Path) -> PathBuf {
@@ -186,11 +197,14 @@ pub fn validate_snapshot(snapshot: &StateSnapshot) -> Result<StateSnapshot> {
         .iter()
         .map(|d| {
             let acc = accounts_by_id.get(&d.account_id).ok_or_else(|| {
-                validation(format!("domain {} references unknown account {}", d.id, d.account_id))
+                validation(format!(
+                    "domain {} references unknown account {}",
+                    d.id, d.account_id
+                ))
             })?;
-            let plan = eff_plans_by_account.get(&d.account_id).ok_or_else(|| {
-                validation(format!("domain {} has no resolved plan", d.id))
-            })?;
+            let plan = eff_plans_by_account
+                .get(&d.account_id)
+                .ok_or_else(|| validation(format!("domain {} has no resolved plan", d.id)))?;
             validate_domain_file(d, acc, plan, &reserved_ports)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -208,9 +222,9 @@ pub fn validate_snapshot(snapshot: &StateSnapshot) -> Result<StateSnapshot> {
                     u.id, u.account_id
                 ))
             })?;
-            let plan = eff_plans_by_account.get(&u.account_id).ok_or_else(|| {
-                validation(format!("service user {} has no resolved plan", u.id))
-            })?;
+            let plan = eff_plans_by_account
+                .get(&u.account_id)
+                .ok_or_else(|| validation(format!("service user {} has no resolved plan", u.id)))?;
             validate_service_user_file(u, acc, plan, &domains_by_id)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -220,14 +234,19 @@ pub fn validate_snapshot(snapshot: &StateSnapshot) -> Result<StateSnapshot> {
         .iter()
         .map(|d| {
             let acc = accounts_by_id.get(&d.account_id).ok_or_else(|| {
-                validation(format!("database {} references unknown account {}", d.id, d.account_id))
+                validation(format!(
+                    "database {} references unknown account {}",
+                    d.id, d.account_id
+                ))
             })?;
             validate_database_file(d, acc)
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let databases_by_id: BTreeMap<xpanel_core::Id, Database> =
-        databases.iter().map(|d| (d.id.clone(), d.clone())).collect();
+    let databases_by_id: BTreeMap<xpanel_core::Id, Database> = databases
+        .iter()
+        .map(|d| (d.id.clone(), d.clone()))
+        .collect();
 
     let database_users: Vec<StoredDatabaseUser> = snapshot
         .database_users
@@ -402,10 +421,7 @@ pub fn save_generation_snapshot(
     atomic_write_json(&path, snapshot, 0o600, state_gid)
 }
 
-pub fn read_generation_snapshot(
-    root: &Path,
-    generation_id: u64,
-) -> Result<Option<StateSnapshot>> {
+pub fn read_generation_snapshot(root: &Path, generation_id: u64) -> Result<Option<StateSnapshot>> {
     let path = generation_snapshot_path(root, generation_id)?;
     read_json_if_exists(&path)
 }
@@ -678,7 +694,9 @@ pub fn assert_generation_rollback_preconditions(
         ));
     };
     if target.id == active.id {
-        return Err(validation("cannot rollback to the already active generation"));
+        return Err(validation(
+            "cannot rollback to the already active generation",
+        ));
     }
     if target.status == crate::GenerationStatus::Failed
         || target.status == crate::GenerationStatus::Pending
@@ -835,7 +853,11 @@ pub fn restore_entries_for_snapshot(
         )?);
     }
     for item in &snapshot.plans {
-        entries.push(to_json_entry(format!("plans/{}.json", item.id), item, 0o600)?);
+        entries.push(to_json_entry(
+            format!("plans/{}.json", item.id),
+            item,
+            0o600,
+        )?);
     }
     for item in &snapshot.resellers {
         entries.push(to_json_entry(
@@ -917,7 +939,10 @@ pub fn restore_entries_for_snapshot(
         for item in pg_dbs {
             let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!("accounts/{username}/postgresql/databases/{}.json", item.name),
+                format!(
+                    "accounts/{username}/postgresql/databases/{}.json",
+                    item.name
+                ),
                 item,
                 0o600,
             )?);
@@ -1197,7 +1222,8 @@ pub fn restore_snapshot_with_lock(
         )));
     }
 
-    let current_uids: Option<UidAllocatorState> = read_json_if_exists(&root.join("uid-allocator.json"))?;
+    let current_uids: Option<UidAllocatorState> =
+        read_json_if_exists(&root.join("uid-allocator.json"))?;
     let entries = restore_entries_for_snapshot(&validated, current_uids.as_ref())?;
 
     let existing = collect_existing_managed_rel_paths(root)?;

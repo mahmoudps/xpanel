@@ -6,8 +6,6 @@ export interface WorkspacePageProps {
   readonly page: RoutePageDef
 }
 
-export type ReconcileOutcome = 'requested' | 'applied' | 'noop' | 'failed' | 'not_connected' | 'unknown' | string | null
-
 export interface SecurityCheckItem {
   readonly id: string
   readonly title: string

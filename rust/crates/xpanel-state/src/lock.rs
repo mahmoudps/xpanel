@@ -136,7 +136,7 @@ fn base64_encode(input: &[u8]) -> String {
 
 fn base64_decode(input: &str) -> Result<Vec<u8>> {
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(validation("invalid base64 length in write intent backup"));
     }
     let val = |c: u8| -> Option<u32> {
@@ -150,7 +150,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = val(chunk[0]).ok_or_else(|| validation("invalid base64 byte"))?;
         let b = val(chunk[1]).ok_or_else(|| validation("invalid base64 byte"))?;
         let pad_c = chunk[2] == b'=';
@@ -189,7 +189,12 @@ struct FlockGuard {
 }
 
 impl FlockGuard {
-    fn acquire(mutex_path: &Path, timeout_ms: u64, retry_ms: u64, state_gid: Option<u32>) -> Result<Self> {
+    fn acquire(
+        mutex_path: &Path,
+        timeout_ms: u64,
+        retry_ms: u64,
+        state_gid: Option<u32>,
+    ) -> Result<Self> {
         if let Some(parent) = mutex_path.parent() {
             ensure_state_dir(parent, state_gid)?;
         }
@@ -207,7 +212,10 @@ impl FlockGuard {
             Err(e) => {
                 return Err(XpanelError::new(
                     ErrorCode::ServiceUnavailable,
-                    format!("failed to inspect writer mutex {}: {e}", mutex_path.display()),
+                    format!(
+                        "failed to inspect writer mutex {}: {e}",
+                        mutex_path.display()
+                    ),
                 ));
             }
         };
@@ -366,10 +374,7 @@ impl WriterLock {
         let Some(rec) = read_json_if_exists::<StoredOwnerRecord>(&self.owner_file_path())? else {
             return Ok(None);
         };
-        if rec.pid == 0
-            || rec.fencing_token == 0
-            || Uuid::parse_str(&rec.lease_id).is_err()
-        {
+        if rec.pid == 0 || rec.fencing_token == 0 || Uuid::parse_str(&rec.lease_id).is_err() {
             return Err(validation("invalid state writer owner metadata"));
         }
         Ok(Some(WriterLockHolder {
@@ -391,8 +396,7 @@ impl WriterLock {
         let authority = self.read_authority()?;
         let holder = self.read_lock_holder()?;
         let holder_matches = holder.as_ref().is_some_and(|h| {
-            h.fencing_token == expected_token
-                && expected_lease_id.is_none_or(|id| h.lease_id == id)
+            h.fencing_token == expected_token && expected_lease_id.is_none_or(|id| h.lease_id == id)
         });
         if authority.fencing_token != expected_token || !holder_matches {
             return Err(conflict(format!(
@@ -445,7 +449,10 @@ impl WriterLock {
         fs::create_dir(&prepared).map_err(|e| {
             XpanelError::new(
                 ErrorCode::ServiceUnavailable,
-                format!("failed to create prepared lock dir {}: {e}", prepared.display()),
+                format!(
+                    "failed to create prepared lock dir {}: {e}",
+                    prepared.display()
+                ),
             )
         })?;
         let _ = fs::set_permissions(&prepared, fs::Permissions::from_mode(0o750));
@@ -631,7 +638,8 @@ impl WriterLock {
     }
 
     fn validated_intent(&self, holder: &StoredOwnerRecord) -> Result<Option<WriteIntentRecord>> {
-        let Some(intent) = read_json_if_exists::<WriteIntentRecord>(&self.intent_file_path())? else {
+        let Some(intent) = read_json_if_exists::<WriteIntentRecord>(&self.intent_file_path())?
+        else {
             return Ok(None);
         };
         if intent.op.is_empty()
@@ -656,9 +664,7 @@ impl WriterLock {
         let mut seen = BTreeSet::new();
         let overlaps = |seen: &BTreeSet<String>, p: &str| -> bool {
             seen.iter().any(|old| {
-                old == p
-                    || old.starts_with(&format!("{p}/"))
-                    || p.starts_with(&format!("{old}/"))
+                old == p || old.starts_with(&format!("{p}/")) || p.starts_with(&format!("{old}/"))
             })
         };
 
@@ -751,8 +757,8 @@ impl WriterLock {
                     "recovery intent epoch does not match state authority",
                 ));
             }
-            let committed = intent.lease_id.is_some()
-                && authority.committed_lease_id == intent.lease_id;
+            let committed =
+                intent.lease_id.is_some() && authority.committed_lease_id == intent.lease_id;
             if !committed && authority.revision != intent.base_revision {
                 return Err(validation(
                     "recovery intent commit status is inconsistent; evidence retained",
@@ -1006,17 +1012,15 @@ impl FileWriterLease {
         data: &T,
         mode: u32,
     ) -> Result<()> {
-        atomic_write_json_checked(
-            file_path,
-            data,
-            mode,
-            self.lock.opts.state_gid,
-            || self.assert_fencing_token(None).map(|_| ()),
-        )
+        atomic_write_json_checked(file_path, data, mode, self.lock.opts.state_gid, || {
+            self.assert_fencing_token(None).map(|_| ())
+        })
     }
 
     pub fn remove_state_path(&self, target_path: &Path) -> Result<bool> {
-        atomic_remove_checked_with_lease(target_path, || self.assert_fencing_token(None).map(|_| ()))
+        atomic_remove_checked_with_lease(target_path, || {
+            self.assert_fencing_token(None).map(|_| ())
+        })
     }
 }
 

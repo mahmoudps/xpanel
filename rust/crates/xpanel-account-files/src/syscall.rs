@@ -5,15 +5,15 @@ use std::path::Path;
 
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{open, openat2, renameat2, AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag};
-use nix::sys::stat::{fstat, fstatat, lstat, umask, FileStat, Mode};
-use nix::sys::statfs::{fstatfs, CGROUP2_SUPER_MAGIC};
+use nix::fcntl::{AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag, open, openat2, renameat2};
+use nix::sys::stat::{FileStat, Mode, fstat, fstatat, lstat, umask};
+use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, fstatfs};
 use nix::unistd::{
-    fchdir, getegid, geteuid, getpid, getresgid, getresuid, setgroups, setresgid, setresuid, Gid,
-    Uid,
+    Gid, Uid, fchdir, getegid, geteuid, getpid, getresgid, getresuid, setgroups, setresgid,
+    setresuid,
 };
-use xpanel_core::protocol::HelperWorkerTelemetry;
 use xpanel_core::ErrorCode;
+use xpanel_core::protocol::HelperWorkerTelemetry;
 
 use crate::error::{HelperError, HelperResult};
 
@@ -281,11 +281,7 @@ fn positive_decimal(value: &str) -> Option<u64> {
         return None;
     }
     let parsed: u64 = value.parse().ok()?;
-    if parsed > 0 {
-        Some(parsed)
-    } else {
-        None
-    }
+    if parsed > 0 { Some(parsed) } else { None }
 }
 
 fn valid_cpu_max(value: &str, worker_budget: bool) -> bool {
@@ -427,13 +423,14 @@ fn verify_controller_contract(
         if name == b"." || name == b".." {
             continue;
         }
-        let st = fstatat(leaf_fd, entry.file_name(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| {
-            HelperError::new(
-                ErrorCode::PreconditionFailed,
-                libc::EINVAL,
-                "file worker must occupy a nondelegated leaf without child cgroups",
-            )
-        })?;
+        let st =
+            fstatat(leaf_fd, entry.file_name(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| {
+                HelperError::new(
+                    ErrorCode::PreconditionFailed,
+                    libc::EINVAL,
+                    "file worker must occupy a nondelegated leaf without child cgroups",
+                )
+            })?;
         if is_dir_mode(st.st_mode) || is_lnk_mode(st.st_mode) {
             return Err(HelperError::new(
                 ErrorCode::PreconditionFailed,

@@ -142,11 +142,9 @@ pub fn resolve_provisioned_peer_uids(
     if let Ok(raw_env_uid) = std::env::var("XPANEL_API_UID") {
         let trimmed = raw_env_uid.trim();
         if !trimmed.is_empty() {
-            let parsed: u32 = trimmed
-                .parse()
-                .ok()
-                .filter(|&v| v > 0)
-                .ok_or_else(|| precondition_failed("XPANEL_API_UID must be a positive safe integer"))?;
+            let parsed: u32 = trimmed.parse().ok().filter(|&v| v > 0).ok_or_else(|| {
+                precondition_failed("XPANEL_API_UID must be a positive safe integer")
+            })?;
             return normalize_allowed_peer_uids(&[parsed], allow_root_peer.unwrap_or(false));
         }
     }
@@ -299,13 +297,8 @@ xpanel-api:x:998:997:xPanel API:/nonexistent:/usr/sbin/nologin
 other:x:995:994:Other:/nonexistent:/usr/sbin/nologin
 ";
         let group = "xpanel-agent-sock:x:996:xpanel-api,other\n";
-        assert!(resolve_provisioned_peer_uids(
-            996,
-            None,
-            None,
-            Some(group),
-            Some(passwd),
-        )
-        .is_err());
+        assert!(
+            resolve_provisioned_peer_uids(996, None, None, Some(group), Some(passwd),).is_err()
+        );
     }
 }

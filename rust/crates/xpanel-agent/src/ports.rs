@@ -374,7 +374,12 @@ pub struct AccountRecord {
 impl AccountRecord {
     pub fn effective_resources(&self, plan: &PlanRecord) -> ResourceLimits {
         let mut r = plan.resources.clone();
-        if let Some(ov) = self.extra.limits.as_ref().and_then(|l| l.resources.as_ref()) {
+        if let Some(ov) = self
+            .extra
+            .limits
+            .as_ref()
+            .and_then(|l| l.resources.as_ref())
+        {
             if let Some(v) = ov.disk_mb {
                 r.disk_mb = v;
             }
@@ -639,10 +644,10 @@ pub fn is_valid_username(value: &str) -> bool {
     if bytes.is_empty() || bytes.len() > 16 {
         return false;
     }
-    matches!(bytes[0], b'a'..=b'z')
+    bytes[0].is_ascii_lowercase()
         && bytes[1..]
             .iter()
-            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 pub fn is_account_home(home: &str, username: &str) -> bool {
@@ -670,9 +675,7 @@ pub fn is_valid_domain_name(input: &str) -> Result<String> {
             || b.len() > 63
             || !b[0].is_ascii_alphanumeric()
             || !b[b.len() - 1].is_ascii_alphanumeric()
-            || !b
-                .iter()
-                .all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+            || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
         {
             return Err(xpanel_core::XpanelError::new(
                 xpanel_core::ErrorCode::Validation,

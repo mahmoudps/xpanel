@@ -481,22 +481,31 @@ fn reads_canonical_packages_state_directory_tree() {
         .get_account_by_username("xpa1")
         .expect("get by username")
         .expect("xpa1 exists");
-    assert_eq!(acc_by_user.account.id, "44444444-4444-4444-8444-444444444444");
+    assert_eq!(
+        acc_by_user.account.id,
+        "44444444-4444-4444-8444-444444444444"
+    );
     assert!(store.get_account_by_username("../etc").unwrap().is_none());
     assert_eq!(store.list_accounts().unwrap().len(), 1);
     assert!(store.read_account("xpa1").unwrap().is_some());
-    assert!(store
-        .get_plan("22222222-2222-4222-8222-222222222222")
-        .unwrap()
-        .is_some());
-    assert!(store
-        .get_reseller("33333333-3333-4333-8333-333333333333")
-        .unwrap()
-        .is_some());
-    assert!(store
-        .get_feature_list("11111111-1111-4111-8111-111111111111")
-        .unwrap()
-        .is_some());
+    assert!(
+        store
+            .get_plan("22222222-2222-4222-8222-222222222222")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .get_reseller("33333333-3333-4333-8333-333333333333")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .get_feature_list("11111111-1111-4111-8111-111111111111")
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
         store
             .list_domains(Some("44444444-4444-4444-8444-444444444444"))
@@ -504,14 +513,18 @@ fn reads_canonical_packages_state_directory_tree() {
             .len(),
         1
     );
-    assert!(store
-        .get_domain("55555555-5555-4555-8555-555555555555")
-        .unwrap()
-        .is_some());
-    assert!(store
-        .get_service_user_by_login("INFO@XPANEL-A1.CAPTIVES.NET")
-        .unwrap()
-        .is_some());
+    assert!(
+        store
+            .get_domain("55555555-5555-4555-8555-555555555555")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .get_service_user_by_login("INFO@XPANEL-A1.CAPTIVES.NET")
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
         store
             .list_service_users("44444444-4444-4444-8444-444444444444")
@@ -547,12 +560,18 @@ fn set_bandwidth_limits_updates_per_account_json_and_preserves_fields() {
     let account_id = "44444444-4444-4444-8444-444444444444".to_string();
 
     let err = store
-        .set_bandwidth_limits(&[(account_id.clone(), Some("2026-12".to_string()))], Some(99))
+        .set_bandwidth_limits(
+            &[(account_id.clone(), Some("2026-12".to_string()))],
+            Some(99),
+        )
         .expect_err("stale revision must conflict");
     assert_eq!(err.code, ErrorCode::Conflict);
 
     store
-        .set_bandwidth_limits(&[(account_id.clone(), Some("2026-12".to_string()))], Some(42))
+        .set_bandwidth_limits(
+            &[(account_id.clone(), Some("2026-12".to_string()))],
+            Some(42),
+        )
         .expect("set bandwidth limit");
     assert_eq!(store.get_revision().unwrap(), 43);
     assert!(!dir.path().join("accounts.json").exists());
@@ -645,7 +664,11 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
 
     assert_eq!(store.get_revision().unwrap(), 43);
     assert!(!dir.path().join("accounts/xpb2").exists());
-    assert!(!dir.path().join("zones/xpanel-b2.captives.net.json").exists());
+    assert!(
+        !dir.path()
+            .join("zones/xpanel-b2.captives.net.json")
+            .exists()
+    );
     assert!(dir.path().join("ip-pool.json").is_file());
     assert!(!dir.path().join("accounts.json").exists());
 

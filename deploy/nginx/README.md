@@ -68,7 +68,13 @@ in a source file, environment example, command argument, report or build log.
 ## TLS ingress
 
 `entrypoints.conf.example` is a generic nginx HTTP-context example, not an
-installed or live-qualified configuration. Review all of these before deployment:
+installed or live-qualified configuration. It serves the static SPA bundle from
+`/opt/xpanel/current/apps/ui/dist` (`/` and `/assets/`, `/fonts/`) gated by
+`auth_request /_xpanel_gate` (`/api/internal/ingress-gate`), and proxies
+`/api/*` (including WebSocket upgrades on `/api/ws` and `/api/terminal/ws`),
+`/branding/*`, `/login/handoff`, `/login/temporary/*`, `/share/*`, `/hook/*`,
+`/nic/update`, and `/mail/unsubscribe` to `xpanel-api`. Review all of these
+before deployment:
 
 1. Back up the existing ingress configuration, API environment and service unit
    beside the originals using a timestamp. Record the currently active release

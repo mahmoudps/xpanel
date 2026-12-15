@@ -1,6 +1,5 @@
 import { Check, Copy } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -244,15 +243,6 @@ export function detectEditorLanguage(name: string): { readonly lang: string; rea
     return { lang: 'IMAGE', editable: false }
   }
   return { lang: 'TEXT', editable: true }
-}
-
-export function TechnicalText({ value }: { readonly value: string | null | undefined }) {
-  if (!value) return <span className="text-muted">—</span>
-  return (
-    <Bdi className="font-mono text-[13px] leading-[20px] text-text break-all">
-      {toAsciiDigits(value)}
-    </Bdi>
-  )
 }
 
 export function CopyValueButton({

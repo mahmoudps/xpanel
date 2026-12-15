@@ -1,3 +1,4 @@
+use crate::NewAuditEntry;
 use crate::client::Db;
 use crate::errors::{SqliteResultExt, fail_precondition, fail_validation};
 use crate::repos::api_tokens::revoke_all_api_tokens_for_principal_tx;
@@ -7,10 +8,9 @@ use crate::repos::sessions::{
 };
 use crate::repos::util::must_exist;
 use crate::validation::{
-    assert_argon2_hash, assert_id, assert_id_or_null, assert_iso_date,
-    assert_principal_username, assert_sha256_hex, format_iso_ms, is_uuid, now_iso, parse_iso_ms,
+    assert_argon2_hash, assert_id, assert_id_or_null, assert_iso_date, assert_principal_username,
+    assert_sha256_hex, format_iso_ms, is_uuid, now_iso, parse_iso_ms,
 };
-use crate::NewAuditEntry;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -145,9 +145,7 @@ fn enrollment_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingTotpE
 
 fn assert_sealed_totp_secret(sealed: &[u8]) -> Result<()> {
     if sealed.len() < 16 || sealed.len() > 1024 {
-        Err(fail_validation(
-            "sealed TOTP secret must be 16..1024 bytes",
-        ))
+        Err(fail_validation("sealed TOTP secret must be 16..1024 bytes"))
     } else {
         Ok(())
     }
@@ -333,10 +331,7 @@ pub fn find_principal_by_username(db: &Db, username: &str) -> Result<Option<Prin
     })
 }
 
-pub fn find_principal_by_account_id(
-    db: &Db,
-    account_id: &str,
-) -> Result<Option<PrincipalRecord>> {
+pub fn find_principal_by_account_id(db: &Db, account_id: &str) -> Result<Option<PrincipalRecord>> {
     if !is_uuid(account_id) {
         return Ok(None);
     }
@@ -456,10 +451,7 @@ pub fn set_password_hash(
     })
 }
 
-pub fn change_password_for_session(
-    db: &Db,
-    input: &PasswordChangeForSessionInput,
-) -> Result<bool> {
+pub fn change_password_for_session(db: &Db, input: &PasswordChangeForSessionInput) -> Result<bool> {
     let pid = assert_id(&input.principal_id, "principalId")?;
     let sid = assert_id(&input.session_id, "sessionId")?;
     let expected_hash = assert_argon2_hash(&input.expected_password_hash)?;

@@ -9,13 +9,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
-use xpanel_core::{AuditOutcome, ErrorCode, Result};
+use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::SupportedOs;
+use xpanel_os::systemd::cron_unit_names;
 
 use crate::backups::{
-    backup_media_type, is_valid_account_backup_name, is_valid_control_snapshot_name,
-    PANEL_BACKUP_SUBDIR,
+    PANEL_BACKUP_SUBDIR, backup_media_type, is_valid_account_backup_name,
+    is_valid_control_snapshot_name,
 };
 use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err;
@@ -23,11 +24,11 @@ use crate::executor::LinuxHostExecutor;
 use crate::host_info::{build_host_info, read_host_services};
 use crate::peer_auth::open_nofollow_readonly;
 use crate::ports::{
-    is_account_home, is_valid_domain_name, is_valid_uuid, is_valid_username, now_iso_millis_utc,
-    now_iso_utc, AccountRecord, AgentDbPort, LiveEventScope,
+    AccountRecord, AgentDbPort, LiveEventScope, is_account_home, is_valid_domain_name,
+    is_valid_username, is_valid_uuid, now_iso_millis_utc, now_iso_utc,
 };
 use crate::reconciler::HostReconciler;
-use crate::state_store::{atomic_write_json, read_json_if_exists, FileDesiredStateStore};
+use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 
 const SSL_STORE_DIR: &str = "/etc/xpanel/ssl";
 const DB_PROFILES_PATH: &str = "/etc/xpanel/db-profiles.json";
@@ -41,7 +42,10 @@ pub async fn account_ssh_keys(
     let username = &account.account.username;
     let home = &account.account.home;
     if !is_account_home(home, username) {
-        return Err(xpanel_err(ErrorCode::Validation, "Invalid account home path"));
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "Invalid account home path",
+        ));
     }
     let ssh_dir = PathBuf::from(home).join(".ssh");
     let auth_path = ssh_dir.join("authorized_keys");
@@ -94,7 +98,10 @@ pub async fn account_ssh_keys(
             }
             if !ssh_dir.exists() {
                 fs::create_dir_all(&ssh_dir).map_err(|e| {
-                    xpanel_err(ErrorCode::PreconditionFailed, format!("Failed creating .ssh dir: {e}"))
+                    xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("Failed creating .ssh dir: {e}"),
+                    )
                 })?;
                 let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
             }
@@ -134,10 +141,10 @@ pub async fn account_ssh_keys(
                     if !target_id.is_empty() && fp.starts_with(target_id) {
                         return false;
                     }
-                    if let Some(tk) = target_key {
-                        if l == tk {
-                            return false;
-                        }
+                    if let Some(tk) = target_key
+                        && l == tk
+                    {
+                        return false;
                     }
                     true
                 })
@@ -156,7 +163,10 @@ pub async fn account_ssh_keys(
                 "keys": read_keys(&content),
             }))
         }
-        _ => Err(xpanel_err(ErrorCode::Validation, "Unsupported SSH key method")),
+        _ => Err(xpanel_err(
+            ErrorCode::Validation,
+            "Unsupported SSH key method",
+        )),
     }
 }
 
@@ -201,33 +211,44 @@ pub async fn host_security_ssh(
             "Root SSH authorized_keys modification via API is restricted",
         ));
     }
-    if subpath == Some("service") {
-        if method == "POST" {
-            let action = body
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("status");
-            if !matches!(action, "reload" | "restart" | "status") {
-                return Err(xpanel_err(ErrorCode::Validation, "Invalid SSH service action"));
-            }
-            let unit = if Path::new("/lib/systemd/system/ssh.service").exists()
-                || Path::new("/usr/lib/systemd/system/ssh.service").exists()
-            {
-                "ssh.service"
-            } else {
-                "sshd.service"
-            };
-            let res = executor
-                .run_command(&["/usr/bin/systemctl".to_string(), action.to_string(), unit.to_string()])
-                .await?;
-            return Ok(serde_json::json!({ "unit": unit, "ok": res.ok, "stdout": res.stdout }));
+    if subpath == Some("service") && method == "POST" {
+        let action = body
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("status");
+        if !matches!(action, "reload" | "restart" | "status") {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "Invalid SSH service action",
+            ));
         }
+        let unit = if Path::new("/lib/systemd/system/ssh.service").exists()
+            || Path::new("/usr/lib/systemd/system/ssh.service").exists()
+        {
+            "ssh.service"
+        } else {
+            "sshd.service"
+        };
+        let res = executor
+            .run_command(&[
+                "/usr/bin/systemctl".to_string(),
+                action.to_string(),
+                unit.to_string(),
+            ])
+            .await?;
+        return Ok(serde_json::json!({ "unit": unit, "ok": res.ok, "stdout": res.stdout }));
     }
 
     let raw_log = if Path::new("/var/log/auth.log").exists() {
-        executor.read_file("/var/log/auth.log").await?.unwrap_or_default()
+        executor
+            .read_file("/var/log/auth.log")
+            .await?
+            .unwrap_or_default()
     } else if Path::new("/var/log/secure").exists() {
-        executor.read_file("/var/log/secure").await?.unwrap_or_default()
+        executor
+            .read_file("/var/log/secure")
+            .await?
+            .unwrap_or_default()
     } else {
         executor
             .run_command(&[
@@ -275,6 +296,7 @@ pub async fn host_configuration_health(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn host_ssl_route(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
@@ -302,7 +324,11 @@ pub async fn host_ssl_route(
                 .into_iter()
                 .map(|d| d.name)
                 .collect(),
-            None => store.list_domains(None)?.into_iter().map(|d| d.name).collect(),
+            None => store
+                .list_domains(None)?
+                .into_iter()
+                .map(|d| d.name)
+                .collect(),
         };
         return Ok(serde_json::json!({
             "observedAt": now_iso_millis_utc(),
@@ -343,7 +369,10 @@ pub async fn host_ssl_route(
         })),
         ("POST", Some(k), None) => {
             fs::create_dir_all(&base).map_err(|e| {
-                xpanel_err(ErrorCode::PreconditionFailed, format!("Failed creating SSL dir: {e}"))
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("Failed creating SSL dir: {e}"),
+                )
             })?;
             let new_id = Uuid::new_v4().to_string();
             let mut item = body.clone();
@@ -429,10 +458,16 @@ pub async fn host_mail_queue_action(
 ) -> Result<serde_json::Value> {
     let argv: Vec<String> = match action {
         "flush" => vec!["/usr/sbin/postqueue".to_string(), "-f".to_string()],
-        "delete_all" => vec!["/usr/sbin/postsuper".to_string(), "-d".to_string(), "ALL".to_string()],
+        "delete_all" => vec![
+            "/usr/sbin/postsuper".to_string(),
+            "-d".to_string(),
+            "ALL".to_string(),
+        ],
         "delete" | "hold" | "release" | "requeue" => {
             let qid = queue_id
-                .filter(|q| !q.is_empty() && q.len() <= 32 && q.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .filter(|q| {
+                    !q.is_empty() && q.len() <= 32 && q.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
                 .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Valid queueId is required"))?;
             let flag = match action {
                 "delete" => "-d",
@@ -440,12 +475,23 @@ pub async fn host_mail_queue_action(
                 "release" => "-H",
                 _ => "-r",
             };
-            vec!["/usr/sbin/postsuper".to_string(), flag.to_string(), qid.to_string()]
+            vec![
+                "/usr/sbin/postsuper".to_string(),
+                flag.to_string(),
+                qid.to_string(),
+            ]
         }
-        _ => return Err(xpanel_err(ErrorCode::Validation, "Unsupported queue action")),
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "Unsupported queue action",
+            ));
+        }
     };
     let res = executor.run_command(&argv).await?;
-    Ok(serde_json::json!({ "ok": res.ok, "action": action, "stdout": res.stdout, "stderr": res.stderr }))
+    Ok(
+        serde_json::json!({ "ok": res.ok, "action": action, "stdout": res.stdout, "stderr": res.stderr }),
+    )
 }
 
 pub async fn host_mail_log_or_report(
@@ -485,7 +531,10 @@ pub async fn account_backup_preview(
 ) -> Result<Vec<serde_json::Value>> {
     let uname = &account.account.username;
     if !is_valid_account_backup_name(uname, file) {
-        return Err(xpanel_err(ErrorCode::Validation, "Invalid backup archive name"));
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "Invalid backup archive name",
+        ));
     }
     let archive_path = backup_root.join(uname).join(file);
     let _f = open_nofollow_readonly(&archive_path)?;
@@ -519,46 +568,72 @@ pub async fn account_backup_preview(
 
 pub fn read_backup_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
     use std::io::Read as _;
-    let mut file = open_nofollow_readonly(path)?;
+    let file = open_nofollow_readonly(path)?;
     let meta = file.metadata().map_err(|e| {
-        xpanel_err(ErrorCode::PreconditionFailed, format!("Failed stat backup: {e}"))
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("Failed stat backup: {e}"),
+        )
     })?;
-    if meta.len() as usize > max_bytes {
+    if meta.len() > max_bytes as u64 {
         return Err(xpanel_err(
             ErrorCode::LimitExceeded,
             "Backup file exceeds inline download limit",
         ));
     }
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    file.read_to_end(&mut buf).map_err(|e| {
-        xpanel_err(ErrorCode::PreconditionFailed, format!("Failed reading backup: {e}"))
-    })?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("Failed reading backup: {e}"),
+            )
+        })?;
+    if buf.len() > max_bytes {
+        return Err(xpanel_err(
+            ErrorCode::LimitExceeded,
+            "Backup file exceeds inline download limit",
+        ));
+    }
     Ok(buf)
 }
 
 pub fn delete_panel_backup(backup_root: &Path, file: &str) -> Result<serde_json::Value> {
     if !is_valid_control_snapshot_name(file) {
-        return Err(xpanel_err(ErrorCode::Validation, "Invalid snapshot filename"));
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "Invalid snapshot filename",
+        ));
     }
     let p = backup_root.join(PANEL_BACKUP_SUBDIR).join(file);
     if !p.exists() {
         return Err(xpanel_err(ErrorCode::NotFound, "Snapshot not found"));
     }
     fs::remove_file(&p).map_err(|e| {
-        xpanel_err(ErrorCode::PreconditionFailed, format!("Failed deleting snapshot: {e}"))
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("Failed deleting snapshot: {e}"),
+        )
     })?;
     Ok(serde_json::json!({ "deleted": true, "file": file }))
 }
 
 pub fn panel_backup_path(backup_root: &Path, file: &str) -> Result<(PathBuf, &'static str)> {
     if !is_valid_control_snapshot_name(file) {
-        return Err(xpanel_err(ErrorCode::Validation, "Invalid snapshot filename"));
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "Invalid snapshot filename",
+        ));
     }
     let p = backup_root.join(PANEL_BACKUP_SUBDIR).join(file);
     Ok((p, backup_media_type(file)))
 }
 
-pub async fn account_ftp_sessions(executor: &LinuxHostExecutor, username: &str) -> serde_json::Value {
+pub async fn account_ftp_sessions(
+    executor: &LinuxHostExecutor,
+    username: &str,
+) -> serde_json::Value {
     let sessions = if Path::new("/usr/bin/ftpwho").exists() {
         executor
             .run_command(&["/usr/bin/ftpwho".to_string(), "-v".to_string()])
@@ -591,19 +666,58 @@ pub async fn account_cron_action(
     if !is_valid_uuid(cron_id) {
         return Err(xpanel_err(ErrorCode::Validation, "Invalid cron job ID"));
     }
-    let unit = format!("xpanel-cron-{}-{cron_id}.service", account.account.username);
+    let unit = cron_unit_names(&account.account.username, cron_id)?.service;
     if run_now {
+        if account.account.status != AccountStatus::Active {
+            return Err(xpanel_err(
+                ErrorCode::Forbidden,
+                "Account is not active; cannot run cron job",
+            ));
+        }
         let res = executor
-            .run_command(&["/usr/bin/systemctl".to_string(), "start".to_string(), unit.clone()])
+            .run_command(&[
+                "/usr/bin/systemctl".to_string(),
+                "start".to_string(),
+                "--no-block".to_string(),
+                "--".to_string(),
+                unit.clone(),
+            ])
             .await?;
         return Ok(serde_json::json!({ "triggered": res.ok, "unit": unit, "stderr": res.stderr }));
     }
-    let res = executor
-        .run_command(&["/usr/bin/systemctl".to_string(), "status".to_string(), "--no-pager".to_string(), unit.clone()])
+    let show = executor
+        .run_command(&[
+            "/usr/bin/systemctl".to_string(),
+            "show".to_string(),
+            "-p".to_string(),
+            "ActiveState".to_string(),
+            "-p".to_string(),
+            "SubState".to_string(),
+            "-p".to_string(),
+            "Result".to_string(),
+            "--".to_string(),
+            unit.clone(),
+        ])
         .await;
+    let res = executor
+        .run_command(&[
+            "/usr/bin/systemctl".to_string(),
+            "status".to_string(),
+            "--no-pager".to_string(),
+            "--".to_string(),
+            unit.clone(),
+        ])
+        .await;
+    let active_state = show.as_ref().ok().and_then(|s| {
+        s.stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("ActiveState="))
+            .map(|v| v.trim().to_string())
+    });
     Ok(serde_json::json!({
         "unit": unit,
-        "active": res.as_ref().is_ok_and(|r| r.ok),
+        "active": res.as_ref().is_ok_and(|r| r.ok) || matches!(active_state.as_deref(), Some("active" | "activating")),
+        "activeState": active_state,
         "output": res.map(|r| r.stdout).unwrap_or_default(),
     }))
 }
@@ -622,9 +736,25 @@ pub async fn account_network_tool(
         ));
     }
     let argv = match tool {
-        "ping" => vec!["/usr/bin/ping".to_string(), "-c".to_string(), "3".to_string(), "-W".to_string(), "2".to_string(), host.to_string()],
-        "dns" | "dig" => vec!["/usr/bin/dig".to_string(), "+short".to_string(), host.to_string()],
-        "traceroute" => vec!["/usr/bin/traceroute".to_string(), "-m".to_string(), "15".to_string(), host.to_string()],
+        "ping" => vec![
+            "/usr/bin/ping".to_string(),
+            "-c".to_string(),
+            "3".to_string(),
+            "-W".to_string(),
+            "2".to_string(),
+            host.to_string(),
+        ],
+        "dns" | "dig" => vec![
+            "/usr/bin/dig".to_string(),
+            "+short".to_string(),
+            host.to_string(),
+        ],
+        "traceroute" => vec![
+            "/usr/bin/traceroute".to_string(),
+            "-m".to_string(),
+            "15".to_string(),
+            host.to_string(),
+        ],
         _ => return Err(xpanel_err(ErrorCode::NotFound, "Unknown network tool")),
     };
     if !Path::new(&argv[0]).exists() {
@@ -663,8 +793,14 @@ pub async fn handle_db_profiles(
             let key = name
                 .or_else(|| body.get("name").and_then(|v| v.as_str()))
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Valid profile name is required"))?;
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+                .ok_or_else(|| {
+                    xpanel_err(ErrorCode::Validation, "Valid profile name is required")
+                })?;
             let mut val = body.clone();
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("name".into(), serde_json::json!(key));
@@ -676,7 +812,10 @@ pub async fn handle_db_profiles(
         }
         ("DELETE", Some(n), None) => {
             if profiles.remove(n).is_none() {
-                return Err(xpanel_err(ErrorCode::NotFound, "Database profile not found"));
+                return Err(xpanel_err(
+                    ErrorCode::NotFound,
+                    "Database profile not found",
+                ));
             }
             atomic_write_json(Path::new(DB_PROFILES_PATH), &profiles, 0o640)?;
             Ok(serde_json::json!({ "deleted": true, "name": n }))
@@ -686,9 +825,14 @@ pub async fn handle_db_profiles(
                 .get(n)
                 .cloned()
                 .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Database profile not found"))?;
-            Ok(serde_json::json!({ "profile": prof, "action": act, "applied": false, "reason": "Use service reconciler to apply DB profile tuning" }))
+            Ok(
+                serde_json::json!({ "profile": prof, "action": act, "applied": false, "reason": "Use service reconciler to apply DB profile tuning" }),
+            )
         }
-        _ => Err(xpanel_err(ErrorCode::Validation, "Unsupported db-profile request")),
+        _ => Err(xpanel_err(
+            ErrorCode::Validation,
+            "Unsupported db-profile request",
+        )),
     }
 }
 
@@ -722,7 +866,9 @@ pub async fn handle_nic_update(
         return Ok("nochg".to_string());
     };
     let zones = store.list_dns_zones(None)?;
-    let matched = zones.iter().any(|z| fqdn == z.name || fqdn.ends_with(&format!(".{}", z.name)));
+    let matched = zones
+        .iter()
+        .any(|z| fqdn == z.name || fqdn.ends_with(&format!(".{}", z.name)));
     if !matched {
         return Ok("nohost".to_string());
     }

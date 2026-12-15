@@ -10,24 +10,24 @@ use flate2::write::GzEncoder;
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, RenameFlags};
-use nix::sys::stat::{fchmod, fstat, fstatat, futimens, mkdirat, FileStat, Mode};
+use nix::sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, futimens, mkdirat};
 use nix::sys::time::TimeSpec;
-use nix::unistd::{fsync, getegid, geteuid, getpid, syncfs, unlinkat, UnlinkatFlags};
+use nix::unistd::{UnlinkatFlags, fsync, getegid, geteuid, getpid, syncfs, unlinkat};
 use serde_json::Value;
 use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader};
 use time::OffsetDateTime;
-use xpanel_core::protocol::{ArchiveExtraction, MAX_ARCHIVE_BYTES};
 use xpanel_core::ErrorCode;
+use xpanel_core::protocol::{ArchiveExtraction, MAX_ARCHIVE_BYTES};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDateTime, ZipArchive, ZipWriter};
 
 use crate::error::{HelperError, HelperResult};
 use crate::ops_basic::{
-    require_managed_entry, respond_entry_at, scan_copy_source, skipped_tree_name, CopyBudget,
+    CopyBudget, require_managed_entry, respond_entry_at, scan_copy_source, skipped_tree_name,
 };
 use crate::path::{
-    assert_safe_rel_path, generate_random_hex, open_confined_dir, rel_path_within, split_rel_path,
-    StagingGuard, XP_MAX_PATH_BYTES, XP_MAX_TREE_DEPTH, XP_NAME_MAX,
+    StagingGuard, XP_MAX_PATH_BYTES, XP_MAX_TREE_DEPTH, XP_NAME_MAX, assert_safe_rel_path,
+    generate_random_hex, open_confined_dir, rel_path_within, split_rel_path,
 };
 use crate::syscall::{is_dir_mode, is_reg_mode, xp_openat2, xp_renameat2};
 
@@ -218,8 +218,7 @@ fn open_source_dir_stream(dir_fd: BorrowedFd<'_>) -> HelperResult<Dir> {
     let scan_fd = dir_fd
         .try_clone_to_owned()
         .map_err(|e| HelperError::from_io(&e, "dup archive source folder failed"))?;
-    Dir::from_fd(scan_fd)
-        .map_err(|e| HelperError::from_nix(e, "read archive source folder failed"))
+    Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "read archive source folder failed"))
 }
 
 fn archive_add_zip(
@@ -245,7 +244,8 @@ fn archive_add_zip(
         0,
     )
     .map_err(|e| HelperError::from_nix(e, "open archive source failed"))?;
-    let st = fstat(fd.as_fd()).map_err(|e| HelperError::from_nix(e, "inspect archive source failed"))?;
+    let st =
+        fstat(fd.as_fd()).map_err(|e| HelperError::from_nix(e, "inspect archive source failed"))?;
     require_managed_entry(&st, uid)?;
     let add_bytes = if is_reg_mode(st.st_mode) {
         st.st_size.max(0) as u64
@@ -381,7 +381,8 @@ fn archive_add_tar(
         0,
     )
     .map_err(|e| HelperError::from_nix(e, "open archive source failed"))?;
-    let st = fstat(fd.as_fd()).map_err(|e| HelperError::from_nix(e, "inspect archive source failed"))?;
+    let st =
+        fstat(fd.as_fd()).map_err(|e| HelperError::from_nix(e, "inspect archive source failed"))?;
     require_managed_entry(&st, uid)?;
     let add_bytes = if is_reg_mode(st.st_mode) {
         st.st_size.max(0) as u64
@@ -439,7 +440,15 @@ fn archive_add_tar(
                 ));
             }
             let child_rel = format!("{rel}/{child}");
-            archive_add_tar(builder, fd.as_fd(), child, &child_rel, uid, depth + 1, budget)?;
+            archive_add_tar(
+                builder,
+                fd.as_fd(),
+                child,
+                &child_rel,
+                uid,
+                depth + 1,
+                budget,
+            )?;
         }
         return Ok(());
     }
@@ -567,7 +576,12 @@ pub fn op_compress(
             ));
         }
         Err(Errno::ENOENT) => {}
-        Err(e) => return Err(HelperError::from_nix(e, "fstatat archive destination failed")),
+        Err(e) => {
+            return Err(HelperError::from_nix(
+                e,
+                "fstatat archive destination failed",
+            ));
+        }
     }
 
     let max_bytes = archive_byte_ceiling(archive_quota_bytes);
@@ -582,7 +596,11 @@ pub fn op_compress(
         scan_copy_source(src_fd.as_fd(), name, uid, 0, &mut scanned)?;
     }
 
-    let staging_name = format!(".xpanel-tmp-{}-{}", getpid().as_raw(), generate_random_hex());
+    let staging_name = format!(
+        ".xpanel-tmp-{}-{}",
+        getpid().as_raw(),
+        generate_random_hex()
+    );
     let staging_fd = xp_openat2(
         dst_fd.as_fd(),
         &staging_name,
@@ -634,8 +652,11 @@ pub fn op_compress(
     };
 
     let archive_mode = (max_file_mode & 0o640) as libc::mode_t;
-    fchmod(finished_file.as_fd(), Mode::from_bits_truncate(archive_mode))
-        .map_err(|e| HelperError::from_nix(e, "set archive mode failed"))?;
+    fchmod(
+        finished_file.as_fd(),
+        Mode::from_bits_truncate(archive_mode),
+    )
+    .map_err(|e| HelperError::from_nix(e, "set archive mode failed"))?;
     finished_file
         .sync_all()
         .map_err(|e| HelperError::from_io(&e, "fsync archive failed"))?;
@@ -738,17 +759,17 @@ impl Read for MultiBzip2Reader {
 
 enum CodecStream {
     Plain(BufReader<File>),
-    Gzip(MultiGzipReader),
-    Bzip2(MultiBzip2Reader),
-    Zstd(zstd::stream::read::Decoder<'static, BufReader<File>>),
+    Gzip(Box<MultiGzipReader>),
+    Bzip2(Box<MultiBzip2Reader>),
+    Zstd(Box<zstd::stream::read::Decoder<'static, BufReader<File>>>),
 }
 
 impl CodecStream {
     fn open(codec: Codec, file: File) -> HelperResult<Self> {
         match codec {
             Codec::None => Ok(Self::Plain(BufReader::with_capacity(XP_IO_CHUNK, file))),
-            Codec::Gzip => Ok(Self::Gzip(MultiGzipReader::new(file))),
-            Codec::Bzip2 => Ok(Self::Bzip2(MultiBzip2Reader::new(file))),
+            Codec::Gzip => Ok(Self::Gzip(Box::new(MultiGzipReader::new(file)))),
+            Codec::Bzip2 => Ok(Self::Bzip2(Box::new(MultiBzip2Reader::new(file)))),
             Codec::Zstd => {
                 let mut dec = zstd::stream::read::Decoder::new(file).map_err(|_| {
                     HelperError::with_reason(
@@ -766,7 +787,7 @@ impl CodecStream {
                         "the library for this archive format is not available on this server",
                     )
                 })?;
-                Ok(Self::Zstd(dec))
+                Ok(Self::Zstd(Box::new(dec)))
             }
             Codec::Deflate => Err(archive_malformed()),
         }
@@ -872,7 +893,8 @@ impl ExtractState {
 
     fn count(&mut self, declared_bytes: u64) -> HelperResult<()> {
         self.entries += 1;
-        if self.entries > self.max_entries || declared_bytes > self.max_bytes.saturating_sub(self.bytes)
+        if self.entries > self.max_entries
+            || declared_bytes > self.max_bytes.saturating_sub(self.bytes)
         {
             return Err(HelperError::new(
                 ErrorCode::LimitExceeded,
@@ -899,7 +921,9 @@ impl ExtractState {
                 for seg in parent_rel.split('/') {
                     match mkdirat(cur.as_fd(), seg, Mode::from_bits_truncate(0o750)) {
                         Ok(()) | Err(Errno::EEXIST) => {}
-                        Err(e) => return Err(HelperError::from_nix(e, "create archive folder failed")),
+                        Err(e) => {
+                            return Err(HelperError::from_nix(e, "create archive folder failed"));
+                        }
                     }
                     let next = xp_openat2(
                         cur.as_fd(),
@@ -939,13 +963,14 @@ impl ExtractState {
         match mkdirat(parent, leaf.as_str(), safe_mode) {
             Ok(()) => Ok(()),
             Err(Errno::EEXIST) => {
-                let st = fstatat(parent, leaf.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| {
-                    HelperError::new(
-                        ErrorCode::Conflict,
-                        libc::EEXIST,
-                        "archive uses one name for both a file and a folder",
-                    )
-                })?;
+                let st =
+                    fstatat(parent, leaf.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| {
+                        HelperError::new(
+                            ErrorCode::Conflict,
+                            libc::EEXIST,
+                            "archive uses one name for both a file and a folder",
+                        )
+                    })?;
                 if !is_dir_mode(st.st_mode) {
                     return Err(HelperError::new(
                         ErrorCode::Conflict,
@@ -1082,7 +1107,9 @@ fn tar_number(field: &[u8]) -> Option<u64> {
     }
     let mut value: u64 = 0;
     while i < field.len() && field[i] >= b'0' && field[i] <= b'7' {
-        value = value.checked_mul(8)?.checked_add(u64::from(field[i] - b'0'))?;
+        value = value
+            .checked_mul(8)?
+            .checked_add(u64::from(field[i] - b'0'))?;
         i += 1;
     }
     for &b in &field[i..] {
@@ -1319,7 +1346,8 @@ fn extract_tar(x: &mut ExtractState, r: &mut RatioReader, first: &[u8; 512]) -> 
 /* --- Zip extraction --- */
 
 fn extract_zip(x: &mut ExtractState, mut file: File, archive_size: u64) -> HelperResult<()> {
-    file.seek(SeekFrom::Start(0)).map_err(|_| archive_malformed())?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| archive_malformed())?;
     let mut archive = ZipArchive::new(file).map_err(|e| match e {
         zip::result::ZipError::UnsupportedArchive(msg) if msg.contains("multi-disk") => {
             HelperError::new(
@@ -1423,17 +1451,8 @@ fn extract_zip(x: &mut ExtractState, mut file: File, archive_size: u64) -> Helpe
             ));
         }
         declared_total += usize_val;
-        let mtime = entry
-            .last_modified()
-            .map(zip_datetime_to_unix)
-            .unwrap_or(0);
-        entry_meta.push((
-            entry.name_raw().to_vec(),
-            is_dir,
-            mode,
-            usize_val,
-            mtime,
-        ));
+        let mtime = entry.last_modified().map(zip_datetime_to_unix).unwrap_or(0);
+        entry_meta.push((entry.name_raw().to_vec(), is_dir, mode, usize_val, mtime));
     }
 
     if declared_total > XP_ARCHIVE_RATIO_FLOOR
@@ -1542,8 +1561,8 @@ fn publish_staged_children(
     let mut dir = Dir::from_fd(scan_fd)
         .map_err(|e| HelperError::from_nix(e, "read archive staging folder failed"))?;
     for entry_res in dir.iter() {
-        let entry =
-            entry_res.map_err(|e| HelperError::from_nix(e, "read archive staging folder failed"))?;
+        let entry = entry_res
+            .map_err(|e| HelperError::from_nix(e, "read archive staging folder failed"))?;
         let bytes = entry.file_name().to_bytes();
         if bytes == b"." || bytes == b".." {
             continue;
@@ -1564,7 +1583,12 @@ fn publish_staged_children(
                 ));
             }
             Err(Errno::ENOENT) => {}
-            Err(e) => return Err(HelperError::from_nix(e, "inspect destination folder failed")),
+            Err(e) => {
+                return Err(HelperError::from_nix(
+                    e,
+                    "inspect destination folder failed",
+                ));
+            }
         }
     }
 
@@ -1703,7 +1727,11 @@ pub fn op_extract(
         }
     }
 
-    let staging_name = format!(".xpanel-tmp-{}-{}", getpid().as_raw(), generate_random_hex());
+    let staging_name = format!(
+        ".xpanel-tmp-{}-{}",
+        getpid().as_raw(),
+        generate_random_hex()
+    );
     mkdirat(
         stage_parent.as_fd(),
         staging_name.as_str(),
@@ -1753,7 +1781,11 @@ pub fn op_extract(
         } else {
             Codec::None
         };
-        let ratio_base = if codec == Codec::None { 0 } else { archive_size };
+        let ratio_base = if codec == Codec::None {
+            0
+        } else {
+            archive_size
+        };
         let stream = CodecStream::open(codec, archive_file)?;
         let mut r = RatioReader::new(stream, ratio_base);
         let mut first = [0u8; 512];
@@ -1813,6 +1845,11 @@ pub fn op_extract(
         entries: extracted_entries,
         bytes: extracted_bytes,
     };
-    serde_json::to_value(out)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize extraction result"))
+    serde_json::to_value(out).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize extraction result",
+        )
+    })
 }

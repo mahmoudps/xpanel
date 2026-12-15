@@ -129,8 +129,7 @@ pub fn run_pty_bridge(config: PtyBridgeConfig) -> Result<i32, BridgeError> {
     }
 
     // Prepare C strings before forkpty so the child executes strictly async-signal-safe calls.
-    let shell_cstr =
-        CString::new(config.shell.as_bytes()).map_err(|_| BridgeError::InvalidArgs)?;
+    let shell_cstr = CString::new(config.shell.as_bytes()).map_err(|_| BridgeError::InvalidArgs)?;
     let mut argv_cstrs = Vec::with_capacity(config.args.len().max(1));
     if config.args.is_empty() {
         argv_cstrs.push(shell_cstr.clone());
@@ -181,12 +180,11 @@ pub fn run_pty_bridge(config: PtyBridgeConfig) -> Result<i32, BridgeError> {
     let hangup_grace = Duration::from_millis(PTY_HANGUP_GRACE_MS);
 
     loop {
-        if wait_status.is_none() {
-            if let Ok(status) = waitpid(child, Some(WaitPidFlag::WNOHANG)) {
-                if status != WaitStatus::StillAlive {
-                    wait_status = Some(status);
-                }
-            }
+        if wait_status.is_none()
+            && let Ok(status) = waitpid(child, Some(WaitPidFlag::WNOHANG))
+            && status != WaitStatus::StillAlive
+        {
+            wait_status = Some(status);
         }
 
         let master_events = if pending_length > 0 {
@@ -411,14 +409,8 @@ mod tests {
         );
 
         // Zero payload, oversized payload (>4096), unknown type, bad resize length/dimensions.
-        assert_eq!(
-            decode_frame(&[0, 0, 0]),
-            FrameDecodeResult::ProtocolError
-        );
-        assert_eq!(
-            decode_frame(&[0, 16, 1]),
-            FrameDecodeResult::ProtocolError
-        );
+        assert_eq!(decode_frame(&[0, 0, 0]), FrameDecodeResult::ProtocolError);
+        assert_eq!(decode_frame(&[0, 16, 1]), FrameDecodeResult::ProtocolError);
         assert_eq!(
             decode_frame(&[2, 0, 1, 0]),
             FrameDecodeResult::ProtocolError

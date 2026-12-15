@@ -6,16 +6,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use xpanel_core::{Limit, Result};
 
-use crate::dns::{validate_record, DEFAULT_TTL};
-use crate::time_util::parse_ymd;
-use crate::types::{ConfigTest, HostAction, RecordInput, ZoneRecord};
-use crate::validate::{
-    assert_abs_path, assert_line, assert_no_control, assert_str_max, canonical_ipv4,
-    canonical_ipv6, is_dns_label, is_domain_name, normalize_dns_name, normalize_email,
-    normalize_hosted_email, normalize_hostname, normalize_mailbox_local, parse_cidr_strict,
-    service_login, validation_err, invalid,
-};
 use crate::RenderedFile;
+use crate::dns::{DEFAULT_TTL, validate_record};
+use crate::time_util::parse_ymd;
+use crate::types::{AccountRef, ConfigTest, HostAction, RecordInput, XpanelOsProfile, ZoneRecord};
+use crate::validate::{
+    assert_abs_path, assert_account_ref, assert_line, assert_no_control, assert_str_max,
+    canonical_ipv4, canonical_ipv6, invalid, is_dns_label, is_domain_name, normalize_dns_name,
+    normalize_email, normalize_hosted_email, normalize_hostname, normalize_mailbox_local,
+    parse_cidr_strict, service_login, validation_err,
+};
 
 pub const XP_VMAIL_BASE: &str = "/var/vmail";
 pub const XP_DOVECOT_DIR: &str = "/etc/dovecot";
@@ -136,7 +136,11 @@ pub fn dovecot_passwd_line(m: &MailboxInput, vmail_base: Option<&str>) -> Result
         Limit::Unlimited => "userdb_quota_rule=*:bytes=0".to_string(),
         Limit::Bounded(mb) => format!("userdb_quota_rule=*:storage={mb}M"),
     };
-    let allow_nets = if m.suspended { " nopassword nologin" } else { "" };
+    let allow_nets = if m.suspended {
+        " nopassword nologin"
+    } else {
+        ""
+    };
     Ok(format!(
         "{login}:{hash}:{uid}:{gid}::{home}::{quota_rule}{allow_nets}",
         login = service_login(&parts.local, &parts.domain)?,
@@ -580,14 +584,8 @@ pub fn postfix_main_settings(opts: &PostfixMainInput) -> Result<BTreeMap<String,
         "virtual_transport".to_string(),
         "lmtp:unix:private/dovecot-lmtp".to_string(),
     );
-    map.insert(
-        "smtpd_sasl_type".to_string(),
-        "dovecot".to_string(),
-    );
-    map.insert(
-        "smtpd_sasl_path".to_string(),
-        "private/auth".to_string(),
-    );
+    map.insert("smtpd_sasl_type".to_string(), "dovecot".to_string());
+    map.insert("smtpd_sasl_path".to_string(), "private/auth".to_string());
     map.insert("smtpd_sasl_auth_enable".to_string(), "yes".to_string());
     map.insert(
         "smtpd_sender_login_maps".to_string(),
@@ -627,10 +625,7 @@ pub fn render_postfix_main_fragment(opts: &PostfixMainInput) -> Result<RenderedF
 pub fn postconf_action(key: &str, value: &str) -> Result<HostAction> {
     assert_no_control("postconf key", key, 64)?;
     assert_line("postconf value", value, 512)?;
-    if !key
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
+    if !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return Err(invalid("postconf key", key, "must match [A-Za-z0-9_]+"));
     }
     Ok(HostAction::Exec {
@@ -675,36 +670,32 @@ pub fn postfix_client_services(with_submission: bool, with_smtps: bool) -> Strin
     out.join("\n")
 }
 
-pub fn replace_managed_block(
-    existing: &str,
-    marker_id: &str,
-    body: &str,
-) -> Result<String> {
+pub fn replace_managed_block(existing: &str, marker_id: &str, body: &str) -> Result<String> {
     assert_line("marker_id", marker_id, 64)?;
     let begin = format!("# BEGIN XPANEL {marker_id}");
     let end = format!("# END XPANEL {marker_id}");
     let block = format!("{begin}\n{}\n{end}", body.trim_end());
 
-    if let Some(b_pos) = existing.find(&begin) {
-        if let Some(e_rel) = existing[b_pos..].find(&end) {
-            let e_pos = b_pos + e_rel + end.len();
-            let prefix = existing[..b_pos].trim_end_matches('\n');
-            let suffix = existing[e_pos..].trim_start_matches('\n');
-            let mut out = String::new();
-            if !prefix.is_empty() {
-                out.push_str(prefix);
+    if let Some(b_pos) = existing.find(&begin)
+        && let Some(e_rel) = existing[b_pos..].find(&end)
+    {
+        let e_pos = b_pos + e_rel + end.len();
+        let prefix = existing[..b_pos].trim_end_matches('\n');
+        let suffix = existing[e_pos..].trim_start_matches('\n');
+        let mut out = String::new();
+        if !prefix.is_empty() {
+            out.push_str(prefix);
+            out.push('\n');
+        }
+        out.push_str(&block);
+        out.push('\n');
+        if !suffix.is_empty() {
+            out.push_str(suffix);
+            if !suffix.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str(&block);
-            out.push('\n');
-            if !suffix.is_empty() {
-                out.push_str(suffix);
-                if !suffix.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            return Ok(out);
         }
+        return Ok(out);
     }
     let trimmed = existing.trim_end_matches('\n');
     if trimmed.is_empty() {
@@ -818,7 +809,8 @@ pub fn render_domain_forwarders_map(
         path.unwrap_or("/etc/postfix/domain_forwarders"),
     )?;
     let mut seen = BTreeSet::new();
-    let mut lines = vec!["# Managed by xPanel — domain-level forwarders (virtual_alias_maps)".to_string()];
+    let mut lines =
+        vec!["# Managed by xPanel — domain-level forwarders (virtual_alias_maps)".to_string()];
     for entry in entries {
         let src = normalize_hostname(&entry.source_domain, "sourceDomain")?;
         let dst = normalize_hostname(&entry.target_domain, "targetDomain")?;
@@ -920,7 +912,12 @@ fn default_relay_port() -> u16 {
 
 pub fn render_mta_advanced_config(opts: &MtaAdvancedInput) -> Result<Vec<RenderedFile>> {
     let mut main_lines = vec!["# Managed by xPanel — advanced MTA settings".to_string()];
-    if let Some(rh) = opts.relay_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(rh) = opts
+        .relay_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let host = normalize_hostname(rh, "relay_host")?;
         if opts.relay_port == 0 {
             return Err(invalid("relay_port", "0", "port must be 1..=65535"));
@@ -936,7 +933,7 @@ pub fn render_mta_advanced_config(opts: &MtaAdvancedInput) -> Result<Vec<Rendere
     }
     if let Some(rate) = opts.rate_limit_per_hour {
         let per_min = (rate / 60).max(1);
-        main_lines.push(format!("anvil_rate_time_unit = 60s"));
+        main_lines.push("anvil_rate_time_unit = 60s".to_string());
         main_lines.push(format!("smtpd_client_message_rate_limit = {per_min}"));
     }
     if !opts.rbl_hosts.is_empty() {
@@ -972,9 +969,7 @@ pub fn render_mta_advanced_config(opts: &MtaAdvancedInput) -> Result<Vec<Rendere
 
 fn sieve_quote(v: &str, what: &str) -> Result<String> {
     assert_str_max(what, v, 4096)?;
-    let escaped = v
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+    let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
     Ok(format!("\"{escaped}\""))
 }
 
@@ -1051,17 +1046,21 @@ pub fn render_vacation_sieve(v: &VacationInput) -> Result<String> {
         return Ok(String::new());
     }
     if v.days == 0 || v.days > 90 {
-        return Err(invalid("vacation days", &v.days.to_string(), "must be 1..=90"));
+        return Err(invalid(
+            "vacation days",
+            &v.days.to_string(),
+            "must be 1..=90",
+        ));
     }
-    if let Some(sd) = &v.start_date {
-        if parse_ymd(sd).is_none() {
-            return Err(invalid("vacation startDate", sd, "must be YYYY-MM-DD"));
-        }
+    if let Some(sd) = &v.start_date
+        && parse_ymd(sd).is_none()
+    {
+        return Err(invalid("vacation startDate", sd, "must be YYYY-MM-DD"));
     }
-    if let Some(ed) = &v.end_date {
-        if parse_ymd(ed).is_none() {
-            return Err(invalid("vacation endDate", ed, "must be YYYY-MM-DD"));
-        }
+    if let Some(ed) = &v.end_date
+        && parse_ymd(ed).is_none()
+    {
+        return Err(invalid("vacation endDate", ed, "must be YYYY-MM-DD"));
     }
     let subj = sieve_quote(&v.subject, "vacation subject")?;
     let body = sieve_quote(&v.body, "vacation body")?;
@@ -1075,7 +1074,10 @@ pub fn render_vacation_sieve(v: &VacationInput) -> Result<String> {
     } else {
         format!(" :addresses [{}]", addrs.join(", "))
     };
-    let mut block = format!("vacation :days {}{addr_clause} :subject {subj} {body};", v.days);
+    let mut block = format!(
+        "vacation :days {}{addr_clause} :subject {subj} {body};",
+        v.days
+    );
     if let (Some(sd), Some(ed)) = (&v.start_date, &v.end_date) {
         block = format!(
             "if allof (currentdate :value \"ge\" \"date\" \"{sd}\", currentdate :value \"le\" \"date\" \"{ed}\") {{\n  {block}\n}}"
@@ -1186,11 +1188,11 @@ pub fn render_sieve_script(
     }
     if !rules.is_empty() {
         let filters = render_sieve_filter_script(rules)?;
-        if let Some(rest) = filters.strip_prefix("require [") {
-            if let Some((_, body)) = rest.split_once("];\n\n") {
-                requires.insert("fileinto");
-                sections.push(body.trim_end().to_string());
-            }
+        if let Some(rest) = filters.strip_prefix("require [")
+            && let Some((_, body)) = rest.split_once("];\n\n")
+        {
+            requires.insert("fileinto");
+            sections.push(body.trim_end().to_string());
         }
     }
     if sections.is_empty() {
@@ -1204,11 +1206,7 @@ pub fn render_sieve_script(
     ))
 }
 
-pub fn sieve_file(
-    email: &str,
-    script: &str,
-    vmail_base: Option<&str>,
-) -> Result<RenderedFile> {
+pub fn sieve_file(email: &str, script: &str, vmail_base: Option<&str>) -> Result<RenderedFile> {
     let parts = normalize_hosted_email(email, "mailbox email")?;
     let base = assert_abs_path("vmail_base", vmail_base.unwrap_or(XP_VMAIL_BASE))?;
     Ok(RenderedFile {
@@ -1245,11 +1243,7 @@ pub fn sieve_config_test(script_path: &str) -> Result<ConfigTest> {
     let p = assert_abs_path("script_path", script_path)?;
     Ok(ConfigTest {
         name: "sievec".to_string(),
-        argv: vec![
-            "sievec".to_string(),
-            p.to_string(),
-            "/dev/null".to_string(),
-        ],
+        argv: vec!["sievec".to_string(), p.to_string(), "/dev/null".to_string()],
     })
 }
 
@@ -1288,4 +1282,698 @@ fn normalize_zone_local(zone: &str) -> Result<String> {
         return normalize_hostname(zone, "zone");
     }
     normalize_hostname(zone, "zone")
+}
+
+// =================================================================================================
+// Dovecot Sieve `execute :pipe` renderers: xpanel-boxtrapper & xpanel-list-gate
+// =================================================================================================
+
+pub const SIEVE_EXECUTE_BIN_DIR: &str = "/usr/local/sbin/xpanel-sieve-execute";
+pub const BOXTRAPPER_PROGRAM_NAME: &str = "xpanel-boxtrapper";
+pub const BOXTRAPPER_PROGRAM: &str = "/usr/local/sbin/xpanel-sieve-execute/xpanel-boxtrapper";
+pub const LIST_GATE_PROGRAM_NAME: &str = "xpanel-list-gate";
+pub const LIST_GATE_PROGRAM: &str = "/usr/local/sbin/xpanel-sieve-execute/xpanel-list-gate";
+pub const MAX_SIEVE_REDIRECTS: usize = 4;
+pub const LIST_GATE_QUOTA_MB: u64 = 256;
+
+const SIEVE_EXECUTE_SETTINGS: &str = "  sieve_plugins = sieve_extprograms\n\
+  sieve_global_extensions = +vnd.dovecot.execute\n\
+  sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute\n\
+  sieve_execute_input_eol = lf\n\
+  sieve_execute_exec_timeout = 30s\n";
+
+pub fn mailbox_policy_sieve_dir(os: &XpanelOsProfile) -> Result<String> {
+    let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
+    Ok(format!("{dovecot_dir}/xpanel/sieve"))
+}
+
+pub fn render_dovecot_policy_sieve_conf(
+    os: &XpanelOsProfile,
+    execute: bool,
+) -> Result<RenderedFile> {
+    let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
+    let sieve_dir = mailbox_policy_sieve_dir(os)?;
+    let extra = if execute { SIEVE_EXECUTE_SETTINGS } else { "" };
+    let content = format!(
+        "# managed by xPanel: Sieve during delivery, mailbox spam policy before the mailbox's own filters\n\
+protocol lmtp {{\n\
+  mail_plugins = $mail_plugins sieve\n\
+}}\n\n\
+plugin {{\n\
+  sieve = file:~/mail/%Ld/%Ln/sieve;active=~/mail/%Ld/%Ln/.dovecot.sieve\n\
+  sieve_before = {sieve_dir}/%Ld/%Ln.sieve\n\
+  sieve_before2 = {sieve_dir}/%Ld/%Ln.boxtrapper.sieve\n\
+  sieve_extensions = +vacation-seconds\n\
+  sieve_max_script_size = 1M\n\
+  sieve_max_actions = 32\n\
+  sieve_max_redirects = {MAX_SIEVE_REDIRECTS}\n\
+  sieve_vacation_min_period = 1h\n\
+{extra}}}\n"
+    );
+    Ok(RenderedFile {
+        path: format!("{dovecot_dir}/conf.d/95-xpanel-sieve.conf"),
+        content,
+        mode: 0o644,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SieveExecutePaths {
+    pub script: String,
+    pub rules: String,
+    pub binary: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SieveExecuteRenderBundle {
+    pub files: Vec<RenderedFile>,
+    pub pre_actions: Vec<HostAction>,
+    pub post_actions: Vec<HostAction>,
+    pub execute: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTrapperTemplate {
+    pub subject: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTrapperTemplates {
+    pub verify: BoxTrapperTemplate,
+    pub released: BoxTrapperTemplate,
+    pub failed: BoxTrapperTemplate,
+    pub deny: BoxTrapperTemplate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTrapperRules {
+    pub mailbox: String,
+    pub store: String,
+    pub extra_addresses: Vec<String>,
+    pub display_name: String,
+    pub retention_days: u32,
+    pub spam_bypass: Option<i32>,
+    pub auto_allow_sent: bool,
+    pub allow_by_association: bool,
+    pub daily_notices: u32,
+    pub templates: BoxTrapperTemplates,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTrapperMailbox {
+    pub address: String,
+    pub account: AccountRef,
+    pub rules: BoxTrapperRules,
+    #[serde(default)]
+    pub forward: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTrapperRenderInput {
+    pub program: String,
+    #[serde(default)]
+    pub mailboxes: Vec<BoxTrapperMailbox>,
+}
+
+pub fn boxtrapper_paths(dir: &str, domain: &str, local: &str) -> Result<SieveExecutePaths> {
+    let base = assert_abs_path("sieve policy dir", dir)?;
+    let dom = normalize_hostname(domain, "mailbox domain")?;
+    let loc = normalize_mailbox_local(local, "mailbox local-part")?;
+    Ok(SieveExecutePaths {
+        script: format!("{base}/{dom}/{loc}.boxtrapper.sieve"),
+        rules: format!("{base}/{dom}/{loc}.boxtrapper.json"),
+        binary: format!("{base}/{dom}/{loc}.boxtrapper.svbin"),
+    })
+}
+
+pub fn render_boxtrapper_script(rules_path: &str, forward: &[String]) -> Result<String> {
+    let clean_rules = assert_abs_path("rules_path", rules_path)?;
+    if forward.len() > MAX_SIEVE_REDIRECTS {
+        return Err(validation_err("boxtrapper_forward_limit"));
+    }
+    let mut requires = vec![
+        sieve_quote("vnd.dovecot.execute", "sieve requirement")?,
+        sieve_quote("variables", "sieve requirement")?,
+    ];
+    if !forward.is_empty() {
+        requires.push(sieve_quote("copy", "sieve requirement")?);
+    }
+    let q_prog = sieve_quote(BOXTRAPPER_PROGRAM_NAME, "sieve execute program")?;
+    let q_rules = sieve_quote(clean_rules, "rules_path")?;
+
+    let mut lines = vec![
+        "# managed by xPanel: BoxTrapper, after the mailbox spam policy and before the mailbox's own filters".to_string(),
+        format!("require [{}];", requires.join(", ")),
+        format!("if execute :pipe :output \"boxtrapper\" {q_prog} [\"filter\", {q_rules}] {{"),
+        "  if string :is \"${boxtrapper}\" \"hold\" {".to_string(),
+        "    discard;".to_string(),
+        "    stop;".to_string(),
+        "  }".to_string(),
+    ];
+    if !forward.is_empty() {
+        lines.push("  if string :is \"${boxtrapper}\" \"allow\" {".to_string());
+        for addr in forward {
+            let parsed = normalize_email(addr, "boxtrapper forward address")?;
+            let q_addr = sieve_quote(
+                &service_login(&parsed.local, &parsed.domain)?,
+                "forward address",
+            )?;
+            lines.push(format!("    redirect :copy {q_addr};"));
+        }
+        lines.push("  }".to_string());
+    }
+    lines.push("}".to_string());
+    lines.push(String::new());
+    Ok(lines.join("\n"))
+}
+
+pub fn render_boxtrapper(
+    os: &XpanelOsProfile,
+    input: Option<&BoxTrapperRenderInput>,
+) -> Result<SieveExecuteRenderBundle> {
+    let Some(inp) = input else {
+        return Ok(SieveExecuteRenderBundle::default());
+    };
+    if inp.program.is_empty() {
+        return Err(validation_err("boxtrapper program is required"));
+    }
+    let dir = mailbox_policy_sieve_dir(os)?;
+    let mut pre_actions = vec![
+        HostAction::EnsureDir {
+            path: SIEVE_EXECUTE_BIN_DIR.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+        HostAction::EnsureDir {
+            path: dir.clone(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+    ];
+    let mut files = vec![RenderedFile {
+        path: BOXTRAPPER_PROGRAM.to_string(),
+        content: inp.program.clone(),
+        mode: 0o755,
+    }];
+    let mut post_actions = Vec::new();
+    let mut domains: BTreeMap<String, String> = BTreeMap::new();
+
+    for box_cfg in &inp.mailboxes {
+        assert_account_ref(&box_cfg.account)?;
+        let parts = normalize_hosted_email(&box_cfg.address, "mailbox")?;
+        if box_cfg.forward.len() > MAX_SIEVE_REDIRECTS {
+            return Err(validation_err("boxtrapper_forward_limit"));
+        }
+        domains.insert(parts.domain.clone(), box_cfg.account.username.clone());
+        let paths = boxtrapper_paths(&dir, &parts.domain, &parts.local)?;
+        let rules_json = serde_json::to_string(&box_cfg.rules)
+            .map_err(|e| validation_err(format!("failed serializing boxtrapper rules: {e}")))?;
+        let script = render_boxtrapper_script(&paths.rules, &box_cfg.forward)?;
+        files.push(RenderedFile {
+            path: paths.rules,
+            content: rules_json,
+            mode: 0o640,
+        });
+        files.push(RenderedFile {
+            path: paths.script.clone(),
+            content: script,
+            mode: 0o640,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/sievec".to_string(),
+                "-P".to_string(),
+                "sieve_extprograms".to_string(),
+                "-x".to_string(),
+                "+vnd.dovecot.execute".to_string(),
+                paths.script,
+            ],
+            run_as_user: None,
+            creates: None,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/chown".to_string(),
+                format!("root:{}", box_cfg.account.username),
+                paths.binary.clone(),
+            ],
+            run_as_user: None,
+            creates: None,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/chmod".to_string(),
+                "0640".to_string(),
+                paths.binary,
+            ],
+            run_as_user: None,
+            creates: None,
+        });
+    }
+
+    for (domain, group) in domains {
+        pre_actions.push(HostAction::EnsureDir {
+            path: format!("{dir}/{domain}"),
+            mode: 0o750,
+            owner: "root".to_string(),
+            group,
+        });
+    }
+
+    Ok(SieveExecuteRenderBundle {
+        files,
+        pre_actions,
+        post_actions,
+        execute: !inp.mailboxes.is_empty(),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListPostingAction {
+    Hold,
+    Reject,
+    Discard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListPostingPolicy {
+    Open,
+    Members,
+    Moderated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListGateRules {
+    pub address: String,
+    pub store: String,
+    pub members: Vec<String>,
+    pub moderators: Vec<String>,
+    pub moderated_members: Vec<String>,
+    pub posting: ListPostingPolicy,
+    pub non_member_action: ListPostingAction,
+    pub member_action: ListPostingAction,
+    pub accept_senders: Vec<String>,
+    pub hold_senders: Vec<String>,
+    pub reject_senders: Vec<String>,
+    pub discard_senders: Vec<String>,
+    pub max_message_kb: u64,
+    pub notify_moderators: bool,
+    pub notify_sender: bool,
+    pub retention_days: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListGateList {
+    pub gate: String,
+    pub account: AccountRef,
+    pub rules: ListGateRules,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListGateRenderInput {
+    pub program: String,
+    #[serde(default)]
+    pub lists: Vec<ListGateList>,
+}
+
+pub fn is_valid_autoreply_address(addr: &str) -> bool {
+    let Some((local, domain)) = addr.split_once('@') else {
+        return false;
+    };
+    let Some(local_hex) = local.strip_prefix('r') else {
+        return false;
+    };
+    let Some(dom_prefix) = domain.strip_suffix(".autoreply.xpanel.invalid") else {
+        return false;
+    };
+    let Some(dom_hex) = dom_prefix.strip_prefix('a') else {
+        return false;
+    };
+    local_hex.len() == 20
+        && local_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && dom_hex.len() == 16
+        && dom_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn gate_parts(gate: &str) -> Result<(String, String)> {
+    if !is_valid_autoreply_address(gate) {
+        return Err(invalid("list gate user", gate, "is not a hidden user"));
+    }
+    let (local, domain) = gate
+        .split_once('@')
+        .ok_or_else(|| invalid("list gate user", gate, "is not a hidden user"))?;
+    Ok((local.to_string(), domain.to_string()))
+}
+
+pub fn list_gate_paths(dir: &str, gate: &str) -> Result<SieveExecutePaths> {
+    let base = assert_abs_path("sieve policy dir", dir)?;
+    let (local, domain) = gate_parts(gate)?;
+    Ok(SieveExecutePaths {
+        script: format!("{base}/{domain}/{local}.sieve"),
+        rules: format!("{base}/{domain}/{local}.list.json"),
+        binary: format!("{base}/{domain}/{local}.svbin"),
+    })
+}
+
+pub fn render_list_gate_script(rules_path: &str) -> Result<String> {
+    let clean_rules = assert_abs_path("rules_path", rules_path)?;
+    let q_prog = sieve_quote(LIST_GATE_PROGRAM_NAME, "sieve execute program")?;
+    let q_rules = sieve_quote(clean_rules, "rules_path")?;
+    Ok(format!(
+        "# managed by xPanel: posting check of a mailing list\n\
+require [\"vnd.dovecot.execute\"];\n\
+if execute :pipe {q_prog} [\"filter\", {q_rules}] {{\n\
+  discard;\n\
+  stop;\n\
+}}\n"
+    ))
+}
+
+pub fn render_list_gate(
+    os: &XpanelOsProfile,
+    input: Option<&ListGateRenderInput>,
+) -> Result<SieveExecuteRenderBundle> {
+    let Some(inp) = input else {
+        return Ok(SieveExecuteRenderBundle::default());
+    };
+    if inp.program.is_empty() {
+        return Err(validation_err("list gate program is required"));
+    }
+    let dir = mailbox_policy_sieve_dir(os)?;
+    let mut pre_actions = vec![
+        HostAction::EnsureDir {
+            path: SIEVE_EXECUTE_BIN_DIR.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+        HostAction::EnsureDir {
+            path: dir.clone(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+    ];
+    let mut files = vec![RenderedFile {
+        path: LIST_GATE_PROGRAM.to_string(),
+        content: inp.program.clone(),
+        mode: 0o755,
+    }];
+    let mut post_actions = Vec::new();
+    let mut domains: BTreeMap<String, String> = BTreeMap::new();
+
+    for list in &inp.lists {
+        assert_account_ref(&list.account)?;
+        let (_, domain) = gate_parts(&list.gate)?;
+        domains.insert(domain, list.account.username.clone());
+        let paths = list_gate_paths(&dir, &list.gate)?;
+        let rules_json = serde_json::to_string(&list.rules)
+            .map_err(|e| validation_err(format!("failed serializing list gate rules: {e}")))?;
+        let script = render_list_gate_script(&paths.rules)?;
+        files.push(RenderedFile {
+            path: paths.rules,
+            content: rules_json,
+            mode: 0o640,
+        });
+        files.push(RenderedFile {
+            path: paths.script.clone(),
+            content: script,
+            mode: 0o640,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/sievec".to_string(),
+                "-P".to_string(),
+                "sieve_extprograms".to_string(),
+                "-x".to_string(),
+                "+vnd.dovecot.execute".to_string(),
+                paths.script,
+            ],
+            run_as_user: None,
+            creates: None,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/chown".to_string(),
+                format!("root:{}", list.account.username),
+                paths.binary.clone(),
+            ],
+            run_as_user: None,
+            creates: None,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/chmod".to_string(),
+                "0640".to_string(),
+                paths.binary,
+            ],
+            run_as_user: None,
+            creates: None,
+        });
+    }
+
+    for (domain, group) in domains {
+        pre_actions.push(HostAction::EnsureDir {
+            path: format!("{dir}/{domain}"),
+            mode: 0o750,
+            owner: "root".to_string(),
+            group,
+        });
+    }
+
+    Ok(SieveExecuteRenderBundle {
+        files,
+        pre_actions,
+        post_actions,
+        execute: !inp.lists.is_empty(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::profile_for_supported_os;
+    use crate::{SupportedOs, SupportedOsId};
+    use xpanel_core::OsFamily;
+
+    fn sample_os() -> XpanelOsProfile {
+        profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Ubuntu,
+            version_id: "24.04".to_string(),
+            major: 24,
+            codename: "noble".to_string(),
+        })
+        .unwrap()
+    }
+
+    fn sample_account_ref() -> AccountRef {
+        AccountRef {
+            username: "alice".to_string(),
+            uid: 20_000,
+            gid: 20_000,
+            home: "/home/alice".to_string(),
+        }
+    }
+
+    #[test]
+    fn dovecot_policy_sieve_conf_toggles_execute_extprograms() {
+        let os = sample_os();
+        let plain = render_dovecot_policy_sieve_conf(&os, false).unwrap();
+        assert_eq!(plain.path, "/etc/dovecot/conf.d/95-xpanel-sieve.conf");
+        assert!(
+            plain
+                .content
+                .contains("sieve_before2 = /etc/dovecot/xpanel/sieve/%Ld/%Ln.boxtrapper.sieve")
+        );
+        assert!(!plain.content.contains("sieve_execute_bin_dir"));
+
+        let exec = render_dovecot_policy_sieve_conf(&os, true).unwrap();
+        assert!(exec.content.contains("sieve_plugins = sieve_extprograms"));
+        assert!(
+            exec.content
+                .contains("sieve_global_extensions = +vnd.dovecot.execute")
+        );
+        assert!(
+            exec.content
+                .contains("sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute")
+        );
+    }
+
+    #[test]
+    fn render_boxtrapper_produces_execute_pipe_script_and_actions() {
+        let os = sample_os();
+        let bundle = render_boxtrapper(
+            &os,
+            Some(&BoxTrapperRenderInput {
+                program: "#!/bin/sh\nexit 1\n".to_string(),
+                mailboxes: vec![BoxTrapperMailbox {
+                    address: "info@example.com".to_string(),
+                    account: sample_account_ref(),
+                    rules: BoxTrapperRules {
+                        mailbox: "info@example.com".to_string(),
+                        store: "/home/alice/mail/example.com/info/boxtrapper".to_string(),
+                        extra_addresses: vec![],
+                        display_name: "Info".to_string(),
+                        retention_days: 14,
+                        spam_bypass: Some(5),
+                        auto_allow_sent: true,
+                        allow_by_association: false,
+                        daily_notices: 1,
+                        templates: BoxTrapperTemplates {
+                            verify: BoxTrapperTemplate {
+                                subject: "Verify".to_string(),
+                                body: "Reply".to_string(),
+                            },
+                            released: BoxTrapperTemplate {
+                                subject: "Released".to_string(),
+                                body: "Delivered".to_string(),
+                            },
+                            failed: BoxTrapperTemplate {
+                                subject: "Failed".to_string(),
+                                body: "Failed".to_string(),
+                            },
+                            deny: BoxTrapperTemplate {
+                                subject: "Denied".to_string(),
+                                body: "Denied".to_string(),
+                            },
+                        },
+                    },
+                    forward: vec!["copy@example.com".to_string()],
+                }],
+            }),
+        )
+        .unwrap();
+
+        assert!(bundle.execute);
+        let prog = bundle
+            .files
+            .iter()
+            .find(|f| f.path == BOXTRAPPER_PROGRAM)
+            .unwrap();
+        assert_eq!(prog.mode, 0o755);
+        let script = bundle
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/dovecot/xpanel/sieve/example.com/info.boxtrapper.sieve")
+            .unwrap();
+        assert_eq!(script.mode, 0o640);
+        assert!(
+            script
+                .content
+                .contains("require [\"vnd.dovecot.execute\", \"variables\", \"copy\"];")
+        );
+        assert!(script.content.contains("if execute :pipe :output \"boxtrapper\" \"xpanel-boxtrapper\" [\"filter\", \"/etc/dovecot/xpanel/sieve/example.com/info.boxtrapper.json\"]"));
+        assert!(
+            script
+                .content
+                .contains("redirect :copy \"copy@example.com\";")
+        );
+        assert_eq!(bundle.post_actions.len(), 3);
+    }
+
+    #[test]
+    fn render_list_gate_validates_gate_and_renders_execute_pipe() {
+        let os = sample_os();
+        let gate_addr = "r0123456789abcdef0123@a0123456789abcdef.autoreply.xpanel.invalid";
+        let bundle = render_list_gate(
+            &os,
+            Some(&ListGateRenderInput {
+                program: "#!/bin/sh\nexit 1\n".to_string(),
+                lists: vec![ListGateList {
+                    gate: gate_addr.to_string(),
+                    account: sample_account_ref(),
+                    rules: ListGateRules {
+                        address: "team@example.com".to_string(),
+                        store: "/home/alice/mail/example.com/team/listgate".to_string(),
+                        members: vec!["a@example.com".to_string()],
+                        moderators: vec!["mod@example.com".to_string()],
+                        moderated_members: vec![],
+                        posting: ListPostingPolicy::Members,
+                        non_member_action: ListPostingAction::Hold,
+                        member_action: ListPostingAction::Hold,
+                        accept_senders: vec![],
+                        hold_senders: vec![],
+                        reject_senders: vec![],
+                        discard_senders: vec![],
+                        max_message_kb: 1024,
+                        notify_moderators: true,
+                        notify_sender: false,
+                        retention_days: 7,
+                    },
+                }],
+            }),
+        )
+        .unwrap();
+
+        assert!(bundle.execute);
+        let prog = bundle
+            .files
+            .iter()
+            .find(|f| f.path == LIST_GATE_PROGRAM)
+            .unwrap();
+        assert_eq!(prog.mode, 0o755);
+        let script = bundle
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/dovecot/xpanel/sieve/a0123456789abcdef.autoreply.xpanel.invalid/r0123456789abcdef0123.sieve")
+            .unwrap();
+        assert!(
+            script
+                .content
+                .contains("require [\"vnd.dovecot.execute\"];")
+        );
+        assert!(script.content.contains("if execute :pipe \"xpanel-list-gate\" [\"filter\", \"/etc/dovecot/xpanel/sieve/a0123456789abcdef.autoreply.xpanel.invalid/r0123456789abcdef0123.list.json\"]"));
+
+        assert!(
+            render_list_gate(
+                &os,
+                Some(&ListGateRenderInput {
+                    program: "#!/bin/sh\nexit 1\n".to_string(),
+                    lists: vec![ListGateList {
+                        gate: "not-a-hidden-gate@example.com".to_string(),
+                        account: sample_account_ref(),
+                        rules: ListGateRules {
+                            address: "team@example.com".to_string(),
+                            store: "/home/alice/mail/example.com/team/listgate".to_string(),
+                            members: vec![],
+                            moderators: vec![],
+                            moderated_members: vec![],
+                            posting: ListPostingPolicy::Open,
+                            non_member_action: ListPostingAction::Discard,
+                            member_action: ListPostingAction::Hold,
+                            accept_senders: vec![],
+                            hold_senders: vec![],
+                            reject_senders: vec![],
+                            discard_senders: vec![],
+                            max_message_kb: 0,
+                            notify_moderators: false,
+                            notify_sender: false,
+                            retention_days: 0,
+                        },
+                    }],
+                }),
+            )
+            .is_err()
+        );
+    }
 }

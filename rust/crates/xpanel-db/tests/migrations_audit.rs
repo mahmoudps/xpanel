@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS xpanel_schema_migrations (
 ";
 
 fn migrations_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../packages/db/src/migrations")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/migrations")
 }
 
 fn normalize_sql(raw: &str) -> String {
@@ -137,6 +137,7 @@ fn strip_internal_audit_meta(detail: &Map<String, Value>) -> Map<String, Value> 
     copy
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_audit_entry_hash(
     seq: u64,
     event_uid: &str,
@@ -186,7 +187,7 @@ fn verify_audit_log_status(conn: &Connection) -> AuditChainStatus {
         .prepare("SELECT id, at, actor, principal_id, ip, action, target, detail, outcome FROM audit_log ORDER BY id ASC")
         .expect("prepare audit_log query");
 
-    let rows: Vec<(
+    type AuditLogRow = (
         i64,
         String,
         String,
@@ -196,7 +197,8 @@ fn verify_audit_log_status(conn: &Connection) -> AuditChainStatus {
         String,
         String,
         String,
-    )> = stmt
+    );
+    let rows: Vec<AuditLogRow> = stmt
         .query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -311,6 +313,7 @@ fn verify_audit_log_status(conn: &Connection) -> AuditChainStatus {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_chained_audit_row(
     conn: &Connection,
     seq: u64,
@@ -392,12 +395,21 @@ fn all_eight_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
         .collect();
 
     for expected in OPERATIONAL_TABLES {
-        assert!(tables.contains(*expected), "missing operational table {expected}");
+        assert!(
+            tables.contains(*expected),
+            "missing operational table {expected}"
+        );
     }
     for expected in DERIVED_INDEX_TABLES {
-        assert!(tables.contains(*expected), "missing derived index table {expected}");
+        assert!(
+            tables.contains(*expected),
+            "missing derived index table {expected}"
+        );
     }
-    assert!(tables.contains("search_fts"), "missing FTS5 virtual table search_fts");
+    assert!(
+        tables.contains("search_fts"),
+        "missing FTS5 virtual table search_fts"
+    );
 
     // Verify DbConfig contract defaults
     let cfg = DbConfig {
@@ -500,8 +512,11 @@ fn foreign_key_enforcement_cascade_deletes_and_immutability_triggers() {
     )
     .expect("insert security_question");
 
-    conn.execute("DELETE FROM principals WHERE id = ?1", params![principal_id])
-        .expect("delete principal cascades");
+    conn.execute(
+        "DELETE FROM principals WHERE id = ?1",
+        params![principal_id],
+    )
+    .expect("delete principal cascades");
 
     for table in ["sessions", "mailbox_sessions", "security_questions"] {
         let count: i64 = conn
@@ -519,12 +534,16 @@ fn foreign_key_enforcement_cascade_deletes_and_immutability_triggers() {
     .expect("insert operational_identity");
 
     assert!(
-        conn.execute("UPDATE operational_identity SET legacy_import_count = 1", [])
-            .is_err(),
+        conn.execute(
+            "UPDATE operational_identity SET legacy_import_count = 1",
+            []
+        )
+        .is_err(),
         "operational_identity must forbid UPDATE"
     );
     assert!(
-        conn.execute("DELETE FROM operational_identity", []).is_err(),
+        conn.execute("DELETE FROM operational_identity", [])
+            .is_err(),
         "operational_identity must forbid DELETE"
     );
 }
@@ -577,7 +596,8 @@ fn tamper_evident_audit_hash_chain_verification_detects_tampering() {
         "audit_log_no_update trigger must reject direct UPDATE"
     );
     assert!(
-        conn.execute("DELETE FROM audit_log WHERE id = 2", []).is_err(),
+        conn.execute("DELETE FROM audit_log WHERE id = 2", [])
+            .is_err(),
         "audit_log_no_delete trigger must reject direct DELETE"
     );
 
@@ -605,7 +625,9 @@ fn tamper_evident_audit_hash_chain_verification_detects_tampering() {
     assert_eq!(verify_audit_log_status(&conn).status, "verified");
 
     let row3_detail: String = conn
-        .query_row("SELECT detail FROM audit_log WHERE id = 3", [], |r| r.get(0))
+        .query_row("SELECT detail FROM audit_log WHERE id = 3", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     let mut row3_map: Map<String, Value> = serde_json::from_str(&row3_detail).unwrap();
     row3_map.insert("domain".into(), json!("evil.example.test"));
@@ -763,14 +785,16 @@ fn durable_audit_append_verify_chain_replay_and_file_guard() {
 
     // Replay durable log into a fresh Db index and confirm idempotency
     let replay_db = Db::open_test().expect("open fresh replay DB");
-    let (indexed, skipped, quarantined) = replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
-        .expect("replay_audit_log_to_index");
+    let (indexed, skipped, quarantined) =
+        replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
+            .expect("replay_audit_log_to_index");
     assert_eq!(indexed, 3);
     assert_eq!(skipped, 0);
     assert_eq!(quarantined, None);
 
-    let (indexed2, skipped2, _) = replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
-        .expect("idempotent second replay");
+    let (indexed2, skipped2, _) =
+        replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
+            .expect("idempotent second replay");
     assert_eq!(indexed2, 0);
     assert_eq!(skipped2, 3);
 

@@ -258,7 +258,10 @@ where
 }
 
 fn is_lower_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Verifies that a `StateSnapshot` is checksum-coherent, UID-allocator-coherent,
@@ -282,8 +285,7 @@ pub fn verify_snapshot_coherence(snapshot: &StateSnapshot) -> Result<()> {
         |f| f.id.as_str(),
         "feature list id",
     )?;
-    let reseller_by_id =
-        assert_unique_by(&snapshot.resellers, |r| r.id.as_str(), "reseller id")?;
+    let reseller_by_id = assert_unique_by(&snapshot.resellers, |r| r.id.as_str(), "reseller id")?;
     let _ = assert_unique_by(
         &snapshot.resellers,
         |r| r.username.to_ascii_lowercase(),
@@ -295,8 +297,7 @@ pub fn verify_snapshot_coherence(snapshot: &StateSnapshot) -> Result<()> {
         |p| p.name.to_ascii_lowercase(),
         "plan name",
     )?;
-    let account_by_id =
-        assert_unique_by(&snapshot.accounts, |a| a.id.as_str(), "account id")?;
+    let account_by_id = assert_unique_by(&snapshot.accounts, |a| a.id.as_str(), "account id")?;
     let _ = assert_unique_by(
         &snapshot.accounts,
         |a| a.username.to_ascii_lowercase(),
@@ -378,9 +379,7 @@ pub fn verify_snapshot_coherence(snapshot: &StateSnapshot) -> Result<()> {
             )));
         }
         let has_primary = snapshot.domains.iter().any(|d| {
-            d.account_id == a.id
-                && d.kind == DomainKind::Primary
-                && d.name == a.primary_domain
+            d.account_id == a.id && d.kind == DomainKind::Primary && d.name == a.primary_domain
         });
         if !has_primary {
             return Err(fail_validation(format!(
@@ -463,8 +462,7 @@ pub fn verify_snapshot_coherence(snapshot: &StateSnapshot) -> Result<()> {
 /// Verifies referential integrity and identifier uniqueness on a `ReindexSnapshot`
 /// before derived SQLite index tables are wiped.
 pub fn verify_reindex_snapshot_coherence(snapshot: &ReindexSnapshot) -> Result<()> {
-    let reseller_by_id =
-        assert_unique_by(&snapshot.resellers, |r| r.id.as_str(), "reseller id")?;
+    let reseller_by_id = assert_unique_by(&snapshot.resellers, |r| r.id.as_str(), "reseller id")?;
     let _ = assert_unique_by(
         &snapshot.resellers,
         |r| r.username.to_ascii_lowercase(),
@@ -476,8 +474,7 @@ pub fn verify_reindex_snapshot_coherence(snapshot: &ReindexSnapshot) -> Result<(
         |p| p.name.to_ascii_lowercase(),
         "plan name",
     )?;
-    let account_by_id =
-        assert_unique_by(&snapshot.accounts, |a| a.id.as_str(), "account id")?;
+    let account_by_id = assert_unique_by(&snapshot.accounts, |a| a.id.as_str(), "account id")?;
     let _ = assert_unique_by(
         &snapshot.accounts,
         |a| a.username.to_ascii_lowercase(),
@@ -534,9 +531,7 @@ pub fn verify_reindex_snapshot_coherence(snapshot: &ReindexSnapshot) -> Result<(
             )));
         }
         let has_primary = snapshot.domains.iter().any(|d| {
-            d.account_id == a.id
-                && d.kind == DomainKind::Primary
-                && d.name == a.primary_domain
+            d.account_id == a.id && d.kind == DomainKind::Primary && d.name == a.primary_domain
         });
         if !has_primary {
             return Err(fail_validation(format!(

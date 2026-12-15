@@ -108,7 +108,8 @@ pub fn parse_iso_millis(s: &str) -> Option<i64> {
     let (y, m, d) = parse_ymd(date_part)?;
     let (hms_frac, offset_secs) = if let Some(stripped) = rest.strip_suffix('Z') {
         (stripped, 0i64)
-    } else if let Some(idx) = rest.rfind(['+', '-']) {
+    } else {
+        let idx = rest.rfind(['+', '-'])?;
         let (time_p, off_p) = rest.split_at(idx);
         let sign = if off_p.starts_with('-') { -1i64 } else { 1i64 };
         let off = &off_p[1..];
@@ -128,8 +129,6 @@ pub fn parse_iso_millis(s: &str) -> Option<i64> {
             return None;
         }
         (time_p, sign * (oh * 3600 + om * 60))
-    } else {
-        return None;
     };
 
     let (hms, millis) = if let Some((t, f)) = hms_frac.split_once('.') {
@@ -162,10 +161,10 @@ pub fn parse_strict_utc_instant_millis(s: &str) -> Option<i64> {
     if !s.ends_with('Z') || s.len() < 20 || s.len() > 24 {
         return None;
     }
-    if let Some((_, frac)) = s[..s.len() - 1].split_once('.') {
-        if frac.is_empty() || frac.len() > 3 || !frac.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
+    if let Some((_, frac)) = s[..s.len() - 1].split_once('.')
+        && (frac.is_empty() || frac.len() > 3 || !frac.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
     }
     parse_iso_millis(s)
 }

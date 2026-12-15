@@ -86,12 +86,16 @@ pub trait OsDetector {
 }
 
 pub trait ServiceConfigRenderer {
-    fn render_web_config(&self, os: &SupportedOs, opts: &InstallOptions) -> Result<Vec<RenderedFile>>;
+    fn render_web_config(
+        &self,
+        os: &SupportedOs,
+        opts: &InstallOptions,
+    ) -> Result<Vec<RenderedFile>>;
 }
 
 pub use os_release::{
-    classify_release, parse_os_release, read_os_release, read_os_release_with, supported_os_matrix,
-    DefaultOsDetector,
+    DefaultOsDetector, classify_release, parse_os_release, read_os_release, read_os_release_with,
+    supported_os_matrix,
 };
 pub use profiles::{
     acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv, apache_mpm_actions,
@@ -106,11 +110,13 @@ pub use types::{
     EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind, FpmSettings,
     GzipSettings, HostAction, HostHeaderMode, InstallWarning, InstallWarningCode,
     ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, OsBinaries, OsPaths,
-    PackageManager, PackageRole, PhpSettings, ProxyHeader, ProxyOptions, RatePer, RecordInput,
-    ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions, ServerSettings, ServerWebSettings,
-    ServiceRole, SiteDenyRule, SiteExpiryReminder, SiteOptions, SiteTraffic, SqlEngine,
-    SupportedOsEntry, SystemdVerb, TlsProtocol, VendorRuleFile, WafGlobalPolicy, WafRateLimit,
-    WafSitePolicy, WebIncludes, WorkerProcesses, XpanelOsProfile, ZoneRecord, ZoneRecordType,
+    PackageManager, PackageRole, PassivePorts, PhpFunctionException, PhpSettings, ProxyHeader,
+    ProxyOptions, RatePer, RecordInput, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,
+    ServerFtpSettings, ServerSettings, ServerSshSettings, ServerWebSettings, ServiceRole,
+    ShellJailException, ShellJailPolicy, SiteDenyRule, SiteExpiryReminder, SiteOptions,
+    SiteTraffic, SqlEngine, SupportedOsEntry, SystemdVerb, TlsProtocol, VendorRuleFile,
+    WafGlobalPolicy, WafRateLimit, WafSitePolicy, WebIncludes, WorkerProcesses, XpanelOsProfile,
+    ZoneRecord, ZoneRecordType,
 };
 pub use validate::CoreNameValidator;
 pub use web_backend::XpanelServiceConfigRenderer;
@@ -118,10 +124,17 @@ pub use web_backend::XpanelServiceConfigRenderer;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{create_database, create_user, quote_ident, render_postgres_provision_sql, PostgresProvisionInput};
-    use crate::dns::{default_zone_records, pdns_rrsets, quote_txt, render_bind_zone, DefaultZoneOptions};
-    use crate::mail::{dovecot_passwd_line, render_postfix_maps, MailboxInput};
-    use crate::systemd::{account_slice_name, render_account_slice, render_cron_units, CronJobInput};
+    use crate::db::{
+        PostgresProvisionInput, create_database, create_user, quote_ident,
+        render_postgres_provision_sql,
+    };
+    use crate::dns::{
+        DefaultZoneOptions, default_zone_records, pdns_rrsets, quote_txt, render_bind_zone,
+    };
+    use crate::mail::{MailboxInput, dovecot_passwd_line, render_postfix_maps};
+    use crate::systemd::{
+        CronJobInput, account_slice_name, render_account_slice, render_cron_units,
+    };
     use xpanel_core::{Account, AccountStatus, Limit, ResourceLimits, ShellAccess};
 
     fn sample_account() -> Account {
@@ -162,11 +175,31 @@ mod tests {
     fn os_detection_and_profiles_cover_supported_matrix() {
         let detector = DefaultOsDetector;
         for (raw, expected_id, expected_ver) in [
-            ("ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n", SupportedOsId::Ubuntu, "22.04"),
-            ("ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n", SupportedOsId::Ubuntu, "24.04"),
-            ("ID=\"almalinux\"\nVERSION_ID=\"9.4\"\n", SupportedOsId::Almalinux, "9.4"),
-            ("ID=\"rocky\"\nVERSION_ID=\"9.4\"\n", SupportedOsId::Rocky, "9.4"),
-            ("ID=\"centos\"\nNAME=\"CentOS Stream\"\nVERSION_ID=\"9\"\n", SupportedOsId::Centos, "9"),
+            (
+                "ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n",
+                SupportedOsId::Ubuntu,
+                "22.04",
+            ),
+            (
+                "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+                SupportedOsId::Ubuntu,
+                "24.04",
+            ),
+            (
+                "ID=\"almalinux\"\nVERSION_ID=\"9.4\"\n",
+                SupportedOsId::Almalinux,
+                "9.4",
+            ),
+            (
+                "ID=\"rocky\"\nVERSION_ID=\"9.4\"\n",
+                SupportedOsId::Rocky,
+                "9.4",
+            ),
+            (
+                "ID=\"centos\"\nNAME=\"CentOS Stream\"\nVERSION_ID=\"9\"\n",
+                SupportedOsId::Centos,
+                "9",
+            ),
         ] {
             let rel = detector.parse_os_release(raw).unwrap();
             let os = detector.classify_release(&rel).unwrap();
@@ -195,7 +228,9 @@ mod tests {
             apache_mpm: Some(ApacheMpm::Itk),
             with_mod_security: Some(true),
         };
-        let files = XpanelServiceConfigRenderer.render_web_config(&os, &opts).unwrap();
+        let files = XpanelServiceConfigRenderer
+            .render_web_config(&os, &opts)
+            .unwrap();
         assert!(!files.is_empty());
     }
 
@@ -214,14 +249,7 @@ mod tests {
         .unwrap();
         assert!(line.starts_with("user@acme.example:"));
 
-        let maps = render_postfix_maps(
-            &["acme.example".to_string()],
-            &[],
-            &[],
-            &[],
-            None,
-        )
-        .unwrap();
+        let maps = render_postfix_maps(&["acme.example".to_string()], &[], &[], &[], None).unwrap();
         assert!(maps.iter().any(|f| f.path.ends_with("virtual_domains")));
 
         assert_eq!(quote_txt("v=spf1 ~all").unwrap(), "\"v=spf1 ~all\"");
@@ -238,16 +266,28 @@ mod tests {
         })
         .unwrap();
         assert!(!pdns_rrsets("acme.example", &zone).unwrap().is_empty());
-        assert!(render_bind_zone("acme.example", &zone).unwrap().contains("$ORIGIN acme.example."));
+        assert!(
+            render_bind_zone("acme.example", &zone)
+                .unwrap()
+                .contains("$ORIGIN acme.example.")
+        );
 
         assert_eq!(quote_ident("alice_app").unwrap(), "`alice_app`");
         assert!(!create_database("alice_app", None, None).unwrap().is_empty());
-        assert!(!create_user("alice_u", "localhost", "secret123", false).unwrap().is_empty());
-        assert!(!render_postgres_provision_sql(&PostgresProvisionInput {
-            db: "alice_pg".to_string(),
-            role: "alice_pgu".to_string(),
-            encoding: "UTF8".to_string(),
-        }).unwrap().is_empty());
+        assert!(
+            !create_user("alice_u", "localhost", "secret123", false)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !render_postgres_provision_sql(&PostgresProvisionInput {
+                db: "alice_pg".to_string(),
+                role: "alice_pgu".to_string(),
+                encoding: "UTF8".to_string(),
+            })
+            .unwrap()
+            .is_empty()
+        );
 
         let acct = sample_account();
         let lim = sample_limits();
@@ -272,8 +312,8 @@ mod tests {
     #[test]
     fn rejects_sieve_header_injection() {
         use crate::mail::{
-            render_sieve_filter_script, SieveActionKind, SieveFilterRule, SieveMatchField,
-            SieveMatchKind,
+            SieveActionKind, SieveFilterRule, SieveMatchField, SieveMatchKind,
+            render_sieve_filter_script,
         };
 
         let make_rule = |header: &str| SieveFilterRule {

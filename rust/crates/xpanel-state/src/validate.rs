@@ -28,42 +28,243 @@ pub const MAX_CACHE_BYPASS_PATHS: usize = 64;
 pub const MIN_ARGON2_MEMORY_KIB: u64 = 65_536;
 
 pub const RESERVED_USERNAMES: &[&str] = &[
-    "xpanel", "xwhm", "xmail", "cpanel", "whm", "webmail", "plesk", "aapanel", "bt", "directadmin",
-    "root", "toor", "admin", "administrator", "all", "test", "www", "wwwdata", "web", "webmaster",
-    "hostmaster", "postmaster", "abuse", "noc", "security", "support", "info", "nobody", "nogroup",
-    "nfsnobody", "anonymous", "guest", "default", "public", "system", "virtfs", "shared", "health",
-    "bin", "daemon", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy",
-    "backup", "list", "irc", "gnats", "operator", "halt", "shutdown", "adm", "ftp", "ftpuser",
-    "sshd", "ssh", "messagebus", "dbus", "polkitd", "syslog", "uuidd", "tss", "landscape",
-    "pollinate", "usbmux", "dnsmasq", "avahi", "rpc", "rpcuser", "chrony", "ntp", "sssd",
-    "tcpdump", "unbound", "nscd", "saslauth", "lxd", "ubuntu", "centos", "rocky", "alma",
-    "almalinux", "cloud", "ec2user", "vagrant", "dhcpcd", "fwupd", "setroubleshoot",
-    "libstoragemgmt", "clevis", "geoclue", "pipewire", "pesign", "saned", "colord", "rtkit", "gdm",
-    "cups", "gopher", "utempter", "wireshark", "pcap", "sgx", "stapusr", "stapdev", "stapsys",
-    "dnf", "yum", "rpm", "dpkg", "sudo", "wheel", "staff", "users", "shadow", "utmp", "tty",
-    "disk", "kmem", "mem", "dialout", "dip", "fax", "voice", "cdrom", "floppy", "tape", "audio",
-    "video", "plugdev", "netdev", "input", "kvm", "render", "docker", "lxc", "libvirt", "qemu",
-    "lpadmin", "printadmin", "sambashare", "crontab", "cron", "at", "mlocate", "lock", "src",
-    "sasl", "ssl", "certs", "systemd", "journal", "apt", "snap", "snapd", "mysql", "mariadb",
-    "postgres", "postgresql", "redis", "valkey", "memcache", "memcached", "nginx", "apache",
-    "apache2", "httpd", "litespeed", "lsadm", "lsws", "openlitespeed", "postfix", "postdrop",
-    "dovecot", "dovenull", "vmail", "mailnull", "smmsp", "exim", "opendkim", "opendmarc",
-    "rspamd", "spamd", "clamav", "clamupdate", "clamscan", "amavis", "mailman", "named", "bind",
-    "pdns", "powerdns", "proftpd", "pureftpd", "vsftpd", "modsec", "php", "phpfpm", "fpm", "node",
-    "python", "acme", "letsencrypt", "certbot", "squid", "haproxy", "varnish", "ldap", "nslcd",
-    "git", "containerd", "podman", "information", "performance",
+    "xpanel",
+    "xwhm",
+    "xmail",
+    "cpanel",
+    "whm",
+    "webmail",
+    "plesk",
+    "aapanel",
+    "bt",
+    "directadmin",
+    "root",
+    "toor",
+    "admin",
+    "administrator",
+    "all",
+    "test",
+    "www",
+    "wwwdata",
+    "web",
+    "webmaster",
+    "hostmaster",
+    "postmaster",
+    "abuse",
+    "noc",
+    "security",
+    "support",
+    "info",
+    "nobody",
+    "nogroup",
+    "nfsnobody",
+    "anonymous",
+    "guest",
+    "default",
+    "public",
+    "system",
+    "virtfs",
+    "shared",
+    "health",
+    "bin",
+    "daemon",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "backup",
+    "list",
+    "irc",
+    "gnats",
+    "operator",
+    "halt",
+    "shutdown",
+    "adm",
+    "ftp",
+    "ftpuser",
+    "sshd",
+    "ssh",
+    "messagebus",
+    "dbus",
+    "polkitd",
+    "syslog",
+    "uuidd",
+    "tss",
+    "landscape",
+    "pollinate",
+    "usbmux",
+    "dnsmasq",
+    "avahi",
+    "rpc",
+    "rpcuser",
+    "chrony",
+    "ntp",
+    "sssd",
+    "tcpdump",
+    "unbound",
+    "nscd",
+    "saslauth",
+    "lxd",
+    "ubuntu",
+    "centos",
+    "rocky",
+    "alma",
+    "almalinux",
+    "cloud",
+    "ec2user",
+    "vagrant",
+    "dhcpcd",
+    "fwupd",
+    "setroubleshoot",
+    "libstoragemgmt",
+    "clevis",
+    "geoclue",
+    "pipewire",
+    "pesign",
+    "saned",
+    "colord",
+    "rtkit",
+    "gdm",
+    "cups",
+    "gopher",
+    "utempter",
+    "wireshark",
+    "pcap",
+    "sgx",
+    "stapusr",
+    "stapdev",
+    "stapsys",
+    "dnf",
+    "yum",
+    "rpm",
+    "dpkg",
+    "sudo",
+    "wheel",
+    "staff",
+    "users",
+    "shadow",
+    "utmp",
+    "tty",
+    "disk",
+    "kmem",
+    "mem",
+    "dialout",
+    "dip",
+    "fax",
+    "voice",
+    "cdrom",
+    "floppy",
+    "tape",
+    "audio",
+    "video",
+    "plugdev",
+    "netdev",
+    "input",
+    "kvm",
+    "render",
+    "docker",
+    "lxc",
+    "libvirt",
+    "qemu",
+    "lpadmin",
+    "printadmin",
+    "sambashare",
+    "crontab",
+    "cron",
+    "at",
+    "mlocate",
+    "lock",
+    "src",
+    "sasl",
+    "ssl",
+    "certs",
+    "systemd",
+    "journal",
+    "apt",
+    "snap",
+    "snapd",
+    "mysql",
+    "mariadb",
+    "postgres",
+    "postgresql",
+    "redis",
+    "valkey",
+    "memcache",
+    "memcached",
+    "nginx",
+    "apache",
+    "apache2",
+    "httpd",
+    "litespeed",
+    "lsadm",
+    "lsws",
+    "openlitespeed",
+    "postfix",
+    "postdrop",
+    "dovecot",
+    "dovenull",
+    "vmail",
+    "mailnull",
+    "smmsp",
+    "exim",
+    "opendkim",
+    "opendmarc",
+    "rspamd",
+    "spamd",
+    "clamav",
+    "clamupdate",
+    "clamscan",
+    "amavis",
+    "mailman",
+    "named",
+    "bind",
+    "pdns",
+    "powerdns",
+    "proftpd",
+    "pureftpd",
+    "vsftpd",
+    "modsec",
+    "php",
+    "phpfpm",
+    "fpm",
+    "node",
+    "python",
+    "acme",
+    "letsencrypt",
+    "certbot",
+    "squid",
+    "haproxy",
+    "varnish",
+    "ldap",
+    "nslcd",
+    "git",
+    "containerd",
+    "podman",
+    "information",
+    "performance",
 ];
 
 pub const RESERVED_USERNAME_PREFIXES: &[&str] = &["systemd", "test", "xpanel", "xwhm", "xmail"];
-pub const RESERVED_TLDS: &[&str] = &["localhost", "localdomain", "local", "invalid", "onion", "arpa"];
+pub const RESERVED_TLDS: &[&str] = &[
+    "localhost",
+    "localdomain",
+    "local",
+    "invalid",
+    "onion",
+    "arpa",
+];
 pub const PROTECTED_HOME_DIRS: &[&str] = &["mail", "etc", "tmp", "logs", "ssl", "backups"];
 pub const SYSTEM_TOP_DIRS: &[&str] = &[
     "bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "opt", "proc", "root", "run",
     "sbin", "snap", "sys", "tmp", "usr",
 ];
-pub const SYSTEM_VAR_DIRS: &[&str] = &[
-    "cache", "lib", "lock", "log", "mail", "run", "spool", "tmp",
-];
+pub const SYSTEM_VAR_DIRS: &[&str] =
+    &["cache", "lib", "lock", "log", "mail", "run", "spool", "tmp"];
 
 pub const RESELLER_ACLS: &[&str] = &[
     "create-account",
@@ -131,7 +332,10 @@ pub fn precondition(msg: impl Into<String>) -> XpanelError {
 
 pub fn not_found(what: &str, id: &str) -> XpanelError {
     let mut detail = BTreeMap::new();
-    detail.insert("what".to_owned(), serde_json::Value::String(what.to_owned()));
+    detail.insert(
+        "what".to_owned(),
+        serde_json::Value::String(what.to_owned()),
+    );
     detail.insert(
         "id".to_owned(),
         serde_json::Value::String(id.chars().take(128).collect()),
@@ -184,7 +388,9 @@ pub fn assert_line(s: &str, max: usize, what: &str, allow_empty: bool) -> Result
         return Err(validation(format!("invalid {what}: must not be empty")));
     }
     if s.chars().count() > max {
-        return Err(validation(format!("invalid {what}: at most {max} characters")));
+        return Err(validation(format!(
+            "invalid {what}: at most {max} characters"
+        )));
     }
     if has_unsafe_text_chars(s) {
         return Err(validation(format!(
@@ -221,7 +427,9 @@ pub fn validate_username(name: &str) -> Result<String> {
     }
     let bytes = name.as_bytes();
     if !bytes[0].is_ascii_lowercase()
-        || !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     {
         return Err(validation(
             "username must be lowercase letters and digits and start with a letter",
@@ -323,7 +531,9 @@ fn decode_punycode_ok(input: &str) -> bool {
 
 pub fn validate_domain_name(input: &str) -> Result<String> {
     if input.is_empty() || input.len() > 1024 {
-        return Err(validation("domain name is required and must be <= 1024 chars"));
+        return Err(validation(
+            "domain name is required and must be <= 1024 chars",
+        ));
     }
     if input.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err(validation(
@@ -443,9 +653,9 @@ pub fn validate_email_local_part(input: &str) -> Result<String> {
             || lb[lb.len() - 1].is_ascii_digit()
             || lb[lb.len() - 1] == b'_'
             || lb[lb.len() - 1] == b'-')
-        || !lb
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+        || !lb.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
         || local.contains("..")
     {
         return Err(validation(
@@ -483,7 +693,9 @@ pub fn parse_service_login(login: &str) -> Result<(String, String)> {
 
 pub fn assert_email(s: &str, what: &str) -> Result<String> {
     if s.len() > EMAIL_MAX {
-        return Err(validation(format!("invalid {what}: exceeds 254 characters")));
+        return Err(validation(format!(
+            "invalid {what}: exceeds 254 characters"
+        )));
     }
     let Some(at) = s.rfind('@') else {
         return Err(validation(format!("invalid {what}: must be local@domain")));
@@ -497,9 +709,9 @@ pub fn assert_email(s: &str, what: &str) -> Result<String> {
         || local.starts_with('.')
         || local.ends_with('.')
         || local.contains("..")
-        || !local.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-')
-        })
+        || !local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-'))
     {
         return Err(validation(format!(
             "invalid {what}: unsupported characters in local part"
@@ -639,11 +851,9 @@ pub fn cidr_contains(c: ParsedCidr, ip: ParsedIp) -> bool {
 }
 
 pub fn canonical_ip(raw: &str, what: &str) -> Result<(String, u8)> {
-    let ip = parse_ip_str(raw.trim()).ok_or_else(|| validation(format!("invalid IP address for {what}")))?;
-    Ok((
-        format_ip(ip),
-        ip.version,
-    ))
+    let ip = parse_ip_str(raw.trim())
+        .ok_or_else(|| validation(format!("invalid IP address for {what}")))?;
+    Ok((format_ip(ip), ip.version))
 }
 
 pub fn assert_ip(raw: &str, what: &str) -> Result<String> {
@@ -652,11 +862,15 @@ pub fn assert_ip(raw: &str, what: &str) -> Result<String> {
 
 pub fn assert_ipv4(raw: &str, what: &str) -> Result<String> {
     if raw.contains(':') {
-        return Err(validation(format!("{what} must be a dotted-quad IPv4 address")));
+        return Err(validation(format!(
+            "{what} must be a dotted-quad IPv4 address"
+        )));
     }
     let (addr, ver) = canonical_ip(raw, what)?;
     if ver != 4 || addr != raw {
-        return Err(validation(format!("{what} must be a dotted-quad IPv4 address")));
+        return Err(validation(format!(
+            "{what} must be a dotted-quad IPv4 address"
+        )));
     }
     Ok(addr)
 }
@@ -670,8 +884,11 @@ pub fn assert_ipv6(raw: &str, what: &str) -> Result<String> {
 }
 
 pub fn assert_cidr(raw: &str, what: &str) -> Result<String> {
-    let c = parse_cidr_str(raw)
-        .ok_or_else(|| validation(format!("{what} must be an IP address or a CIDR with zero host bits")))?;
+    let c = parse_cidr_str(raw).ok_or_else(|| {
+        validation(format!(
+            "{what} must be an IP address or a CIDR with zero host bits"
+        ))
+    })?;
     Ok(format_cidr(c))
 }
 
@@ -765,7 +982,9 @@ pub fn validate_home(home: &str, expected_username: Option<&str>) -> Result<Stri
     }
     let segments: Vec<&str> = home[1..].split('/').collect();
     if segments.len() < 2 || !home_segments_ok(&segments) {
-        return Err(validation("home must not be a top-level or malformed directory"));
+        return Err(validation(
+            "home must not be a top-level or malformed directory",
+        ));
     }
     let top = segments[0];
     let second = segments[1];
@@ -795,7 +1014,9 @@ pub fn validate_doc_root(home_input: &str, doc_root: &str) -> Result<String> {
         doc_root
     };
     if rel.is_empty() || rel.ends_with('/') {
-        return Err(validation("document root must name a directory inside home"));
+        return Err(validation(
+            "document root must name a directory inside home",
+        ));
     }
     let segments: Vec<&str> = rel.split('/').collect();
     if !home_segments_ok(&segments) {
@@ -810,7 +1031,12 @@ pub fn validate_doc_root(home_input: &str, doc_root: &str) -> Result<String> {
     Ok(format!("{home}/{}", segments.join("/")))
 }
 
-pub fn default_doc_root(home: &str, username: &str, kind: DomainKind, name: &str) -> Result<String> {
+pub fn default_doc_root(
+    home: &str,
+    username: &str,
+    kind: DomainKind,
+    name: &str,
+) -> Result<String> {
     let valid_home = validate_home(home, Some(username))?;
     let valid_name = validate_domain_name(name)?;
     match kind {
@@ -913,7 +1139,9 @@ pub fn assert_db_auth(plugin: Option<&str>, auth: &str) -> Result<(String, Strin
 pub fn assert_service_hash(hash: &str) -> Result<String> {
     if hash.is_empty()
         || hash.len() > 512
-        || hash.chars().any(|c| c.is_whitespace() || c.is_control() || c == ':')
+        || hash
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == ':')
     {
         return Err(validation(
             "invalid password hash: no whitespace, control characters or ':'",
@@ -1066,8 +1294,9 @@ pub fn validate_feature_keys(keys: &[String]) -> Result<Vec<String>> {
             !k.is_empty()
                 && k.len() <= 64
                 && (k.as_bytes()[0].is_ascii_lowercase() || k.as_bytes()[0].is_ascii_digit())
-                && k.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+                && k.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+                })
         };
         if !valid {
             return Err(validation(format!("invalid feature key: {k}")));
@@ -1091,7 +1320,9 @@ fn validate_limit_bound(lim: Limit, min: u64, max: u64, what: &str) -> Result<()
         Limit::Unlimited => Ok(()),
         Limit::Bounded(v) => {
             if v < min || v > max {
-                Err(validation(format!("{what} must be between {min} and {max} or \"unlimited\"")))
+                Err(validation(format!(
+                    "{what} must be between {min} and {max} or \"unlimited\""
+                )))
             } else {
                 Ok(())
             }
@@ -1127,7 +1358,12 @@ pub fn validate_plan(plan: &Plan) -> Result<Plan> {
     let mib = 1024 * 1024u64;
     let r = &plan.resources;
     validate_limit_bound(r.disk_mb, 1, MAX_DISK_MB, "resources.diskMb")?;
-    validate_limit_bound(r.bandwidth_mb_month, 1, u64::MAX, "resources.bandwidthMbMonth")?;
+    validate_limit_bound(
+        r.bandwidth_mb_month,
+        1,
+        u64::MAX,
+        "resources.bandwidthMbMonth",
+    )?;
     validate_limit_bound(r.io_read_bps, mib, u64::MAX, "resources.ioReadBps")?;
     validate_limit_bound(r.io_write_bps, mib, u64::MAX, "resources.ioWriteBps")?;
     validate_limit_bound(r.io_read_iops, 10, u64::MAX, "resources.ioReadIops")?;
@@ -1323,7 +1559,9 @@ pub fn validate_reseller_acl_list(list: &ResellerAclList) -> Result<ResellerAclL
     if b.is_empty()
         || b.len() > 64
         || !b[0].is_ascii_alphanumeric()
-        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
     {
         return Err(validation(
             "ACL list name must be 1-64 letters, digits, \"_\" or \"-\"",
@@ -1465,7 +1703,9 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
     let home_move = match &a.home_move {
         Some(hm) => {
             if hm.resume_status == AccountStatus::Terminating {
-                return Err(validation("homeMove.resumeStatus must be active or suspended"));
+                return Err(validation(
+                    "homeMove.resumeStatus must be active or suspended",
+                ));
             }
             Some(HomeMove {
                 to: validate_home(&hm.to, Some(&username))?,
@@ -1480,6 +1720,15 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
                 },
             })
         }
+        None => None,
+    };
+
+    let database_remote_access = match &a.database_remote_access {
+        Some(entries) => Some(parse_database_remote_entries(entries)?),
+        None => None,
+    };
+    let limits = match &a.limits {
+        Some(lim) => validate_account_limits(lim)?,
         None => None,
     };
 
@@ -1499,16 +1748,155 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
         ipv4: assert_ipv4(&a.ipv4, "ipv4")?,
         ipv6,
         extra_ips,
-        database_remote_access: a.database_remote_access.clone(),
         shell: a.shell,
+        database_remote_access,
         created_at: parse_iso_utc(&a.created_at, "createdAt")?,
         bandwidth_limited_month,
-        limits: a.limits.clone(),
+        limits,
         bandwidth_relief_date,
         logs,
         suspend_locked: a.suspend_locked,
         home_move,
     })
+}
+
+pub const DATABASE_REMOTE_ACCESS_LIMIT: usize = 100;
+
+fn parse_database_remote_host(raw: &str) -> Result<String> {
+    if raw.encode_utf16().count() > 64 || raw.trim() != raw || raw == "localhost" {
+        return Err(validation(
+            "use an exact IP address or an IPv4 network; localhost is implicit",
+        ));
+    }
+    let normalized_input = if let Some(prefix) = raw.strip_suffix(".%") {
+        let octets: Vec<&str> = prefix.split('.').collect();
+        if octets.is_empty()
+            || octets.len() > 3
+            || octets
+                .iter()
+                .any(|o| o.is_empty() || o.len() > 3 || !o.bytes().all(|b| b.is_ascii_digit()))
+        {
+            raw.to_owned()
+        } else {
+            let mut full = Vec::with_capacity(4);
+            full.extend(octets.iter().copied());
+            while full.len() < 4 {
+                full.push("0");
+            }
+            format!("{}/{}", full.join("."), octets.len() * 8)
+        }
+    } else {
+        raw.to_owned()
+    };
+    let Some(cidr) = parse_cidr_str(&normalized_input) else {
+        return Err(validation(
+            "use an exact IPv4/IPv6 address or an IPv4 CIDR with zero host bits; any-host access and DNS names are refused",
+        ));
+    };
+    if cidr.prefix == 0 || (cidr.version == 6 && cidr.prefix != 128) {
+        return Err(validation(
+            "use an exact IPv4/IPv6 address or an IPv4 CIDR with zero host bits; any-host access and DNS names are refused",
+        ));
+    }
+    Ok(format_cidr(cidr))
+}
+
+pub fn parse_database_remote_entries(
+    entries: &[DatabaseRemoteAccessEntry],
+) -> Result<Vec<DatabaseRemoteAccessEntry>> {
+    if entries.len() > DATABASE_REMOTE_ACCESS_LIMIT {
+        return Err(validation("at most 100 remote hosts are allowed"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for item in entries {
+        let created_at = parse_iso_utc(&item.created_at, "createdAt")?;
+        let host = parse_database_remote_host(&item.host)?;
+        if host != item.host || !seen.insert(host.clone()) {
+            return Err(validation("remote hosts must be canonical and unique"));
+        }
+        if item.comment.encode_utf16().count() > 200
+            || item.comment.trim() != item.comment
+            || has_unsafe_text_chars(&item.comment)
+            || item.comment.contains('<')
+            || item.comment.contains('>')
+        {
+            return Err(validation(
+                "comment must be plain text of at most 200 characters",
+            ));
+        }
+        out.push(DatabaseRemoteAccessEntry {
+            host,
+            comment: item.comment.clone(),
+            created_at,
+        });
+    }
+    Ok(out)
+}
+
+pub fn validate_account_limits(limits: &AccountLimits) -> Result<Option<AccountLimits>> {
+    const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
+    const MIB: u64 = 1024 * 1024;
+
+    let resources = match &limits.resources {
+        Some(res) => {
+            let mut clean = BTreeMap::new();
+            for (k, val) in res {
+                let (min, max) = match k.as_str() {
+                    "diskMb" => (1, MAX_DISK_MB),
+                    "bandwidthMbMonth" => (1, MAX_SAFE_INT),
+                    "ioReadBps" => (MIB, MAX_SAFE_INT),
+                    "ioWriteBps" => (MIB, MAX_SAFE_INT),
+                    "ioReadIops" => (10, MAX_SAFE_INT),
+                    "ioWriteIops" => (10, MAX_SAFE_INT),
+                    "memoryMb" => (64, MAX_SAFE_INT),
+                    "maxProcesses" => (10, 4_194_304),
+                    "cpuPercent" => (1, 100 * 4096),
+                    _ => {
+                        return Err(validation(format!(
+                            "limits.resources.{k} is not a known field"
+                        )));
+                    }
+                };
+                if let Some(lim) = val {
+                    let field = format!("limits.resources.{k}");
+                    validate_limit_bound(*lim, min, max, &field)?;
+                    clean.insert(k.clone(), Some(*lim));
+                }
+            }
+            if clean.is_empty() { None } else { Some(clean) }
+        }
+        None => None,
+    };
+
+    let caps = match &limits.caps {
+        Some(caps_map) => {
+            let mut clean = BTreeMap::new();
+            for (k, val) in caps_map {
+                let (min, max) = match k.as_str() {
+                    "addonDomains" | "aliasDomains" | "subdomains" | "mailboxes" | "forwarders"
+                    | "mailingLists" | "ftpAccounts" | "databases" => (0, MAX_SAFE_INT),
+                    "phpWorkers" => (1, 1024),
+                    _ => {
+                        return Err(validation(format!("limits.caps.{k} is not a known field")));
+                    }
+                };
+                if let Some(lim) = val {
+                    let field = format!("limits.caps.{k}");
+                    validate_limit_bound(*lim, min, max, &field)?;
+                    clean.insert(k.clone(), Some(*lim));
+                }
+            }
+            if clean.is_empty() { None } else { Some(clean) }
+        }
+        None => None,
+    };
+
+    if resources.is_none() && caps.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(AccountLimits { resources, caps }))
+    }
 }
 
 pub fn effective_plan(plan: &Plan, account: &StoredAccount) -> Plan {
@@ -1563,19 +1951,24 @@ pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSett
         return Err(validation("FPM server counts must be <= 1024"));
     }
     if fpm.max_requests > 10_000_000 || fpm.process_idle_timeout_sec > 86_400 {
-        return Err(validation("FPM maxRequests or processIdleTimeoutSec out of bounds"));
+        return Err(validation(
+            "FPM maxRequests or processIdleTimeoutSec out of bounds",
+        ));
     }
-    if fpm.mode == xpanel_core::FpmMode::Dynamic {
-        if fpm.min_spare_servers < 1
+    if fpm.mode == xpanel_core::FpmMode::Dynamic
+        && (fpm.min_spare_servers < 1
             || fpm.min_spare_servers > fpm.start_servers
             || fpm.start_servers > fpm.max_spare_servers
-            || fpm.max_spare_servers > fpm.max_children
-        {
-            return Err(validation("dynamic FPM spare/start/maxChildren ordering is invalid"));
-        }
+            || fpm.max_spare_servers > fpm.max_children)
+    {
+        return Err(validation(
+            "dynamic FPM spare/start/maxChildren ordering is invalid",
+        ));
     }
     if fpm.mode == xpanel_core::FpmMode::Ondemand && fpm.process_idle_timeout_sec == 0 {
-        return Err(validation("ondemand FPM requires processIdleTimeoutSec > 0"));
+        return Err(validation(
+            "ondemand FPM requires processIdleTimeoutSec > 0",
+        ));
     }
     if let Limit::Bounded(cap) = php_workers_cap
         && fpm.max_children > cap
@@ -1594,7 +1987,9 @@ pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSett
 pub fn validate_php_settings(php: &PhpSettings, plan: &Plan) -> Result<PhpSettings> {
     let parts: Vec<&str> = php.version.split('.').collect();
     if parts.len() != 2
-        || parts.iter().any(|p| p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_digit()))
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(validation("php.version must look like 8.3"));
     }
@@ -1629,13 +2024,16 @@ pub fn assert_upstream(raw: &str) -> Result<(String, Option<u16>)> {
         let p = if tail.is_empty() {
             if is_https { 443 } else { 80 }
         } else if let Some(ps) = tail.strip_prefix(':') {
-            ps.parse::<u16>().map_err(|_| validation("invalid upstream port"))?
+            ps.parse::<u16>()
+                .map_err(|_| validation("invalid upstream port"))?
         } else {
             return Err(validation("invalid upstream authority"));
         };
         (h, p)
     } else if let Some((h, ps)) = authority.rsplit_once(':') {
-        let p = ps.parse::<u16>().map_err(|_| validation("invalid upstream port"))?;
+        let p = ps
+            .parse::<u16>()
+            .map_err(|_| validation("invalid upstream port"))?;
         (h, p)
     } else {
         (authority, if is_https { 443 } else { 80 })
@@ -1662,7 +2060,8 @@ pub fn assert_upstream(raw: &str) -> Result<(String, Option<u16>)> {
                 ));
             }
         }
-        let is_lo = (ip.version == 4 && (ip.value >> 24) == 127) || (ip.version == 6 && ip.value == 1);
+        let is_lo =
+            (ip.version == 4 && (ip.value >> 24) == 127) || (ip.version == 6 && ip.value == 1);
         if is_lo { Some(port) } else { None }
     } else if host == "localhost" {
         Some(port)
@@ -1727,7 +2126,10 @@ pub fn validate_domain_file(
                 || r.to.chars().any(|c| {
                     c.is_whitespace()
                         || c.is_control()
-                        || matches!(c, '"' | '\'' | '<' | '>' | '{' | '}' | '|' | '^' | '`' | ';' | '\\')
+                        || matches!(
+                            c,
+                            '"' | '\'' | '<' | '>' | '{' | '}' | '|' | '^' | '`' | ';' | '\\'
+                        )
                 })
             {
                 return Err(validation("invalid domain redirect"));
@@ -1971,9 +2373,7 @@ pub fn validate_certificate_file(c: &StoredCertificate) -> Result<StoredCertific
     if c.source != CertificateSource::Acme && c.auto_renew {
         return Err(validation("only acme certificates can autoRenew"));
     }
-    if c.challenge == Some(AcmeChallenge::Http01)
-        && names.iter().any(|n| n.starts_with("*."))
-    {
+    if c.challenge == Some(AcmeChallenge::Http01) && names.iter().any(|n| n.starts_with("*.")) {
         return Err(validation("wildcard certificates require dns-01"));
     }
     let not_before = match &c.not_before {
@@ -2053,7 +2453,9 @@ pub fn validate_dns_zone_file(z: &DnsZoneState) -> Result<DnsZoneState> {
         }
         let needs_priority = matches!(r.r#type, DnsRecordType::Mx | DnsRecordType::Srv);
         if needs_priority != r.priority.is_some() {
-            return Err(validation("MX and SRV records require priority; others forbid it"));
+            return Err(validation(
+                "MX and SRV records require priority; others forbid it",
+            ));
         }
         let content = assert_line(&r.content, 4096, "content", false)?;
         if r.r#type == DnsRecordType::A {
@@ -2162,18 +2564,16 @@ pub fn validate_domain_custom_config(
         .ok_or_else(|| validation("custom config domain does not belong to account"))?;
 
     if cfg.nginx_include.len() > MAX_CUSTOM_INCLUDE_CHARS
-        || cfg
-            .nginx_include
-            .bytes()
-            .any(|b| b < 0x09 || (0x0b..=0x0c).contains(&b) || (0x0e..=0x1f).contains(&b) || b == 0x7f)
+        || cfg.nginx_include.bytes().any(|b| {
+            b < 0x09 || (0x0b..=0x0c).contains(&b) || (0x0e..=0x1f).contains(&b) || b == 0x7f
+        })
     {
         return Err(validation("invalid nginx custom include"));
     }
     if cfg.apache_include.len() > MAX_CUSTOM_INCLUDE_CHARS
-        || cfg
-            .apache_include
-            .bytes()
-            .any(|b| b < 0x09 || (0x0b..=0x0c).contains(&b) || (0x0e..=0x1f).contains(&b) || b == 0x7f)
+        || cfg.apache_include.bytes().any(|b| {
+            b < 0x09 || (0x0b..=0x0c).contains(&b) || (0x0e..=0x1f).contains(&b) || b == 0x7f
+        })
     {
         return Err(validation("invalid apache custom include"));
     }
@@ -2190,16 +2590,26 @@ pub fn validate_domain_custom_config(
             || !kb.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
             || matches!(
                 k.to_ascii_lowercase().as_str(),
-                "content-length" | "transfer-encoding" | "connection" | "keep-alive" | "upgrade" | "host"
+                "content-length"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "keep-alive"
+                    | "upgrade"
+                    | "host"
             )
         {
-            return Err(validation(format!("invalid or reserved HTTP header name \"{k}\"")));
+            return Err(validation(format!(
+                "invalid or reserved HTTP header name \"{k}\""
+            )));
         }
         if v.is_empty()
             || v.len() > 1024
-            || v.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'"' || b == b'\\')
+            || v.bytes()
+                .any(|b| b < 0x20 || b == 0x7f || b == b'"' || b == b'\\')
         {
-            return Err(validation(format!("invalid value for custom header \"{k}\"")));
+            return Err(validation(format!(
+                "invalid value for custom header \"{k}\""
+            )));
         }
     }
     if cfg.cache_bypass_paths.len() > MAX_CACHE_BYPASS_PATHS {
@@ -2310,7 +2720,9 @@ pub fn validate_prefix_list(name: &str, entries: &[String]) -> Result<PrefixList
     if b.is_empty()
         || b.len() > 24
         || !b[0].is_ascii_lowercase()
-        || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
     {
         return Err(validation("list name must match [a-z][a-z0-9_]{0,23}"));
     }
@@ -2336,7 +2748,10 @@ pub fn validate_prefix_lists(lists: &[PrefixList]) -> Result<Vec<PrefixList>> {
     for l in lists {
         let valid = validate_prefix_list(&l.name, &l.entries)?;
         if !seen.insert(valid.name.clone()) {
-            return Err(validation(format!("duplicate prefix list \"{}\"", valid.name)));
+            return Err(validation(format!(
+                "duplicate prefix list \"{}\"",
+                valid.name
+            )));
         }
         out.push(valid);
     }
@@ -2349,12 +2764,18 @@ pub fn validate_firewall_rule(rule: &FirewallRule) -> Result<FirewallRule> {
     if rb.is_empty()
         || rb.len() > 64
         || !rb[0].is_ascii_alphanumeric()
-        || !rb.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        || !rb
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
     {
-        return Err(validation("rule id must be 1-64 letters, digits, '_' or '-'"));
+        return Err(validation(
+            "rule id must be 1-64 letters, digits, '_' or '-'",
+        ));
     }
     if rule.comment.len() > 128 {
-        return Err(validation("firewall rule comment must be <= 128 UTF-8 bytes"));
+        return Err(validation(
+            "firewall rule comment must be <= 128 UTF-8 bytes",
+        ));
     }
     let source = match &rule.source {
         Some(s) => Some(assert_cidr(s, "rule.source")?),
@@ -2610,7 +3031,14 @@ pub fn validate_ipv6_ranges(ranges: &[Ipv6Range]) -> Result<Vec<Ipv6Range>> {
         };
         out.push(Ipv6Range {
             id,
-            cidr: format!("{}/{}", format_ip(ParsedIp { version: 6, value: cidr.value }), cidr.prefix),
+            cidr: format!(
+                "{}/{}",
+                format_ip(ParsedIp {
+                    version: 6,
+                    value: cidr.value
+                }),
+                cidr.prefix
+            ),
             owner_kind: r.owner_kind,
             owner_id,
             notes: assert_line(&r.notes, 255, "notes", true)?,
@@ -2682,7 +3110,9 @@ pub fn validate_mail_ip_config(cfg: &MailIpConfig) -> Result<MailIpConfig> {
 pub fn normalize_reference_kind(kind: &str) -> Result<String> {
     let trimmed = kind.trim();
     if trimmed.is_empty() {
-        return Err(validation("reference kind must be a non-empty ASCII string"));
+        return Err(validation(
+            "reference kind must be a non-empty ASCII string",
+        ));
     }
     let mapped = match trimmed.to_ascii_lowercase().as_str() {
         "job" | "jobs" => Some("JOB"),
@@ -2780,7 +3210,10 @@ pub fn validate_state_authority(auth: &StateAuthorityMetadata) -> Result<StateAu
     };
 
     Ok(StateAuthorityMetadata {
-        committed_lease_id: auth.committed_lease_id.as_ref().map(|s| s.to_ascii_lowercase()),
+        committed_lease_id: auth
+            .committed_lease_id
+            .as_ref()
+            .map(|s| s.to_ascii_lowercase()),
         revision: auth.revision,
         fencing_token: auth.fencing_token,
         updated_at,
@@ -2892,11 +3325,7 @@ pub fn checksum_state_tree(tree: &StateSnapshot) -> String {
         mail_ip_config: tree.mail_ip_config.as_ref(),
         mail_routing: tree.mail_routing.as_ref(),
         postgresql_databases: if has_pg {
-            Some(
-                tree.postgresql_databases
-                    .as_deref()
-                    .unwrap_or(&[]),
-            )
+            Some(tree.postgresql_databases.as_deref().unwrap_or(&[]))
         } else {
             None
         },
@@ -2961,25 +3390,21 @@ pub fn validate_panel_branding_fields(f: &PanelBrandingFields) -> Result<PanelBr
         if s.is_empty() {
             return Ok(String::new());
         }
-        if s.len() == 7
-            && s.starts_with('#')
-            && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
             Ok(s.to_ascii_lowercase())
         } else {
-            Err(validation(format!(
-                "{field} is a #RRGGBB colour or empty"
-            )))
+            Err(validation(format!("{field} is a #RRGGBB colour or empty")))
         }
     };
     let support_url = check_plain(&f.support_url, 2048, "supportUrl")?;
-    if !support_url.is_empty() {
-        if !support_url.starts_with("https://")
+    if !support_url.is_empty()
+        && (!support_url.starts_with("https://")
             || support_url.contains('@')
-            || support_url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'')
-        {
-            return Err(validation("supportUrl must be an https:// address"));
-        }
+            || support_url
+                .chars()
+                .any(|c| c.is_whitespace() || c == '"' || c == '\''))
+    {
+        return Err(validation("supportUrl must be an https:// address"));
     }
     let support_email = check_plain(&f.support_email, 254, "supportEmail")?;
     if !support_email.is_empty() {
@@ -3234,7 +3659,10 @@ pub fn validate_sec_panel_access_policy(p: &SecPanelAccessPolicy) -> Result<SecP
             if !seen.insert(canonical.clone()) {
                 return Err(validation("allowlist networks must be distinct"));
             }
-            if e.note.chars().count() > 64 || has_unsafe_text_chars(&e.note) || e.note.trim() != e.note {
+            if e.note.chars().count() > 64
+                || has_unsafe_text_chars(&e.note)
+                || e.note.trim() != e.note
+            {
                 return Err(validation("allowlist note must be <= 64 clean characters"));
             }
             out.push(SecAccessEntry {
@@ -3259,7 +3687,12 @@ pub fn validate_panel_temporary_logins(t: &PanelTemporaryLogins) -> Result<Panel
     }
     let mut logins = Vec::with_capacity(t.logins.len());
     for item in &t.logins {
-        if item.id.len() != 16 || !item.id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if item.id.len() != 16
+            || !item
+                .id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             return Err(validation("temporary login id must be 16 hex chars"));
         }
         assert_sha256_hex(&item.token_hash, "tokenHash")?;
@@ -3322,7 +3755,7 @@ pub fn validate_sign_in_policy(p: &SignInPolicy) -> Result<SignInPolicy> {
         if v > 100 {
             return Err(validation(format!("{field} must be 0..=100")));
         }
-        Ok(((v + 4) / 5) * 5)
+        Ok(v.div_ceil(5) * 5)
     };
     if !(1..=30).contains(&p.session.idle_min) || !(1..=24).contains(&p.session.absolute_hours) {
         return Err(validation("session limits out of bounds"));
@@ -3470,4 +3903,189 @@ pub fn validate_sec_record<T>(
         policy: validate_policy(&rec.policy)?,
         updated_at: parse_iso_utc(&rec.updated_at, "updatedAt")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xpanel_core::ShellAccess;
+
+    fn sample_account(
+        remote_access: Option<Vec<DatabaseRemoteAccessEntry>>,
+        limits: Option<AccountLimits>,
+    ) -> StoredAccount {
+        StoredAccount {
+            id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            username: "alice".to_owned(),
+            uid: 20_000,
+            gid: 20_000,
+            home: "/home/alice".to_owned(),
+            primary_domain: "example.com".to_owned(),
+            plan_id: "22222222-2222-4222-8222-222222222222".to_owned(),
+            owner_id: None,
+            status: AccountStatus::Active,
+            suspend_reason: None,
+            suspended_at: None,
+            contact_email: "alice@example.com".to_owned(),
+            ipv4: "192.0.2.10".to_owned(),
+            ipv6: None,
+            extra_ips: None,
+            shell: ShellAccess::None,
+            database_remote_access: remote_access,
+            created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            bandwidth_limited_month: None,
+            limits,
+            bandwidth_relief_date: None,
+            logs: None,
+            suspend_locked: None,
+            home_move: None,
+        }
+    }
+
+    #[test]
+    fn stored_account_serializes_shell_before_database_remote_access_and_created_at() {
+        let acct = validate_account_file(&sample_account(
+            Some(vec![DatabaseRemoteAccessEntry {
+                host: "198.51.100.0/24".to_owned(),
+                comment: "office".to_owned(),
+                created_at: "2026-01-02T00:00:00.000Z".to_owned(),
+            }]),
+            None,
+        ))
+        .unwrap();
+
+        let serialized = serde_json::to_string(&acct).unwrap();
+        let shell_pos = serialized.find("\"shell\":").unwrap();
+        let remote_pos = serialized.find("\"databaseRemoteAccess\":").unwrap();
+        let created_pos = serialized.find("\"createdAt\":").unwrap();
+        assert!(shell_pos < remote_pos);
+        assert!(remote_pos < created_pos);
+
+        let snapshot = StateSnapshot {
+            checksum: String::new(),
+            revision: None,
+            server: None,
+            firewall: StoredFirewallState::default(),
+            uid_allocator: UidAllocatorState::default(),
+            feature_lists: Vec::new(),
+            plans: Vec::new(),
+            resellers: Vec::new(),
+            accounts: vec![acct.clone()],
+            domains: Vec::new(),
+            service_users: Vec::new(),
+            databases: Vec::new(),
+            database_users: Vec::new(),
+            certificates: Vec::new(),
+            zones: Vec::new(),
+            cron_jobs: Vec::new(),
+            domain_custom_configs: None,
+            ip_pool: None,
+            ipv6_ranges: None,
+            acl_lists: None,
+            mail_ip_config: None,
+            mail_routing: None,
+            postgresql_databases: None,
+            postgresql_users: None,
+        };
+        let expected_json = concat!(
+            r#"{"server":null,"firewall":{"rules":[],"prefixLists":[]},"#,
+            r#""featureLists":[],"plans":[],"resellers":[],"#,
+            r#""accounts":[{"id":"11111111-1111-4111-8111-111111111111","username":"alice","#,
+            r#""uid":20000,"gid":20000,"home":"/home/alice","primaryDomain":"example.com","#,
+            r#""planId":"22222222-2222-4222-8222-222222222222","ownerId":null,"status":"active","#,
+            r#""suspendReason":null,"suspendedAt":null,"contactEmail":"alice@example.com","#,
+            r#""ipv4":"192.0.2.10","shell":"none","#,
+            r#""databaseRemoteAccess":[{"host":"198.51.100.0/24","comment":"office","#,
+            r#""createdAt":"2026-01-02T00:00:00.000Z"}],"createdAt":"2026-01-01T00:00:00.000Z"}],"#,
+            r#""domains":[],"serviceUsers":[],"databases":[],"databaseUsers":[],"certificates":[],"#,
+            r#""zones":[],"cronJobs":[]}"#
+        );
+        assert_eq!(
+            checksum_state_tree(&snapshot),
+            sha256_hex(expected_json.as_bytes())
+        );
+    }
+
+    #[test]
+    fn validate_account_file_validates_and_normalizes_remote_access_and_limits() {
+        let mut res_overrides = BTreeMap::new();
+        res_overrides.insert("diskMb".to_owned(), None);
+        res_overrides.insert("memoryMb".to_owned(), Some(Limit::Bounded(512)));
+        let mut cap_overrides = BTreeMap::new();
+        cap_overrides.insert("mailboxes".to_owned(), None);
+
+        let normalized = validate_account_file(&sample_account(
+            None,
+            Some(AccountLimits {
+                resources: Some(res_overrides),
+                caps: Some(cap_overrides),
+            }),
+        ))
+        .unwrap();
+        let lim = normalized.limits.unwrap();
+        assert!(lim.caps.is_none());
+        assert_eq!(lim.resources.unwrap().len(), 1);
+
+        let mut only_null_res = BTreeMap::new();
+        only_null_res.insert("diskMb".to_owned(), None);
+        let dropped = validate_account_file(&sample_account(
+            None,
+            Some(AccountLimits {
+                resources: Some(only_null_res),
+                caps: None,
+            }),
+        ))
+        .unwrap();
+        assert!(dropped.limits.is_none());
+
+        let mut bad_key = BTreeMap::new();
+        bad_key.insert("unknownMetric".to_owned(), Some(Limit::Bounded(10)));
+        assert!(
+            validate_account_file(&sample_account(
+                None,
+                Some(AccountLimits {
+                    resources: Some(bad_key),
+                    caps: None,
+                }),
+            ))
+            .is_err()
+        );
+
+        let mut bad_bound = BTreeMap::new();
+        bad_bound.insert("memoryMb".to_owned(), Some(Limit::Bounded(16)));
+        assert!(
+            validate_account_file(&sample_account(
+                None,
+                Some(AccountLimits {
+                    resources: Some(bad_bound),
+                    caps: None,
+                }),
+            ))
+            .is_err()
+        );
+
+        // Uncanonical remote host (host bits or /32 or duplicate) must fail
+        assert!(
+            validate_account_file(&sample_account(
+                Some(vec![DatabaseRemoteAccessEntry {
+                    host: "198.51.100.1/32".to_owned(),
+                    comment: "non-canonical".to_owned(),
+                    created_at: "2026-01-02T00:00:00.000Z".to_owned(),
+                }]),
+                None,
+            ))
+            .is_err()
+        );
+        assert!(
+            validate_account_file(&sample_account(
+                Some(vec![DatabaseRemoteAccessEntry {
+                    host: "198.51.100.1".to_owned(),
+                    comment: "<bad>".to_owned(),
+                    created_at: "2026-01-02T00:00:00.000Z".to_owned(),
+                }]),
+                None,
+            ))
+            .is_err()
+        );
+    }
 }

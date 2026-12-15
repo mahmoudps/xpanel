@@ -1,7 +1,5 @@
 use crate::migrate::checksum_of;
-use crate::{
-    OPERATIONAL_MIGRATION_NAMES, OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode,
-};
+use crate::{OPERATIONAL_MIGRATION_NAMES, OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 

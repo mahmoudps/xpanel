@@ -3,7 +3,10 @@
 
 use crate::catalog::Catalog;
 use crate::validation::is_uuid;
-use crate::{Account, EntryPoint, ErrorCode, Limit, Plan, Principal, Result, TeamPrincipal, TeamRole, XpanelError};
+use crate::{
+    Account, EntryPoint, ErrorCode, Limit, Plan, Principal, Result, TeamPrincipal, TeamRole,
+    XpanelError,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,9 +80,8 @@ impl ResellerAcl {
 pub fn assert_reseller_acl(acl: &[&str]) -> Result<Vec<ResellerAcl>> {
     let mut set = BTreeSet::new();
     for &item in acl {
-        let parsed = ResellerAcl::parse(item).ok_or_else(|| {
-            XpanelError::new(ErrorCode::Validation, "unknown reseller privilege")
-        })?;
+        let parsed = ResellerAcl::parse(item)
+            .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "unknown reseller privilege"))?;
         set.insert(parsed);
     }
     let mut out: Vec<ResellerAcl> = set.into_iter().collect();
@@ -136,8 +138,9 @@ pub struct ResellerAclList {
 
 pub fn validate_reseller_acl_list(name: &str, acl: &[&str]) -> Result<ResellerAclList> {
     static NAME_RE: OnceLock<Regex> = OnceLock::new();
-    let re = NAME_RE
-        .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$").expect("valid acl name re"));
+    let re = NAME_RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$").expect("valid acl name re")
+    });
     if !re.is_match(name) {
         return Err(XpanelError::new(
             ErrorCode::Validation,
@@ -211,7 +214,11 @@ pub fn assert_can_see_account(principal: &Principal, account: &Account) -> Resul
     }
 }
 
-pub fn assert_acl(principal: &Principal, reseller: Option<&Reseller>, acl: ResellerAcl) -> Result<()> {
+pub fn assert_acl(
+    principal: &Principal,
+    reseller: Option<&Reseller>,
+    acl: ResellerAcl,
+) -> Result<()> {
     let mut detail = BTreeMap::new();
     detail.insert(
         "acl".to_string(),
@@ -279,26 +286,29 @@ pub fn assert_reseller_capacity(
     if let Some(plan_id) = new_plan_id
         && let Some(limits) = &reseller.package_limits
     {
-        let limit = limits.iter().find(|entry| entry.plan_id == plan_id).ok_or_else(|| {
-            let mut detail = BTreeMap::new();
-            detail.insert(
-                "reason".to_string(),
-                serde_json::Value::String("reseller_package_not_allowed".to_string()),
-            );
-            detail.insert(
-                "resellerId".to_string(),
-                serde_json::Value::String(reseller.id.clone()),
-            );
-            detail.insert(
-                "planId".to_string(),
-                serde_json::Value::String(plan_id.to_string()),
-            );
-            XpanelError::with_detail(
-                ErrorCode::Forbidden,
-                "the reseller may not assign this package",
-                detail,
-            )
-        })?;
+        let limit = limits
+            .iter()
+            .find(|entry| entry.plan_id == plan_id)
+            .ok_or_else(|| {
+                let mut detail = BTreeMap::new();
+                detail.insert(
+                    "reason".to_string(),
+                    serde_json::Value::String("reseller_package_not_allowed".to_string()),
+                );
+                detail.insert(
+                    "resellerId".to_string(),
+                    serde_json::Value::String(reseller.id.clone()),
+                );
+                detail.insert(
+                    "planId".to_string(),
+                    serde_json::Value::String(plan_id.to_string()),
+                );
+                XpanelError::with_detail(
+                    ErrorCode::Forbidden,
+                    "the reseller may not assign this package",
+                    detail,
+                )
+            })?;
         let used_pkg = owned_plans
             .iter()
             .filter(|(_, acct_plan_id)| *acct_plan_id == Some(plan_id))
@@ -347,7 +357,10 @@ fn assert_total_fits(
         match v {
             Limit::Unlimited => {
                 let mut detail = BTreeMap::new();
-                detail.insert("what".to_string(), serde_json::Value::String(what.to_string()));
+                detail.insert(
+                    "what".to_string(),
+                    serde_json::Value::String(what.to_string()),
+                );
                 detail.insert("total".to_string(), serde_json::Value::Number(cap.into()));
                 detail.insert(
                     "resellerId".to_string(),
@@ -368,9 +381,15 @@ fn assert_total_fits(
     }
     if sum > cap {
         let mut detail = BTreeMap::new();
-        detail.insert("what".to_string(), serde_json::Value::String(what.to_string()));
+        detail.insert(
+            "what".to_string(),
+            serde_json::Value::String(what.to_string()),
+        );
         detail.insert("total".to_string(), serde_json::Value::Number(cap.into()));
-        detail.insert("assigned".to_string(), serde_json::Value::Number(sum.into()));
+        detail.insert(
+            "assigned".to_string(),
+            serde_json::Value::Number(sum.into()),
+        );
         detail.insert(
             "resellerId".to_string(),
             serde_json::Value::String(reseller_id.to_string()),
@@ -486,11 +505,7 @@ const AUTH_ROUTES: &[&str] = &[
 ];
 
 /// Listener confinement parity with `apps/api/src/entry-points.ts::entryPointAllowsApiRoute`.
-pub fn entry_point_allows_api_route(
-    entry_point: EntryPoint,
-    pathname: &str,
-    method: &str,
-) -> bool {
+pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, method: &str) -> bool {
     if method == "GET" && pathname == "/api/health" {
         return true;
     }
@@ -609,8 +624,9 @@ pub fn entry_point_allows_api_route(
         static ADMIN_FAMILIES_RE: OnceLock<Regex> = OnceLock::new();
         let cert_ws = CERT_WS_RE
             .get_or_init(|| Regex::new(r"^/api/certificate-workspace(?:/|$)").expect("valid re"));
-        let sec_ws = SEC_WS_RE
-            .get_or_init(|| Regex::new(r"^/api/security/(?:workspace|ssh(?:/keys)?)$").expect("valid re"));
+        let sec_ws = SEC_WS_RE.get_or_init(|| {
+            Regex::new(r"^/api/security/(?:workspace|ssh(?:/keys)?)$").expect("valid re")
+        });
         let admin_families = ADMIN_FAMILIES_RE.get_or_init(|| {
             Regex::new(r"^/api/(?:server|setup|jobs|feature-lists|plans|resellers|accounts|ips|domains|databases|service-users|dns|mail|backups|transfers|lifecycle|web-features|git|cache|containers|apps|analytics|firewall|generations|reconcile|audit)(?:/|$)").expect("valid re")
         });
@@ -626,8 +642,9 @@ pub fn entry_point_allows_api_route(
 
     // entry_point is Xpanel here.
     static BACKUPS_BLOCKED_RE: OnceLock<Regex> = OnceLock::new();
-    let backups_blocked = BACKUPS_BLOCKED_RE
-        .get_or_init(|| Regex::new(r"^/api/backups/(?:files|components)(?:/|$)").expect("valid re"));
+    let backups_blocked = BACKUPS_BLOCKED_RE.get_or_init(|| {
+        Regex::new(r"^/api/backups/(?:files|components)(?:/|$)").expect("valid re")
+    });
     if backups_blocked.is_match(pathname) {
         return false;
     }
@@ -643,7 +660,9 @@ pub fn entry_point_allows_api_route(
     }
     static COLLAB_CAL_ID: OnceLock<Regex> = OnceLock::new();
     if COLLAB_CAL_ID
-        .get_or_init(|| Regex::new(r"^/api/account/collaboration/calendars/[0-9a-f]{32}$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/collaboration/calendars/[0-9a-f]{32}$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "PATCH" || method == "DELETE";
@@ -682,14 +701,18 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_BACKUP_POST: OnceLock<Regex> = OnceLock::new();
     if ACCT_BACKUP_POST
-        .get_or_init(|| Regex::new(r"^/api/account/backups/[^/]+/(?:preview|restore)$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/backups/[^/]+/(?:preview|restore)$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "POST";
     }
     static ACCT_BACKUP_GET: OnceLock<Regex> = OnceLock::new();
     if ACCT_BACKUP_GET
-        .get_or_init(|| Regex::new(r"^/api/account/backups/[^/]+/(?:download|preview\.csv)$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/backups/[^/]+/(?:download|preview\.csv)$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "GET";
@@ -739,7 +762,9 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_GIT_WEBHOOK: OnceLock<Regex> = OnceLock::new();
     if ACCT_GIT_WEBHOOK
-        .get_or_init(|| Regex::new(r"^/api/account/git/webhook/[0-9a-f]{16,64}$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/git/webhook/[0-9a-f]{16,64}$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "POST";
@@ -756,7 +781,8 @@ pub fn entry_point_allows_api_route(
     {
         return method == "GET" || method == "POST";
     }
-    if pathname == "/api/account/developer/functions" || pathname == "/api/account/developer/openapi"
+    if pathname == "/api/account/developer/functions"
+        || pathname == "/api/account/developer/openapi"
     {
         return method == "GET";
     }
@@ -775,7 +801,9 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_LOGS_RW: OnceLock<Regex> = OnceLock::new();
     if ACCT_LOGS_RW
-        .get_or_init(|| Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/(?:access|error)$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/(?:access|error)$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "GET";
@@ -785,14 +813,19 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_LOGS_DL: OnceLock<Regex> = OnceLock::new();
     if ACCT_LOGS_DL
-        .get_or_init(|| Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/access/download$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/access/download$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "GET";
     }
     static ACCT_LOGS_ARCH: OnceLock<Regex> = OnceLock::new();
     if ACCT_LOGS_ARCH
-        .get_or_init(|| Regex::new(r"^/api/account/logs/archives(?:/[a-z0-9.-]{1,280}\.gz)?$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/logs/archives(?:/[a-z0-9.-]{1,280}\.gz)?$")
+                .expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "GET";
@@ -803,8 +836,10 @@ pub fn entry_point_allows_api_route(
     static ACCT_WEBALIZER: OnceLock<Regex> = OnceLock::new();
     if ACCT_WEBALIZER
         .get_or_init(|| {
-            Regex::new(r"^/api/account/web-stats/webalizer/https?/[a-z0-9.-]{1,253}/[a-z_0-9.]{1,40}$")
-                .expect("valid re")
+            Regex::new(
+                r"^/api/account/web-stats/webalizer/https?/[a-z0-9.-]{1,253}/[a-z_0-9.]{1,40}$",
+            )
+            .expect("valid re")
         })
         .is_match(pathname)
     {
@@ -868,7 +903,9 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_ANN_DISMISS: OnceLock<Regex> = OnceLock::new();
     if ACCT_ANN_DISMISS
-        .get_or_init(|| Regex::new(r"^/api/account/announcements/[0-9a-f-]{36}/dismiss$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/announcements/[0-9a-f-]{36}/dismiss$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "POST";
@@ -1038,14 +1075,18 @@ pub fn entry_point_allows_api_route(
     }
     static ACCTS_CERTS_INSTALL_RE: OnceLock<Regex> = OnceLock::new();
     if ACCTS_CERTS_INSTALL_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/certificates/install$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/accounts/[^/]+/certificates/install$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "POST";
     }
     static ACCTS_CERTS_DEL_RE: OnceLock<Regex> = OnceLock::new();
     if ACCTS_CERTS_DEL_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/certificates/[0-9a-f-]{36}$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/accounts/[^/]+/certificates/[0-9a-f-]{36}$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "DELETE";
@@ -1059,7 +1100,9 @@ pub fn entry_point_allows_api_route(
     }
     static ACCTS_SSL_POST_RE: OnceLock<Regex> = OnceLock::new();
     if ACCTS_SSL_POST_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/ssl/(?:keys|csrs|certificates)$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/accounts/[^/]+/ssl/(?:keys|csrs|certificates)$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "POST";
@@ -1067,8 +1110,10 @@ pub fn entry_point_allows_api_route(
     static ACCTS_SSL_ITEM_RE: OnceLock<Regex> = OnceLock::new();
     if ACCTS_SSL_ITEM_RE
         .get_or_init(|| {
-            Regex::new(r"^/api/accounts/[^/]+/ssl/(?:keys|csrs|certificates)/[a-z0-9][a-z0-9_-]{0,63}$")
-                .expect("valid re")
+            Regex::new(
+                r"^/api/accounts/[^/]+/ssl/(?:keys|csrs|certificates)/[a-z0-9][a-z0-9_-]{0,63}$",
+            )
+            .expect("valid re")
         })
         .is_match(pathname)
     {
@@ -1144,21 +1189,27 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_DOM_CERT: OnceLock<Regex> = OnceLock::new();
     if ACCT_DOM_CERT
-        .get_or_init(|| Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/certificate$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/certificate$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "GET";
     }
     static ACCT_DOM_HTTPS: OnceLock<Regex> = OnceLock::new();
     if ACCT_DOM_HTTPS
-        .get_or_init(|| Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/force-https$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/force-https$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "POST";
     }
     static ACCT_DOM_REDIR: OnceLock<Regex> = OnceLock::new();
     if ACCT_DOM_REDIR
-        .get_or_init(|| Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/redirect$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/redirect$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "PUT";
@@ -1174,7 +1225,9 @@ pub fn entry_point_allows_api_route(
     }
     static ACCT_DB_CHARSET: OnceLock<Regex> = OnceLock::new();
     if ACCT_DB_CHARSET
-        .get_or_init(|| Regex::new(r"^/api/account/databases/[0-9a-f-]{36}/charset$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/databases/[0-9a-f-]{36}/charset$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return method == "PUT";
@@ -1286,10 +1339,7 @@ pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
 }
 
 pub fn has_api_scope(scopes: &[String], scope: &str, is_mailbox: bool) -> bool {
-    let resource = scope
-        .rfind(':')
-        .map(|idx| &scope[..idx])
-        .unwrap_or(scope);
+    let resource = scope.rfind(':').map(|idx| &scope[..idx]).unwrap_or(scope);
     if scopes
         .iter()
         .any(|s| s == "*" || s == scope || s == &format!("{resource}:*"))
@@ -1343,7 +1393,13 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         return Ok(p("auth", None, None, false, &[]));
     }
     if pathname == "/api/handoff/xpanel" {
-        return Ok(p("handoff", None, Some(ResellerAcl::EditAccount), false, &[]));
+        return Ok(p(
+            "handoff",
+            None,
+            Some(ResellerAcl::EditAccount),
+            false,
+            &[],
+        ));
     }
     if pathname == "/api/handoff/xmail" {
         return Ok(p(
@@ -1536,7 +1592,8 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &["email-accounts", "spam-filters"],
         ));
     }
-    if pathname == "/api/account/mailx/archive" || pathname == "/api/account/mailx/archive/retention"
+    if pathname == "/api/account/mailx/archive"
+        || pathname == "/api/account/mailx/archive/retention"
     {
         return Ok(p(
             "mail",
@@ -1870,7 +1927,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static SITE_PUB_RE: OnceLock<Regex> = OnceLock::new();
     if SITE_PUB_RE
-        .get_or_init(|| Regex::new(r"^/api/domains/[0-9a-f-]{36}/site-publisher(?:/|$)").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/domains/[0-9a-f-]{36}/site-publisher(?:/|$)").expect("valid re")
+        })
         .is_match(pathname)
     {
         let scope = if pathname.ends_with("/preview") {
@@ -1888,7 +1947,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static ACCT_LOGS_RE: OnceLock<Regex> = OnceLock::new();
     if ACCT_LOGS_RE
-        .get_or_init(|| Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/(?:access|error)$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/(?:access|error)$").expect("valid re")
+        })
         .is_match(pathname)
     {
         let tool = if pathname.ends_with("/access") {
@@ -1922,7 +1983,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static ACCT_LOGS_DL_RE: OnceLock<Regex> = OnceLock::new();
     if ACCT_LOGS_DL_RE
-        .get_or_init(|| Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/access/download$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/access/download$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return Ok(p(
@@ -2046,7 +2109,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static ACCT_DOM_CERT_RE: OnceLock<Regex> = OnceLock::new();
     if ACCT_DOM_CERT_RE
-        .get_or_init(|| Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/certificate$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/certificate$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return Ok(p(
@@ -2059,7 +2124,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static ACCT_DOM_HTTPS_RE: OnceLock<Regex> = OnceLock::new();
     if ACCT_DOM_HTTPS_RE
-        .get_or_init(|| Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/force-https$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/force-https$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return Ok(p(
@@ -2073,7 +2140,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     static ACCT_DOM_REDIR_RE: OnceLock<Regex> = OnceLock::new();
     if pathname == "/api/account/domains/rename-primary"
         || ACCT_DOM_REDIR_RE
-            .get_or_init(|| Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/redirect$").expect("valid re"))
+            .get_or_init(|| {
+                Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/redirect$").expect("valid re")
+            })
             .is_match(pathname)
     {
         return Ok(p(
@@ -2097,7 +2166,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static ACCT_DB_CHARSET_RE: OnceLock<Regex> = OnceLock::new();
     if ACCT_DB_CHARSET_RE
-        .get_or_init(|| Regex::new(r"^/api/account/databases/[0-9a-f-]{36}/charset$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/account/databases/[0-9a-f-]{36}/charset$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return Ok(p(
@@ -2229,7 +2300,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     static ACCT_ANN_RE: OnceLock<Regex> = OnceLock::new();
     if pathname == "/api/account/announcements"
         || ACCT_ANN_RE
-            .get_or_init(|| Regex::new(r"^/api/account/announcements/[0-9a-f-]{36}/dismiss$").expect("valid re"))
+            .get_or_init(|| {
+                Regex::new(r"^/api/account/announcements/[0-9a-f-]{36}/dismiss$").expect("valid re")
+            })
             .is_match(pathname)
     {
         return Ok(p("accounts", None, None, false, &[]));
@@ -2241,8 +2314,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     if pathname == "/api/account/team"
         || ACCT_TEAM_RE
             .get_or_init(|| {
-                Regex::new(r"^/api/account/team/[0-9a-f-]{36}(?:/(?:suspend|reinstate|password-link))?$")
-                    .expect("valid re")
+                Regex::new(
+                    r"^/api/account/team/[0-9a-f-]{36}(?:/(?:suspend|reinstate|password-link))?$",
+                )
+                .expect("valid re")
             })
             .is_match(pathname)
     {
@@ -2292,7 +2367,8 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &["track-dns"],
         ));
     }
-    if pathname == "/api/certificate-workspace" || pathname.starts_with("/api/certificate-workspace/")
+    if pathname == "/api/certificate-workspace"
+        || pathname.starts_with("/api/certificate-workspace/")
     {
         return Ok(p(
             "tls",
@@ -2309,7 +2385,13 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         return Ok(p("security", None, None, true, &[]));
     }
     if pathname == "/api/search" {
-        return Ok(p("search", None, Some(ResellerAcl::ListAccounts), false, &[]));
+        return Ok(p(
+            "search",
+            None,
+            Some(ResellerAcl::ListAccounts),
+            false,
+            &[],
+        ));
     }
     if pathname == "/api/accounts/health" {
         return Ok(p(
@@ -2371,11 +2453,13 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     {
         return Ok(p("server", Some(ScopeAccess::Read), None, true, &[]));
     }
-    if pathname == "/api/server/panel/languages" || pathname.starts_with("/api/server/panel/languages/")
+    if pathname == "/api/server/panel/languages"
+        || pathname.starts_with("/api/server/panel/languages/")
     {
         return Ok(p("languages", None, None, true, &[]));
     }
-    if pathname == "/api/server/panel/branding" || pathname.starts_with("/api/server/panel/branding/")
+    if pathname == "/api/server/panel/branding"
+        || pathname.starts_with("/api/server/panel/branding/")
     {
         return Ok(p("branding", None, None, true, &[]));
     }
@@ -2641,7 +2725,13 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         .get_or_init(|| Regex::new(r"^/api/dns/zones/[^/]+/dnssec$").expect("valid re"))
         .is_match(pathname)
     {
-        return Ok(p("dns", None, Some(ResellerAcl::ManageDns), false, &["dnssec"]));
+        return Ok(p(
+            "dns",
+            None,
+            Some(ResellerAcl::ManageDns),
+            false,
+            &["dnssec"],
+        ));
     }
     static DNS_ZONEFILE_POL: OnceLock<Regex> = OnceLock::new();
     if DNS_ZONEFILE_POL
@@ -2734,8 +2824,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     static BACKUPS_FILES_POL: OnceLock<Regex> = OnceLock::new();
     if BACKUPS_FILES_POL
         .get_or_init(|| {
-            Regex::new(r"^/api/backups/files(?:/[a-z][a-z0-9]{0,15}(?:/(?:browse|preview|restore))?)?$")
-                .expect("valid re")
+            Regex::new(
+                r"^/api/backups/files(?:/[a-z][a-z0-9]{0,15}(?:/(?:browse|preview|restore))?)?$",
+            )
+            .expect("valid re")
         })
         .is_match(pathname)
     {
@@ -2759,8 +2851,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     static BACKUPS_COMP_POL: OnceLock<Regex> = OnceLock::new();
     if BACKUPS_COMP_POL
         .get_or_init(|| {
-            Regex::new(r"^/api/backups/components/[a-z][a-z0-9]{0,15}/(?:inventory|preview|restore)$")
-                .expect("valid re")
+            Regex::new(
+                r"^/api/backups/components/[a-z][a-z0-9]{0,15}/(?:inventory|preview|restore)$",
+            )
+            .expect("valid re")
         })
         .is_match(pathname)
     {
@@ -2793,7 +2887,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static BACKUPS_ACCTS_POL: OnceLock<Regex> = OnceLock::new();
     if BACKUPS_ACCTS_POL
-        .get_or_init(|| Regex::new(r"^/api/backups/accounts/[a-z][a-z0-9]{0,15}$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/backups/accounts/[a-z][a-z0-9]{0,15}$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return Ok(p("backups", None, None, true, &["backup-restoration"]));
@@ -2892,7 +2988,13 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         }
     }
     if pathname == "/api/audit" {
-        return Ok(p("audit", None, Some(ResellerAcl::ListAccounts), false, &[]));
+        return Ok(p(
+            "audit",
+            None,
+            Some(ResellerAcl::ListAccounts),
+            false,
+            &[],
+        ));
     }
 
     Err(XpanelError::new(

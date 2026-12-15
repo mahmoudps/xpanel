@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use crate::AppState;
 use crate::config::is_mailbox_principal_username;
 use crate::csrf::is_origin_permitted;
 use crate::session::{AuthCheckOptions, RequestMeta};
-use crate::AppState;
 
 pub const WS_MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const WS_MAX_QUEUED_EVENTS: usize = 32;
@@ -246,7 +246,10 @@ pub fn can_receive_live_event(subscriber: &EventSubscriber, event: &LiveEvent) -
                 return false;
             }
             if mailbox_event || event.scope.mailbox_login.is_some() || mailbox_login.is_some() {
-                return match (mailbox_login.as_deref(), event.scope.mailbox_login.as_deref()) {
+                return match (
+                    mailbox_login.as_deref(),
+                    event.scope.mailbox_login.as_deref(),
+                ) {
                     (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                     _ => false,
                 };
@@ -386,7 +389,10 @@ impl LiveEventHub {
         opts: &EventResyncOptions,
     ) -> EventResyncSnapshot {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let max = opts.limit.unwrap_or(WS_MAX_HISTORY_LEN).min(WS_MAX_HISTORY_LEN);
+        let max = opts
+            .limit
+            .unwrap_or(WS_MAX_HISTORY_LEN)
+            .min(WS_MAX_HISTORY_LEN);
         let oldest_retained_seq = guard.history.front().map(|h| h.seq);
         let after_seq = opts.after_seq;
         let after_id = opts.after_id.as_deref().filter(|s| !s.is_empty());
@@ -428,10 +434,10 @@ impl LiveEventHub {
             .iter()
             .skip(start_index)
             .filter(|h| {
-                if let Some(aseq) = after_seq {
-                    if h.seq <= aseq {
-                        return false;
-                    }
+                if let Some(aseq) = after_seq
+                    && h.seq <= aseq
+                {
+                    return false;
                 }
                 can_receive_live_event(subscriber, &h.event.event)
             })
@@ -456,7 +462,9 @@ impl LiveEventHub {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let id = guard.next_client_id;
         guard.next_client_id += 1;
-        guard.clients.insert(id, RegisteredClient { subscriber, tx });
+        guard
+            .clients
+            .insert(id, RegisteredClient { subscriber, tx });
         (id, rx)
     }
 
@@ -493,7 +501,10 @@ pub async fn handle_ws_upgrade_from_routes(
         url::form_urlencoded::parse(query_str.as_bytes())
             .into_owned()
             .filter_map(|(k, v)| match k.as_str() {
-                "afterSeq" | "cursor" => v.parse::<u64>().ok().map(|n| (k, serde_json::Value::Number(n.into()))),
+                "afterSeq" | "cursor" => v
+                    .parse::<u64>()
+                    .ok()
+                    .map(|n| (k, serde_json::Value::Number(n.into()))),
                 "afterId" | "replay" => Some((k, serde_json::Value::String(v))),
                 _ => None,
             })
@@ -561,8 +572,7 @@ async fn handle_ws_upgrade_inner(
 ) -> Response {
     let cur_pending = state.hub.pending_upgrades.load(Ordering::Relaxed);
     let cur_clients = state.hub.active_network_clients.load(Ordering::Relaxed);
-    if cur_pending >= WS_MAX_PENDING_UPGRADES
-        || cur_clients + cur_pending >= WS_MAX_NETWORK_CLIENTS
+    if cur_pending >= WS_MAX_PENDING_UPGRADES || cur_clients + cur_pending >= WS_MAX_NETWORK_CLIENTS
     {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -589,13 +599,7 @@ async fn handle_ws_upgrade_inner(
     let allowed = match origin {
         Some(orig) => {
             let secure = state.use_secure_cookies(&headers, meta.is_tls, meta.cli_peer.is_some());
-            is_origin_permitted(
-                orig,
-                state.allowed_origins_slice(),
-                uri,
-                &headers,
-                secure,
-            )
+            is_origin_permitted(orig, state.allowed_origins_slice(), uri, &headers, secure)
         }
         None => headers.contains_key("authorization"),
     };
@@ -620,7 +624,7 @@ async fn handle_ws_upgrade_inner(
                 [("retry-after", "5"), ("cache-control", "no-store")],
                 "authorization unavailable",
             )
-                .into_response()
+                .into_response();
         }
     };
 
@@ -684,8 +688,7 @@ async fn authenticate_ws_subscriber(
     }
 
     let mailbox_identity = caller.is_mailbox
-        || (caller.kind_str() == "user"
-            && is_mailbox_principal_username(caller.username()));
+        || (caller.kind_str() == "user" && is_mailbox_principal_username(caller.username()));
 
     if mailbox_identity || state.entry_point == Some(xpanel_core::EntryPoint::Xmail) {
         let mailbox = caller
@@ -719,10 +722,10 @@ async fn authenticate_ws_subscriber(
         }
         "user" => {
             let account_id = caller.account_id().unwrap_or("").to_string();
-            if let Ok(Some(acct)) = state.read_account_by_id(&account_id).await {
-                if acct.status != xpanel_core::AccountStatus::Active {
-                    return Ok(None);
-                }
+            if let Ok(Some(acct)) = state.read_account_by_id(&account_id).await
+                && acct.status != xpanel_core::AccountStatus::Active
+            {
+                return Ok(None);
             }
             Ok(Some(EventSubscriber::User {
                 id: caller.principal_id().to_string(),
@@ -765,17 +768,16 @@ async fn run_ws_session(
             },
         );
         for ev in snap.events {
-            if let Ok(payload) = serde_json::to_string(&ev.to_wire_json()) {
-                if payload.len() <= WS_MAX_FRAME_BYTES {
-                    if ws_tx.send(Message::Text(payload.into())).await.is_err() {
-                        state.hub.unregister(client_id);
-                        state
-                            .hub
-                            .active_network_clients
-                            .fetch_sub(1, Ordering::Relaxed);
-                        return;
-                    }
-                }
+            if let Ok(payload) = serde_json::to_string(&ev.to_wire_json())
+                && payload.len() <= WS_MAX_FRAME_BYTES
+                && ws_tx.send(Message::Text(payload.into())).await.is_err()
+            {
+                state.hub.unregister(client_id);
+                state
+                    .hub
+                    .active_network_clients
+                    .fetch_sub(1, Ordering::Relaxed);
+                return;
             }
         }
     }
@@ -842,12 +844,11 @@ async fn run_ws_session(
             incoming = ws_rx.next() => {
                 match incoming {
                     Some(Ok(Message::Pong(data))) => {
-                        if let Some(exp) = &expected_pong {
-                            if data.as_ref() == exp.as_slice() {
+                        if let Some(exp) = &expected_pong
+                            && data.as_ref() == exp.as_slice() {
                                 expected_pong = None;
                                 pong_deadline.store(0, Ordering::Relaxed);
                             }
-                        }
                     }
                     Some(Ok(Message::Ping(data))) => {
                         let _ = ws_tx.send(Message::Pong(data)).await;

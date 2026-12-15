@@ -11,9 +11,9 @@ use crate::types::{
     SystemdVerb, XpanelOsProfile,
 };
 use crate::validate::{
-    assert_absolute_path, assert_package_name, assert_php_version, assert_php_version_list,
-    assert_safe_argv, assert_system_user, assert_trusted_package_url, assert_unit_name,
-    php_compact, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR,
+    SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path, assert_package_name,
+    assert_php_version, assert_php_version_list, assert_safe_argv, assert_system_user,
+    assert_trusted_package_url, assert_unit_name, php_compact,
 };
 use crate::{InstallBundle, InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
 
@@ -37,9 +37,28 @@ const DNF_PHP_MODULES: &[&str] = &[
 ];
 
 const DEBIAN_APACHE_MODULES: &[&str] = &[
-    "alias", "dir", "mime", "authz_core", "authz_host", "setenvif", "rewrite", "headers",
-    "remoteip", "ssl", "proxy", "proxy_fcgi", "actions", "cgi", "suexec", "fcgid", "auth_basic",
-    "authn_core", "authn_file", "authz_user", "include", "negotiation",
+    "alias",
+    "dir",
+    "mime",
+    "authz_core",
+    "authz_host",
+    "setenvif",
+    "rewrite",
+    "headers",
+    "remoteip",
+    "ssl",
+    "proxy",
+    "proxy_fcgi",
+    "actions",
+    "cgi",
+    "suexec",
+    "fcgid",
+    "auth_basic",
+    "authn_core",
+    "authn_file",
+    "authz_user",
+    "include",
+    "negotiation",
 ];
 const DEBIAN_DISABLED_MODULES: &[&str] = &["status"];
 const DEBIAN_DISABLED_CONFS: &[&str] = &["serve-cgi-bin"];
@@ -109,14 +128,22 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     );
     packages.insert(
         PackageRole::Powerdns,
-        str_vec(&["pdns-server", "pdns-backend-bind", "bind9-utils", "dnsutils"]),
+        str_vec(&[
+            "pdns-server",
+            "pdns-backend-bind",
+            "bind9-utils",
+            "dnsutils",
+        ]),
     );
     packages.insert(PackageRole::Redis, str_vec(&["redis-server"]));
     packages.insert(PackageRole::Ftp, str_vec(&["pure-ftpd"]));
     packages.insert(PackageRole::Sshd, str_vec(&["openssh-server", "sudo"]));
     packages.insert(PackageRole::Nftables, str_vec(&["nftables"]));
     packages.insert(PackageRole::ApacheItk, str_vec(&["libapache2-mpm-itk"]));
-    packages.insert(PackageRole::ApacheSuexec, str_vec(&["apache2-suexec-custom"]));
+    packages.insert(
+        PackageRole::ApacheSuexec,
+        str_vec(&["apache2-suexec-custom"]),
+    );
     packages.insert(PackageRole::ApacheFcgi, str_vec(&["libapache2-mod-fcgid"]));
     packages.insert(PackageRole::Quota, str_vec(&["quota"]));
     packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
@@ -416,10 +443,7 @@ pub fn detect_os() -> Result<XpanelOsProfile> {
 
 impl XpanelOsProfile {
     pub fn service_unit(&self, role: ServiceRole) -> &str {
-        self.services
-            .get(&role)
-            .map(String::as_str)
-            .unwrap_or("")
+        self.services.get(&role).map(String::as_str).unwrap_or("")
     }
 
     pub fn role_packages(&self, role: PackageRole) -> &[String] {
@@ -568,7 +592,10 @@ fn assert_mpm_available(p: &XpanelOsProfile, mpm: ApacheMpm) -> Result<()> {
     if mpm == ApacheMpm::Itk && !itk_available(p) {
         return Err(XpanelError::new(
             ErrorCode::EngineUnavailable,
-            format!("Apache mpm_itk is not packaged for {:?} {}", p.id, p.version_id),
+            format!(
+                "Apache mpm_itk is not packaged for {:?} {}",
+                p.id, p.version_id
+            ),
         ));
     }
     Ok(())
@@ -596,9 +623,12 @@ fn prepare(
 }
 
 fn require_bin<'a>(path: &'a Option<String>, name: &str) -> Result<&'a str> {
-    let p = path
-        .as_deref()
-        .ok_or_else(|| XpanelError::new(ErrorCode::UnsupportedOs, format!("{name} is not available on this OS profile")))?;
+    let p = path.as_deref().ok_or_else(|| {
+        XpanelError::new(
+            ErrorCode::UnsupportedOs,
+            format!("{name} is not available on this OS profile"),
+        )
+    })?;
     assert_absolute_path(p)
 }
 
@@ -742,7 +772,10 @@ fn debian_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
 fn rhel_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
     let dnf_bin = require_bin(&p.bin.dnf, "dnf")?;
     let (epel_names, epel_urls) = if p.id == SupportedOsId::Centos {
-        let mut urls = vec![format!("{EPEL_BASE}/epel-release-latest-{}.noarch.rpm", p.major)];
+        let mut urls = vec![format!(
+            "{EPEL_BASE}/epel-release-latest-{}.noarch.rpm",
+            p.major
+        )];
         if p.major == 9 {
             urls.push(format!("{EPEL_BASE}/epel-next-release-latest-9.noarch.rpm"));
         }
@@ -885,8 +918,11 @@ pub fn apache_mpm_files(profile: &XpanelOsProfile, mpm: ApacheMpm) -> Result<Vec
     if profile.family == OsFamily::Debian {
         return Ok(Vec::new());
     }
-    let path = assert_absolute_path(&format!("{}/00-mpm.conf", profile.paths.apache_modules_conf))?
-        .to_string();
+    let path = assert_absolute_path(&format!(
+        "{}/00-mpm.conf",
+        profile.paths.apache_modules_conf
+    ))?
+    .to_string();
     let mut content = String::from(
         "# Managed by xPanel: Apache MPM selection.\nLoadModule mpm_prefork_module modules/mod_mpm_prefork.so\n",
     );
@@ -947,7 +983,10 @@ fn system_user_actions(p: &XpanelOsProfile) -> Result<Vec<HostAction>> {
     Ok(out)
 }
 
-fn configuration_actions(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> Result<Vec<HostAction>> {
+fn configuration_actions(
+    p: &XpanelOsProfile,
+    o: &ResolvedInstallOptions,
+) -> Result<Vec<HostAction>> {
     let mut out = Vec::new();
     if p.family == OsFamily::Debian {
         out.extend(apache_mpm_actions(p, o.apache_mpm)?);
@@ -1200,7 +1239,8 @@ pub fn install_warnings(
         });
         w.push(InstallWarning {
             code: InstallWarningCode::FirewalldConflict,
-            message: "firewalld must be disabled once the xPanel nftables ruleset is loaded".to_string(),
+            message: "firewalld must be disabled once the xPanel nftables ruleset is loaded"
+                .to_string(),
         });
         w.push(InstallWarning {
             code: InstallWarningCode::SuexecDocrootFixed,
@@ -1251,10 +1291,7 @@ pub fn install_bundle(
     })
 }
 
-pub fn php_install_plan(
-    profile: &XpanelOsProfile,
-    versions: &[String],
-) -> Result<Vec<HostAction>> {
+pub fn php_install_plan(profile: &XpanelOsProfile, versions: &[String]) -> Result<Vec<HostAction>> {
     assert_profile(profile)?;
     let vs = assert_php_version_list(versions)?;
     if vs.is_empty() {

@@ -13,9 +13,12 @@ import { AuthLayout } from './AuthLayout.tsx'
 import { MfaChallenge } from './MfaChallenge.tsx'
 
 interface PendingOidcResponse {
-  readonly pending: boolean
+  readonly pending?: boolean
   readonly username?: string
   readonly secondFactor?: 'enrolled' | 'none'
+  readonly providerId?: string
+  readonly email?: string | null
+  readonly name?: string | null
   readonly reason?: string
 }
 
@@ -37,11 +40,18 @@ export function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [mfaStep, setMfaStep] = useState<{ username: string; password: string; external: boolean } | null>(null)
+  const [mfaStep, setMfaStep] = useState<{
+    username: string
+    password: string
+    external: boolean
+    oidcToken?: string
+  } | null>(null)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
   const handoffFailed = context.handoffFailed || searchParams.get('handoff') === 'failed'
   const oidcFailed = searchParams.get('oidc') === 'failed'
+    || searchParams.get('oidc') === 'denied'
+    || searchParams.get('external') === 'failed'
 
   const productTitle = context.branding.productName || (
     surface === 'xwhm'
@@ -61,33 +71,6 @@ export function LoginPage() {
     }
   }, [authenticated, me, navigate, surface])
 
-  useEffect(() => {
-    if (surface === 'xmail') return
-    if (searchParams.get('oidc') !== 'pending') return
-    let active = true
-    void apiGet<PendingOidcResponse>('/api/auth/oidc/pending', { silentAuth: true })
-      .then(async (res) => {
-        if (!active || !res.pending) return
-        if (res.secondFactor === 'enrolled' && res.username) {
-          setMfaStep({ username: res.username, password: '', external: true })
-          return
-        }
-        const loginRes = await apiPost<LoginSuccessResponse>('/api/auth/login', { external: true }, { silentAuth: true })
-        await applyLoginSuccess(loginRes)
-      })
-      .catch((err) => {
-        if (!active) return
-        if (err instanceof ApiError && err.mfaRequired) {
-          setMfaStep({ username: '', password: '', external: true })
-        } else if (err instanceof ApiError) {
-          setError({ message: err.message, unknownOutcome: err.unknownOutcome })
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [surface, searchParams, applyLoginSuccess])
-
   const handleLoginSuccess = async (res: LoginSuccessResponse) => {
     await applyLoginSuccess(res)
     if (res.passwordChangeRequired) {
@@ -96,6 +79,60 @@ export function LoginPage() {
       void navigate(getDefaultHomeRoute(res.entryPoint ?? surface), { replace: true })
     }
   }
+
+  useEffect(() => {
+    if (surface === 'xmail') return
+    const oidcToken = searchParams.get('token')?.trim() ?? ''
+    const isOidcPending = searchParams.get('oidc') === 'pending'
+      || searchParams.get('external') === 'verified'
+      || oidcToken.length > 0
+    if (!isOidcPending) return
+    let active = true
+    const pendingPath = oidcToken
+      ? `/api/auth/oidc/pending?token=${encodeURIComponent(oidcToken)}`
+      : '/api/auth/oidc/pending'
+    void apiGet<PendingOidcResponse>(pendingPath, { silentAuth: true })
+      .then(async (res) => {
+        if (!active || res.pending === false) return
+        if (!oidcToken && res.pending !== true) return
+        if (res.secondFactor === 'enrolled') {
+          setMfaStep({
+            username: res.username ?? '',
+            password: '',
+            external: true,
+            oidcToken: oidcToken || undefined,
+          })
+          return
+        }
+        const loginPayload = oidcToken ? { oidcToken } : { external: true }
+        const loginRes = await apiPost<LoginSuccessResponse>('/api/auth/login', loginPayload, { silentAuth: true })
+        if (!active) return
+        await applyLoginSuccess(loginRes)
+        if (loginRes.passwordChangeRequired) {
+          void navigate('/account/password', { replace: true })
+        } else {
+          void navigate(getDefaultHomeRoute(loginRes.entryPoint ?? surface), { replace: true })
+        }
+      })
+      .catch((err) => {
+        if (!active) return
+        if (err instanceof ApiError && err.mfaRequired) {
+          setMfaStep({
+            username: '',
+            password: '',
+            external: true,
+            oidcToken: oidcToken || undefined,
+          })
+        } else if (err instanceof ApiError) {
+          setError({ message: err.message, unknownOutcome: err.unknownOutcome })
+        } else {
+          setError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [surface, searchParams, applyLoginSuccess, navigate, t])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -137,6 +174,7 @@ export function LoginPage() {
         username={mfaStep.username}
         password={mfaStep.password}
         externalSignIn={mfaStep.external}
+        oidcToken={mfaStep.oidcToken}
         onCancel={() => {
           setMfaStep(null)
           setPassword('')

@@ -2,9 +2,9 @@
 //! supporting `SO_PEERCRED` peer UID resolution and `x-xpanel-act-as`
 //! (`apps/api/src/cli-api/socket.ts`).
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
-use axum::Router;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -57,18 +57,24 @@ pub struct CliPeer {
     pub act_as: Option<CliActAs>,
 }
 
-/// Parses `user:<name>` or `reseller:<name>`; `Ok(None)` when absent, `Err(())` when malformed.
-pub fn parse_act_as(value: Option<&str>) -> std::result::Result<Option<CliActAs>, ()> {
+/// Parses `user:<name>` or `reseller:<name>`; `Ok(None)` when absent, `Err` when malformed.
+pub fn parse_act_as(value: Option<&str>) -> Result<Option<CliActAs>> {
+    let invalid = || {
+        XpanelError::new(
+            ErrorCode::Validation,
+            "x-xpanel-act-as must be user:<name> or reseller:<name>",
+        )
+    };
     let Some(raw) = value else {
         return Ok(None);
     };
     let Some((kind_str, name)) = raw.split_once(':') else {
-        return Err(());
+        return Err(invalid());
     };
     let kind = match kind_str {
         "user" => CliActAsKind::User,
         "reseller" => CliActAsKind::Reseller,
-        _ => return Err(()),
+        _ => return Err(invalid()),
     };
     let bytes = name.as_bytes();
     if bytes.is_empty()
@@ -78,7 +84,7 @@ pub fn parse_act_as(value: Option<&str>) -> std::result::Result<Option<CliActAs>
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
     {
-        return Err(());
+        return Err(invalid());
     }
     Ok(Some(CliActAs {
         kind,
@@ -131,7 +137,10 @@ pub async fn spawn_cli_socket_listener(
     std::fs::create_dir_all(&socket_dir).map_err(|e| {
         XpanelError::new(
             ErrorCode::PreconditionFailed,
-            format!("failed to create CLI socket dir {}: {e}", socket_dir.display()),
+            format!(
+                "failed to create CLI socket dir {}: {e}",
+                socket_dir.display()
+            ),
         )
     })?;
     let socket_path = socket_dir.join(format!("{command}.sock"));
@@ -260,12 +269,12 @@ async fn handle_cli_http(
             .and_then(|v| v.to_str().ok()),
     ) {
         Ok(v) => v,
-        Err(()) => {
+        Err(_) => {
             return Ok(cli_problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "VALIDATION",
                 "x-xpanel-act-as must be user:<name> or reseller:<name>",
-            ))
+            ));
         }
     };
 
@@ -300,14 +309,14 @@ async fn handle_cli_http(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "LIMIT_EXCEEDED",
                 "request body exceeds 1 MiB",
-            ))
+            ));
         }
         Err(_) => {
             return Ok(cli_problem(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
                 "the command-line API call timed out",
-            ))
+            ));
         }
     };
 
@@ -321,12 +330,14 @@ async fn handle_cli_http(
     };
 
     let parsed_path = parsed_uri.path().to_owned();
-    let mut builder = Request::builder().method(parts.method.clone()).uri(parsed_uri);
+    let mut builder = Request::builder()
+        .method(parts.method.clone())
+        .uri(parsed_uri);
     for name in FORWARDED_HEADERS {
-        if let Some(val) = parts.headers.get(*name) {
-            if let Ok(hn) = HeaderName::from_bytes(name.as_bytes()) {
-                builder = builder.header(hn, val.clone());
-            }
+        if let Some(val) = parts.headers.get(*name)
+            && let Ok(hn) = HeaderName::from_bytes(name.as_bytes())
+        {
+            builder = builder.header(hn, val.clone());
         }
     }
 
@@ -346,7 +357,7 @@ async fn handle_cli_http(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
                 "the command-line API call failed",
-            ))
+            ));
         }
     };
     axum_req.extensions_mut().insert(RequestMeta {
@@ -410,15 +421,16 @@ fn cli_problem(status: StatusCode, code: &str, detail: &str) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::get;
     use axum::Json;
+    use axum::routing::get;
     use serde_json::json;
 
     struct TempSocketDir(PathBuf);
 
     impl TempSocketDir {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("xp-cli-{}", uuid::Uuid::new_v4().simple()));
+            let dir =
+                std::env::temp_dir().join(format!("xp-cli-{}", uuid::Uuid::new_v4().simple()));
             std::fs::create_dir_all(&dir).expect("create temp socket dir");
             Self(dir)
         }
@@ -437,10 +449,8 @@ mod tests {
     #[tokio::test]
     async fn cli_unix_socket_get_health_returns_200_without_timer_panic() {
         let temp_dir = TempSocketDir::new();
-        let router = Router::new().route(
-            "/api/health",
-            get(|| async { Json(json!({ "ok": true })) }),
-        );
+        let router =
+            Router::new().route("/api/health", get(|| async { Json(json!({ "ok": true })) }));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         spawn_cli_socket_listener(

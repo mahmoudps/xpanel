@@ -22,45 +22,247 @@ pub const MIN_ARGON2_MEMORY_KIB: u64 = 65_536;
 
 pub const RESERVED_USERNAMES: &[&str] = &[
     // panel and competitors
-    "xpanel", "xwhm", "xmail", "cpanel", "whm", "webmail", "plesk", "aapanel", "bt", "directadmin",
+    "xpanel",
+    "xwhm",
+    "xmail",
+    "cpanel",
+    "whm",
+    "webmail",
+    "plesk",
+    "aapanel",
+    "bt",
+    "directadmin",
     // generic / role
-    "root", "toor", "admin", "administrator", "all", "test", "www", "wwwdata", "web", "webmaster",
-    "hostmaster", "postmaster", "abuse", "noc", "security", "support", "info", "nobody", "nogroup",
-    "nfsnobody", "anonymous", "guest", "default", "public", "system", "virtfs", "shared",
+    "root",
+    "toor",
+    "admin",
+    "administrator",
+    "all",
+    "test",
+    "www",
+    "wwwdata",
+    "web",
+    "webmaster",
+    "hostmaster",
+    "postmaster",
+    "abuse",
+    "noc",
+    "security",
+    "support",
+    "info",
+    "nobody",
+    "nogroup",
+    "nfsnobody",
+    "anonymous",
+    "guest",
+    "default",
+    "public",
+    "system",
+    "virtfs",
+    "shared",
     // fixed API path segments under /api/accounts/
     "health",
     // debian/rhel base users
-    "bin", "daemon", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "backup",
-    "list", "irc", "gnats", "operator", "halt", "shutdown", "adm", "ftp", "ftpuser", "sshd", "ssh",
-    "messagebus", "dbus", "polkitd", "syslog", "uuidd", "tss", "landscape", "pollinate", "usbmux",
-    "dnsmasq", "avahi", "rpc", "rpcuser", "chrony", "ntp", "sssd", "tcpdump", "unbound", "nscd",
-    "saslauth", "lxd", "ubuntu", "centos", "rocky", "alma", "almalinux", "cloud", "ec2user", "vagrant",
-    "dhcpcd", "fwupd", "setroubleshoot", "libstoragemgmt", "clevis", "geoclue", "pipewire", "pesign",
-    "saned", "colord", "rtkit", "gdm", "cups", "gopher", "utempter", "wireshark", "pcap", "sgx",
-    "stapusr", "stapdev", "stapsys",
+    "bin",
+    "daemon",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "backup",
+    "list",
+    "irc",
+    "gnats",
+    "operator",
+    "halt",
+    "shutdown",
+    "adm",
+    "ftp",
+    "ftpuser",
+    "sshd",
+    "ssh",
+    "messagebus",
+    "dbus",
+    "polkitd",
+    "syslog",
+    "uuidd",
+    "tss",
+    "landscape",
+    "pollinate",
+    "usbmux",
+    "dnsmasq",
+    "avahi",
+    "rpc",
+    "rpcuser",
+    "chrony",
+    "ntp",
+    "sssd",
+    "tcpdump",
+    "unbound",
+    "nscd",
+    "saslauth",
+    "lxd",
+    "ubuntu",
+    "centos",
+    "rocky",
+    "alma",
+    "almalinux",
+    "cloud",
+    "ec2user",
+    "vagrant",
+    "dhcpcd",
+    "fwupd",
+    "setroubleshoot",
+    "libstoragemgmt",
+    "clevis",
+    "geoclue",
+    "pipewire",
+    "pesign",
+    "saned",
+    "colord",
+    "rtkit",
+    "gdm",
+    "cups",
+    "gopher",
+    "utempter",
+    "wireshark",
+    "pcap",
+    "sgx",
+    "stapusr",
+    "stapdev",
+    "stapsys",
     // package managers
-    "dnf", "yum", "rpm", "dpkg",
+    "dnf",
+    "yum",
+    "rpm",
+    "dpkg",
     // privileged or sensitive groups
-    "sudo", "wheel", "staff", "users", "shadow", "utmp", "tty", "disk", "kmem", "mem", "dialout", "dip",
-    "fax", "voice", "cdrom", "floppy", "tape", "audio", "video", "plugdev", "netdev", "input", "kvm",
-    "render", "docker", "lxc", "libvirt", "qemu", "lpadmin", "printadmin", "sambashare", "crontab", "cron",
-    "at", "mlocate", "lock", "src", "sasl", "ssl", "certs", "systemd", "journal", "apt", "snap", "snapd",
+    "sudo",
+    "wheel",
+    "staff",
+    "users",
+    "shadow",
+    "utmp",
+    "tty",
+    "disk",
+    "kmem",
+    "mem",
+    "dialout",
+    "dip",
+    "fax",
+    "voice",
+    "cdrom",
+    "floppy",
+    "tape",
+    "audio",
+    "video",
+    "plugdev",
+    "netdev",
+    "input",
+    "kvm",
+    "render",
+    "docker",
+    "lxc",
+    "libvirt",
+    "qemu",
+    "lpadmin",
+    "printadmin",
+    "sambashare",
+    "crontab",
+    "cron",
+    "at",
+    "mlocate",
+    "lock",
+    "src",
+    "sasl",
+    "ssl",
+    "certs",
+    "systemd",
+    "journal",
+    "apt",
+    "snap",
+    "snapd",
     // services the panel installs or talks to
-    "mysql", "mariadb", "postgres", "postgresql", "redis", "valkey", "memcache", "memcached", "nginx",
-    "apache", "apache2", "httpd", "litespeed", "lsadm", "lsws", "openlitespeed", "postfix", "postdrop",
-    "dovecot", "dovenull", "vmail", "mailnull", "smmsp", "exim", "opendkim", "opendmarc", "rspamd",
-    "spamd", "clamav", "clamupdate", "clamscan", "amavis", "mailman", "named", "bind", "pdns", "powerdns",
-    "proftpd", "pureftpd", "vsftpd", "modsec", "php", "phpfpm", "fpm", "node", "python", "acme",
-    "letsencrypt", "certbot", "squid", "haproxy", "varnish", "ldap", "nslcd", "git", "containerd", "podman",
+    "mysql",
+    "mariadb",
+    "postgres",
+    "postgresql",
+    "redis",
+    "valkey",
+    "memcache",
+    "memcached",
+    "nginx",
+    "apache",
+    "apache2",
+    "httpd",
+    "litespeed",
+    "lsadm",
+    "lsws",
+    "openlitespeed",
+    "postfix",
+    "postdrop",
+    "dovecot",
+    "dovenull",
+    "vmail",
+    "mailnull",
+    "smmsp",
+    "exim",
+    "opendkim",
+    "opendmarc",
+    "rspamd",
+    "spamd",
+    "clamav",
+    "clamupdate",
+    "clamscan",
+    "amavis",
+    "mailman",
+    "named",
+    "bind",
+    "pdns",
+    "powerdns",
+    "proftpd",
+    "pureftpd",
+    "vsftpd",
+    "modsec",
+    "php",
+    "phpfpm",
+    "fpm",
+    "node",
+    "python",
+    "acme",
+    "letsencrypt",
+    "certbot",
+    "squid",
+    "haproxy",
+    "varnish",
+    "ldap",
+    "nslcd",
+    "git",
+    "containerd",
+    "podman",
     // `<username>_schema` would name a MariaDB system schema
-    "information", "performance",
+    "information",
+    "performance",
 ];
 
 pub const RESERVED_USERNAME_PREFIXES: &[&str] = &["systemd", "test", "xpanel", "xwhm", "xmail"];
 
-pub const RESERVED_TLDS: &[&str] = &["localhost", "localdomain", "local", "invalid", "onion", "arpa"];
+pub const RESERVED_TLDS: &[&str] = &[
+    "localhost",
+    "localdomain",
+    "local",
+    "invalid",
+    "onion",
+    "arpa",
+];
 
-pub const MARIADB_SYSTEM_SCHEMAS: &[&str] = &["mysql", "information_schema", "performance_schema", "sys"];
+pub const MARIADB_SYSTEM_SCHEMAS: &[&str] =
+    &["mysql", "information_schema", "performance_schema", "sys"];
 
 pub const PROTECTED_HOME_DIRS: &[&str] = &["mail", "etc", "tmp", "logs", "ssl", "backups"];
 
@@ -69,9 +271,8 @@ pub const SYSTEM_TOP_DIRS: &[&str] = &[
     "sbin", "snap", "sys", "tmp", "usr",
 ];
 
-pub const SYSTEM_VAR_DIRS: &[&str] = &[
-    "cache", "lib", "lock", "log", "mail", "run", "spool", "tmp",
-];
+pub const SYSTEM_VAR_DIRS: &[&str] =
+    &["cache", "lib", "lock", "log", "mail", "run", "spool", "tmp"];
 
 pub const DB_PRIVILEGES: &[&str] = &[
     "ALL PRIVILEGES",
@@ -123,7 +324,10 @@ pub fn assert_id(v: &str, what: &str) -> Result<String> {
         Ok(v.to_ascii_lowercase())
     } else {
         let mut detail = std::collections::BTreeMap::new();
-        detail.insert("what".to_string(), serde_json::Value::String(what.to_string()));
+        detail.insert(
+            "what".to_string(),
+            serde_json::Value::String(what.to_string()),
+        );
         Err(XpanelError::with_detail(
             ErrorCode::Validation,
             format!("invalid {what}"),
@@ -160,14 +364,17 @@ pub fn validate_username(name: &str) -> Result<String> {
         .iter()
         .find(|p| name.starts_with(*p))
     {
-        return Err(invalid(format!("usernames may not start with \"{prefix}\"")));
+        return Err(invalid(format!(
+            "usernames may not start with \"{prefix}\""
+        )));
     }
     Ok(name.to_string())
 }
 
 pub fn assert_principal_username(v: &str) -> Result<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9_-]{0,31}$").expect("valid principal regex"));
+    let re =
+        RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9_-]{0,31}$").expect("valid principal regex"));
     if re.is_match(v) {
         Ok(v.to_string())
     } else {
@@ -200,7 +407,9 @@ fn assert_typed_as_stored(input: &str, ascii: &str) -> Result<()> {
             }
         }
     }
-    let typed_str = normalized_typed.strip_suffix('.').unwrap_or(&normalized_typed);
+    let typed_str = normalized_typed
+        .strip_suffix('.')
+        .unwrap_or(&normalized_typed);
     let typed: Vec<&str> = typed_str.split('.').collect();
 
     let stored_str = ascii.strip_suffix('.').unwrap_or(ascii);
@@ -290,8 +499,9 @@ pub fn validate_domain_name(input: &str) -> Result<String> {
     static TLD_RE: OnceLock<Regex> = OnceLock::new();
     let label_re = LABEL_RE
         .get_or_init(|| Regex::new(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$").expect("valid label re"));
-    let tld_re = TLD_RE
-        .get_or_init(|| Regex::new(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$").expect("valid tld re"));
+    let tld_re = TLD_RE.get_or_init(|| {
+        Regex::new(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$").expect("valid tld re")
+    });
 
     let mut has_punycode = false;
     for label in &labels {
@@ -309,7 +519,9 @@ pub fn validate_domain_name(input: &str) -> Result<String> {
             ));
         }
         if label.len() >= 4 && &label.as_bytes()[2..4] == b"--" && !label.starts_with("xn--") {
-            return Err(invalid("labels with \"--\" in positions 3-4 are reserved for IDNA"));
+            return Err(invalid(
+                "labels with \"--\" in positions 3-4 are reserved for IDNA",
+            ));
         }
         if let Some(puny) = label.strip_prefix("xn--") {
             has_punycode = true;
@@ -394,7 +606,8 @@ pub fn db_name(username: &str, suffix: &str) -> Result<String> {
         return Err(invalid("database name suffix is required"));
     }
     static SUFFIX_RE: OnceLock<Regex> = OnceLock::new();
-    let re = SUFFIX_RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9_]*$").expect("valid suffix re"));
+    let re =
+        SUFFIX_RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9_]*$").expect("valid suffix re"));
     if suffix.len() > DB_NAME_MAX || !re.is_match(suffix) {
         return Err(invalid(
             "database name suffix may contain only a-z, 0-9 and _, starting with a letter or digit",
@@ -417,7 +630,9 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
     let user = validate_username(username)?;
     let prefix = format!("{user}_");
     let Some(suffix) = name.strip_prefix(&prefix) else {
-        return Err(invalid(format!("database name must start with \"{prefix}\"")));
+        return Err(invalid(format!(
+            "database name must start with \"{prefix}\""
+        )));
     };
     db_name(&user, suffix)
 }
@@ -501,10 +716,7 @@ pub fn assert_email(v: &str, what: &str) -> Result<String> {
     static EMAIL_LOCAL_RE: OnceLock<Regex> = OnceLock::new();
     let re = EMAIL_LOCAL_RE
         .get_or_init(|| Regex::new(r"^[A-Za-z0-9._%+-]{1,64}$").expect("valid email local re"));
-    if !re.is_match(local)
-        || local.starts_with('.')
-        || local.ends_with('.')
-        || local.contains("..")
+    if !re.is_match(local) || local.starts_with('.') || local.ends_with('.') || local.contains("..")
     {
         return Err(invalid(format!(
             "invalid {what}: unsupported characters in local part"
@@ -621,9 +833,7 @@ pub fn validate_doc_root(home_input: &str, doc_root: &str) -> Result<String> {
         doc_root
     };
     if rel.is_empty() || rel.ends_with('/') {
-        return Err(invalid(
-            "document root must name a directory inside home",
-        ));
+        return Err(invalid("document root must name a directory inside home"));
     }
     let segments: Vec<&str> = rel.split('/').collect();
     assert_domain_segments("document root", &segments)?;
@@ -800,8 +1010,8 @@ pub fn cidr_contains(net: &IpNet, ip: &IpAddr) -> bool {
 
 pub fn canonical_ip(v: &str, what: &str) -> Result<(String, u8)> {
     let trimmed = v.trim();
-    let parsed = parse_ip(trimmed)
-        .ok_or_else(|| invalid(format!("invalid IP address for {what}")))?;
+    let parsed =
+        parse_ip(trimmed).ok_or_else(|| invalid(format!("invalid IP address for {what}")))?;
     match parsed {
         IpAddr::V4(v4) => Ok((v4.to_string(), 4)),
         IpAddr::V6(v6) => Ok((v6.to_string(), 6)),
@@ -898,7 +1108,8 @@ pub struct PortRange {
 
 pub fn parse_port_spec(input: &str) -> Option<PortRange> {
     static PORT_PART_RE: OnceLock<Regex> = OnceLock::new();
-    let re = PORT_PART_RE.get_or_init(|| Regex::new(r"^[1-9]\d{0,4}$").expect("valid port part re"));
+    let re =
+        PORT_PART_RE.get_or_init(|| Regex::new(r"^[1-9]\d{0,4}$").expect("valid port part re"));
     let parts: Vec<&str> = input.split('-').collect();
     if parts.len() > 2 || !parts.iter().all(|p| re.is_match(p)) {
         return None;
@@ -933,10 +1144,7 @@ pub fn parse_forward_target(input: &str) -> Option<(IpAddr, u16)> {
     });
     let caps = re.captures(input)?;
     let is_bracketed = caps.get(1).is_some();
-    let addr_str = caps
-        .get(1)
-        .or_else(|| caps.get(2))
-        .map(|m| m.as_str())?;
+    let addr_str = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str())?;
     let port = caps.get(3)?.as_str().parse::<u32>().ok()?;
     if !(1..=65_535).contains(&port) {
         return None;
@@ -960,8 +1168,10 @@ pub struct UpstreamTarget {
 pub fn assert_upstream(v: &str) -> Result<UpstreamTarget> {
     static UPSTREAM_RE: OnceLock<Regex> = OnceLock::new();
     let re = UPSTREAM_RE.get_or_init(|| {
-        Regex::new(r"^https?://([a-z0-9.-]+|\[[0-9a-f:]+\])(?::([0-9]{1,5}))?(/[A-Za-z0-9._~%/-]*)?$")
-            .expect("valid upstream re")
+        Regex::new(
+            r"^https?://([a-z0-9.-]+|\[[0-9a-f:]+\])(?::([0-9]{1,5}))?(/[A-Za-z0-9._~%/-]*)?$",
+        )
+        .expect("valid upstream re")
     });
     if v.len() > 512 {
         return Err(invalid("invalid upstream: like http://127.0.0.1:3000"));
@@ -1060,7 +1270,9 @@ pub fn assert_sha256_hex(v: &str, what: &str) -> Result<String> {
 
 pub fn assert_argon2_hash(v: &str) -> Result<String> {
     if v.len() > 512 {
-        return Err(invalid("invalid password hash: must be an argon2id PHC string"));
+        return Err(invalid(
+            "invalid password hash: must be an argon2id PHC string",
+        ));
     }
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -1098,7 +1310,8 @@ pub fn assert_service_hash(v: &str) -> Result<String> {
         ));
     }
     static M_COST_RE: OnceLock<Regex> = OnceLock::new();
-    let re = M_COST_RE.get_or_init(|| Regex::new(r"\$argon2id\$v=19\$m=([0-9]+),").expect("valid m re"));
+    let re =
+        M_COST_RE.get_or_init(|| Regex::new(r"\$argon2id\$v=19\$m=([0-9]+),").expect("valid m re"));
     if let Some(caps) = re.captures(v)
         && let Ok(m) = caps[1].parse::<u64>()
         && m < MIN_ARGON2_MEMORY_KIB
@@ -1115,9 +1328,7 @@ pub fn assert_line(v: &str, max: usize, what: &str, allow_empty: bool) -> Result
         return Err(invalid(format!("invalid {what}: must not be empty")));
     }
     if v.chars().count() > max {
-        return Err(invalid(format!(
-            "invalid {what}: at most {max} characters"
-        )));
+        return Err(invalid(format!("invalid {what}: at most {max} characters")));
     }
     if has_control_chars(v) {
         return Err(invalid(format!(
@@ -1129,7 +1340,8 @@ pub fn assert_line(v: &str, max: usize, what: &str, allow_empty: bool) -> Result
 
 pub fn assert_name(v: &str, what: &str) -> Result<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$").expect("valid name re"));
+    let re = RE
+        .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$").expect("valid name re"));
     if re.is_match(v) {
         Ok(v.to_string())
     } else {

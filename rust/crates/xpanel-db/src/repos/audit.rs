@@ -144,6 +144,7 @@ pub fn strip_internal_audit_meta(
     copy
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_audit_entry_hash(
     seq: u64,
     event_uid: &str,
@@ -714,9 +715,8 @@ fn read_anchor_if_exists(audit_log_path: &Path) -> Result<Option<AuditChainAncho
     let anchor_path = anchor_path_for(audit_log_path);
     match std::fs::read_to_string(&anchor_path) {
         Ok(raw) => {
-            let parsed: AuditChainAnchor = serde_json::from_str(&raw).map_err(|_| {
-                fail_precondition("audit anchor file is malformed JSON")
-            })?;
+            let parsed: AuditChainAnchor = serde_json::from_str(&raw)
+                .map_err(|_| fail_precondition("audit anchor file is malformed JSON"))?;
             if SHA256_RE.is_match(&parsed.last_entry_hash) {
                 Ok(Some(parsed))
             } else {
@@ -887,9 +887,7 @@ fn row_to_durable_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<DurableAudi
     })
 }
 
-fn prepare_audit_fields(
-    e: &NewAuditEntry,
-) -> Result<(
+type PreparedAuditFields = (
     String,
     String,
     Option<String>,
@@ -897,9 +895,13 @@ fn prepare_audit_fields(
     BTreeMap<String, serde_json::Value>,
     String,
     String,
-)> {
+);
+
+fn prepare_audit_fields(e: &NewAuditEntry) -> Result<PreparedAuditFields> {
     if !ACTION_RE.is_match(&e.action) {
-        return Err(fail_validation("audit action must look like account.create"));
+        return Err(fail_validation(
+            "audit action must look like account.create",
+        ));
     }
     if e.actor.is_empty() {
         return Err(fail_validation("audit actor is required"));
@@ -1533,11 +1535,10 @@ pub fn list_audit(db: &Db, q: &AuditQuery) -> Result<Vec<DurableAuditEntry>> {
         .as_deref()
         .map(|s| assert_iso_date(s, "from"))
         .transpose()?;
-    let to = q
-        .to
-        .as_deref()
-        .map(|s| assert_iso_date(s, "to"))
-        .transpose()?;
+    let to =
+        q.to.as_deref()
+            .map(|s| assert_iso_date(s, "to"))
+            .transpose()?;
     if let (Some(f), Some(t)) = (&from, &to)
         && f > t
     {

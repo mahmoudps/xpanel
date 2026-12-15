@@ -106,9 +106,9 @@ pub mod validate;
 pub use atomic::{
     atomic_remove, atomic_remove_checked, atomic_write_bytes, atomic_write_json,
     atomic_write_json_checked, claim_state_ownership, confined_state_path, ensure_state_dir,
-    epoch_iso_utc, format_iso_utc, fsync_dir, list_json_files, list_subdirs,
-    lookup_passwd_owner, now_iso_utc, parse_iso_utc, read_json_if_exists,
-    read_json_value_if_exists, read_text_if_exists, sha256_hex,
+    epoch_iso_utc, format_iso_utc, fsync_dir, list_json_files, list_subdirs, lookup_passwd_owner,
+    now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
+    read_text_if_exists, sha256_hex,
 };
 pub use extended::ExtendedFeaturesStore;
 pub use generation::{

@@ -14,17 +14,17 @@ use crate::types::{
     ConfigTest, Domain, HostAction, PhpSettings, ServerSettings, WafSitePolicy, XpanelOsProfile,
 };
 use crate::validate::{
-    apache_quote, assert_account, assert_backend_port, assert_domain_name, assert_handler_available,
-    assert_php_version, assert_safe_abs_path, assert_served_name, assert_system_user,
-    assert_web_directives, disabled_functions, include_lines, ini_value, invalid, ols_value,
-    php_ini_scope, refuse_prefork, sanitize_php_ini, sh_quote, validate_apache_workers,
-    validate_domain_index_files, validate_fpm, validate_username, DANGEROUS_FUNCTIONS,
-    FORBIDDEN_PHP_DIRECTIVES, PHP_EXCEPTION_FUNCTIONS, PhpIniScope,
+    DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PHP_EXCEPTION_FUNCTIONS, PhpIniScope,
+    apache_quote, assert_account, assert_backend_port, assert_domain_name,
+    assert_handler_available, assert_php_version, assert_safe_abs_path, assert_served_name,
+    assert_system_user, assert_web_directives, disabled_functions, include_lines, ini_value,
+    invalid, ols_value, php_ini_scope, refuse_prefork, sanitize_php_ini, sh_quote,
+    validate_apache_workers, validate_domain_index_files, validate_fpm, validate_username,
 };
 use crate::web::{
-    account_page_dir, group_sites, site_mode, system_php_lib_dir, AccountPageKind, SiteGroup,
-    SiteMode, ACCOUNT_PAGE_ALIAS, XP_APACHE_LOG_DIR, XP_DEFAULT_SITE_DIR, XP_FPM_CONF_DIR,
-    XP_FPM_LOG_DIR,
+    ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
+    XP_DEFAULT_SITE_DIR, XP_FPM_CONF_DIR, XP_FPM_LOG_DIR, account_page_dir, group_sites, site_mode,
+    system_php_lib_dir,
 };
 use crate::{InstallOptions, RenderedFile, SupportedOs};
 
@@ -76,11 +76,17 @@ pub fn fpm_paths(username: &str, version: &str) -> Result<FpmPaths> {
 }
 
 pub fn fpm_conf_dir(version: &str) -> Result<String> {
-    Ok(format!("{XP_FPM_CONF_DIR}/{}", assert_php_version(version)?))
+    Ok(format!(
+        "{XP_FPM_CONF_DIR}/{}",
+        assert_php_version(version)?
+    ))
 }
 
 pub fn fpm_pid_path(user: &str, version: &str) -> Result<String> {
-    Ok(format!("{}/php-fpm.pid", fpm_paths(user, version)?.socket_dir))
+    Ok(format!(
+        "{}/php-fpm.pid",
+        fpm_paths(user, version)?.socket_dir
+    ))
 }
 
 pub fn fpm_error_log(user: &str, version: &str) -> Result<String> {
@@ -174,10 +180,10 @@ pub fn php_isolation(
     if opts.include_system_php_lib {
         dirs.push(system_php_lib_dir(os).to_string());
     }
-    if let Some(pear) = &opts.pear_library {
-        if !pear.is_empty() {
-            dirs.push(pear.clone());
-        }
+    if let Some(pear) = &opts.pear_library
+        && !pear.is_empty()
+    {
+        dirs.push(pear.clone());
     }
     let open_basedir = dirs.join(":");
     let mut list = disabled_functions(&opts.allowed_functions)?;
@@ -369,13 +375,13 @@ pub fn render_fpm_pool(
         lines.push(format!("php_value[{k}] = {v}"));
     }
     lines.extend(inherited_lines);
-    if let Some(pear) = &opts.isolation.pear_library {
-        if !pear.is_empty() {
-            lines.push(format!(
-                "php_value[include_path] = {}",
-                ini_value(&format!(".:{pear}"), "PEAR library")?
-            ));
-        }
+    if let Some(pear) = &opts.isolation.pear_library
+        && !pear.is_empty()
+    {
+        lines.push(format!(
+            "php_value[include_path] = {}",
+            ini_value(&format!(".:{pear}"), "PEAR library")?
+        ));
     }
 
     Ok(RenderedFile {
@@ -548,17 +554,17 @@ pub struct ApacheMpmOptions {
     pub max_clients_vhost: Option<u32>,
 }
 
-pub fn render_apache_mpm(
-    settings: &ServerSettings,
-    opts: &ApacheMpmOptions,
-) -> Result<String> {
+pub fn render_apache_mpm(settings: &ServerSettings, opts: &ApacheMpmOptions) -> Result<String> {
     assert_apache_engine(settings)?;
     let a = validate_apache_workers(&settings.apache)?;
     let mut lines = vec!["# Managed by xPanel: Apache MPM (mpm_itk on prefork)".to_string()];
     lines.extend(apache_section(
         "IfModule !mpm_prefork_module",
         "IfModule",
-        &["Error \"xPanel: the prefork MPM must be loaded (mpm_itk runs on top of it)\"".to_string()],
+        &[
+            "Error \"xPanel: the prefork MPM must be loaded (mpm_itk runs on top of it)\""
+                .to_string(),
+        ],
     ));
     lines.extend(apache_section(
         "IfModule !mpm_itk_module",
@@ -575,13 +581,21 @@ pub fn render_apache_mpm(
     ]);
     if let Some((lo, hi)) = opts.uid_range {
         if lo == 0 || hi < lo || hi == u32::MAX {
-            return Err(invalid("LimitUIDRange", &format!("{lo}..{hi}"), "invalid UID range"));
+            return Err(invalid(
+                "LimitUIDRange",
+                &format!("{lo}..{hi}"),
+                "invalid UID range",
+            ));
         }
         lines.push(format!("LimitUIDRange {lo} {hi}"));
     }
     if let Some((lo, hi)) = opts.gid_range {
         if lo == 0 || hi < lo || hi == u32::MAX {
-            return Err(invalid("LimitGIDRange", &format!("{lo}..{hi}"), "invalid GID range"));
+            return Err(invalid(
+                "LimitGIDRange",
+                &format!("{lo}..{hi}"),
+                "invalid GID range",
+            ));
         }
         lines.push(format!("LimitGIDRange {lo} {hi}"));
     }
@@ -681,7 +695,9 @@ pub fn render_apache_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Re
     ));
     lines.push(String::new());
     lines.extend(include_lines("pre-vhost", &w.includes.apache_pre_vhost));
-    lines.push("# first vhost on the address: answers Host headers no account has bound".to_string());
+    lines.push(
+        "# first vhost on the address: answers Host headers no account has bound".to_string(),
+    );
     let mut default_dir_body = apache_section(
         &format!(
             "Directory {}",
@@ -837,9 +853,7 @@ fn action_block(account: &Account, version: &str, os: &XpanelOsProfile) -> Resul
         "Location",
         &["Require env REDIRECT_STATUS".to_string()],
     ));
-    out.push(format!(
-        "Action {handler} {ACTION_PREFIX}{wrapper_name}"
-    ));
+    out.push(format!("Action {handler} {ACTION_PREFIX}{wrapper_name}"));
     out.extend(apache_section(
         "FilesMatch \"\\.php$\"",
         "FilesMatch",
@@ -872,16 +886,12 @@ fn apache_vhost_body(
         identity.push(format!("MaxClientsVHost {mcv}"));
     }
 
-    let site_modsec: Option<&str> = if opts
-        .waf
-        .get(&d.name)
-        .and_then(|w| w.modsecurity)
-        == Some(false)
-    {
-        Some("Off")
-    } else {
-        opts.modsecurity_rule_engine.as_deref()
-    };
+    let site_modsec: Option<&str> =
+        if opts.waf.get(&d.name).and_then(|w| w.modsecurity) == Some(false) {
+            Some("Off")
+        } else {
+            opts.modsecurity_rule_engine.as_deref()
+        };
     let modsec_block = if let Some(engine_mode) = site_modsec {
         let mut inner = vec![format!("SecRuleEngine {engine_mode}")];
         if engine_mode == "On" {
@@ -928,12 +938,10 @@ fn apache_vhost_body(
         }
         Some(scope) => {
             let def_dir = account_page_dir(AccountPageKind::Default, Some(scope))?;
-            let pl = vec![
-                format!(
-                    "Alias {ACCOUNT_PAGE_ALIAS} {}",
-                    apache_quote(&def_dir, "Apache value")?
-                ),
-            ];
+            let pl = vec![format!(
+                "Alias {ACCOUNT_PAGE_ALIAS} {}",
+                apache_quote(&def_dir, "Apache value")?
+            )];
             let mut full = pl;
             full.extend(apache_section(
                 &format!("Directory {}", apache_quote(&def_dir, "Apache value")?),
@@ -963,15 +971,15 @@ fn apache_vhost_body(
     head.extend(modsec_block);
     head.extend(page_lines);
 
-    if mode == SiteMode::Redirect {
-        if let Some(redir) = &d.redirect {
-            head.push(format!(
-                "RedirectMatch {} \"^/\" {}",
-                redir.code,
-                apache_quote(&redir.to, "Apache value")?
-            ));
-            return Ok(head);
-        }
+    if mode == SiteMode::Redirect
+        && let Some(redir) = &d.redirect
+    {
+        head.push(format!(
+            "RedirectMatch {} \"^/\" {}",
+            redir.code,
+            apache_quote(&redir.to, "Apache value")?
+        ));
+        return Ok(head);
     }
 
     if mode == SiteMode::Upstream || d.site_type != SiteType::Php {
@@ -995,7 +1003,12 @@ fn apache_vhost_body(
         return Ok(head);
     }
 
-    head.extend(doc_directory(&d.doc_root, &[], false, page_index.as_deref())?);
+    head.extend(doc_directory(
+        &d.doc_root,
+        &[],
+        false,
+        page_index.as_deref(),
+    )?);
     if d.php.handler == PhpHandler::Fpm {
         let sock = fpm_paths(user, &d.php.version)?.socket;
         head.extend(apache_section(
@@ -1003,7 +1016,10 @@ fn apache_vhost_body(
             "FilesMatch",
             &[format!(
                 "SetHandler {}",
-                apache_quote(&format!("proxy:unix:{sock}|fcgi://localhost"), "Apache value")?
+                apache_quote(
+                    &format!("proxy:unix:{sock}|fcgi://localhost"),
+                    "Apache value"
+                )?
             )],
         ));
     } else {
@@ -1086,7 +1102,12 @@ pub fn render_php_cgi_wrapper(
     if groups.is_empty() {
         return Err(invalid("domain", &domain.name, "is required"));
     }
-    assert_handler_available(domain.php.handler, Engine::Apache, settings.apache_mpm, true)?;
+    assert_handler_available(
+        domain.php.handler,
+        Engine::Apache,
+        settings.apache_mpm,
+        true,
+    )?;
     if domain.php.handler == PhpHandler::Fpm {
         return Err(invalid(
             "PHP handler",
@@ -1206,7 +1227,10 @@ pub struct HtaccessIsolationViolation {
 }
 
 fn join_apache_logical_lines(content: &str) -> Vec<(usize, usize, String)> {
-    let raw: Vec<&str> = content.split('\n').map(|s| s.trim_end_matches('\r')).collect();
+    let raw: Vec<&str> = content
+        .split('\n')
+        .map(|s| s.trim_end_matches('\r'))
+        .collect();
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < raw.len() {
@@ -1241,14 +1265,16 @@ pub fn inspect_htaccess_isolation(
     static FORCED_DIR_RE: OnceLock<Regex> = OnceLock::new();
 
     let id_re = ID_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*(AssignUserId|SuexecUserGroup|MaxClientsVHost|LimitUIDRange|LimitGIDRange)\b").unwrap()
+        Regex::new(
+            r"(?i)^\s*(AssignUserId|SuexecUserGroup|MaxClientsVHost|LimitUIDRange|LimitGIDRange)\b",
+        )
+        .unwrap()
     });
     let proxy_re = PROXY_RE.get_or_init(|| {
         Regex::new(r"(?i)^\s*(SetHandler|AddHandler|AddType|ForceType|Action|ProxyPass|ProxyPassMatch|FcgidWrapper|ScriptAlias)\b(.*)$").unwrap()
     });
-    let rw_re = REWRITE_P_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*RewriteRule\b.*\s\[[^\]]*\bP\b[^\]]*\]").unwrap()
-    });
+    let rw_re = REWRITE_P_RE
+        .get_or_init(|| Regex::new(r"(?i)^\s*RewriteRule\b.*\s\[[^\]]*\bP\b[^\]]*\]").unwrap());
     let forced_re = FORCED_DIR_RE.get_or_init(|| {
         Regex::new(r"(?i)^(?:ProxyPass|ProxyPassMatch|FcgidWrapper|ScriptAlias|Action)$").unwrap()
     });
@@ -1311,7 +1337,10 @@ pub fn inspect_htaccess_isolation(
     Ok(violations)
 }
 
-pub fn assert_htaccess_isolation<'a>(account: &Account, htaccess_content: &'a str) -> Result<&'a str> {
+pub fn assert_htaccess_isolation<'a>(
+    account: &Account,
+    htaccess_content: &'a str,
+) -> Result<&'a str> {
     let violations = inspect_htaccess_isolation(account, htaccess_content)?;
     if let Some(first) = violations.first() {
         return Err(invalid(
@@ -1363,7 +1392,10 @@ pub fn translate_php_directives(htaccess: &str) -> Result<PhpDirectiveTranslatio
     static HANDLER_RE: OnceLock<Regex> = OnceLock::new();
     static SUPHP_RE: OnceLock<Regex> = OnceLock::new();
     let dir_re = DIR_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*(php_value|php_flag|php_admin_value|php_admin_flag)\s+(\S+)(?:\s+(.*?))?\s*$").unwrap()
+        Regex::new(
+            r"(?i)^\s*(php_value|php_flag|php_admin_value|php_admin_flag)\s+(\S+)(?:\s+(.*?))?\s*$",
+        )
+        .unwrap()
     });
     let handler_re = HANDLER_RE.get_or_init(|| {
         Regex::new(r"(?i)^\s*(?:AddHandler|AddType|SetHandler|ForceType)\s+(?:application/x-httpd-(?:ea-)?php|x-httpd-php|php\d*-script)").unwrap()
@@ -1401,8 +1433,12 @@ pub fn translate_php_directives(htaccess: &str) -> Result<PhpDirectiveTranslatio
                     )),
                     Some(PhpIniScope::User) => {
                         let trimmed = raw_val.trim();
-                        let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
-                            || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+                        let unquoted = if (trimmed.starts_with('"')
+                            && trimmed.ends_with('"')
+                            && trimmed.len() >= 2)
+                            || (trimmed.starts_with('\'')
+                                && trimmed.ends_with('\'')
+                                && trimmed.len() >= 2)
                         {
                             &trimmed[1..trimmed.len() - 1]
                         } else {
@@ -1480,8 +1516,10 @@ pub fn translate_php_directives(htaccess: &str) -> Result<PhpDirectiveTranslatio
     // Collapse empty <IfModule>, <FilesMatch>, <Files> blocks
     static OPEN_RE: OnceLock<Regex> = OnceLock::new();
     static CLOSE_RE: OnceLock<Regex> = OnceLock::new();
-    let open_re = OPEN_RE.get_or_init(|| Regex::new(r"(?i)^\s*<(IfModule|FilesMatch|Files)\b[^>]*>\s*$").unwrap());
-    let close_re = CLOSE_RE.get_or_init(|| Regex::new(r"(?i)^\s*</(IfModule|FilesMatch|Files)\s*>\s*$").unwrap());
+    let open_re = OPEN_RE
+        .get_or_init(|| Regex::new(r"(?i)^\s*<(IfModule|FilesMatch|Files)\b[^>]*>\s*$").unwrap());
+    let close_re = CLOSE_RE
+        .get_or_init(|| Regex::new(r"(?i)^\s*</(IfModule|FilesMatch|Files)\s*>\s*$").unwrap());
     loop {
         let mut changed = false;
         let idx: Vec<usize> = kept
@@ -1496,16 +1534,15 @@ pub fn translate_php_directives(htaccess: &str) -> Result<PhpDirectiveTranslatio
                 while j < idx.len() && kept[idx[j]].as_deref().unwrap().trim().is_empty() {
                     j += 1;
                 }
-                if j < idx.len() {
-                    if let Some(cc) = close_re.captures(kept[idx[j]].as_deref().unwrap()) {
-                        if cc[1].eq_ignore_ascii_case(&oc[1]) {
-                            for &pos in &idx[k..=j] {
-                                kept[pos] = None;
-                            }
-                            changed = true;
-                            break;
-                        }
+                if j < idx.len()
+                    && let Some(cc) = close_re.captures(kept[idx[j]].as_deref().unwrap())
+                    && cc[1].eq_ignore_ascii_case(&oc[1])
+                {
+                    for &pos in &idx[k..=j] {
+                        kept[pos] = None;
                     }
+                    changed = true;
+                    break;
                 }
             }
         }
@@ -1650,7 +1687,12 @@ pub fn render_ols_ext_processor(
 ) -> Result<String> {
     assert_ols_engine(settings)?;
     assert_account(account)?;
-    assert_handler_available(php.handler, Engine::Openlitespeed, ApacheMpm::Prefork, false)?;
+    assert_handler_available(
+        php.handler,
+        Engine::Openlitespeed,
+        ApacheMpm::Prefork,
+        false,
+    )?;
     let w = validate_fpm(&php.fpm, opts.worker_cap.unwrap_or(Limit::Unlimited))?;
     let user = &account.username;
     let iso = php_isolation(account, os, &opts.isolation)?;
@@ -1808,18 +1850,26 @@ fn ols_render_group(
         if mode == SiteMode::Upstream || d.site_type != SiteType::Php {
             vh_body.push(format!("# {:?} site: no PHP handler", d.site_type));
         } else {
-            assert_handler_available(d.php.handler, Engine::Openlitespeed, ApacheMpm::Prefork, false)?;
+            assert_handler_available(
+                d.php.handler,
+                Engine::Openlitespeed,
+                ApacheMpm::Prefork,
+                false,
+            )?;
             vh_body.extend(ols_block(
                 "scripthandler",
                 &[ols_kv(
                     "add",
-                    &format!("lsapi:{} php", lsphp_app_name(&account.username, &d.php.version)?),
+                    &format!(
+                        "lsapi:{} php",
+                        lsphp_app_name(&account.username, &d.php.version)?
+                    ),
                 )?],
             ));
             let iso = php_isolation(account, os, &opts.isolation)?;
             let ini = ini_entries(&d.php.ini, None)?;
             let mut php_ov = Vec::new();
-            for (k, v) in iso.admin.into_iter().chain(ini.pool.into_iter()) {
+            for (k, v) in iso.admin.into_iter().chain(ini.pool) {
                 php_ov.push(format!("php_admin_value {k} {}", ols_quoted_ini(&k, &v)?));
             }
             for (k, v) in ini.user {
@@ -1906,10 +1956,7 @@ pub fn render_ols_account(
     })
 }
 
-pub fn render_ols_listener(
-    settings: &ServerSettings,
-    maps: &[OlsListenerMap],
-) -> Result<String> {
+pub fn render_ols_listener(settings: &ServerSettings, maps: &[OlsListenerMap]) -> Result<String> {
     assert_ols_engine(settings)?;
     let port = assert_backend_port(settings)?;
     let mut vhosts = BTreeSet::new();
@@ -1942,7 +1989,10 @@ pub fn render_ols_listener(
             }
             clean_names.push(n);
         }
-        lines.push(ols_kv("map", &format!("{vhost} {}", clean_names.join(", ")))?);
+        lines.push(ols_kv(
+            "map",
+            &format!("{vhost} {}", clean_names.join(", ")),
+        )?);
     }
     Ok(format!(
         "{}\n",

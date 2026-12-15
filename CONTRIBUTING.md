@@ -10,24 +10,31 @@ Thank you for helping build xPanel. The project is prelaunch; contributions must
 
 ## Setup and verification
 
-Install and activate Node 26.12.1 and pnpm 12.15.0. Their authoritative pins are [.node-version](.node-version) and [package.json](package.json).
+Install and activate the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (`1.100.1`, Edition `2024`) plus Node `>=26.12.1 <27` ([.node-version](.node-version)) and pnpm `12.15.0` ([package.json](package.json)) for building `apps/ui/` and running browser/design QA gates. Production servers run compiled Rust binaries and static `apps/ui/dist/` assets with **zero** Node.js or TypeScript runtime.
 
 ```bash
-node scripts/toolchain.mjs --check
-node scripts/toolchain.mjs pnpm install --frozen-lockfile
-node scripts/toolchain.mjs pnpm typecheck
-node scripts/toolchain.mjs pnpm test
+cargo test --workspace
+pnpm install --frozen-lockfile
+pnpm --filter @xpanel/ui typecheck
+pnpm --filter @xpanel/ui test
+pnpm --filter @xpanel/ui build
+pnpm --filter @xpanel/ui check:bundle
+node scripts/design-qa-gates.mjs --static
+node scripts/i18n-catalog.mjs check
+node --test scripts/*.test.mjs
+node scripts/test-browser.mjs
+node tests/ui/playwright-spa-smoke.mjs --rust
 ```
 
-Run these commands from the repository root. The launcher validates existing pinned tools and does not install a runtime or change global tools. TypeScript source uses native type stripping, explicit `.ts` imports and `import type`; avoid enums, namespaces and constructor parameter properties.
+Run these commands from the repository root.
 
-Follow [TESTING.md](docs/TESTING.md) for Chromium, synthetic UI and native Linux commands. Missing browser or Linux prerequisites are blocked checks, never passing results. Native tests require a deliberately disposable VM; do not run them on a workstation or a server containing useful workloads.
+Follow [TESTING.md](docs/TESTING.md) for Chromium, Playwright SPA smoke, design QA gates, and native Linux commands. Missing browser or Linux prerequisites are blocked checks, never passing results. Native tests require a deliberately disposable VM; do not run them on a workstation or a server containing useful workloads.
 
 ## What a good change looks like
 
 - **Complete:** update callers, validation, errors, tests and documentation together. Remove replaced code rather than leaving competing implementations or dormant compatibility branches.
-- **In the right layer:** keep rules and renderers pure. The API must not execute privileged host commands; the agent owns host side effects through explicit contracts.
-- **Authoritative:** import types, schemas, constants and rules from their defining module. Preserve the distinction between desired configuration and identity/security authority.
+- **In the right layer:** keep domain rules (`xpanel-core`) and renderers (`xpanel-os`) pure. `xpanel-api` must not execute privileged host commands; `xpanel-agent` owns host side effects through explicit contracts and confined Rust helpers (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`).
+- **Authoritative:** import types, schemas, constants and rules from their defining crate or `apps/ui/src/tokens/tokens.json`. Preserve the distinction between desired configuration (`xpanel-state`) and identity/security authority (`xpanel-db`).
 - **Tested:** cover observable behavior, invalid input, authorization, limits and relevant failure paths. Add positive controls so denial tests cannot pass because all operations are disabled.
 - **Secure:** validate boundary inputs and their use as paths, identifiers, unit names or configuration. Use argv arrays and timeouts for external commands. Never commit credentials, state databases or customer data.
 - **Bounded:** stream large content, constrain concurrency and response size, and measure changes that affect resource budgets.
@@ -40,8 +47,8 @@ Code, comments, commits and technical documentation use English. User-facing tra
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(core): reject wildcard primary domains`.
 - Keep pull requests focused. Explain the concrete behavior change, why it is needed, the verification performed and remaining limits.
-- Portable tests and all workspace typechecks must pass. Run additional browser, native or service checks where the change affects their contracts.
-- Review dependency changes against the [runtime policy](docs/decisions/runtime.md), including exact pins, lockfile integrity and production exclusions.
+- Cargo workspace tests (`cargo test --workspace`), `@xpanel/ui` typecheck/unit/build/bundle checks, static design gates, and i18n checks must pass. Run browser (`scripts/test-browser.mjs`, `tests/ui/playwright-spa-smoke.mjs --rust`), native, or service checks where the change affects their contracts.
+- Review dependency changes against the [runtime policy](docs/decisions/runtime.md), including exact pins in `Cargo.lock` and `pnpm-lock.yaml`, license compatibility, and keeping production servers free of Node.js/TypeScript dependencies.
 
 ## Contributor License Agreement
 

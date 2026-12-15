@@ -1,8 +1,7 @@
 use crate::client::Db;
 use crate::errors::{SqliteResultExt, fail_validation};
 use crate::validation::{
-    assert_int_range, assert_ip, assert_iso_date, assert_line, format_iso_ms, now_iso,
-    parse_iso_ms,
+    assert_int_range, assert_ip, assert_iso_date, assert_line, format_iso_ms, now_iso, parse_iso_ms,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -166,9 +165,7 @@ pub fn check_lockout(
     let uname = username
         .map(|u| u.trim().to_ascii_lowercase())
         .filter(|u| !u.is_empty());
-    let clean_ip = ip
-        .map(|raw| assert_ip(raw.trim(), "ip"))
-        .transpose()?;
+    let clean_ip = ip.map(|raw| assert_ip(raw.trim(), "ip")).transpose()?;
     if uname.is_none() && clean_ip.is_none() {
         return Ok(None);
     }
@@ -225,8 +222,11 @@ fn replace_lockout_tx(
     created_at: &str,
 ) -> Result<LockoutRecord> {
     if let Some(u) = username {
-        conn.execute("DELETE FROM lockouts WHERE lower(username) = ?1", params![u])
-            .map_db()?;
+        conn.execute(
+            "DELETE FROM lockouts WHERE lower(username) = ?1",
+            params![u],
+        )
+        .map_db()?;
     } else if let Some(addr) = ip {
         conn.execute("DELETE FROM lockouts WHERE ip = ?1", params![addr])
             .map_db()?;
@@ -258,9 +258,7 @@ pub fn upsert_lockout(
     let uname = username
         .map(|u| assert_line(u, 128, "username", false).map(|s| s.to_ascii_lowercase()))
         .transpose()?;
-    let clean_ip = ip
-        .map(|addr| assert_ip(addr.trim(), "ip"))
-        .transpose()?;
+    let clean_ip = ip.map(|addr| assert_ip(addr.trim(), "ip")).transpose()?;
     let failures = assert_int_range(failures, 0, 1_000_000, "failures")?;
     let clean_reason = assert_line(reason, 255, "reason", true)?;
     let locked_until = assert_iso_date(locked_until, "lockedUntil")?;
@@ -283,9 +281,7 @@ pub fn clear_lockout(db: &Db, username: Option<&str>, ip: Option<&str>) -> Resul
     let uname = username
         .map(|u| u.trim().to_ascii_lowercase())
         .filter(|u| !u.is_empty());
-    let clean_ip = ip
-        .map(|raw| assert_ip(raw.trim(), "ip"))
-        .transpose()?;
+    let clean_ip = ip.map(|raw| assert_ip(raw.trim(), "ip")).transpose()?;
 
     db.transaction(|tx| {
         let mut cleared = 0usize;
@@ -323,8 +319,12 @@ struct FailurePolicy {
 fn build_policy(limits: FailureLimits, now: &str) -> Result<FailurePolicy> {
     let threshold = assert_int_range(limits.threshold, 1, 1_000_000, "threshold")?;
     let window_ms = assert_int_range(limits.window_ms, 1, 604_800_000, "windowMs")?;
-    let duration_ms =
-        assert_int_range(limits.lockout_duration_ms, 1, 604_800_000, "lockoutDurationMs")?;
+    let duration_ms = assert_int_range(
+        limits.lockout_duration_ms,
+        1,
+        604_800_000,
+        "lockoutDurationMs",
+    )?;
     let now_dt = parse_iso_ms(now, "now")?;
     let locked_until = format_iso_ms(now_dt + Duration::milliseconds(duration_ms));
     Ok(FailurePolicy {
@@ -413,7 +413,11 @@ fn advance_failure_counter_tx(
 
     replace_lockout_tx(
         conn,
-        if kind == "username" { Some(value) } else { None },
+        if kind == "username" {
+            Some(value)
+        } else {
+            None
+        },
         if kind == "ip" { Some(value) } else { None },
         failures,
         "excessive_failed_logins",

@@ -64,14 +64,14 @@ export function formatApiError(err: unknown, locale: LocaleCode): { message: str
   }
 }
 
-export function routingTone(state: MailRoutingState | undefined): StatusTone {
+function routingTone(state: MailRoutingState | undefined): StatusTone {
   if (state === 'applied') return 'ok'
   if (state === 'pending') return 'warn'
   if (state === 'failed') return 'bad'
   return 'neutral'
 }
 
-export function routingLabel(state: MailRoutingState | undefined, locale: LocaleCode): string {
+function routingLabel(state: MailRoutingState | undefined, locale: LocaleCode): string {
   if (state === 'applied') return bi(locale, 'Applied on host', 'مطبّق على الخادم')
   if (state === 'pending') return bi(locale, 'Pending sync', 'بانتظار المزامنة')
   if (state === 'failed') return bi(locale, 'Sync failed', 'فشلت المزامنة')

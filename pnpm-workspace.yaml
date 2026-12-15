@@ -1,6 +1,5 @@
 packages:
   - apps/*
-  - packages/*
 
 engineStrict: true
 saveExact: true
@@ -19,8 +18,6 @@ auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
 
-# One exact runtime-aligned type version for the root and tar-stream's permissive wildcard.
+# One exact runtime-aligned type version for the root workspace.
 catalog:
   '@types/node': 26.6.5
-overrides:
-  '@types/tar-stream>@types/node': 'catalog:'

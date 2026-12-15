@@ -73,7 +73,10 @@ impl ErrorCode {
             Self::Forbidden => 403,
             Self::Unauthenticated => 401,
             Self::Conflict => 409,
-            Self::LimitExceeded | Self::OversellBlocked | Self::SelfLockout | Self::NoAuthMethod => 422,
+            Self::LimitExceeded
+            | Self::OversellBlocked
+            | Self::SelfLockout
+            | Self::NoAuthMethod => 422,
             Self::EngineUnavailable | Self::ServiceDisabled | Self::UnsupportedOs => 409,
             Self::ServiceUnavailable => 503,
             Self::ConfigTestFailed => 500,
@@ -584,7 +587,11 @@ pub mod protocol {
             overwrite: bool,
         },
         EmptyTrash {
-            #[serde(rename = "olderThanDays", default, skip_serializing_if = "Option::is_none")]
+            #[serde(
+                rename = "olderThanDays",
+                default,
+                skip_serializing_if = "Option::is_none"
+            )]
             older_than_days: Option<u64>,
         },
         PurgeTrash {

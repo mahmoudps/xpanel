@@ -1,8 +1,8 @@
+use crate::MigrateResult;
 use crate::errors::{SqliteResultExt, fail_precondition, fail_validation};
 use crate::schema::EMBEDDED_MIGRATION_SQLS;
 use crate::sql_lexer::{split_statements, strip_comments};
 use crate::validation::sha256_hex;
-use crate::MigrateResult;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -15,7 +15,8 @@ pub const MIGRATIONS_TABLE: &str = "xpanel_schema_migrations";
 
 static FILE_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{4})_([a-z0-9]+(?:_[a-z0-9]+)*)\.sql$").unwrap());
-static DROP_TABLE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bDROP\s+TABLE\b").unwrap());
+static DROP_TABLE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bDROP\s+TABLE\b").unwrap());
 static DROP_SCHEMA_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bDROP\s+SCHEMA\b").unwrap());
 static DROP_COLUMN_RE: LazyLock<Regex> =
@@ -29,9 +30,9 @@ static DROP_OBJ_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SET_NOT_NULL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bSET\s+NOT\s+NULL\b").unwrap());
-static ALTER_TABLE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^ALTER\s+TABLE\b").unwrap());
-static DROP_WORD_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bDROP\s+(\S+)").unwrap());
+static ALTER_TABLE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^ALTER\s+TABLE\b").unwrap());
+static DROP_WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bDROP\s+(\S+)").unwrap());
 static TRANSACTION_CONTROL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|SAVEPOINT|RELEASE|END|ABORT)\b")
         .unwrap()
@@ -117,8 +118,8 @@ pub fn load_migrations_from_dir(dir: &Path) -> Result<Vec<Migration>> {
         .map_err(|e| fail_precondition(format!("cannot read migrations directory: {e}")))?;
     let mut files = Vec::new();
     for entry in entries {
-        let entry = entry
-            .map_err(|e| fail_precondition(format!("cannot read migration entry: {e}")))?;
+        let entry =
+            entry.map_err(|e| fail_precondition(format!("cannot read migration entry: {e}")))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".sql") {
             files.push((name, entry.path()));
@@ -148,7 +149,8 @@ pub fn migration_violations(m: &Migration) -> Vec<String> {
     for st in &statements {
         if TRANSACTION_CONTROL_RE.is_match(st) {
             found.insert(
-                "transaction control (the runner wraps each migration in a transaction)".to_string(),
+                "transaction control (the runner wraps each migration in a transaction)"
+                    .to_string(),
             );
         }
         if CONCURRENTLY_RE.is_match(st) {

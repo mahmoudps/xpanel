@@ -14,8 +14,8 @@ use xpanel_db::repos::{
     mailbox_sessions::save_handoff_mailbox_session,
     panel_handoffs::{
         ConsumePanelHandoffResult, IssuePanelHandoffInput, PanelHandoffAudience,
-        PanelHandoffIssuer, PanelHandoffIssuerEntryPoint, PanelHandoffLanding,
-        PanelHandoffRecord, PanelHandoffTarget, consume_panel_handoff, issue_panel_handoff,
+        PanelHandoffIssuer, PanelHandoffIssuerEntryPoint, PanelHandoffLanding, PanelHandoffRecord,
+        PanelHandoffTarget, consume_panel_handoff, issue_panel_handoff,
     },
     principals::{PrincipalKind, find_principal_by_username, get_principal},
     sessions::{
@@ -23,6 +23,7 @@ use xpanel_db::repos::{
     },
 };
 
+use crate::AppState;
 use crate::auth::random_token_b64url;
 use crate::ingress_gate::issue_gate_cookie_for_xwhm;
 use crate::routes::{ApiError, AuditScope, CallerContext, json_status};
@@ -30,7 +31,6 @@ use crate::session::{
     HANDOFF_SESSION_TTL_MS, format_ms_iso, format_session_cookie, now_ms, parse_iso_ms,
     session_token_hash,
 };
-use crate::AppState;
 
 pub const HANDOFF_FORM_MAX_BYTES: usize = 4096;
 const TEMP_MARK: &str = "temporary:";
@@ -166,7 +166,9 @@ pub async fn issue_xpanel_handoff(
     let account_id = obj
         .get("accountId")
         .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "accountId must be an account id"))?;
+        .ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Validation, "accountId must be an account id")
+        })?;
     let account = state
         .assert_can_access_account(&caller, account_id, "handoff.issue", false)
         .await?;
@@ -260,10 +262,16 @@ pub async fn issue_xpanel_handoff(
                 target: format!("account:{}", account.username),
                 detail: BTreeMap::from([
                     ("audience".to_owned(), Value::String("xpanel".to_owned())),
-                    ("targetKind".to_owned(), Value::String("account-owner".to_owned())),
+                    (
+                        "targetKind".to_owned(),
+                        Value::String("account-owner".to_owned()),
+                    ),
                     ("targetPrincipalId".to_owned(), Value::String(owner.id)),
                     ("accountId".to_owned(), Value::String(account.id.clone())),
-                    ("expiresAt".to_owned(), Value::String(record.expires_at.clone())),
+                    (
+                        "expiresAt".to_owned(),
+                        Value::String(record.expires_at.clone()),
+                    ),
                 ]),
                 outcome: AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
@@ -340,9 +348,9 @@ pub async fn issue_xmail_handoff(
         }
     };
 
-    let account_id = caller.account_id().ok_or_else(|| {
-        ApiError::unchanged(ErrorCode::Forbidden, "hosting account unavailable")
-    })?;
+    let account_id = caller
+        .account_id()
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "hosting account unavailable"))?;
     let account = state
         .assert_can_access_account(&caller, account_id, "handoff.issue", true)
         .await?;
@@ -422,7 +430,10 @@ pub async fn issue_xmail_handoff(
                     ("targetKind".to_owned(), Value::String("mailbox".to_owned())),
                     ("serviceUserId".to_owned(), Value::String(su.id)),
                     ("accountId".to_owned(), Value::String(account.id.clone())),
-                    ("expiresAt".to_owned(), Value::String(record.expires_at.clone())),
+                    (
+                        "expiresAt".to_owned(),
+                        Value::String(record.expires_at.clone()),
+                    ),
                 ]),
                 outcome: AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
@@ -458,10 +469,8 @@ fn handoff_grant_response(
         }),
         StatusCode::CREATED,
     );
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp.headers_mut().insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -554,7 +563,7 @@ pub async fn consume_panel_handoff_login(
     .map_err(ApiError::from_xpanel)?;
 
     let record = match consumed {
-        ConsumePanelHandoffResult::Consumed(rec) => rec,
+        ConsumePanelHandoffResult::Consumed(rec) => *rec,
         ConsumePanelHandoffResult::Refused(why) => {
             let reason = match why {
                 xpanel_db::repos::panel_handoffs::PanelHandoffRefusal::Unknown => "unknown",
@@ -628,7 +637,9 @@ pub async fn consume_panel_handoff_login(
                 }
             })
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "session create failed"))?
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "session create failed")
+            })?
             .map_err(ApiError::from_xpanel)?;
             let Some(sess) = sess else {
                 return refuse("target", Some(&record)).await;
@@ -667,7 +678,9 @@ pub async fn consume_panel_handoff_login(
                 }
             })
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "mailbox principal failed"))?
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "mailbox principal failed")
+            })?
             .map_err(ApiError::from_xpanel)?;
             let sess = tokio::task::spawn_blocking({
                 let db = db.clone();
@@ -698,7 +711,9 @@ pub async fn consume_panel_handoff_login(
                 }
             })
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "handoff session failed"))?
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "handoff session failed")
+            })?
             .map_err(ApiError::from_xpanel)?;
             let Some(sess) = sess else {
                 return refuse("target", Some(&record)).await;
@@ -712,7 +727,9 @@ pub async fn consume_panel_handoff_login(
                 move || save_handoff_mailbox_session(&db, &sid_c, &mbx_c, &suid_c, &aid_c)
             })
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "handoff mailbox failed"))?
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "handoff mailbox failed")
+            })?
             .map_err(ApiError::from_xpanel)?;
             (
                 sess.id,
@@ -731,7 +748,10 @@ pub async fn consume_panel_handoff_login(
                 action: "handoff.consumed".to_owned(),
                 target: target_label,
                 detail: BTreeMap::from([
-                    ("audience".to_owned(), Value::String(audience.as_str().to_owned())),
+                    (
+                        "audience".to_owned(),
+                        Value::String(audience.as_str().to_owned()),
+                    ),
                     ("sessionId".to_owned(), Value::String(session_id)),
                 ]),
                 outcome: AuditOutcome::Ok,
@@ -812,14 +832,18 @@ async fn verify_handoff_record_authority(
             else {
                 return false;
             };
-            !target.disabled && !target.force_password_change && target.account_id.as_deref() == Some(acct.id.as_str())
+            !target.disabled
+                && !target.force_password_change
+                && target.account_id.as_deref() == Some(acct.id.as_str())
         }
         PanelHandoffTarget::Mailbox {
             account_id,
             mailbox,
             ..
         } => {
-            if issuer.kind != PrincipalKind::User || issuer.account_id.as_deref() != Some(account_id.as_str()) {
+            if issuer.kind != PrincipalKind::User
+                || issuer.account_id.as_deref() != Some(account_id.as_str())
+            {
                 return false;
             }
             let Ok(Some(acct)) = state.read_account_by_id(account_id).await else {
@@ -885,16 +909,18 @@ pub async fn temporary_login_active(state: &AppState, login: &str) -> bool {
     else {
         return false;
     };
-    let Ok(policy) = serde_json::from_value::<TemporaryLoginsPolicy>(
-        raw.get("policy").cloned().unwrap_or(raw),
-    ) else {
+    let Ok(policy) =
+        serde_json::from_value::<TemporaryLoginsPolicy>(raw.get("policy").cloned().unwrap_or(raw))
+    else {
         return false;
     };
     let now = now_ms();
     policy.logins.iter().any(|l| {
         l.id == id
             && l.revoked_at.is_none()
-            && parse_iso_ms(&l.expires_at).map(|ms| ms > now).unwrap_or(false)
+            && parse_iso_ms(&l.expires_at)
+                .map(|ms| ms > now)
+                .unwrap_or(false)
     })
 }
 
@@ -925,7 +951,12 @@ pub async fn handle_temporary_login(
     let mut policy: TemporaryLoginsPolicy = serde_json::from_value(
         raw.get("policy").cloned().unwrap_or_else(|| raw.clone()),
     )
-    .map_err(|_| ApiError::unchanged(ErrorCode::PreconditionFailed, "saved temporary links require review"))?;
+    .map_err(|_| {
+        ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "saved temporary links require review",
+        )
+    })?;
 
     let hash = temporary_login_token_hash(token);
     let now = now_ms();
@@ -981,7 +1012,9 @@ pub async fn handle_temporary_login(
     if let Some(public_origin) = state.public_origin() {
         let origin = headers.get("origin").and_then(|v| v.to_str().ok());
         if origin != Some(public_origin) {
-            return Ok((StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response());
+            return Ok(
+                (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response(),
+            );
         }
     }
 
@@ -994,9 +1027,9 @@ pub async fn handle_temporary_login(
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "issuer lookup failed"))?
     .map_err(ApiError::from_xpanel)?;
-    let Some(issuer) = issuer.filter(|p| {
-        p.kind == PrincipalKind::Root && !p.disabled && !p.force_password_change
-    }) else {
+    let Some(issuer) =
+        issuer.filter(|p| p.kind == PrincipalKind::Root && !p.disabled && !p.force_password_change)
+    else {
         return Ok((StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response());
     };
 
@@ -1067,7 +1100,10 @@ pub async fn handle_temporary_login(
                 target: format!("temporary-login:{}", link.id),
                 detail: BTreeMap::from([
                     ("sessionId".to_owned(), Value::String(session.id)),
-                    ("expiresAt".to_owned(), Value::String(link.expires_at.clone())),
+                    (
+                        "expiresAt".to_owned(),
+                        Value::String(link.expires_at.clone()),
+                    ),
                 ]),
                 outcome: AuditOutcome::Ok,
                 principal_id: Some(issuer.id),
@@ -1095,10 +1131,10 @@ pub async fn handle_temporary_login(
     if let Ok(val) = HeaderValue::from_str(&session_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
-    if let Some(gate_cookie) = issue_gate_cookie_for_xwhm(state, secure).await {
-        if let Ok(val) = HeaderValue::from_str(&gate_cookie) {
-            resp.headers_mut().append(header::SET_COOKIE, val);
-        }
+    if let Some(gate_cookie) = issue_gate_cookie_for_xwhm(state, secure).await
+        && let Ok(val) = HeaderValue::from_str(&gate_cookie)
+    {
+        resp.headers_mut().append(header::SET_COOKIE, val);
     }
     Ok(resp)
 }

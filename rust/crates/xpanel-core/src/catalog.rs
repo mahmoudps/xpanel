@@ -7,8 +7,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
-use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 const EMBEDDED_CATALOG_MANIFEST_JSON: &str = include_str!("catalog_manifest.json");
 
@@ -448,7 +448,10 @@ impl Catalog {
     }
 
     pub fn canonical_navigation_route<'a>(&'a self, route: &'a str) -> &'a str {
-        self.alias_to_parent.get(route).map(String::as_str).unwrap_or(route)
+        self.alias_to_parent
+            .get(route)
+            .map(String::as_str)
+            .unwrap_or(route)
     }
 
     pub fn page_by_route(&self, route: &str) -> Option<&NavPage> {
@@ -492,7 +495,11 @@ impl Catalog {
         target: &'a VerificationTarget,
     ) -> Vec<&'a str> {
         let Some(exclusion) = self.profile_exclusions.get(tool_id) else {
-            return target.supported_profiles.iter().map(String::as_str).collect();
+            return target
+                .supported_profiles
+                .iter()
+                .map(String::as_str)
+                .collect();
         };
         let mut uniq = BTreeSet::new();
         let valid = !exclusion.reason.trim().is_empty()
@@ -572,8 +579,10 @@ impl Catalog {
             };
         }
 
-        let mut latest: BTreeMap<(DeliveryStage, EvidenceEnvironment, String), (i128, CapabilityEvidence)> =
-            BTreeMap::new();
+        let mut latest: BTreeMap<
+            (DeliveryStage, EvidenceEnvironment, String),
+            (i128, CapabilityEvidence),
+        > = BTreeMap::new();
 
         for proof in observations {
             if proof.tool_id != tool.id || proof.acceptance != acceptance {
@@ -591,7 +600,8 @@ impl Catalog {
             let Ok(dt) = OffsetDateTime::parse(&proof.observed_at, &Rfc3339) else {
                 continue;
             };
-            if proof.environment != EvidenceEnvironment::Unit && proof.executor != ExecutorKind::Real
+            if proof.environment != EvidenceEnvironment::Unit
+                && proof.executor != ExecutorKind::Real
             {
                 continue;
             }
@@ -784,9 +794,7 @@ impl Catalog {
                 if let Some(acl_name) = r.strip_prefix("reseller:")
                     && let Some(acl) = ResellerAcl::parse(acl_name)
                 {
-                    return ctx
-                        .reseller
-                        .is_some_and(|res| res.acl.contains(&acl));
+                    return ctx.reseller.is_some_and(|res| res.acl.contains(&acl));
                 }
                 false
             }),
@@ -863,7 +871,8 @@ impl Catalog {
             if page.tools.is_empty() {
                 return false;
             }
-            if page.route == "/whm/email/routing" && !matches!(ctx.principal, Principal::Root { .. })
+            if page.route == "/whm/email/routing"
+                && !matches!(ctx.principal, Principal::Root { .. })
             {
                 return false;
             }

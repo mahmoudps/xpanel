@@ -10,9 +10,7 @@ use nix::unistd::{Uid, User};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
-use xpanel_core::{
-    Account, AccountStatus, DomainKind, ErrorCode, Id, Limit, Result, XpanelError,
-};
+use xpanel_core::{Account, AccountStatus, DomainKind, ErrorCode, Id, Limit, Result, XpanelError};
 
 use crate::atomic::{
     atomic_remove, atomic_write_bytes, confined_state_path, ensure_state_dir, list_json_files,
@@ -38,33 +36,32 @@ use crate::types::{
     NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser,
     PanelBrandingFields, PanelBrandingRecord, PanelBrandingView, PanelGatePolicy,
     PanelSettingsFields, PanelSettingsRecord, PanelSettingsView, PanelTemporaryLogins, Plan,
-    PlanPatch, PostgresqlUser, PrefixList, Reseller, ResellerAclList, ResellerPatch,
-    ResellerUsage, SecCompilerAccessPolicy, SecDnsClusterConfig, SecFloodPolicy,
-    SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
-    ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord, SignInPolicyView,
-    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
-    StoredPostgresqlUser, StoredReseller, StoredResellerOversell, StoredServerSettings,
-    StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState,
+    PlanPatch, PostgresqlUser, PrefixList, Reseller, ResellerAclList, ResellerPatch, ResellerUsage,
+    SecCompilerAccessPolicy, SecDnsClusterConfig, SecFloodPolicy, SecPanelAccessPolicy, SecRecord,
+    SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings, ServiceUser, ServiceUserPatch,
+    SignInPolicy, SignInPolicyRecord, SignInPolicyView, StateSnapshot, StoredAccount,
+    StoredCertificate, StoredDatabaseUser, StoredFirewallState, StoredPostgresqlUser,
+    StoredReseller, StoredResellerOversell, StoredServerSettings, StoredServiceUser, TeamFile,
+    UidAllocation, UidAllocatorState,
 };
 use crate::validate::{
-    MIN_ACCOUNT_UID, MAX_ACCOUNT_UID, assert_abs_path, assert_cap_available, assert_db_auth,
-    assert_db_name_owned, assert_db_privileges, assert_email, assert_id, assert_line,
-    assert_name, assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
+    MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_abs_path, assert_cap_available, assert_db_auth,
+    assert_db_name_owned, assert_db_privileges, assert_email, assert_id, assert_line, assert_name,
+    assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
     assert_sha256_hex, checksum_state_tree, db_user_name, effective_plan, format_short_reference,
-    panel_config_revision, parse_service_login, reseller_policy,
-    sum_limits, validate_account_file, validate_certificate_file, validate_cron_job,
-    validate_database_file, validate_database_user_file, validate_dns_zone_file,
-    validate_domain_custom_config, validate_domain_file, validate_domain_name,
-    validate_feature_keys, validate_feature_list, validate_firewall_rule, validate_ip_pool,
-    validate_ipv6_ranges, validate_mail_ip_config, validate_new_plan,
-    validate_panel_branding_fields, validate_panel_branding_record, validate_panel_gate_policy,
-    validate_panel_settings_fields, validate_panel_settings_record,
+    panel_config_revision, parse_service_login, reseller_policy, sum_limits, validate_account_file,
+    validate_certificate_file, validate_cron_job, validate_database_file,
+    validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
+    validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
+    validate_firewall_rule, validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config,
+    validate_new_plan, validate_panel_branding_fields, validate_panel_branding_record,
+    validate_panel_gate_policy, validate_panel_settings_fields, validate_panel_settings_record,
     validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
     validate_postgresql_user_file, validate_prefix_list, validate_reseller_acl_list,
     validate_sec_compiler_access_policy, validate_sec_dns_cluster_config,
     validate_sec_flood_policy, validate_sec_panel_access_policy, validate_sec_record,
-    validate_sec_waf_policy, validate_sec_waf_sites, validate_service_user_file,
-    validate_server_settings, validate_sign_in_policy, validate_stored_firewall_state,
+    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
+    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
     validate_stored_reseller, validate_stored_server, validate_uid_allocator, validate_username,
 };
 use crate::{
@@ -227,11 +224,7 @@ impl StateStore {
         self.lock.allocate_reference(kind, entity_id, opts)
     }
 
-    pub fn get_allocated_reference(
-        &self,
-        kind: &str,
-        entity_id: &str,
-    ) -> Result<Option<String>> {
+    pub fn get_allocated_reference(&self, kind: &str, entity_id: &str) -> Result<Option<String>> {
         self.lock.get_allocated_reference(kind, entity_id)
     }
 
@@ -468,7 +461,7 @@ impl StateStore {
         let mail_routing = self.get_mail_routing()?;
         let pg_dbs = self.list_postgresql_databases(None)?;
         let pg_users = self.list_stored_postgresql_users(None)?;
-        let postgresql_databases = if pg_dbs.is_empty() && pg_users.is_empty() {
+        let postgresql_databases = if pg_users.is_empty() {
             None
         } else {
             Some(pg_dbs)
@@ -683,8 +676,7 @@ impl StateStore {
 
     pub fn get_feature_list(&self, id: &str) -> Result<Option<FeatureList>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) =
-            self.read_json::<FeatureList>(&format!("feature-lists/{valid_id}.json"))?
+        let Some(raw) = self.read_json::<FeatureList>(&format!("feature-lists/{valid_id}.json"))?
         else {
             return Ok(None);
         };
@@ -865,12 +857,7 @@ impl StateStore {
         Ok(res)
     }
 
-    pub fn update_plan(
-        &self,
-        id: &str,
-        patch: &PlanPatch,
-        opts: &MutationOptions,
-    ) -> Result<Plan> {
+    pub fn update_plan(&self, id: &str, patch: &PlanPatch, opts: &MutationOptions) -> Result<Plan> {
         let mut current = self
             .get_plan(id)?
             .ok_or_else(|| not_found(format!("plan {id} not found")))?;
@@ -1036,8 +1023,7 @@ impl StateStore {
 
     pub fn get_reseller(&self, id: &str) -> Result<Option<Reseller>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) =
-            self.read_json::<StoredReseller>(&format!("resellers/{valid_id}.json"))?
+        let Some(raw) = self.read_json::<StoredReseller>(&format!("resellers/{valid_id}.json"))?
         else {
             return Ok(None);
         };
@@ -1052,11 +1038,7 @@ impl StateStore {
             .find(|r| r.username == clean))
     }
 
-    pub fn create_reseller(
-        &self,
-        input: &NewReseller,
-        opts: &MutationOptions,
-    ) -> Result<Reseller> {
+    pub fn create_reseller(&self, input: &NewReseller, opts: &MutationOptions) -> Result<Reseller> {
         let id = match &input.id {
             Some(i) => assert_id(i, "id")?,
             None => new_id(),
@@ -1248,9 +1230,7 @@ impl StateStore {
 
     pub fn get_reseller_acl_list(&self, name: &str) -> Result<Option<ResellerAclList>> {
         let seg = safe_rel_segment(name, "ACL list name")?;
-        let Some(raw) =
-            self.read_json::<ResellerAclList>(&format!("acl-lists/{seg}.json"))?
-        else {
+        let Some(raw) = self.read_json::<ResellerAclList>(&format!("acl-lists/{seg}.json"))? else {
             return Ok(None);
         };
         Ok(Some(validate_reseller_acl_list(&raw)?))
@@ -1461,7 +1441,11 @@ impl StateStore {
             None => ip_pool
                 .iter()
                 .find(|e| e.version == 4 && e.is_primary)
-                .or_else(|| ip_pool.iter().find(|e| e.version == 4 && e.role == IpRole::Shared))
+                .or_else(|| {
+                    ip_pool
+                        .iter()
+                        .find(|e| e.version == 4 && e.role == IpRole::Shared)
+                })
                 .map(|e| e.address.clone())
                 .unwrap_or_else(|| "127.0.0.1".to_owned()),
         };
@@ -1714,9 +1698,9 @@ impl StateStore {
             {
                 continue;
             }
-            let plan = plans_by_id.get(&acc.plan_id).ok_or_else(|| {
-                conflict(format!("account {} references missing plan", acc.id))
-            })?;
+            let plan = plans_by_id
+                .get(&acc.plan_id)
+                .ok_or_else(|| conflict(format!("account {} references missing plan", acc.id)))?;
             let eff = effective_plan(plan, acc);
             let raw: Vec<Domain> =
                 self.read_collection(&format!("accounts/{}/domains", acc.username))?;
@@ -1995,10 +1979,7 @@ impl StateStore {
         Ok(out)
     }
 
-    pub fn get_domain_custom_config(
-        &self,
-        domain_id: &str,
-    ) -> Result<Option<DomainCustomConfig>> {
+    pub fn get_domain_custom_config(&self, domain_id: &str) -> Result<Option<DomainCustomConfig>> {
         let valid_id = assert_id(domain_id, "domainId")?;
         Ok(self
             .list_domain_custom_configs(None)?
@@ -2031,12 +2012,18 @@ impl StateStore {
                 custom_headers: input.custom_headers.clone(),
                 cache_bypass_paths: input.cache_bypass_paths.clone(),
                 updated_at: input.updated_at.clone().unwrap_or_else(now_iso_utc),
-                updated_by: input.updated_by.clone().unwrap_or_else(|| "user".to_owned()),
+                updated_by: input
+                    .updated_by
+                    .clone()
+                    .unwrap_or_else(|| "user".to_owned()),
             },
             &acc,
             &domains_by_id,
         )?;
-        let rel = format!("accounts/{}/userdata/{}.json", acc.username, valid.domain_id);
+        let rel = format!(
+            "accounts/{}/userdata/{}.json",
+            acc.username, valid.domain_id
+        );
         self.run_locked_mutation_value("upsert-domain-custom-config", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2418,7 +2405,10 @@ impl StateStore {
         self.run_locked_mutation_value("delete-database", opts, |lease| {
             let mut backup = vec![db_rel.clone()];
             for u in &users_to_update {
-                backup.push(format!("accounts/{}/db-users/{}.json", acc.username, u.name));
+                backup.push(format!(
+                    "accounts/{}/db-users/{}.json",
+                    acc.username, u.name
+                ));
             }
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("delete-database", Vec::new(), &backup_refs)?;
@@ -2757,21 +2747,14 @@ impl StateStore {
             .iter()
             .any(|d| d.owner.as_deref() == Some(user.name.as_str()))
         {
-            return Err(conflict(
-                "PostgreSQL user owns one or more databases",
-            ));
+            return Err(conflict("PostgreSQL user owns one or more databases"));
         }
         let rel = format!(
             "accounts/{}/postgresql/users/{}.json",
             acc.username, user.name
         );
         self.run_locked_mutation_value("delete-postgresql-user", opts, |lease| {
-            Self::remove_entity_locked(
-                lease,
-                &self.config.root,
-                "delete-postgresql-user",
-                &rel,
-            )
+            Self::remove_entity_locked(lease, &self.config.root, "delete-postgresql-user", &rel)
         })?;
         Ok(())
     }
@@ -2781,7 +2764,10 @@ impl StateStore {
         let users = self.list_stored_postgresql_users(account_id)?;
         let mut owners_by_acc: BTreeMap<Id, BTreeSet<String>> = BTreeMap::new();
         for u in users {
-            owners_by_acc.entry(u.account_id).or_default().insert(u.name);
+            owners_by_acc
+                .entry(u.account_id)
+                .or_default()
+                .insert(u.name);
         }
         let mut out = Vec::new();
         for acc in &accounts {
@@ -2791,10 +2777,8 @@ impl StateStore {
                 continue;
             }
             let owners = owners_by_acc.get(&acc.id).cloned().unwrap_or_default();
-            let raw: Vec<Database> = self.read_collection(&format!(
-                "accounts/{}/postgresql/databases",
-                acc.username
-            ))?;
+            let raw: Vec<Database> =
+                self.read_collection(&format!("accounts/{}/postgresql/databases", acc.username))?;
             for d in raw {
                 out.push(validate_postgresql_database_file(&d, acc, &owners)?);
             }
@@ -2888,12 +2872,7 @@ impl StateStore {
             acc.username, db.name
         );
         self.run_locked_mutation_value("delete-postgresql-database", opts, |lease| {
-            Self::remove_entity_locked(
-                lease,
-                &self.config.root,
-                "delete-postgresql-database",
-                &rel,
-            )
+            Self::remove_entity_locked(lease, &self.config.root, "delete-postgresql-database", &rel)
         })?;
         Ok(())
     }
@@ -2998,22 +2977,11 @@ impl StateStore {
         Ok(Some(validate_dns_zone_file(&raw)?))
     }
 
-    pub fn upsert_zone(
-        &self,
-        zone: &DnsZoneState,
-        opts: &MutationOptions,
-    ) -> Result<DnsZoneState> {
+    pub fn upsert_zone(&self, zone: &DnsZoneState, opts: &MutationOptions) -> Result<DnsZoneState> {
         let valid = validate_dns_zone_file(zone)?;
         let rel = format!("zones/{}.json", valid.name);
         self.run_locked_mutation_value("upsert-zone", opts, |lease| {
-            Self::write_entity_locked(
-                lease,
-                &self.config.root,
-                "upsert-zone",
-                &rel,
-                &valid,
-                0o600,
-            )
+            Self::write_entity_locked(lease, &self.config.root, "upsert-zone", &rel, &valid, 0o600)
         })?;
         Ok(valid)
     }
@@ -3027,6 +2995,7 @@ impl StateStore {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_dns_record(
         &self,
         zone_name: &str,
@@ -3108,6 +3077,7 @@ impl StateStore {
             .find(|c| c.id == valid_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_cron_job(
         &self,
         account_id: &str,
@@ -3155,6 +3125,7 @@ impl StateStore {
         Ok(res)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_cron_job(
         &self,
         id: &str,
@@ -3795,10 +3766,7 @@ impl StateStore {
         validate_sec_record(&rec, validate_panel_gate_policy)
     }
 
-    pub fn save_panel_gate(
-        &self,
-        policy: &PanelGatePolicy,
-    ) -> Result<SecRecord<PanelGatePolicy>> {
+    pub fn save_panel_gate(&self, policy: &PanelGatePolicy) -> Result<SecRecord<PanelGatePolicy>> {
         let rec = validate_sec_record(
             &SecRecord {
                 version: 1,
@@ -3807,7 +3775,8 @@ impl StateStore {
             },
             validate_panel_gate_policy,
         )?;
-        self.extended.write_json("server/sec-panel-gate.json", &rec)?;
+        self.extended
+            .write_json("server/sec-panel-gate.json", &rec)?;
         Ok(rec)
     }
 
@@ -3993,7 +3962,8 @@ impl StateStore {
             },
             validate_sec_waf_sites,
         )?;
-        self.extended.write_json("server/sec-waf-sites.json", &rec)?;
+        self.extended
+            .write_json("server/sec-waf-sites.json", &rec)?;
         Ok(rec)
     }
 

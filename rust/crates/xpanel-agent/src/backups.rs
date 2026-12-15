@@ -1,17 +1,20 @@
 //! Backup and restore runner: per-account archives, host scheduled backup runs,
 //! and panel control state snapshots (`/host/panel-backups`, `/host/backups/*`, `/accounts/*/backups`).
 
-use crate::crypto_util::{base64_decode, sha256_hex};
+use crate::crypto_util::{Sha256, base64_decode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::peer_auth::open_nofollow_readonly;
-use crate::ports::{AccountRecord, AgentDbPort, is_account_home, is_valid_username, now_compact_stamp, now_iso_utc};
+use crate::ports::{
+    AccountRecord, AgentDbPort, is_account_home, is_valid_username, now_compact_stamp, now_iso_utc,
+};
 use crate::reconciler::HostReconciler;
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -136,11 +139,7 @@ fn is_valid_stamp_with_optional_nonce(stem: &str) -> bool {
     }
     match nonce {
         None => true,
-        Some(n) => {
-            n.len() == 12
-                && n.bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        }
+        Some(n) => n.len() == 12 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
     }
 }
 
@@ -201,13 +200,14 @@ pub fn list_account_backups(
         if !is_valid_account_backup_name(&account.account.username, &name) {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            if meta.is_file() && !meta.file_type().is_symlink() {
-                rows.push(AccountBackupArchive {
-                    file: name,
-                    bytes: meta.len(),
-                });
-            }
+        if let Ok(meta) = fs::symlink_metadata(entry.path())
+            && meta.is_file()
+            && !meta.file_type().is_symlink()
+        {
+            rows.push(AccountBackupArchive {
+                file: name,
+                bytes: meta.len(),
+            });
         }
     }
     rows.sort_by(|a, b| a.file.cmp(&b.file));
@@ -295,14 +295,7 @@ pub async fn create_account_backup(
                 "account backup size invalid or exceeds 2 GiB",
             ));
         }
-        let mut bytes = Vec::new();
-        src.read_to_end(&mut bytes).map_err(|_| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "failed reading staged backup",
-            )
-        })?;
-        crate::state_store::atomic_write_bytes(&destination, &bytes, 0o600)?;
+        stream_copy_atomic_file(&mut src, &destination, meta.len(), 0o600)?;
         Ok(meta.len())
     }
     .await;
@@ -490,27 +483,28 @@ pub fn list_panel_backups(root: &Path) -> Result<Vec<PanelBackupRow>> {
         if !is_valid_control_snapshot_name(&name) {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            if meta.is_file() && !meta.file_type().is_symlink() {
-                let stamp = name
-                    .strip_prefix("xpanel-control-")
-                    .and_then(|s| s.get(..16))
-                    .unwrap_or("19700101T000000Z");
-                let created_at = format!(
-                    "{}-{}-{}T{}:{}:{}.000Z",
-                    &stamp[0..4],
-                    &stamp[4..6],
-                    &stamp[6..8],
-                    &stamp[9..11],
-                    &stamp[11..13],
-                    &stamp[13..15]
-                );
-                rows.push(PanelBackupRow {
-                    file: name,
-                    bytes: meta.len(),
-                    created_at,
-                });
-            }
+        if let Ok(meta) = fs::symlink_metadata(entry.path())
+            && meta.is_file()
+            && !meta.file_type().is_symlink()
+        {
+            let stamp = name
+                .strip_prefix("xpanel-control-")
+                .and_then(|s| s.get(..16))
+                .unwrap_or("19700101T000000Z");
+            let created_at = format!(
+                "{}-{}-{}T{}:{}:{}.000Z",
+                &stamp[0..4],
+                &stamp[4..6],
+                &stamp[6..8],
+                &stamp[9..11],
+                &stamp[11..13],
+                &stamp[13..15]
+            );
+            rows.push(PanelBackupRow {
+                file: name,
+                bytes: meta.len(),
+                created_at,
+            });
         }
     }
     rows.sort_by(|a, b| b.file.cmp(&a.file));
@@ -640,25 +634,19 @@ pub fn handle_panel_backup_upload(
             &[("stateChanged", serde_json::json!(false))],
         ));
     }
-    let all_bytes = fs::read(&part).map_err(|_| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            "failed reading uploaded snapshot",
-        )
-    })?;
-    let actual_sha = sha256_hex(&all_bytes);
-    if let Some(exp) = expected_sha256 {
-        if actual_sha != exp {
-            let _ = fs::remove_file(&part);
-            return Err(xpanel_err_detail(
-                ErrorCode::Validation,
-                "the uploaded file does not match its digest",
-                &[
-                    ("stateChanged", serde_json::json!(false)),
-                    ("reason", serde_json::json!("upload_digest")),
-                ],
-            ));
-        }
+    let actual_sha = sha256_file_hex(&part)?;
+    if let Some(exp) = expected_sha256
+        && actual_sha != exp
+    {
+        let _ = fs::remove_file(&part);
+        return Err(xpanel_err_detail(
+            ErrorCode::Validation,
+            "the uploaded file does not match its digest",
+            &[
+                ("stateChanged", serde_json::json!(false)),
+                ("reason", serde_json::json!("upload_digest")),
+            ],
+        ));
     }
     fs::rename(&part, &final_path).map_err(|e| {
         xpanel_err(
@@ -829,8 +817,7 @@ impl BackupRunController {
 
     pub async fn view(&self) -> Result<serde_json::Value> {
         let _guard = self.lock.lock().await;
-        let ledger: BackupRunLedger =
-            read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
+        let ledger: BackupRunLedger = read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
         let rev = sha256_hex(
             serde_json::to_string(&ledger)
                 .unwrap_or_default()
@@ -893,7 +880,12 @@ impl BackupRunController {
         if ledger.runs.len() > 50 {
             ledger.runs.truncate(50);
         }
-        if self.ledger_path.parent().map(|p| p.exists()).unwrap_or(false) {
+        if self
+            .ledger_path
+            .parent()
+            .map(|p| p.exists())
+            .unwrap_or(false)
+        {
             atomic_write_json(&self.ledger_path, &ledger, 0o600)?;
         }
         let _ = self
@@ -909,5 +901,144 @@ impl BackupRunController {
             })
             .await;
         Ok(serde_json::json!({ "id": run_id, "state": "succeeded" }))
+    }
+}
+
+const STREAM_COPY_CHUNK_BYTES: usize = 64 * 1024;
+
+fn stream_copy_atomic_file(
+    src: &mut File,
+    destination: &Path,
+    expected_max_bytes: u64,
+    mode: u32,
+) -> Result<u64> {
+    let parent = destination.parent().ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::Validation,
+            "backup destination requires parent directory",
+        )
+    })?;
+    fs::create_dir_all(parent).map_err(|e| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("failed creating backup directory {}: {e}", parent.display()),
+        )
+    })?;
+    let tmp = parent.join(format!(".xpanel-tmp-{}", uuid::Uuid::new_v4()));
+    let mut written: u64 = 0;
+    {
+        let mut opts = OpenOptions::new();
+        opts.write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW);
+        let mut dst = opts.open(&tmp).map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("failed creating staged backup destination: {e}"),
+            )
+        })?;
+        let mut buf = vec![0u8; STREAM_COPY_CHUNK_BYTES];
+        loop {
+            let n = match src.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("failed reading staged backup: {e}"),
+                    ));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n as u64);
+            if written > expected_max_bytes || written > MAX_BACKUP_BYTES {
+                let _ = fs::remove_file(&tmp);
+                return Err(xpanel_err(
+                    ErrorCode::LimitExceeded,
+                    "account backup size invalid or exceeds 2 GiB",
+                ));
+            }
+            if let Err(e) = dst.write_all(&buf[..n]) {
+                let _ = fs::remove_file(&tmp);
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("failed writing backup archive: {e}"),
+                ));
+            }
+        }
+        if let Err(e) = dst.sync_all() {
+            let _ = fs::remove_file(&tmp);
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("failed syncing backup archive: {e}"),
+            ));
+        }
+    }
+    if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("failed setting permissions on backup archive: {e}"),
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp, destination) {
+        let _ = fs::remove_file(&tmp);
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("failed finalizing backup archive: {e}"),
+        ));
+    }
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(written)
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String> {
+    let mut f = open_nofollow_readonly(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_COPY_CHUNK_BYTES];
+    loop {
+        let n = f.read(&mut buf).map_err(|_| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "failed reading uploaded snapshot",
+            )
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_copy_atomic_file;
+    use std::fs::{self, File};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn stream_copy_atomic_file_copies_with_0600_without_oom() {
+        let dir = std::env::temp_dir().join(format!("xpanel-backup-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("src.tar.gz");
+        let dst_path = dir.join("out").join("dst.tar.gz");
+        let payload = vec![b'A'; 200 * 1024 + 13];
+        fs::write(&src_path, &payload).unwrap();
+        let mut src = File::open(&src_path).unwrap();
+        let copied =
+            stream_copy_atomic_file(&mut src, &dst_path, payload.len() as u64, 0o600).unwrap();
+        assert_eq!(copied, payload.len() as u64);
+        assert_eq!(fs::read(&dst_path).unwrap(), payload);
+        assert_eq!(
+            fs::metadata(&dst_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

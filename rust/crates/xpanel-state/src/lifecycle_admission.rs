@@ -27,6 +27,7 @@ pub const PARTICIPANT_HANDSHAKE_MS: u64 = 20_000;
 
 const MAX_BARRIER_BYTES: u64 = 16_384;
 const MAX_REQUEST_BYTES: usize = 4_096;
+const MAX_PARTICIPANT_WORKERS: usize = 16;
 const BARRIER_KINDS: &[&str] = &["upgrade", "rollback", "recover", "uninstall", "adopt"];
 const BARRIER_PHASES: &[&str] = &["pending", "retirement_pending", "attention"];
 
@@ -64,9 +65,7 @@ pub enum LifecycleAdmissionError {
 }
 
 fn is_lower_hex_64(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn is_lower_uuid(s: &str) -> bool {
@@ -118,9 +117,7 @@ pub fn parse_lifecycle_barrier(
         "sequence",
         "createdAt",
     ];
-    if obj.len() != REQUIRED_FIELDS.len()
-        || REQUIRED_FIELDS.iter().any(|k| !obj.contains_key(*k))
-    {
+    if obj.len() != REQUIRED_FIELDS.len() || REQUIRED_FIELDS.iter().any(|k| !obj.contains_key(*k)) {
         return Err(invalid());
     }
 
@@ -156,7 +153,7 @@ pub fn parse_lifecycle_barrier(
     }
 
     let sequence = obj["sequence"].as_u64().ok_or_else(invalid)?;
-    if sequence < 1 || sequence > 9_007_199_254_740_991 {
+    if !(1..=9_007_199_254_740_991).contains(&sequence) {
         return Err(invalid());
     }
 
@@ -354,12 +351,12 @@ fn verify_ancestor_pins(
         geteuid().as_raw()
     };
     for pin in pins {
-        let fd_meta = pin.handle.metadata().map_err(|e| {
-            LifecycleAdmissionError::Failed(format!("TRUSTED_PARENT_DRIFT: {e}"))
-        })?;
-        let named_meta = fs::symlink_metadata(&pin.path).map_err(|e| {
-            LifecycleAdmissionError::Failed(format!("TRUSTED_PARENT_DRIFT: {e}"))
-        })?;
+        let fd_meta = pin
+            .handle
+            .metadata()
+            .map_err(|e| LifecycleAdmissionError::Failed(format!("TRUSTED_PARENT_DRIFT: {e}")))?;
+        let named_meta = fs::symlink_metadata(&pin.path)
+            .map_err(|e| LifecycleAdmissionError::Failed(format!("TRUSTED_PARENT_DRIFT: {e}")))?;
         if !fd_meta.is_dir()
             || !named_meta.is_dir()
             || named_meta.file_type().is_symlink()
@@ -418,9 +415,9 @@ fn open_trusted_directory_ancestry(
                     current.display()
                 ))
             })?;
-        let meta = handle.metadata().map_err(|e| {
-            LifecycleAdmissionError::Failed(format!("TRUSTED_PARENT_DRIFT: {e}"))
-        })?;
+        let meta = handle
+            .metadata()
+            .map_err(|e| LifecycleAdmissionError::Failed(format!("TRUSTED_PARENT_DRIFT: {e}")))?;
         pins.push(AncestorPin {
             path: current,
             handle,
@@ -436,6 +433,7 @@ fn open_and_check_regular_file(
     path: &Path,
     max_bytes: u64,
     enforce_root_ownership: bool,
+    exact_mode: Option<u32>,
 ) -> Result<Option<(File, fs::Metadata)>, LifecycleAdmissionError> {
     let expected_uid = if enforce_root_ownership {
         0
@@ -473,18 +471,22 @@ fn open_and_check_regular_file(
         }
     };
 
-    let meta = file.metadata().map_err(|e| {
-        LifecycleAdmissionError::Failed(format!("TRUSTED_FILE_STAT_FAILED: {e}"))
-    })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| LifecycleAdmissionError::Failed(format!("TRUSTED_FILE_STAT_FAILED: {e}")))?;
     let ownership_ok = if enforce_root_ownership {
         meta.uid() == 0 && meta.gid() == 0
     } else {
         meta.uid() == expected_uid
     };
+    let mode_ok = match exact_mode {
+        Some(mode) => (meta.mode() & 0o7777) == mode,
+        None => (meta.mode() & 0o6022) == 0,
+    };
     if !meta.is_file()
         || !ownership_ok
         || meta.nlink() != 1
-        || (meta.mode() & 0o6022) != 0
+        || !mode_ok
         || meta.len() > max_bytes
         || named.dev() != meta.dev()
         || named.ino() != meta.ino()
@@ -543,10 +545,7 @@ fn remove_stale_participant_socket(
         }
     };
     let euid = geteuid().as_raw();
-    if !found.file_type().is_socket()
-        || found.file_type().is_symlink()
-        || found.uid() != euid
-    {
+    if !found.file_type().is_socket() || found.file_type().is_symlink() || found.uid() != euid {
         return Err(LifecycleAdmissionError::Failed(
             "LIFECYCLE_PARTICIPANT_SOCKET_EXISTS".to_owned(),
         ));
@@ -588,7 +587,7 @@ fn handle_participant_connection(
     controller: &LifecycleAdmissionController,
     role: &str,
     start: &str,
-    on_fence: Option<&Arc<dyn Fn() + Send + Sync>>,
+    on_fence: Option<&Arc<dyn Fn() -> xpanel_core::Result<()> + Send + Sync>>,
     parent_pin: &ParentPin,
 ) {
     let _ = stream.set_nonblocking(false);
@@ -646,55 +645,58 @@ fn handle_participant_connection(
 
     let response_bytes = match controller.read_barrier() {
         Ok(Some(barrier)) => {
-            if let Some(cb) = on_fence {
-                cb();
-            }
-            let deadline = Instant::now() + Duration::from_millis(PARTICIPANT_HANDSHAKE_MS);
-            let mut state = controller
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut timed_out = false;
-            while state.active_writers > 0 {
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    timed_out = true;
-                    break;
-                };
-                if rem.is_zero() {
-                    timed_out = true;
-                    break;
-                }
-                let (next_guard, wait_res) = controller
-                    .inner
-                    .drained
-                    .wait_timeout(state, rem)
-                    .unwrap_or_else(|e| e.into_inner());
-                state = next_guard;
-                if state.active_writers > 0 && wait_res.timed_out() {
-                    timed_out = true;
-                    break;
-                }
-            }
-            drop(state);
-
-            if timed_out {
-                refusal("LIFECYCLE_WRITER_DRAIN_TIMEOUT")
-            } else if parent_pin.verify().is_err() {
-                refusal("LIFECYCLE_PARTICIPANT_FAILED")
+            if let Some(cb) = on_fence
+                && cb().is_err()
+            {
+                refusal("LIFECYCLE_WRITER_FENCE_FAILED")
             } else {
-                let mut line = serde_json::json!({
-                    "nonce": nonce,
-                    "operationId": barrier.operation_id,
-                    "role": role,
-                    "pid": std::process::id(),
-                    "start": start,
-                    "activeWriters": 0,
-                    "fenced": true,
-                })
-                .to_string();
-                line.push('\n');
-                line.into_bytes()
+                let deadline = Instant::now() + Duration::from_millis(PARTICIPANT_HANDSHAKE_MS);
+                let mut state = controller
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut timed_out = false;
+                while state.active_writers > 0 {
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        timed_out = true;
+                        break;
+                    };
+                    if rem.is_zero() {
+                        timed_out = true;
+                        break;
+                    }
+                    let (next_guard, wait_res) = controller
+                        .inner
+                        .drained
+                        .wait_timeout(state, rem)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next_guard;
+                    if state.active_writers > 0 && wait_res.timed_out() {
+                        timed_out = true;
+                        break;
+                    }
+                }
+                drop(state);
+
+                if timed_out {
+                    refusal("LIFECYCLE_WRITER_DRAIN_TIMEOUT")
+                } else if parent_pin.verify().is_err() {
+                    refusal("LIFECYCLE_PARTICIPANT_FAILED")
+                } else {
+                    let mut line = serde_json::json!({
+                        "nonce": nonce,
+                        "operationId": barrier.operation_id,
+                        "role": role,
+                        "pid": std::process::id(),
+                        "start": start,
+                        "activeWriters": 0,
+                        "fenced": true,
+                    })
+                    .to_string();
+                    line.push('\n');
+                    line.into_bytes()
+                }
             }
         }
         Ok(None) => {
@@ -802,6 +804,7 @@ impl LifecycleAdmissionController {
                 &self.inner.lock_path,
                 0,
                 self.inner.enforce_root_ownership,
+                Some(0o644),
             ),
             Ok(Some(_))
         )
@@ -833,6 +836,7 @@ impl LifecycleAdmissionController {
             &self.inner.barrier_path,
             MAX_BARRIER_BYTES,
             self.inner.enforce_root_ownership,
+            Some(0o644),
         )?
         else {
             verify_ancestor_pins(&pins, self.inner.enforce_root_ownership)?;
@@ -850,18 +854,36 @@ impl LifecycleAdmissionController {
         }
 
         verify_ancestor_pins(&pins, self.inner.enforce_root_ownership)?;
-        let meta_after = file.metadata().map_err(|e| {
-            LifecycleAdmissionError::Failed(format!("TRUSTED_FILE_CHANGED: {e}"))
-        })?;
-        let named_after = fs::symlink_metadata(&self.inner.barrier_path).map_err(|e| {
-            LifecycleAdmissionError::Failed(format!("TRUSTED_FILE_CHANGED: {e}"))
-        })?;
+        let expected_uid = if self.inner.enforce_root_ownership {
+            0
+        } else {
+            geteuid().as_raw()
+        };
+        let ownership_ok = |m: &fs::Metadata| {
+            if self.inner.enforce_root_ownership {
+                m.uid() == 0 && m.gid() == 0
+            } else {
+                m.uid() == expected_uid
+            }
+        };
+        let meta_after = file
+            .metadata()
+            .map_err(|e| LifecycleAdmissionError::Failed(format!("TRUSTED_FILE_CHANGED: {e}")))?;
+        let named_after = fs::symlink_metadata(&self.inner.barrier_path)
+            .map_err(|e| LifecycleAdmissionError::Failed(format!("TRUSTED_FILE_CHANGED: {e}")))?;
         if meta_after.dev() != meta_before.dev()
             || meta_after.ino() != meta_before.ino()
             || meta_after.len() != meta_before.len()
+            || !ownership_ok(&meta_after)
+            || (meta_after.mode() & 0o7777) != 0o644
+            || meta_after.nlink() != 1
+            || named_after.file_type().is_symlink()
+            || !named_after.is_file()
             || named_after.dev() != meta_before.dev()
             || named_after.ino() != meta_before.ino()
-            || named_after.file_type().is_symlink()
+            || !ownership_ok(&named_after)
+            || (named_after.mode() & 0o7777) != 0o644
+            || named_after.nlink() != 1
         {
             return Err(LifecycleAdmissionError::Failed(
                 "TRUSTED_FILE_CHANGED".to_owned(),
@@ -904,15 +926,29 @@ impl LifecycleAdmissionController {
         Ok(())
     }
 
-    pub fn try_enter_writer(&self) -> Result<Option<WriterAdmissionGuard>, LifecycleAdmissionError> {
-        if !self.is_managed() {
-            return Ok(None);
-        }
+    pub fn try_enter_writer(
+        &self,
+    ) -> Result<Option<WriterAdmissionGuard>, LifecycleAdmissionError> {
         if self.read_barrier()?.is_some() {
             return Err(LifecycleAdmissionError::Fenced);
         }
+        match fs::symlink_metadata(&self.inner.root_dir) {
+            Ok(m) => {
+                if !m.is_dir() || m.file_type().is_symlink() {
+                    return Err(LifecycleAdmissionError::Failed(
+                        "TRUSTED_DIRECTORY_REQUIRED".to_owned(),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(LifecycleAdmissionError::Failed(format!(
+                    "TRUSTED_DIRECTORY_UNAVAILABLE: {e}"
+                )));
+            }
+        }
 
-        let _pins = open_trusted_directory_ancestry(
+        let pins = open_trusted_directory_ancestry(
             &self.inner.root_dir,
             self.inner.enforce_root_ownership,
         )?;
@@ -920,10 +956,12 @@ impl LifecycleAdmissionController {
             &self.inner.lock_path,
             0,
             self.inner.enforce_root_ownership,
+            Some(0o644),
         )?
         else {
             return Ok(None);
         };
+        verify_ancestor_pins(&pins, self.inner.enforce_root_ownership)?;
 
         let deadline = Instant::now() + Duration::from_secs(WRITER_LOCK_WAIT_SECS);
         let flock = loop {
@@ -946,12 +984,55 @@ impl LifecycleAdmissionController {
             }
         };
 
-        let named_after = fs::symlink_metadata(&self.inner.lock_path).map_err(|e| {
-            LifecycleAdmissionError::Failed(format!("LIFECYCLE_LOCK_CHANGED: {e}"))
-        })?;
-        if named_after.file_type().is_symlink()
+        if let Err(err) = verify_ancestor_pins(&pins, self.inner.enforce_root_ownership) {
+            drop(flock);
+            return Err(err);
+        }
+        let expected_uid = if self.inner.enforce_root_ownership {
+            0
+        } else {
+            geteuid().as_raw()
+        };
+        let ownership_ok = |m: &fs::Metadata| {
+            if self.inner.enforce_root_ownership {
+                m.uid() == 0 && m.gid() == 0
+            } else {
+                m.uid() == expected_uid
+            }
+        };
+        let fd_after = match flock.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                drop(flock);
+                return Err(LifecycleAdmissionError::Failed(format!(
+                    "LIFECYCLE_LOCK_CHANGED: {e}"
+                )));
+            }
+        };
+        let named_after = match fs::symlink_metadata(&self.inner.lock_path) {
+            Ok(m) => m,
+            Err(e) => {
+                drop(flock);
+                return Err(LifecycleAdmissionError::Failed(format!(
+                    "LIFECYCLE_LOCK_CHANGED: {e}"
+                )));
+            }
+        };
+        if !fd_after.is_file()
+            || fd_after.dev() != lock_meta.dev()
+            || fd_after.ino() != lock_meta.ino()
+            || !ownership_ok(&fd_after)
+            || (fd_after.mode() & 0o7777) != 0o644
+            || fd_after.nlink() != 1
+            || fd_after.len() != 0
+            || named_after.file_type().is_symlink()
+            || !named_after.is_file()
             || named_after.dev() != lock_meta.dev()
             || named_after.ino() != lock_meta.ino()
+            || !ownership_ok(&named_after)
+            || (named_after.mode() & 0o7777) != 0o644
+            || named_after.nlink() != 1
+            || named_after.len() != 0
         {
             drop(flock);
             return Err(LifecycleAdmissionError::Failed(
@@ -959,10 +1040,18 @@ impl LifecycleAdmissionController {
             ));
         }
 
-        if self.read_barrier()?.is_some() {
-            drop(flock);
-            return Err(LifecycleAdmissionError::Fenced);
+        match self.read_barrier() {
+            Ok(Some(_)) => {
+                drop(flock);
+                return Err(LifecycleAdmissionError::Fenced);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                drop(flock);
+                return Err(err);
+            }
         }
+        drop(pins);
 
         {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -987,6 +1076,22 @@ impl LifecycleAdmissionController {
         &self,
         role: &str,
         on_fence: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<ParticipantHandle, LifecycleAdmissionError> {
+        let checked = on_fence.map(
+            |cb| -> Arc<dyn Fn() -> xpanel_core::Result<()> + Send + Sync> {
+                Arc::new(move || {
+                    cb();
+                    Ok(())
+                })
+            },
+        );
+        self.start_participant_checked(role, checked)
+    }
+
+    pub fn start_participant_checked(
+        &self,
+        role: &str,
+        on_fence: Option<Arc<dyn Fn() -> xpanel_core::Result<()> + Send + Sync>>,
     ) -> Result<ParticipantHandle, LifecycleAdmissionError> {
         if role != "api" && role != "agent" {
             return Err(LifecycleAdmissionError::Failed(
@@ -1090,14 +1195,14 @@ impl LifecycleAdmissionController {
             let _ = fs::remove_file(&sock_path);
             LifecycleAdmissionError::Failed(format!("LIFECYCLE_PARTICIPANT_FD_CLONE_FAILED: {e}"))
         })?;
-        let thread_pin = ParentPin {
+        let thread_pin = Arc::new(ParentPin {
             dir_path: directory,
             dir_fd: thread_pin_fd,
             dev: parent_pin.dev,
             ino: parent_pin.ino,
             uid: parent_pin.uid,
             mode: parent_pin.mode,
-        };
+        });
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_flag = Arc::clone(&shutdown);
@@ -1107,17 +1212,44 @@ impl LifecycleAdmissionController {
         let handle = thread::Builder::new()
             .name(format!("xpanel-lifecycle-{role_owned}"))
             .spawn(move || {
+                let mut worker_handles: Vec<JoinHandle<()>> = Vec::new();
                 while !shutdown_flag.load(Ordering::Acquire) {
+                    let mut i = 0;
+                    while i < worker_handles.len() {
+                        if worker_handles[i].is_finished() {
+                            let finished = worker_handles.swap_remove(i);
+                            let _ = finished.join();
+                        } else {
+                            i += 1;
+                        }
+                    }
+
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            handle_participant_connection(
-                                stream,
-                                &controller,
-                                &role_owned,
-                                &start,
-                                on_fence.as_ref(),
-                                &thread_pin,
-                            );
+                            if worker_handles.len() >= MAX_PARTICIPANT_WORKERS {
+                                drop(stream);
+                                continue;
+                            }
+                            let worker_controller = controller.clone();
+                            let worker_role = role_owned.clone();
+                            let worker_start = start.clone();
+                            let worker_fence = on_fence.clone();
+                            let worker_pin = Arc::clone(&thread_pin);
+                            if let Ok(wh) = thread::Builder::new()
+                                .name(format!("xpanel-lifecycle-{role_owned}-conn"))
+                                .spawn(move || {
+                                    handle_participant_connection(
+                                        stream,
+                                        &worker_controller,
+                                        &worker_role,
+                                        &worker_start,
+                                        worker_fence.as_ref(),
+                                        &worker_pin,
+                                    );
+                                })
+                            {
+                                worker_handles.push(wh);
+                            }
                         }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(25));
@@ -1125,12 +1257,13 @@ impl LifecycleAdmissionController {
                         Err(_) => break,
                     }
                 }
+                for wh in worker_handles {
+                    let _ = wh.join();
+                }
             })
             .map_err(|e| {
                 let _ = fs::remove_file(&sock_path);
-                LifecycleAdmissionError::Failed(format!(
-                    "LIFECYCLE_PARTICIPANT_THREAD_FAILED: {e}"
-                ))
+                LifecycleAdmissionError::Failed(format!("LIFECYCLE_PARTICIPANT_THREAD_FAILED: {e}"))
             })?;
 
         Ok(ParticipantHandle {
@@ -1249,14 +1382,16 @@ mod tests {
         drop(guard);
         assert_eq!(ctrl.active_writers(), 0);
 
-        let barrier_bytes = serde_json::to_vec(&valid_barrier_json(
-            "11111111-2222-3333-4444-555555555555",
-        ))
-        .unwrap();
+        let barrier_bytes =
+            serde_json::to_vec(&valid_barrier_json("11111111-2222-3333-4444-555555555555"))
+                .unwrap();
         fs::write(&barrier_path, &barrier_bytes).unwrap();
         fs::set_permissions(&barrier_path, fs::Permissions::from_mode(0o644)).unwrap();
 
-        assert_eq!(ctrl.try_enter_writer().unwrap_err(), LifecycleAdmissionError::Fenced);
+        assert_eq!(
+            ctrl.try_enter_writer().unwrap_err(),
+            LifecycleAdmissionError::Fenced
+        );
         assert_eq!(
             ctrl.assert_writes_allowed().unwrap_err(),
             LifecycleAdmissionError::Fenced
@@ -1299,10 +1434,9 @@ mod tests {
         let guard = ctrl.try_enter_writer().unwrap().expect("writer admitted");
         assert_eq!(ctrl.active_writers(), 1);
 
-        let barrier_bytes = serde_json::to_vec(&valid_barrier_json(
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-        ))
-        .unwrap();
+        let barrier_bytes =
+            serde_json::to_vec(&valid_barrier_json("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+                .unwrap();
         fs::write(&barrier_path, &barrier_bytes).unwrap();
         fs::set_permissions(&barrier_path, fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -1331,6 +1465,93 @@ mod tests {
         assert_eq!(resp["role"], serde_json::json!("api"));
         assert_eq!(fence_hits.load(Ordering::SeqCst), 1);
 
+        participant.close().unwrap();
+    }
+
+    #[test]
+    fn exact_mode_is_enforced_for_lock_and_barrier() {
+        let dir = TempLifecycleDir::new();
+        let lock_path = dir.join("writer.lock");
+        let barrier_path = dir.join("writer-barrier.json");
+
+        File::create(&lock_path).unwrap();
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let ctrl =
+            LifecycleAdmissionController::new_with_paths(dir.path(), &barrier_path, &lock_path);
+        assert!(!ctrl.is_managed());
+        assert!(ctrl.try_enter_writer().is_err());
+
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(ctrl.is_managed());
+
+        let barrier_bytes =
+            serde_json::to_vec(&valid_barrier_json("11111111-2222-3333-4444-555555555555"))
+                .unwrap();
+        fs::write(&barrier_path, &barrier_bytes).unwrap();
+        fs::set_permissions(&barrier_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(ctrl.read_barrier().is_err());
+
+        fs::set_permissions(&barrier_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(ctrl.read_barrier().unwrap().is_some());
+    }
+
+    #[test]
+    fn participant_checked_maps_fence_error_and_handles_stalled_peer_without_blocking() {
+        let dir = TempLifecycleDir::new();
+        let lock_path = dir.join("writer.lock");
+        let barrier_path = dir.join("writer-barrier.json");
+        let rt_dir = dir.join("lifecycle-api");
+        fs::create_dir_all(&rt_dir).unwrap();
+        fs::set_permissions(&rt_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        File::create(&lock_path).unwrap();
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let barrier_bytes =
+            serde_json::to_vec(&valid_barrier_json("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+                .unwrap();
+        fs::write(&barrier_path, &barrier_bytes).unwrap();
+        fs::set_permissions(&barrier_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let ctrl = LifecycleAdmissionController::new_for_participant_test(
+            dir.path(),
+            &barrier_path,
+            &lock_path,
+            dir.path(),
+        );
+        let participant = ctrl
+            .start_participant_checked(
+                "api",
+                Some(Arc::new(|| {
+                    Err(xpanel_core::XpanelError::new(
+                        xpanel_core::ErrorCode::ServiceUnavailable,
+                        "fence failed",
+                    ))
+                })),
+            )
+            .expect("participant started");
+
+        let sock_path = participant.socket_path().to_path_buf();
+        // Hold open a stalled peer that sends nothing (so its worker sits on read timeout)
+        let stalled = UnixStream::connect(&sock_path).unwrap();
+
+        let mut fast = UnixStream::connect(&sock_path).unwrap();
+        let req = serde_json::json!({
+            "nonce": "c".repeat(64),
+            "operationId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        })
+        .to_string();
+        fast.write_all(format!("{req}\n").as_bytes()).unwrap();
+        fast.flush().unwrap();
+        let mut resp = String::new();
+        fast.read_to_string(&mut resp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(resp.trim()).unwrap();
+        assert_eq!(
+            parsed["refused"],
+            serde_json::json!("LIFECYCLE_WRITER_FENCE_FAILED")
+        );
+
+        drop(stalled);
         participant.close().unwrap();
     }
 }

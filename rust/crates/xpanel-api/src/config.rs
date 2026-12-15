@@ -41,7 +41,7 @@ impl MfaRuntimeMode {
     }
 
     pub fn capture_from_env() -> Self {
-        match std::env::var("NODE_ENV").ok().as_deref() {
+        match std::env::var("XPANEL_ENV").ok().as_deref() {
             Some("development") => Self::Disabled,
             _ => Self::Optional,
         }
@@ -140,7 +140,7 @@ impl ApiConfig {
                 return Err(XpanelError::new(
                     ErrorCode::PreconditionFailed,
                     "entrypoint listeners must bind an explicit loopback address",
-                ))
+                ));
             }
         };
 
@@ -169,8 +169,7 @@ impl ApiConfig {
         let mut ports = HashSet::new();
         let mut origin_hosts = HashSet::new();
 
-        let is_production =
-            std::env::var("NODE_ENV").ok().as_deref() == Some("production");
+        let is_production = std::env::var("XPANEL_ENV").ok().as_deref() != Some("development");
         for (ep, port_env, default_port, origin_env) in specs {
             let port = match std::env::var(port_env) {
                 Ok(raw) => {
@@ -200,13 +199,13 @@ impl ApiConfig {
             let public_origin = match std::env::var(origin_env) {
                 Ok(raw) if !raw.trim().is_empty() => {
                     let parsed = validate_https_origin(&raw, origin_env)?;
-                    if let Some(h) = parsed.host_str() {
-                        if !origin_hosts.insert(h.to_ascii_lowercase()) {
-                            return Err(XpanelError::new(
-                                ErrorCode::PreconditionFailed,
-                                "the xPanel, xWHM and xMail origins must use three distinct hostnames",
-                            ));
-                        }
+                    if let Some(h) = parsed.host_str()
+                        && !origin_hosts.insert(h.to_ascii_lowercase())
+                    {
+                        return Err(XpanelError::new(
+                            ErrorCode::PreconditionFailed,
+                            "the xPanel, xWHM and xMail origins must use three distinct hostnames",
+                        ));
                     }
                     Some(raw)
                 }
@@ -227,50 +226,50 @@ impl ApiConfig {
         }
         cfg.listeners = listeners;
 
-        if let Ok(val) = std::env::var("XPANEL_DB_PATH") {
-            if !val.trim().is_empty() {
-                cfg.db_path = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_DB_PATH")
+            && !val.trim().is_empty()
+        {
+            cfg.db_path = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_STATE_DIR") {
-            if !val.trim().is_empty() {
-                cfg.state_root = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_STATE_DIR")
+            && !val.trim().is_empty()
+        {
+            cfg.state_root = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_AGENT_SOCKET") {
-            if !val.trim().is_empty() {
-                cfg.agent_socket_path = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_AGENT_SOCKET")
+            && !val.trim().is_empty()
+        {
+            cfg.agent_socket_path = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_CLI_SOCKET_DIR") {
-            if !val.trim().is_empty() {
-                cfg.cli_socket_dir = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_CLI_SOCKET_DIR")
+            && !val.trim().is_empty()
+        {
+            cfg.cli_socket_dir = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_HOME_BASE_DIR") {
-            if !val.trim().is_empty() {
-                cfg.home_base_dir = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_HOME_BASE_DIR")
+            && !val.trim().is_empty()
+        {
+            cfg.home_base_dir = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_AUDIT_LOG_PATH") {
-            if !val.trim().is_empty() {
-                cfg.audit_log_path = Some(PathBuf::from(val));
-            }
+        if let Ok(val) = std::env::var("XPANEL_AUDIT_LOG_PATH")
+            && !val.trim().is_empty()
+        {
+            cfg.audit_log_path = Some(PathBuf::from(val));
         }
-        if let Ok(val) = std::env::var("XPANEL_SERVER_SECRET_FILE") {
-            if !val.trim().is_empty() {
-                cfg.server_secret_file = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_SERVER_SECRET_FILE")
+            && !val.trim().is_empty()
+        {
+            cfg.server_secret_file = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_AGENT_TOKEN_FILE") {
-            if !val.trim().is_empty() {
-                cfg.agent_token_file = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_AGENT_TOKEN_FILE")
+            && !val.trim().is_empty()
+        {
+            cfg.agent_token_file = PathBuf::from(val);
         }
-        if let Ok(val) = std::env::var("XPANEL_INGRESS_SECRET_FILE") {
-            if !val.trim().is_empty() {
-                cfg.ingress_secret_file = PathBuf::from(val);
-            }
+        if let Ok(val) = std::env::var("XPANEL_INGRESS_SECRET_FILE")
+            && !val.trim().is_empty()
+        {
+            cfg.ingress_secret_file = PathBuf::from(val);
         }
         if let Ok(val) = std::env::var("XPANEL_TRUSTED_PROXIES") {
             cfg.trusted_proxy_addresses = val
@@ -284,20 +283,20 @@ impl ApiConfig {
             Ok(v) if !v.trim().is_empty() => v == "1" || v.eq_ignore_ascii_case("true"),
             _ => is_production,
         };
-        if let Ok(v) = std::env::var("XPANEL_SECURE_COOKIES") {
-            if !v.trim().is_empty() {
-                cfg.secure_cookies = v == "1" || v.eq_ignore_ascii_case("true");
-            }
+        if let Ok(v) = std::env::var("XPANEL_SECURE_COOKIES")
+            && !v.trim().is_empty()
+        {
+            cfg.secure_cookies = v == "1" || v.eq_ignore_ascii_case("true");
         }
-        if let Ok(v) = std::env::var("XPANEL_REQUIRE_SECURE_COOKIES") {
-            if !v.trim().is_empty() {
-                cfg.require_secure_cookies = v == "1" || v.eq_ignore_ascii_case("true");
-            }
+        if let Ok(v) = std::env::var("XPANEL_REQUIRE_SECURE_COOKIES")
+            && !v.trim().is_empty()
+        {
+            cfg.require_secure_cookies = v == "1" || v.eq_ignore_ascii_case("true");
         }
-        if let Ok(v) = std::env::var("XPANEL_REQUIRE_ORIGIN_HEADER") {
-            if !v.trim().is_empty() {
-                cfg.require_origin_header = v == "1" || v.eq_ignore_ascii_case("true");
-            }
+        if let Ok(v) = std::env::var("XPANEL_REQUIRE_ORIGIN_HEADER")
+            && !v.trim().is_empty()
+        {
+            cfg.require_origin_header = v == "1" || v.eq_ignore_ascii_case("true");
         }
         cfg.offline_mode = std::env::var("XPANEL_OFFLINE_MODE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -389,13 +388,20 @@ pub fn validate_https_origin(raw: &str, name: &str) -> Result<Url> {
     Ok(parsed)
 }
 
-pub fn load_secret_from_opt_or_file(inline: Option<&str>, path: &Path, label: &str) -> Result<String> {
+pub fn load_secret_from_opt_or_file(
+    inline: Option<&str>,
+    path: &Path,
+    label: &str,
+) -> Result<String> {
     let raw = match inline {
         Some(s) => s.to_string(),
         None => std::fs::read_to_string(path).map_err(|err| {
             XpanelError::new(
                 ErrorCode::PreconditionFailed,
-                format!("failed to read {label} credential file {}: {err}", path.display()),
+                format!(
+                    "failed to read {label} credential file {}: {err}",
+                    path.display()
+                ),
             )
         })?,
     };
@@ -486,14 +492,11 @@ pub fn is_uuid_lower_or_mixed(s: &str) -> bool {
 pub fn is_hex_lower(s: &str, min_len: usize, max_len: usize) -> bool {
     s.len() >= min_len
         && s.len() <= max_len
-        && s.bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub fn is_hex_32(s: &str) -> bool {
-    s.len() == 32
-        && s.bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Listener confinement mirroring `apps/api/src/entry-points.ts` `entryPointAllowsApiRoute`.
@@ -516,10 +519,11 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     if pathname == "/api/auth/sessions/revoke-others" {
         return ep == EntryPoint::Xpanel && method == "POST";
     }
-    if let Some(id) = pathname.strip_prefix("/api/auth/sessions/") {
-        if !id.contains('/') && is_uuid_lower_or_mixed(id) {
-            return ep == EntryPoint::Xpanel && method == "DELETE";
-        }
+    if let Some(id) = pathname.strip_prefix("/api/auth/sessions/")
+        && !id.contains('/')
+        && is_uuid_lower_or_mixed(id)
+    {
+        return ep == EntryPoint::Xpanel && method == "DELETE";
     }
     if pathname == "/api/auth/api-tokens" {
         return ep == EntryPoint::Xpanel && (method == "GET" || method == "POST");
@@ -546,10 +550,11 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     {
         return ep != EntryPoint::Xmail;
     }
-    if let Some(id) = pathname.strip_prefix("/api/auth/external-identities/") {
-        if !id.contains('/') && is_uuid_lower_or_mixed(id) {
-            return ep != EntryPoint::Xmail;
-        }
+    if let Some(id) = pathname.strip_prefix("/api/auth/external-identities/")
+        && !id.contains('/')
+        && is_uuid_lower_or_mixed(id)
+    {
+        return ep != EntryPoint::Xmail;
     }
     if let Some(rest) = pathname.strip_prefix("/api/auth/") {
         return matches!(
@@ -590,7 +595,10 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
         }
         return pathname == "/api/webmail" || pathname.starts_with("/api/webmail/");
     }
-    if matches!(pathname, "/api/catalog" | "/api/events/recent" | "/api/ws" | "/api/terminal/ws") {
+    if matches!(
+        pathname,
+        "/api/catalog" | "/api/events/recent" | "/api/ws" | "/api/terminal/ws"
+    ) {
         return method == "GET";
     }
     if pathname == "/api/metrics" {
@@ -608,12 +616,22 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     if pathname == "/api/domains/bulk-actions" {
         return ep == EntryPoint::Xwhm && method == "POST";
     }
-    if let Some(rest) = pathname.strip_prefix("/api/domains/") {
-        if let Some(id) = rest.strip_suffix("/site-settings") {
-            if !id.is_empty() && !id.contains('/') {
-                return ep == EntryPoint::Xpanel && (method == "GET" || method == "PUT");
-            }
-        }
+    if let Some(rest) = pathname.strip_prefix("/api/domains/")
+        && let Some(id) = rest.strip_suffix("/site-settings")
+        && !id.is_empty()
+        && !id.contains('/')
+    {
+        return ep == EntryPoint::Xpanel && (method == "GET" || method == "PUT");
+    }
+    if pathname == "/api/server/file-sharing/links" {
+        return matches!(ep, EntryPoint::Xwhm | EntryPoint::Xpanel)
+            && (method == "GET" || method == "POST");
+    }
+    if let Some(id) = pathname.strip_prefix("/api/server/file-sharing/links/")
+        && let Some(hex_part) = id.strip_prefix("fsl_")
+        && is_hex_lower(hex_part, 16, 16)
+    {
+        return matches!(ep, EntryPoint::Xwhm | EntryPoint::Xpanel) && method == "DELETE";
     }
     if ep == EntryPoint::Xwhm {
         if pathname == "/api/search" {
@@ -677,10 +695,10 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     if pathname == "/api/account/collaboration/calendars" {
         return method == "POST";
     }
-    if let Some(id) = pathname.strip_prefix("/api/account/collaboration/calendars/") {
-        if is_hex_32(id) {
-            return method == "PATCH" || method == "DELETE";
-        }
+    if let Some(id) = pathname.strip_prefix("/api/account/collaboration/calendars/")
+        && is_hex_32(id)
+    {
+        return method == "PATCH" || method == "DELETE";
     }
     if pathname.starts_with("/api/account/") {
         return xpanel_account_route_allowed(pathname, method);
@@ -697,39 +715,37 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
         if rest.is_empty() || (rest.starts_with('/') && !rest[1..].contains('/')) {
             return method == "GET";
         }
-        if let Some(sub) = rest.strip_prefix('/') {
-            if let Some((_acct, tail)) = sub.split_once('/') {
-                if tail == "files" {
-                    return true;
-                }
-                if tail == "certificates" {
-                    return method == "GET" || method == "POST";
-                }
-                if tail == "certificates/install" {
-                    return method == "POST";
-                }
-                if let Some(cid) = tail.strip_prefix("certificates/") {
-                    if is_uuid_lower_or_mixed(cid) {
-                        return method == "DELETE";
-                    }
-                }
-                if tail == "ssl" {
-                    return method == "GET";
-                }
-                if matches!(tail, "ssl/keys" | "ssl/csrs" | "ssl/certificates") {
-                    return method == "POST";
-                }
-                if let Some(ssl_rest) = tail.strip_prefix("ssl/") {
-                    if let Some((kind, item)) = ssl_rest.split_once('/') {
-                        if matches!(kind, "keys" | "csrs" | "certificates")
-                            && !item.is_empty()
-                            && item.len() <= 64
-                            && !item.contains('/')
-                        {
-                            return matches!(method, "GET" | "PATCH" | "DELETE");
-                        }
-                    }
-                }
+        if let Some(sub) = rest.strip_prefix('/')
+            && let Some((_acct, tail)) = sub.split_once('/')
+        {
+            if tail == "files" {
+                return true;
+            }
+            if tail == "certificates" {
+                return method == "GET" || method == "POST";
+            }
+            if tail == "certificates/install" {
+                return method == "POST";
+            }
+            if let Some(cid) = tail.strip_prefix("certificates/")
+                && is_uuid_lower_or_mixed(cid)
+            {
+                return method == "DELETE";
+            }
+            if tail == "ssl" {
+                return method == "GET";
+            }
+            if matches!(tail, "ssl/keys" | "ssl/csrs" | "ssl/certificates") {
+                return method == "POST";
+            }
+            if let Some(ssl_rest) = tail.strip_prefix("ssl/")
+                && let Some((kind, item)) = ssl_rest.split_once('/')
+                && matches!(kind, "keys" | "csrs" | "certificates")
+                && !item.is_empty()
+                && item.len() <= 64
+                && !item.contains('/')
+            {
+                return matches!(method, "GET" | "PATCH" | "DELETE");
             }
         }
     }
@@ -767,24 +783,38 @@ fn matches_first_api_segment(pathname: &str, families: &[&str]) -> bool {
 
 fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
     match pathname {
-        "/api/account/home" | "/api/account/security/summary" | "/api/account/site-health"
-        | "/api/account/resources/live" | "/api/account/resources/folders"
-        | "/api/account/web-disk" | "/api/account/calendars-contacts/connection"
+        "/api/account/home"
+        | "/api/account/security/summary"
+        | "/api/account/site-health"
+        | "/api/account/resources/live"
+        | "/api/account/resources/folders"
+        | "/api/account/web-disk"
+        | "/api/account/calendars-contacts/connection"
         | "/api/account/calendars-contacts/connection/apple.mobileconfig"
-        | "/api/account/sec/cloudflare" | "/api/account/sec/cloudflare/zone"
-        | "/api/account/announcements" | "/api/account/database-insights"
-        | "/api/account/ftp/sessions" | "/api/account/ftp/monthly-report"
-        | "/api/account/optimize" | "/api/account/applications"
-        | "/api/account/runtime/log" | "/api/account/file-restoration"
-        | "/api/account/team-audit" | "/api/account/server-information"
-        | "/api/account/perl-modules/log" | "/api/account/perl-modules/search"
-        | "/api/account/traffic-monitor" | "/api/account/php/ini"
-        | "/api/account/databases/inspect" | "/api/account/email/disk-usage"
-        | "/api/account/developer/functions" | "/api/account/developer/openapi"
-        | "/api/account/git/view" | "/api/account/mailx/mail-tools"
-        | "/api/account/mailx/track-delivery" | "/api/account/collaboration" => {
-            method == "GET"
-        }
+        | "/api/account/sec/cloudflare"
+        | "/api/account/sec/cloudflare/zone"
+        | "/api/account/announcements"
+        | "/api/account/database-insights"
+        | "/api/account/ftp/sessions"
+        | "/api/account/ftp/monthly-report"
+        | "/api/account/optimize"
+        | "/api/account/applications"
+        | "/api/account/runtime/log"
+        | "/api/account/file-restoration"
+        | "/api/account/team-audit"
+        | "/api/account/server-information"
+        | "/api/account/perl-modules/log"
+        | "/api/account/perl-modules/search"
+        | "/api/account/traffic-monitor"
+        | "/api/account/php/ini"
+        | "/api/account/databases/inspect"
+        | "/api/account/email/disk-usage"
+        | "/api/account/developer/functions"
+        | "/api/account/developer/openapi"
+        | "/api/account/git/view"
+        | "/api/account/mailx/mail-tools"
+        | "/api/account/mailx/track-delivery"
+        | "/api/account/collaboration" => method == "GET",
         "/api/account/sec/cloudflare/purge"
         | "/api/account/ftp/sessions/disconnect"
         | "/api/account/applications/jobs"
@@ -888,32 +918,30 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
                 if is_uuid_lower_or_mixed(rest) {
                     return method == "GET";
                 }
-                if let Some((id, op)) = rest.split_once('/') {
-                    if is_uuid_lower_or_mixed(id)
-                        && matches!(op, "copy" | "review" | "promote" | "discard")
-                    {
-                        return method == "POST";
-                    }
+                if let Some((id, op)) = rest.split_once('/')
+                    && is_uuid_lower_or_mixed(id)
+                    && matches!(op, "copy" | "review" | "promote" | "discard")
+                {
+                    return method == "POST";
                 }
             }
             if pathname.starts_with("/api/account/plugins/") {
                 return method == "GET";
             }
-            if let Some(rest) = pathname.strip_prefix("/api/account/announcements/") {
-                if let Some(id) = rest.strip_suffix("/dismiss") {
-                    return is_uuid_lower_or_mixed(id) && method == "POST";
-                }
+            if let Some(rest) = pathname.strip_prefix("/api/account/announcements/")
+                && let Some(id) = rest.strip_suffix("/dismiss")
+            {
+                return is_uuid_lower_or_mixed(id) && method == "POST";
             }
             if let Some(rest) = pathname.strip_prefix("/api/account/team/") {
                 if is_uuid_lower_or_mixed(rest) {
                     return method == "PUT" || method == "DELETE";
                 }
-                if let Some((id, op)) = rest.split_once('/') {
-                    if is_uuid_lower_or_mixed(id)
-                        && matches!(op, "suspend" | "reinstate" | "password-link")
-                    {
-                        return method == "POST";
-                    }
+                if let Some((id, op)) = rest.split_once('/')
+                    && is_uuid_lower_or_mixed(id)
+                    && matches!(op, "suspend" | "reinstate" | "password-link")
+                {
+                    return method == "POST";
                 }
             }
             if pathname.starts_with("/api/account/pgp/") {
@@ -923,10 +951,9 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
                 if let Some(id) = rest
                     .strip_prefix("users/")
                     .or_else(|| rest.strip_prefix("databases/"))
+                    && is_uuid_lower_or_mixed(id)
                 {
-                    if is_uuid_lower_or_mixed(id) {
-                        return method == "DELETE";
-                    }
+                    return method == "DELETE";
                 }
                 if let Some(id) = rest
                     .strip_prefix("users/")
@@ -934,10 +961,10 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
                 {
                     return is_uuid_lower_or_mixed(id) && method == "POST";
                 }
-                if let Some(id) = rest
-                    .strip_prefix("databases/")
-                    .and_then(|s| s.strip_suffix("/trash").or_else(|| s.strip_suffix("/restore")))
-                {
+                if let Some(id) = rest.strip_prefix("databases/").and_then(|s| {
+                    s.strip_suffix("/trash")
+                        .or_else(|| s.strip_suffix("/restore"))
+                }) {
                     return is_uuid_lower_or_mixed(id) && method == "POST";
                 }
             }
@@ -963,10 +990,10 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
                     return is_uuid_lower_or_mixed(id) && method == "PUT";
                 }
             }
-            if let Some(rest) = pathname.strip_prefix("/api/account/databases/") {
-                if let Some(id) = rest.strip_suffix("/charset") {
-                    return is_uuid_lower_or_mixed(id) && method == "PUT";
-                }
+            if let Some(rest) = pathname.strip_prefix("/api/account/databases/")
+                && let Some(id) = rest.strip_suffix("/charset")
+            {
+                return is_uuid_lower_or_mixed(id) && method == "PUT";
             }
             false
         }

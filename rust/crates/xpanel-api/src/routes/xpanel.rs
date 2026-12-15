@@ -3,20 +3,20 @@
 //! `/api/git/*`, `/api/metrics/*`, `/api/apps/*`, `/api/containers/*`, `/api/terminal/tickets`).
 
 use crate::AppState;
-use crate::session::RequestMeta;
 use crate::routes::{
     ApiError, AuditScope, CallerContext, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
     normalize_domain_name, parse_json_object, parse_json_value, reject_unknown_keys,
     require_any_entry_point, require_entry_point,
 };
+use crate::session::RequestMeta;
 use axum::Extension;
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
-use axum::Router;
 use serde_json::{Map, Value, json};
 use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
@@ -25,7 +25,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         // Account Home, Security Summary & Preferences / Sessions / Tokens / Team
         .route("/api/account/home", get(account_home))
-        .route("/api/account/security/summary", get(account_security_summary))
+        .route(
+            "/api/account/security/summary",
+            get(account_security_summary),
+        )
         .route(
             "/api/account/ui-preferences",
             get(ui_preferences_get).put(ui_preferences_put),
@@ -52,10 +55,7 @@ pub fn router() -> Router<AppState> {
             "/api/auth/api-tokens/revoke",
             post(owner_api_tokens_revoke_body),
         )
-        .route(
-            "/api/auth/api-tokens/{id}",
-            patch(owner_api_tokens_update),
-        )
+        .route("/api/auth/api-tokens/{id}", patch(owner_api_tokens_update))
         .route(
             "/api/auth/api-tokens/{id}/revoke",
             post(owner_api_tokens_revoke_one),
@@ -69,10 +69,7 @@ pub fn router() -> Router<AppState> {
             "/api/account/team/{id}",
             put(team_update).delete(team_delete),
         )
-        .route(
-            "/api/account/team/{id}/{action}",
-            post(team_member_action),
-        )
+        .route("/api/account/team/{id}/{action}", post(team_member_action))
         .route("/api/account/team-audit", get(team_audit_list))
         .route("/api/account/announcements", get(announcements_list))
         .route(
@@ -280,10 +277,7 @@ pub fn router() -> Router<AppState> {
             "/api/databases/users",
             get(database_users_list).post(database_users_create),
         )
-        .route(
-            "/api/databases/users/{id}",
-            delete(database_users_delete),
-        )
+        .route("/api/databases/users/{id}", delete(database_users_delete))
         .route(
             "/api/databases/users/{id}/grants",
             post(database_users_grants),
@@ -314,7 +308,10 @@ pub fn router() -> Router<AppState> {
             "/api/account/database-insights",
             get(account_database_insights),
         )
-        .route("/api/account/databases/inspect", get(account_databases_inspect))
+        .route(
+            "/api/account/databases/inspect",
+            get(account_databases_inspect),
+        )
         .route(
             "/api/account/databases/sql-preview",
             post(account_databases_sql_preview),
@@ -479,7 +476,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/mail/import-csv", post(mail_import_csv))
         .route("/api/mail/quarantine", get(mail_quarantine_list))
-        .route("/api/mail/quarantine/release", post(mail_quarantine_release))
+        .route(
+            "/api/mail/quarantine/release",
+            post(mail_quarantine_release),
+        )
         .route("/api/mail/quarantine/delete", post(mail_quarantine_delete))
         .route("/api/mail/quarantine/expire", post(mail_quarantine_expire))
         .route("/api/mail/boxtrapper", get(mail_boxtrapper_list))
@@ -549,13 +549,13 @@ pub fn router() -> Router<AppState> {
             get(account_git_list).post(account_git_create),
         )
         .route("/api/account/git/view", get(account_git_view))
-        .route(
-            "/api/git",
-            get(account_git_list).post(account_git_create),
-        )
+        .route("/api/git", get(account_git_list).post(account_git_create))
         .route("/api/git/view", get(account_git_view))
         // Logs, Metrics, Web Stats, Resources & Analytics
-        .route("/api/account/logs/settings", get(log_settings_get).put(log_settings_put))
+        .route(
+            "/api/account/logs/settings",
+            get(log_settings_get).put(log_settings_put),
+        )
         .route("/api/account/logs/archives", get(log_archives_list))
         .route(
             "/api/account/logs/archives/{archive}",
@@ -569,10 +569,7 @@ pub fn router() -> Router<AppState> {
             "/api/account/logs/{domain_id}/access/download",
             get(domain_access_log_download),
         )
-        .route(
-            "/api/account/logs/{domain_id}/error",
-            get(domain_error_log),
-        )
+        .route("/api/account/logs/{domain_id}/error", get(domain_error_log))
         .route(
             "/api/account/web-stats",
             get(account_web_stats_get).put(account_web_stats_put),
@@ -647,10 +644,7 @@ pub fn router() -> Router<AppState> {
             "/api/account/leech-protection",
             get(account_leech_protection_get).post(account_leech_protection_post),
         )
-        .route(
-            "/api/account/sec/cloudflare",
-            get(account_cloudflare_get),
-        )
+        .route("/api/account/sec/cloudflare", get(account_cloudflare_get))
         .route(
             "/api/account/sec/cloudflare/zone",
             get(account_cloudflare_zone),
@@ -679,19 +673,13 @@ pub fn router() -> Router<AppState> {
             "/api/account/developer/openapi",
             get(account_developer_openapi),
         )
-        .route(
-            "/api/account/developer/call",
-            post(account_developer_call),
-        )
+        .route("/api/account/developer/call", post(account_developer_call))
         .route(
             "/api/account/runtime",
             get(account_runtime_list).post(account_runtime_mutate),
         )
         .route("/api/account/runtime/log", get(account_runtime_log))
-        .route(
-            "/api/account/applications",
-            get(account_applications_list),
-        )
+        .route("/api/account/applications", get(account_applications_list))
         .route(
             "/api/account/applications/jobs",
             post(account_applications_jobs),
@@ -752,7 +740,10 @@ async fn assert_domain_access(
     let dom = all_domains
         .get("domains")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.iter().find(|d| d.get("id").and_then(Value::as_str) == Some(domain_id)))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|d| d.get("id").and_then(Value::as_str) == Some(domain_id))
+        })
         .cloned()
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "domain not found"))?;
     let account_id = dom
@@ -790,13 +781,13 @@ async fn resolve_scoped_account_for_body(
         let own = caller.account_id().ok_or_else(|| {
             ApiError::unchanged(ErrorCode::Forbidden, "hosting account access is required")
         })?;
-        if let Some(req) = requested_account_id.filter(|s| !s.is_empty()) {
-            if req != own {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "cross-account mutation is forbidden",
-                ));
-            }
+        if let Some(req) = requested_account_id.filter(|s| !s.is_empty())
+            && req != own
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "cross-account mutation is forbidden",
+            ));
         }
         own.to_owned()
     } else {
@@ -848,7 +839,9 @@ async fn assert_database_item_access(
             ));
         }
         if !tool_ids.is_empty() {
-            state.assert_account_features(caller, &acct, tool_ids).await?;
+            state
+                .assert_account_features(caller, &acct, tool_ids)
+                .await?;
         }
         let db_state = state
             .store_read(
@@ -919,7 +912,10 @@ async fn assert_service_user_access(
     let su = all
         .get("serviceUsers")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.iter().find(|u| u.get("id").and_then(Value::as_str) == Some(su_id)))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|u| u.get("id").and_then(Value::as_str) == Some(su_id))
+        })
         .cloned()
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "service user not found"))?;
     let aid = su
@@ -937,7 +933,9 @@ async fn assert_service_user_access(
             ));
         }
         if !tool_ids.is_empty() {
-            state.assert_account_features(caller, &acct, tool_ids).await?;
+            state
+                .assert_account_features(caller, &acct, tool_ids)
+                .await?;
         }
     }
     Ok(acct)
@@ -964,7 +962,9 @@ async fn assert_mail_panel_caller(
             ));
         }
         if !tool_ids.is_empty() {
-            state.assert_account_features(caller, &acct, tool_ids).await?;
+            state
+                .assert_account_features(caller, &acct, tool_ids)
+                .await?;
         }
         return Ok(());
     }
@@ -987,9 +987,15 @@ async fn account_home(
         q.as_deref(),
         "account read endpoints accept no query selectors",
     )?;
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::GET, "/api/account/home", "account.home.read")
-            .await?;
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/home",
+        "account.home.read",
+    )
+    .await?;
 
     let usage_path = format!("/host/account-usage?username={}", account.username);
     let (workspace, db_state, owned_users, sessions, recent_audit, active_gen, certs, domains, usage, auto_ssl, announcements, plugins) = tokio::join!(
@@ -997,7 +1003,7 @@ async fn account_home(
         state.store_read("account.databases", json!({ "accountId": account.id, "username": account.username, "includeTrashed": false })),
         state.store_read("service_users.list", json!({ "accountId": account.id })),
         state.db_op(Some(&caller), "sessions.list_for_principal", json!({ "principalId": caller.principal_id() })),
-        state.db_op(Some(&caller), "audit.list", json!({ "mentions": account.username, "limit": 8 })),
+        state.db_op(Some(&caller), "audit.list_scoped", json!({ "limit": 8 })),
         state.db_op(Some(&caller), "generations.latest_active", json!({})),
         state.store_read("certificates.list", json!({ "accountId": account.id })),
         state.store_read("domains.list", json!({ "accountId": account.id })),
@@ -1010,7 +1016,10 @@ async fn account_home(
     let ws = workspace?;
     let plan = ws.get("plan").cloned().unwrap_or(Value::Null);
     let db_val = db_state.unwrap_or_else(|_| json!({ "databases": [], "databaseUsers": [] }));
-    let databases = db_val.get("databases").cloned().unwrap_or_else(|| json!([]));
+    let databases = db_val
+        .get("databases")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
     let database_users: Vec<Value> = db_val
         .get("databaseUsers")
         .and_then(Value::as_array)
@@ -1049,7 +1058,11 @@ async fn account_home(
             .unwrap_or_default()
             .into_iter()
             .filter(|s| s.get("id").and_then(Value::as_str) != caller.session_id.as_deref())
-            .filter_map(|s| s.get("createdAt").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|s| {
+                s.get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .max()
             .map(Value::String)
             .unwrap_or(Value::Null)
@@ -1098,15 +1111,18 @@ async fn account_security_summary(
     )?;
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/security/summary",
         "account.security.summary",
     )
     .await?;
 
-    let original_owner =
-        caller.session_id.is_some() && caller.api_token_id.is_none() && caller.team.is_none() && caller.impersonator.is_none();
+    let original_owner = caller.session_id.is_some()
+        && caller.api_token_id.is_none()
+        && caller.team.is_none()
+        && caller.impersonator.is_none();
     let tokens_allowed = if original_owner {
         state
             .assert_account_features(&caller, &account, &["api-tokens"])
@@ -1119,20 +1135,25 @@ async fn account_security_summary(
     let summary = if original_owner {
         let ssh_keys_path = format!("/accounts/{}/ssh/keys", account.username);
         let (sessions_res, tokens_res, ssh_res) = tokio::join!(
-            state.db_op(Some(&caller), "sessions.active_count", json!({ "principalId": caller.principal_id() })),
+            state.db_op(
+                Some(&caller),
+                "sessions.active_count",
+                json!({ "principalId": caller.principal_id() })
+            ),
             async {
                 if tokens_allowed {
-                    state.db_op(Some(&caller), "api_tokens.active_count", json!({ "principalId": caller.principal_id() })).await
+                    state
+                        .db_op(
+                            Some(&caller),
+                            "api_tokens.active_count",
+                            json!({ "principalId": caller.principal_id() }),
+                        )
+                        .await
                 } else {
                     Ok(Value::Null)
                 }
             },
-            state.forward_agent_json(
-                Some(&caller),
-                Method::GET,
-                &ssh_keys_path,
-                None,
-            ),
+            state.forward_agent_json(Some(&caller), Method::GET, &ssh_keys_path, None,),
         );
         let active_sessions = sessions_res
             .ok()
@@ -1144,9 +1165,11 @@ async fn account_security_summary(
         } else {
             None
         };
-        let ssh_keys = ssh_res
-            .ok()
-            .and_then(|v| v.get("keys").and_then(Value::as_array).map(|a| a.len() as u64));
+        let ssh_keys = ssh_res.ok().and_then(|v| {
+            v.get("keys")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u64)
+        });
         json!({
             "totpEnabled": caller.totp_enabled,
             "activeSessions": active_sessions,
@@ -1180,7 +1203,7 @@ async fn account_security_summary(
 async fn ui_preferences_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
@@ -1210,7 +1233,7 @@ async fn ui_preferences_put(
 async fn personal_preferences_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
@@ -1240,7 +1263,7 @@ async fn personal_preferences_put(
 async fn auth_sessions_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     let caller = state
@@ -1261,7 +1284,7 @@ async fn auth_sessions_list(
 async fn auth_sessions_revoke_others(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     let caller = state
@@ -1274,7 +1297,11 @@ async fn auth_sessions_revoke_others(
         ));
     }
     let res = state
-        .db_op(Some(&caller), "sessions.revoke_others", json!({ "caller": caller }))
+        .db_op(
+            Some(&caller),
+            "sessions.revoke_others",
+            json!({ "caller": caller }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -1283,12 +1310,15 @@ async fn auth_sessions_revoke_one(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     let session_id = id.to_ascii_lowercase();
     if !is_canonical_uuid(&session_id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "session not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "session not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
@@ -1312,7 +1342,7 @@ async fn auth_sessions_revoke_one(
 async fn owner_api_tokens_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     let caller = state
@@ -1320,10 +1350,17 @@ async fn owner_api_tokens_list(
         .await?;
     forbid_mailbox_principal(&caller, "principal owner session required")?;
     if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "principal owner session required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "principal owner session required",
+        ));
     }
     let res = state
-        .db_op(Some(&caller), "owner_api_tokens.list", json!({ "caller": caller }))
+        .db_op(
+            Some(&caller),
+            "owner_api_tokens.list",
+            json!({ "caller": caller }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -1340,7 +1377,10 @@ async fn owner_api_tokens_create(
         .await?;
     forbid_mailbox_principal(&caller, "principal owner session required")?;
     if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "principal owner session required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "principal owner session required",
+        ));
     }
     let parsed = parse_json_object(&body)?;
     let res = state
@@ -1365,7 +1405,10 @@ async fn owner_api_tokens_revoke_body(
         .await?;
     forbid_mailbox_principal(&caller, "principal owner session required")?;
     if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "principal owner session required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "principal owner session required",
+        ));
     }
     let parsed = parse_json_object(&body)?;
     let res = state
@@ -1387,14 +1430,20 @@ async fn owner_api_tokens_update(
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "API token not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "API token not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "principal owner session required")?;
     if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "principal owner session required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "principal owner session required",
+        ));
     }
     let parsed = parse_json_object(&body)?;
     let res = state
@@ -1411,18 +1460,24 @@ async fn owner_api_tokens_revoke_one(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "API token not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "API token not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "principal owner session required")?;
     if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "principal owner session required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "principal owner session required",
+        ));
     }
     let res = state
         .db_op(
@@ -1446,7 +1501,8 @@ async fn account_preferences_get(
     )?;
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/preferences",
         "account.contact.read",
@@ -1456,7 +1512,10 @@ async fn account_preferences_get(
         .assert_account_features(&caller, &account, &["account-preferences"])
         .await?;
     let res = state
-        .store_read("account.preferences.get", json!({ "accountId": account.id }))
+        .store_read(
+            "account.preferences.get",
+            json!({ "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -1474,7 +1533,8 @@ async fn account_preferences_patch(
     )?;
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         "/api/account/preferences",
         "account.contact.update",
@@ -1510,10 +1570,20 @@ async fn account_preferences_patch(
     Ok(json_response(res))
 }
 
-async fn team_list(State(state): State<AppState>, headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,) -> Result<Response, ApiError> {
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::GET, "/api/account/team", "team.read").await?;
+async fn team_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/team",
+        "team.read",
+    )
+    .await?;
     state
         .assert_account_features(&caller, &account, &["manage-team"])
         .await?;
@@ -1529,8 +1599,15 @@ async fn team_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::POST, "/api/account/team", "team.create").await?;
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/account/team",
+        "team.create",
+    )
+    .await?;
     state
         .assert_account_features(&caller, &account, &["manage-team"])
         .await?;
@@ -1553,11 +1630,15 @@ async fn team_update(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "team member not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "team member not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/account/team/{id}"),
         "team.update",
@@ -1581,14 +1662,18 @@ async fn team_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "team member not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "team member not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/team/{id}"),
         "team.delete",
@@ -1611,16 +1696,20 @@ async fn team_member_action(
     State(state): State<AppState>,
     Path((id, action)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id)
         || !matches!(action.as_str(), "suspend" | "reinstate" | "password-link")
     {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "team action not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "team action not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/team/{id}/{action}"),
         "team.update",
@@ -1647,7 +1736,8 @@ async fn team_audit_list(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/team-audit",
         "team.audit",
@@ -1669,18 +1759,22 @@ async fn team_audit_list(
 async fn announcements_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (_caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/announcements",
         "announcements.read",
     )
     .await?;
     let res = state
-        .store_read("announcements.for_account", json!({ "accountId": account.id }))
+        .store_read(
+            "announcements.for_account",
+            json!({ "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -1689,14 +1783,18 @@ async fn announcements_dismiss(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "announcement not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "announcement not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/announcements/{id}/dismiss"),
         "announcements.dismiss",
@@ -1715,11 +1813,12 @@ async fn announcements_dismiss(
 async fn account_plugins_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, _account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/plugins",
         "plugins.read",
@@ -1735,17 +1834,21 @@ async fn account_plugin_icon(
     State(state): State<AppState>,
     Path((plugin, item)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/plugins/{plugin}/{item}/icon"),
         "plugins.read",
     )
     .await?;
-    let agent_path = format!("/accounts/{}/plugins/{plugin}/{item}/icon", account.username);
+    let agent_path = format!(
+        "/accounts/{}/plugins/{plugin}/{item}/icon",
+        account.username
+    );
     state
         .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
         .await
@@ -1754,11 +1857,12 @@ async fn account_plugin_icon(
 async fn collaboration_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/collaboration",
         "collaboration.read",
@@ -1772,7 +1876,11 @@ async fn collaboration_get(
         )
         .await?;
     let res = state
-        .mailbox_op(Some(&caller), "collaboration.get", json!({ "accountId": account.id }))
+        .mailbox_op(
+            Some(&caller),
+            "collaboration.get",
+            json!({ "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -1785,7 +1893,8 @@ async fn collaboration_calendar_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/collaboration/calendars",
         "collaboration.write",
@@ -1818,7 +1927,8 @@ async fn collaboration_calendar_patch(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/account/collaboration/calendars/{calendar_id}"),
         "collaboration.write",
@@ -1846,11 +1956,12 @@ async fn collaboration_calendar_delete(
     State(state): State<AppState>,
     Path(calendar_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/collaboration/calendars/{calendar_id}"),
         "collaboration.write",
@@ -1876,11 +1987,12 @@ async fn collaboration_calendar_delete(
 async fn calendars_contacts_connection(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/calendars-contacts/connection",
         "collaboration.read",
@@ -1907,7 +2019,8 @@ async fn calendars_contacts_mobileconfig(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/calendars-contacts/connection/apple.mobileconfig",
         "collaboration.read",
@@ -2016,7 +2129,10 @@ async fn domains_create(
         ensure_no_query(q.as_deref(), "domain creation accepts no query selectors")?;
     }
     let mut parsed = parse_json_object(&body)?;
-    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let req_aid = parsed
+        .get("accountId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let acct = resolve_scoped_account_for_body(
         &state,
         &caller,
@@ -2053,10 +2169,51 @@ async fn domains_force_https(
         .await?;
     forbid_mailbox_principal(&caller, "hosting account access is required")?;
     let mut parsed = parse_json_object(&body)?;
-    if let Some(did) = parsed.get("domainId").and_then(Value::as_str).map(str::to_owned) {
-        let _ = assert_domain_access(&state, &caller, &did, "domains.force_https", &["domains"]).await?;
+    if let Some(did) = parsed
+        .get("domainId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        let _ = assert_domain_access(&state, &caller, &did, "domains.force_https", &["domains"])
+            .await?;
+    } else if let Some(arr) = parsed.get("domainIds").and_then(Value::as_array) {
+        if arr.is_empty() {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "at least one domainId is required",
+            ));
+        }
+        let mut resolved_aid: Option<String> = None;
+        for item in arr {
+            let did = item
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError::unchanged(ErrorCode::Validation, "domainIds must contain valid IDs")
+                })?;
+            let (acct, _dom) =
+                assert_domain_access(&state, &caller, did, "domains.force_https", &["domains"])
+                    .await?;
+            match &resolved_aid {
+                Some(aid) if aid != &acct.id => {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Forbidden,
+                        "all domains in a batch must belong to the same account",
+                    ));
+                }
+                None => resolved_aid = Some(acct.id),
+                _ => {}
+            }
+        }
+        if let Some(aid) = resolved_aid {
+            parsed.insert("accountId".to_owned(), Value::String(aid));
+        }
     } else {
-        let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+        let req_aid = parsed
+            .get("accountId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let acct = resolve_scoped_account_for_body(
             &state,
             &caller,
@@ -2092,7 +2249,8 @@ async fn domains_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.update", &["domains"]).await?;
+    let _ =
+        assert_domain_access(&state, &caller, &domain_id, "domains.update", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -2131,7 +2289,8 @@ async fn domains_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.delete", &["domains"]).await?;
+    let _ =
+        assert_domain_access(&state, &caller, &domain_id, "domains.delete", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -2153,7 +2312,7 @@ async fn domain_custom_config_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&domain_id) {
@@ -2162,7 +2321,14 @@ async fn domain_custom_config_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.custom_config.read", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.custom_config.read",
+        &["domains"],
+    )
+    .await?;
     let res = state
         .store_read(
             "domains.custom_config.get",
@@ -2186,7 +2352,14 @@ async fn domain_custom_config_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.custom_config.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.custom_config.write",
+        &["domains"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2202,7 +2375,7 @@ async fn domain_custom_config_delete(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&domain_id) {
@@ -2211,7 +2384,14 @@ async fn domain_custom_config_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.custom_config.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.custom_config.write",
+        &["domains"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -2222,7 +2402,12 @@ async fn domain_custom_config_delete(
     Ok(json_response(res))
 }
 
-fn default_custom_config_view(domain_id: &str, account_id: &str, domain_name: &str, saved: Option<&Value>) -> Value {
+fn default_custom_config_view(
+    domain_id: &str,
+    account_id: &str,
+    domain_name: &str,
+    saved: Option<&Value>,
+) -> Value {
     let s = saved.and_then(Value::as_object);
     json!({
         "domainId": domain_id,
@@ -2242,7 +2427,7 @@ async fn domain_site_settings_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&domain_id) {
@@ -2251,33 +2436,40 @@ async fn domain_site_settings_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.site_settings.read", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.site_settings.read",
+        &["domains"],
+    )
+    .await?;
     let mut res = state
         .store_read(
             "domains.site_settings.get",
             json!({ "caller": caller, "domainId": domain_id }),
         )
         .await?;
-    if let Some(obj) = res.as_object_mut() {
-        if !obj.contains_key("customConfigView") {
-            let acc_id = obj
-                .get("domain")
-                .and_then(|d| d.get("accountId"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let dom_name = obj
-                .get("domain")
-                .and_then(|d| d.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let saved = obj.get("customConfig").cloned();
-            obj.insert(
-                "customConfigView".to_owned(),
-                default_custom_config_view(&domain_id, &acc_id, &dom_name, saved.as_ref()),
-            );
-        }
+    if let Some(obj) = res.as_object_mut()
+        && !obj.contains_key("customConfigView")
+    {
+        let acc_id = obj
+            .get("domain")
+            .and_then(|d| d.get("accountId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let dom_name = obj
+            .get("domain")
+            .and_then(|d| d.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let saved = obj.get("customConfig").cloned();
+        obj.insert(
+            "customConfigView".to_owned(),
+            default_custom_config_view(&domain_id, &acc_id, &dom_name, saved.as_ref()),
+        );
     }
     Ok(json_response(res))
 }
@@ -2296,7 +2488,14 @@ async fn domain_site_settings_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.site_settings.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.site_settings.write",
+        &["domains"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let mut res = state
         .store_mutate(
@@ -2305,26 +2504,26 @@ async fn domain_site_settings_put(
             json!({ "caller": caller, "domainId": domain_id, "body": parsed }),
         )
         .await?;
-    if let Some(obj) = res.as_object_mut() {
-        if !obj.contains_key("customConfigView") {
-            let acc_id = obj
-                .get("domain")
-                .and_then(|d| d.get("accountId"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let dom_name = obj
-                .get("domain")
-                .and_then(|d| d.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let saved = obj.get("customConfig").cloned();
-            obj.insert(
-                "customConfigView".to_owned(),
-                default_custom_config_view(&domain_id, &acc_id, &dom_name, saved.as_ref()),
-            );
-        }
+    if let Some(obj) = res.as_object_mut()
+        && !obj.contains_key("customConfigView")
+    {
+        let acc_id = obj
+            .get("domain")
+            .and_then(|d| d.get("accountId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let dom_name = obj
+            .get("domain")
+            .and_then(|d| d.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let saved = obj.get("customConfig").cloned();
+        obj.insert(
+            "customConfigView".to_owned(),
+            default_custom_config_view(&domain_id, &acc_id, &dom_name, saved.as_ref()),
+        );
     }
     Ok(json_response(res))
 }
@@ -2333,13 +2532,20 @@ async fn domain_reverse_proxy_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.reverse_proxy.read", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.reverse_proxy.read",
+        &["domains"],
+    )
+    .await?;
     let res = state
         .store_read(
             "domains.reverse_proxy.get",
@@ -2360,7 +2566,14 @@ async fn domain_reverse_proxy_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.reverse_proxy.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.reverse_proxy.write",
+        &["domains"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2382,7 +2595,8 @@ async fn domain_site_publisher_get(
     ensure_no_query(q.as_deref(), "site publisher accepts no query selectors")?;
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/domains/{domain_id}/site-publisher"),
         "site_publisher.read",
@@ -2411,7 +2625,8 @@ async fn domain_site_publisher_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/domains/{domain_id}/site-publisher"),
         "site_publisher.write",
@@ -2449,7 +2664,8 @@ async fn domain_site_publisher_action(
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/domains/{domain_id}/site-publisher/{action}"),
         "site_publisher.write",
@@ -2485,7 +2701,14 @@ async fn domain_htaccess_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.htaccess.read", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.htaccess.read",
+        &["domains"],
+    )
+    .await?;
     let res = state
         .store_read(
             "domains.htaccess.get",
@@ -2509,7 +2732,14 @@ async fn domain_htaccess_post(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.htaccess.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.htaccess.write",
+        &["domains"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let op = if method == Method::PUT {
         "domains.htaccess.put"
@@ -2545,7 +2775,14 @@ async fn domain_htaccess_action(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.htaccess.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.htaccess.write",
+        &["domains"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2561,7 +2798,7 @@ async fn domain_web_directives_get(
     State(state): State<AppState>,
     Path((domain_id, kind)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !matches!(
@@ -2576,7 +2813,14 @@ async fn domain_web_directives_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.web_directives.read", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.web_directives.read",
+        &["domains"],
+    )
+    .await?;
     let res = state
         .store_read(
             "domains.web_directives.get",
@@ -2606,7 +2850,14 @@ async fn domain_web_directives_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "domains.web_directives.write", &["domains"]).await?;
+    let _ = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "domains.web_directives.write",
+        &["domains"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2626,7 +2877,8 @@ async fn account_domain_rename_primary(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/domains/rename-primary",
         "domain.modify",
@@ -2649,11 +2901,12 @@ async fn account_domain_rename_primary(
 async fn account_proxy_rules_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/domains/proxy-rules",
         "domains.list",
@@ -2663,7 +2916,10 @@ async fn account_proxy_rules_list(
         .assert_account_features(&caller, &account, &["domains"])
         .await?;
     let res = state
-        .store_read("account.proxy_rules.list", json!({ "accountId": account.id }))
+        .store_read(
+            "account.proxy_rules.list",
+            json!({ "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -2676,7 +2932,8 @@ async fn account_proxy_rules_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/domains/proxy-rules",
         "domain.modify",
@@ -2700,11 +2957,12 @@ async fn account_proxy_rules_get(
     State(state): State<AppState>,
     Path(target): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/domains/proxy-rules/{target}"),
         "domains.list",
@@ -2731,7 +2989,8 @@ async fn account_proxy_rules_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/account/domains/proxy-rules/{target}"),
         "domain.modify",
@@ -2755,11 +3014,12 @@ async fn account_proxy_rules_delete(
     State(state): State<AppState>,
     Path(target): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/domains/proxy-rules/{target}"),
         "domain.modify",
@@ -2782,11 +3042,12 @@ async fn account_domain_certificate(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/domains/{domain_id}/certificate"),
         "domains.list",
@@ -2813,7 +3074,8 @@ async fn account_domain_force_https(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/domains/{domain_id}/force-https"),
         "domain.modify",
@@ -2842,7 +3104,8 @@ async fn account_domain_redirect(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/account/domains/{domain_id}/redirect"),
         "domain.modify",
@@ -2865,11 +3128,12 @@ async fn account_domain_redirect(
 async fn account_proxy_projects_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/proxy-projects",
         "domains.list",
@@ -2879,7 +3143,10 @@ async fn account_proxy_projects_list(
         .assert_account_features(&caller, &account, &["domains"])
         .await?;
     let res = state
-        .store_read("account.proxy_projects.list", json!({ "accountId": account.id }))
+        .store_read(
+            "account.proxy_projects.list",
+            json!({ "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -2892,7 +3159,8 @@ async fn account_proxy_projects_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/proxy-projects",
         "domain.modify",
@@ -2916,11 +3184,12 @@ async fn account_proxy_projects_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/proxy-projects/{id}"),
         "domains.list",
@@ -2947,7 +3216,8 @@ async fn account_proxy_projects_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/account/proxy-projects/{id}"),
         "domain.modify",
@@ -2971,11 +3241,12 @@ async fn account_proxy_projects_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/proxy-projects/{id}"),
         "domain.modify",
@@ -3003,7 +3274,8 @@ async fn account_proxy_project_rules_add(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/proxy-projects/{id}/rules"),
         "domain.modify",
@@ -3032,7 +3304,8 @@ async fn account_proxy_project_rules_delete(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/proxy-projects/{id}/rules"),
         "domain.modify",
@@ -3056,7 +3329,7 @@ async fn directory_privacy_get(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -3069,7 +3342,10 @@ async fn directory_privacy_get(
         .assert_account_features(&caller, &acc, &["directory-privacy"])
         .await?;
     let res = state
-        .store_read("web_features.directory_privacy.get", json!({ "accountId": acc.id }))
+        .store_read(
+            "web_features.directory_privacy.get",
+            json!({ "accountId": acc.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -3106,7 +3382,7 @@ async fn web_extras_get(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -3171,11 +3447,12 @@ async fn web_extras_put(
 async fn account_staging_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/staging",
         "staging.read",
@@ -3198,7 +3475,8 @@ async fn account_staging_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/staging",
         "staging.create",
@@ -3222,14 +3500,18 @@ async fn account_staging_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "staging environment not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "staging environment not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/staging/{id}"),
         "staging.read",
@@ -3251,13 +3533,18 @@ async fn account_staging_action(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id) || !matches!(action.as_str(), "copy" | "review" | "promote" | "discard")
+    if !is_canonical_uuid(&id)
+        || !matches!(action.as_str(), "copy" | "review" | "promote" | "discard")
     {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "staging action not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "staging action not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/staging/{id}/{action}"),
         "staging.write",
@@ -3280,11 +3567,12 @@ async fn account_staging_action(
 async fn dynamic_dns_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/dynamic-dns",
         "dynamic_dns.read",
@@ -3307,7 +3595,8 @@ async fn dynamic_dns_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/dynamic-dns",
         "dynamic_dns.create",
@@ -3331,11 +3620,12 @@ async fn dynamic_dns_delete(
     State(state): State<AppState>,
     Path(ddns_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/dynamic-dns/{ddns_id}"),
         "dynamic_dns.delete",
@@ -3358,11 +3648,12 @@ async fn dynamic_dns_rotate(
     State(state): State<AppState>,
     Path(ddns_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/dynamic-dns/{ddns_id}/rotate"),
         "dynamic_dns.rotate",
@@ -3390,7 +3681,10 @@ async fn account_files_exec(
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_valid_username(&account) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "account not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
@@ -3402,10 +3696,9 @@ async fn account_files_exec(
         .assert_account_features(&caller, &target, &["file-manager"])
         .await?;
     let parsed = parse_json_object(&body)?;
-    let op = parsed
-        .get("op")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "file operation op is required"))?;
+    let op = parsed.get("op").and_then(Value::as_str).ok_or_else(|| {
+        ApiError::unchanged(ErrorCode::Validation, "file operation op is required")
+    })?;
     const ALLOWED_OPS: &[&str] = &[
         "list",
         "read",
@@ -3451,7 +3744,8 @@ async fn owner_files_op(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/files/{op}"),
         "files",
@@ -3482,11 +3776,12 @@ async fn owner_files_op(
 async fn account_web_disk_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/web-disk",
         "files.webdisk",
@@ -3504,11 +3799,12 @@ async fn account_web_disk_get(
 async fn account_ssh_keys_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/ssh/keys",
         "ssh.read",
@@ -3536,7 +3832,8 @@ async fn account_ssh_keys_add(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/ssh/keys",
         "ssh.write",
@@ -3565,7 +3862,8 @@ async fn account_ssh_keys_delete(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         "/api/account/ssh/keys",
         "ssh.write",
@@ -3589,11 +3887,12 @@ async fn account_ssh_keys_delete(
 async fn account_terminal_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/terminal",
         "terminal.read",
@@ -3620,7 +3919,8 @@ async fn account_terminal_ticket(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/terminal",
         "terminal.open",
@@ -3648,7 +3948,8 @@ async fn account_terminal_revoke(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         "/api/account/terminal",
         "terminal.revoke",
@@ -3715,11 +4016,12 @@ async fn terminal_ticket_create(
 async fn ftp_sessions_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/ftp/sessions",
         "ftp.read",
@@ -3747,7 +4049,8 @@ async fn ftp_sessions_disconnect(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/ftp/sessions/disconnect",
         "ftp.disconnect",
@@ -3771,11 +4074,12 @@ async fn ftp_sessions_disconnect(
 async fn ftp_anonymous_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/ftp/anonymous",
         "ftp.read",
@@ -3798,7 +4102,8 @@ async fn ftp_anonymous_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/account/ftp/anonymous",
         "ftp.write",
@@ -3826,7 +4131,8 @@ async fn ftp_monthly_report(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/ftp/monthly-report",
         "ftp.read",
@@ -3850,11 +4156,12 @@ async fn ftp_monthly_report(
 async fn account_backups_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/backups",
         "backup.read",
@@ -3882,7 +4189,8 @@ async fn account_backups_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/backups",
         "backup.create",
@@ -3912,7 +4220,8 @@ async fn account_backups_preview(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/backups/{backup}/preview"),
         "backup.restore",
@@ -3942,7 +4251,8 @@ async fn account_backups_restore(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/backups/{backup}/restore"),
         "backup.restore",
@@ -3967,11 +4277,12 @@ async fn account_backups_download(
     State(state): State<AppState>,
     Path(backup): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/backups/{backup}/download"),
         "backup.read",
@@ -3995,11 +4306,12 @@ async fn account_backups_preview_csv(
     State(state): State<AppState>,
     Path(backup): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/backups/{backup}/preview.csv"),
         "backup.restore",
@@ -4012,7 +4324,10 @@ async fn account_backups_preview_csv(
         .forward_agent_raw(
             Some(&caller),
             Method::GET,
-            &format!("/accounts/{}/backups/{backup}/preview.csv", account.username),
+            &format!(
+                "/accounts/{}/backups/{backup}/preview.csv",
+                account.username
+            ),
             None,
             None,
         )
@@ -4022,11 +4337,12 @@ async fn account_backups_preview_csv(
 async fn file_restoration_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/file-restoration",
         "backup.restore",
@@ -4061,7 +4377,8 @@ async fn file_restoration_action(
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/file-restoration/{action}"),
         "backup.restore",
@@ -4085,11 +4402,12 @@ async fn file_restoration_action(
 async fn website_backups_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/website-backups",
         "backup.read",
@@ -4117,7 +4435,8 @@ async fn website_backups_run(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/website-backups",
         "backup.create",
@@ -4216,7 +4535,10 @@ async fn databases_create(
         )?;
     }
     let mut parsed = parse_json_object(&body)?;
-    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let req_aid = parsed
+        .get("accountId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let acct = resolve_scoped_account_for_body(
         &state,
         &caller,
@@ -4240,16 +4562,28 @@ async fn databases_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "database not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.delete", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "databases.delete",
+        &["mysql-databases"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -4270,12 +4604,24 @@ async fn databases_trash(
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "database not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.trash", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "databases.trash",
+        &["mysql-databases"],
+    )
+    .await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4303,12 +4649,24 @@ async fn databases_restore(
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "database not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.restore", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "databases.restore",
+        &["mysql-databases"],
+    )
+    .await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4330,13 +4688,22 @@ async fn databases_dump(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.dump", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "databases.dump",
+        &["mysql-databases"],
+    )
+    .await?;
     state
         .forward_agent_raw(
             Some(&caller),
@@ -4359,7 +4726,16 @@ async fn databases_import(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.import", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "databases.import",
+        &["mysql-databases"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4382,7 +4758,16 @@ async fn databases_rename(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databases", &id, "database not found", "databases.rename", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "databases.rename",
+        &["mysql-databases"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4489,7 +4874,7 @@ async fn databases_account_remote_hosts_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -4541,11 +4926,34 @@ async fn databases_repair(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     let mut parsed = parse_json_object(&body)?;
-    if let Some(db_id) = parsed.get("databaseId").and_then(Value::as_str).map(str::to_owned) {
-        let _ = assert_database_item_access(&state, &caller, "databases", &db_id, "database not found", "databases.repair", &["mysql-databases"]).await?;
+    if let Some(db_id) = parsed
+        .get("databaseId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        let _ = assert_database_item_access(
+            &state,
+            &caller,
+            "databases",
+            &db_id,
+            "database not found",
+            "databases.repair",
+            &["mysql-databases"],
+        )
+        .await?;
     } else {
-        let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
-        let acct = resolve_scoped_account_for_body(&state, &caller, req_aid.as_deref(), "databases.repair", &["mysql-databases"]).await?;
+        let req_aid = parsed
+            .get("accountId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let acct = resolve_scoped_account_for_body(
+            &state,
+            &caller,
+            req_aid.as_deref(),
+            "databases.repair",
+            &["mysql-databases"],
+        )
+        .await?;
         parsed.insert("accountId".to_owned(), Value::String(acct.id));
     }
     let res = state
@@ -4570,15 +4978,22 @@ async fn database_users_list(
         .await?;
     forbid_mailbox_principal(&caller, "hosting account access is required")?;
     if caller.is_user() {
-        let _ = resolve_scoped_account_for_body(&state, &caller, caller.account_id(), "databases.users.read", &["mysql-databases"]).await?;
+        let _ = resolve_scoped_account_for_body(
+            &state,
+            &caller,
+            caller.account_id(),
+            "databases.users.read",
+            &["mysql-databases"],
+        )
+        .await?;
     } else if !caller.is_root() && !caller.is_reseller() {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "hosting account access is required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "hosting account access is required",
+        ));
     }
     if caller.is_user() {
-        ensure_no_query(
-            q.as_deref(),
-            "database users do not accept owner selectors",
-        )?;
+        ensure_no_query(q.as_deref(), "database users do not accept owner selectors")?;
     }
     let query = ensure_allowed_single_query(
         q.as_deref(),
@@ -4612,7 +5027,10 @@ async fn database_users_create(
         )?;
     }
     let mut parsed = parse_json_object(&body)?;
-    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let req_aid = parsed
+        .get("accountId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let acct = resolve_scoped_account_for_body(
         &state,
         &caller,
@@ -4636,7 +5054,7 @@ async fn database_users_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
@@ -4648,7 +5066,16 @@ async fn database_users_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databaseUsers", &id, "database user not found", "databases.users.delete", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databaseUsers",
+        &id,
+        "database user not found",
+        "databases.users.delete",
+        &["mysql-databases"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -4677,7 +5104,16 @@ async fn database_users_grants(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databaseUsers", &id, "database user not found", "databases.users.grants", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databaseUsers",
+        &id,
+        "database user not found",
+        "databases.users.grants",
+        &["mysql-databases"],
+    )
+    .await?;
     if caller.is_user() {
         ensure_no_query(
             q.as_deref(),
@@ -4718,7 +5154,16 @@ async fn database_users_password(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_database_item_access(&state, &caller, "databaseUsers", &id, "database user not found", "databases.users.password", &["mysql-databases"]).await?;
+    let _ = assert_database_item_access(
+        &state,
+        &caller,
+        "databaseUsers",
+        &id,
+        "database user not found",
+        "databases.users.password",
+        &["mysql-databases"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4733,11 +5178,12 @@ async fn database_users_password(
 async fn account_db_remote_access_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/database-remote-access",
         "database.remote_hosts",
@@ -4747,7 +5193,10 @@ async fn account_db_remote_access_get(
         .assert_account_features(&caller, &account, &["remote-database-access"])
         .await?;
     let res = state
-        .store_read("account.db_remote_access.get", json!({ "accountId": account.id }))
+        .store_read(
+            "account.db_remote_access.get",
+            json!({ "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -4760,7 +5209,8 @@ async fn account_db_remote_access_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/database-remote-access",
         "database.remote_hosts",
@@ -4788,7 +5238,8 @@ async fn account_database_insights(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/database-insights",
         "database.insights",
@@ -4817,7 +5268,8 @@ async fn account_databases_inspect(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/databases/inspect",
         "database.inspect",
@@ -4846,7 +5298,8 @@ async fn account_databases_sql_preview(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/databases/sql-preview",
         "database.inspect",
@@ -4873,11 +5326,15 @@ async fn account_databases_charset(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "database not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/account/databases/{id}/charset"),
         "database.modify",
@@ -4900,11 +5357,12 @@ async fn account_databases_charset(
 async fn pg_engine_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/database-engines/postgresql",
         "database.list",
@@ -4927,7 +5385,8 @@ async fn pg_users_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/database-engines/postgresql/users",
         "database_user.create",
@@ -4951,14 +5410,19 @@ async fn pg_users_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL user not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "PostgreSQL user not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/database-engines/postgresql/users/{id}"),
         "database_user.delete",
@@ -4967,11 +5431,16 @@ async fn pg_users_delete(
     state
         .assert_account_features(&caller, &account, &["postgresql-databases"])
         .await?;
+    let parsed = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .store_mutate(
             &caller,
             "account.pg.users.delete",
-            json!({ "accountId": account.id, "id": id }),
+            json!({ "accountId": account.id, "id": id, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -4985,11 +5454,15 @@ async fn pg_users_password(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL user not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "PostgreSQL user not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/database-engines/postgresql/users/{id}/password"),
         "database_user.modify",
@@ -5017,7 +5490,8 @@ async fn pg_databases_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/database-engines/postgresql/databases",
         "database.create",
@@ -5041,14 +5515,19 @@ async fn pg_databases_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "PostgreSQL database not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/database-engines/postgresql/databases/{id}"),
         "database.purge",
@@ -5057,11 +5536,16 @@ async fn pg_databases_delete(
     state
         .assert_account_features(&caller, &account, &["postgresql-databases"])
         .await?;
+    let parsed = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .store_mutate(
             &caller,
             "account.pg.databases.delete",
-            json!({ "accountId": account.id, "id": id }),
+            json!({ "accountId": account.id, "id": id, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -5075,11 +5559,15 @@ async fn pg_databases_trash(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "PostgreSQL database not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/database-engines/postgresql/databases/{id}/trash"),
         "database.trash",
@@ -5107,11 +5595,15 @@ async fn pg_databases_restore(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL database not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "PostgreSQL database not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/database-engines/postgresql/databases/{id}/restore"),
         "database.restore",
@@ -5134,11 +5626,12 @@ async fn pg_databases_restore(
 async fn phpmyadmin_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/database-engines/phpmyadmin",
         "database.read",
@@ -5148,7 +5641,10 @@ async fn phpmyadmin_get(
         .assert_account_features(&caller, &account, &["phpmyadmin"])
         .await?;
     let res = state
-        .store_read("account.phpmyadmin.get", json!({ "accountId": account.id }))
+        .store_read(
+            "account.phpmyadmin.get",
+            json!({ "accountId": account.id, "username": account.username }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -5161,7 +5657,8 @@ async fn phpmyadmin_sign_on(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/database-engines/phpmyadmin/sign-on",
         "database.read",
@@ -5170,12 +5667,16 @@ async fn phpmyadmin_sign_on(
     state
         .assert_account_features(&caller, &account, &["phpmyadmin"])
         .await?;
-    let parsed = parse_json_object(&body)?;
+    let parsed = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .store_mutate(
             &caller,
             "account.phpmyadmin.sign_on",
-            json!({ "accountId": account.id, "body": parsed }),
+            json!({ "accountId": account.id, "username": account.username, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -5184,11 +5685,12 @@ async fn phpmyadmin_sign_on(
 async fn phppgadmin_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/database-engines/phppgadmin",
         "database.read",
@@ -5198,7 +5700,10 @@ async fn phppgadmin_get(
         .assert_account_features(&caller, &account, &["phppgadmin"])
         .await?;
     let res = state
-        .store_read("account.phppgadmin.get", json!({ "accountId": account.id }))
+        .store_read(
+            "account.phppgadmin.get",
+            json!({ "accountId": account.id, "username": account.username }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -5211,7 +5716,8 @@ async fn phppgadmin_sign_on(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/database-engines/phppgadmin/sign-on",
         "database.read",
@@ -5220,12 +5726,16 @@ async fn phppgadmin_sign_on(
     state
         .assert_account_features(&caller, &account, &["phppgadmin"])
         .await?;
-    let parsed = parse_json_object(&body)?;
+    let parsed = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .store_mutate(
             &caller,
             "account.phppgadmin.sign_on",
-            json!({ "accountId": account.id, "body": parsed }),
+            json!({ "accountId": account.id, "username": account.username, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -5248,15 +5758,27 @@ async fn service_users_list(
         "service-users accepts only accountId",
     )?;
     let scoped_aid = if caller.is_user() {
-        let acct = resolve_scoped_account_for_body(&state, &caller, query.get("accountId").map(String::as_str), "service_users.read", &[]).await?;
+        let acct = resolve_scoped_account_for_body(
+            &state,
+            &caller,
+            query.get("accountId").map(String::as_str),
+            "service_users.read",
+            &[],
+        )
+        .await?;
         Some(acct.id)
     } else if let Some(aid) = query.get("accountId") {
-        let acct = state.assert_can_access_account(&caller, aid, "service_users.read", false).await?;
+        let acct = state
+            .assert_can_access_account(&caller, aid, "service_users.read", false)
+            .await?;
         Some(acct.id)
     } else if caller.is_root() {
         None
     } else {
-        return Err(ApiError::unchanged(ErrorCode::Validation, "accountId is required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "accountId is required",
+        ));
     };
     let res = state
         .store_read(
@@ -5279,7 +5801,10 @@ async fn service_users_create(
         .await?;
     forbid_mailbox_principal(&caller, "hosting account access is required")?;
     let mut parsed = parse_json_object(&body)?;
-    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let req_aid = parsed
+        .get("accountId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let acct = resolve_scoped_account_for_body(
         &state,
         &caller,
@@ -5332,7 +5857,7 @@ async fn service_users_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
@@ -5363,7 +5888,8 @@ async fn account_email_disk_usage(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/email/disk-usage",
         "mail.disk_usage",
@@ -5392,7 +5918,8 @@ async fn account_email_disk_usage_cleanup(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/email/disk-usage/cleanup",
         "mail.disk_usage.cleanup",
@@ -5421,7 +5948,8 @@ async fn account_email_connect_devices(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/email/connect-devices",
         "mail.connect_devices",
@@ -5448,11 +5976,15 @@ async fn account_email_connect_devices_asset(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     if !matches!(kind.as_str(), "autoconfig.xml" | "apple.mobileconfig") {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "device profile not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "device profile not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/email/connect-devices/{kind}"),
         "mail.connect_devices",
@@ -5487,7 +6019,8 @@ async fn account_email_connect_devices_send(
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/email/connect-devices/send-instructions",
         "mail.connect_devices",
@@ -5516,7 +6049,8 @@ async fn email_compat_get(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/email/{rest}"),
         "mail.read",
@@ -5543,7 +6077,8 @@ async fn email_compat_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/email/{rest}"),
         "mail.write",
@@ -5563,10 +6098,20 @@ async fn email_compat_post(
     Ok(json_response(res))
 }
 
-async fn pgp_list(State(state): State<AppState>, headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,) -> Result<Response, ApiError> {
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::GET, "/api/account/pgp", "pgp.read").await?;
+async fn pgp_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/pgp",
+        "pgp.read",
+    )
+    .await?;
     state
         .assert_account_features(&caller, &account, &["email-encryption"])
         .await?;
@@ -5587,8 +6132,15 @@ async fn pgp_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::POST, "/api/account/pgp", "pgp.create").await?;
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/account/pgp",
+        "pgp.create",
+    )
+    .await?;
     state
         .assert_account_features(&caller, &account, &["email-encryption"])
         .await?;
@@ -5612,7 +6164,8 @@ async fn pgp_delete(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         "/api/account/pgp",
         "pgp.delete",
@@ -5637,11 +6190,12 @@ async fn pgp_public(
     State(state): State<AppState>,
     Path(fingerprint): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/pgp/{fingerprint}/public"),
         "pgp.read",
@@ -5670,7 +6224,8 @@ async fn account_mailx_get(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/mailx/{rest}"),
         "mailx.read",
@@ -5694,7 +6249,8 @@ async fn account_mailx_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/mailx/{rest}"),
         "mailx.write",
@@ -5720,7 +6276,8 @@ async fn account_mailx_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/account/mailx/{rest}"),
         "mailx.write",
@@ -5740,13 +6297,19 @@ async fn account_mailx_put(
 async fn mail_domain_forwarders_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.read", &["domain-forwarders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.domain_forwarders.read",
+        &["domain-forwarders"],
+    )
+    .await?;
     let res = state
         .store_read("mail.domain_forwarders.list", json!({ "caller": caller }))
         .await?;
@@ -5763,7 +6326,13 @@ async fn mail_domain_forwarders_create(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.write", &["domain-forwarders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.domain_forwarders.write",
+        &["domain-forwarders"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5786,7 +6355,13 @@ async fn mail_domain_forwarders_delete_query(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.write", &["domain-forwarders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.domain_forwarders.write",
+        &["domain-forwarders"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5802,13 +6377,19 @@ async fn mail_domain_forwarders_delete_path(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.domain_forwarders.write", &["domain-forwarders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.domain_forwarders.write",
+        &["domain-forwarders"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5822,7 +6403,7 @@ async fn mail_domain_forwarders_delete_path(
 async fn mail_forwarders_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -5884,7 +6465,7 @@ async fn mail_forwarders_delete_path(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -5911,7 +6492,13 @@ async fn mail_default_addresses_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.default_addresses.read", &["email-accounts"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.default_addresses.read",
+        &["email-accounts"],
+    )
+    .await?;
     let res = state
         .store_read(
             "mail.default_addresses.get",
@@ -5932,9 +6519,19 @@ async fn mail_default_addresses_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.default_addresses.write", &["email-accounts"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.default_addresses.write",
+        &["email-accounts"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
-    reject_unknown_keys(&parsed, &["domain", "kind", "destination"], "default address")?;
+    reject_unknown_keys(
+        &parsed,
+        &["domain", "kind", "destination"],
+        "default address",
+    )?;
     let res = state
         .store_mutate(
             &caller,
@@ -5948,13 +6545,19 @@ async fn mail_default_addresses_put(
 async fn mail_mailing_lists_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.read", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.read",
+        &["mailing-lists"],
+    )
+    .await?;
     let res = state
         .store_read("mail.mailing_lists.list", json!({ "caller": caller }))
         .await?;
@@ -5971,7 +6574,13 @@ async fn mail_mailing_lists_create(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.write",
+        &["mailing-lists"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     if parsed.contains_key("memberAuthorities") {
         return Err(ApiError::unchanged(
@@ -6000,7 +6609,13 @@ async fn mail_mailing_lists_delete_query(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.write",
+        &["mailing-lists"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6016,13 +6631,19 @@ async fn mail_mailing_lists_delete_path(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.write",
+        &["mailing-lists"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -6050,7 +6671,13 @@ async fn mail_mailing_lists_password(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.write",
+        &["mailing-lists"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6066,19 +6693,75 @@ async fn mail_mailing_lists_moderation_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    if !is_canonical_uuid(&id) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "mailing list not found",
+        ));
+    }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.read", &["mailing-lists"]).await?;
-    let res = state
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.read",
+        &["mailing-lists"],
+    )
+    .await?;
+    let mut res = state
         .store_read(
             "mail.mailing_lists.moderation.get",
             json!({ "caller": caller, "id": id }),
         )
         .await?;
+    let account_id = res
+        .get("list")
+        .and_then(|l| l.get("accountId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let address = res
+        .get("list")
+        .and_then(|l| l.get("listAddress").or_else(|| l.get("address")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    state
+        .assert_can_access_account(&caller, &account_id, "mail.mailing_lists.read", true)
+        .await?;
+    let host_status = state
+        .mailbox_op(
+            Some(&caller),
+            "webmail.mailing_lists.moderation",
+            json!({
+                "accountId": account_id,
+                "mailbox": address,
+                "body": { "address": address, "call": { "op": "status" } },
+            }),
+        )
+        .await;
+    if let Some(obj) = res.as_object_mut() {
+        match host_status {
+            Ok(st) => {
+                let ready = st.get("ready").and_then(Value::as_bool);
+                let active = st.get("active").and_then(Value::as_bool);
+                obj.insert(
+                    "host".to_owned(),
+                    json!({ "state": "connected", "ready": ready, "active": active }),
+                );
+            }
+            Err(_) => {
+                obj.insert(
+                    "host".to_owned(),
+                    json!({ "state": "unavailable", "ready": null, "active": null }),
+                );
+            }
+        }
+    }
     Ok(json_response(res))
 }
 
@@ -6090,16 +6773,48 @@ async fn mail_mailing_lists_moderation_put(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    if !is_canonical_uuid(&id) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "mailing list not found",
+        ));
+    }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.write",
+        &["mailing-lists"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(
         &parsed,
-        &["moderation", "selfSubscription", "policy", "expectedRevision"],
+        &[
+            "moderation",
+            "selfSubscription",
+            "policy",
+            "expectedRevision",
+        ],
         "mailing list moderation",
     )?;
+    let existing = state
+        .store_read(
+            "mail.mailing_lists.moderation.get",
+            json!({ "caller": caller, "id": id }),
+        )
+        .await?;
+    let account_id = existing
+        .get("list")
+        .and_then(|l| l.get("accountId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    state
+        .assert_can_access_account(&caller, &account_id, "mail.mailing_lists.write", true)
+        .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -6118,17 +6833,54 @@ async fn mail_mailing_lists_moderation_queue(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    if !is_canonical_uuid(&id) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "mailing list not found",
+        ));
+    }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.mailing_lists.write", &["mailing-lists"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.mailing_lists.write",
+        &["mailing-lists"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["op", "args"], "mailing list queue")?;
+    let existing = state
+        .store_read(
+            "mail.mailing_lists.moderation.get",
+            json!({ "caller": caller, "id": id }),
+        )
+        .await?;
+    let account_id = existing
+        .get("list")
+        .and_then(|l| l.get("accountId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let address = existing
+        .get("list")
+        .and_then(|l| l.get("listAddress").or_else(|| l.get("address")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    state
+        .assert_can_access_account(&caller, &account_id, "mail.mailing_lists.write", true)
+        .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "mail.mailing_lists.moderation.queue",
-            json!({ "caller": caller, "id": id, "body": parsed }),
+        .mailbox_op(
+            Some(&caller),
+            "webmail.mailing_lists.moderation",
+            json!({
+                "accountId": account_id,
+                "mailbox": address,
+                "body": { "address": address, "call": parsed },
+            }),
         )
         .await?;
     Ok(json_response(res))
@@ -6227,13 +6979,21 @@ async fn mail_filters_patch(
         .await?;
     assert_mail_panel_caller(&state, &caller, "mail.filters.write", &["email-filters"]).await?;
     if caller.is_user() {
-        let filters_val = state.store_read("mail.filters.list", json!({ "caller": caller })).await?;
+        let filters_val = state
+            .store_read("mail.filters.list", json!({ "caller": caller }))
+            .await?;
         let owned = filters_val
             .get("filters")
             .and_then(Value::as_array)
-            .is_some_and(|arr| arr.iter().any(|f| f.get("id").and_then(Value::as_str) == Some(id.as_str())));
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|f| f.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            });
         if !owned {
-            return Err(ApiError::unchanged(ErrorCode::NotFound, "email filter not found"));
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "email filter not found",
+            ));
         }
     }
     let parsed = parse_json_object(&body)?;
@@ -6251,20 +7011,28 @@ async fn mail_filters_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     assert_mail_panel_caller(&state, &caller, "mail.filters.write", &["email-filters"]).await?;
     if caller.is_user() {
-        let filters_val = state.store_read("mail.filters.list", json!({ "caller": caller })).await?;
+        let filters_val = state
+            .store_read("mail.filters.list", json!({ "caller": caller }))
+            .await?;
         let owned = filters_val
             .get("filters")
             .and_then(Value::as_array)
-            .is_some_and(|arr| arr.iter().any(|f| f.get("id").and_then(Value::as_str) == Some(id.as_str())));
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|f| f.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            });
         if !owned {
-            return Err(ApiError::unchanged(ErrorCode::NotFound, "email filter not found"));
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "email filter not found",
+            ));
         }
     }
     let res = state
@@ -6287,7 +7055,13 @@ async fn mail_autoresponders_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.autoresponders.read", &["autoresponders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.autoresponders.read",
+        &["autoresponders"],
+    )
+    .await?;
     let res = state
         .store_read(
             "mail.autoresponders.get",
@@ -6308,7 +7082,13 @@ async fn mail_autoresponders_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.autoresponders.write", &["autoresponders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.autoresponders.write",
+        &["autoresponders"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6331,7 +7111,13 @@ async fn mail_autoresponders_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.autoresponders.write", &["autoresponders"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.autoresponders.write",
+        &["autoresponders"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6353,7 +7139,13 @@ async fn mail_spam_settings_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.spam_settings.read", &["spam-filters"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.spam_settings.read",
+        &["spam-filters"],
+    )
+    .await?;
     let res = state
         .store_read(
             "mail.spam_settings.get",
@@ -6374,7 +7166,13 @@ async fn mail_spam_settings_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.spam_settings.write", &["spam-filters"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.spam_settings.write",
+        &["spam-filters"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(
         &parsed,
@@ -6434,7 +7232,13 @@ async fn mail_quarantine_list(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.quarantine.read", &["spam-quarantine"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.quarantine.read",
+        &["spam-quarantine"],
+    )
+    .await?;
     let res = state
         .store_read(
             "mail.quarantine.list",
@@ -6454,7 +7258,13 @@ async fn mail_quarantine_release(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.quarantine.write", &["spam-quarantine"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.quarantine.write",
+        &["spam-quarantine"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6476,7 +7286,13 @@ async fn mail_quarantine_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.quarantine.write", &["spam-quarantine"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.quarantine.write",
+        &["spam-quarantine"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6498,7 +7314,13 @@ async fn mail_quarantine_expire(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.quarantine.write", &["spam-quarantine"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.quarantine.write",
+        &["spam-quarantine"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6513,34 +7335,97 @@ async fn mail_quarantine_expire(
 async fn mail_boxtrapper_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.read", &["sender-verification"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.boxtrapper.read",
+        &["sender-verification"],
+    )
+    .await?;
+    let req_aid = super::parse_query_pairs(q.as_deref())
+        .into_iter()
+        .find(|(k, _)| k == "accountId")
+        .map(|(_, v)| v)
+        .filter(|v| !v.is_empty());
+    let resolved_aid = if let Some(ref aid) = req_aid {
+        Some(
+            state
+                .assert_can_access_account(&caller, aid, "mail.boxtrapper.read", true)
+                .await?
+                .id,
+        )
+    } else {
+        caller.account_id().map(str::to_owned)
+    };
     let res = state
-        .store_read("mail.boxtrapper.list", json!({ "caller": caller }))
+        .store_read(
+            "mail.boxtrapper.list",
+            json!({ "caller": caller, "accountId": resolved_aid }),
+        )
         .await?;
     Ok(json_response(res))
+}
+
+async fn resolve_owned_boxtrapper_mailbox(
+    state: &AppState,
+    caller: &CallerContext,
+    mailbox: &str,
+    action: &str,
+) -> Result<(String, String), ApiError> {
+    let normalized = mailbox.trim().to_ascii_lowercase();
+    if !normalized.contains('@') || normalized.len() > 254 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "a valid mailbox address is required",
+        ));
+    }
+    let su = state
+        .find_service_user_by_login(&normalized)
+        .await?
+        .filter(|s| s.services.email)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "mailbox not found"))?;
+    let acct = state
+        .assert_can_access_account(caller, &su.account_id, action, true)
+        .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(caller, &acct, &["email-accounts", "sender-verification"])
+            .await?;
+    }
+    Ok((acct.id, normalized))
 }
 
 async fn mail_boxtrapper_get(
     State(state): State<AppState>,
     Path(mailbox): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.read", &["sender-verification"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.boxtrapper.read",
+        &["sender-verification"],
+    )
+    .await?;
+    let (account_id, mbx) =
+        resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.read").await?;
     let res = state
-        .store_read(
-            "mail.boxtrapper.get",
-            json!({ "caller": caller, "mailbox": mailbox }),
+        .mailbox_op(
+            Some(&caller),
+            "webmail.boxtrapper.read",
+            json!({ "accountId": account_id, "mailbox": mbx }),
         )
         .await?;
     Ok(json_response(res))
@@ -6557,14 +7442,23 @@ async fn mail_boxtrapper_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.write", &["sender-verification"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.boxtrapper.write",
+        &["sender-verification"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["config", "expectedRevision"], "boxtrapper")?;
+    let (account_id, mbx) =
+        resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.write")
+            .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "mail.boxtrapper.put",
-            json!({ "caller": caller, "mailbox": mailbox, "body": parsed }),
+        .mailbox_op(
+            Some(&caller),
+            "webmail.boxtrapper.update",
+            json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -6581,14 +7475,23 @@ async fn mail_boxtrapper_queue(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    assert_mail_panel_caller(&state, &caller, "mail.boxtrapper.write", &["sender-verification"]).await?;
+    assert_mail_panel_caller(
+        &state,
+        &caller,
+        "mail.boxtrapper.write",
+        &["sender-verification"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["op", "args"], "boxtrapper queue")?;
+    let (account_id, mbx) =
+        resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.write")
+            .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "mail.boxtrapper.queue",
-            json!({ "caller": caller, "mailbox": mailbox, "body": parsed }),
+        .mailbox_op(
+            Some(&caller),
+            "webmail.boxtrapper.queue",
+            json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -6598,7 +7501,7 @@ async fn account_certificates_list(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -6676,7 +7579,7 @@ async fn account_certificates_delete(
     State(state): State<AppState>,
     Path((account, id)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
@@ -6709,7 +7612,10 @@ fn validate_ssl_kind(kind: &str) -> Result<&'static str, ApiError> {
         "keys" => Ok("ssl-private-keys"),
         "csrs" => Ok("ssl-csrs"),
         "certificates" => Ok("ssl-certificates"),
-        _ => Err(ApiError::unchanged(ErrorCode::NotFound, "SSL resource not found")),
+        _ => Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "SSL resource not found",
+        )),
     }
 }
 
@@ -6717,7 +7623,7 @@ async fn account_ssl_list(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -6755,7 +7661,9 @@ async fn account_ssl_create(
     let acc = state
         .assert_can_access_account(&caller, &account, "ssl.create", true)
         .await?;
-    state.assert_account_features(&caller, &acc, &[tool]).await?;
+    state
+        .assert_account_features(&caller, &acc, &[tool])
+        .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .forward_agent_json(
@@ -6772,7 +7680,7 @@ async fn account_ssl_get(
     State(state): State<AppState>,
     Path((account, kind, id)): Path<(String, String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let tool = validate_ssl_kind(&kind)?;
@@ -6782,7 +7690,9 @@ async fn account_ssl_get(
     let acc = state
         .assert_can_access_account(&caller, &account, "ssl.read", true)
         .await?;
-    state.assert_account_features(&caller, &acc, &[tool]).await?;
+    state
+        .assert_account_features(&caller, &acc, &[tool])
+        .await?;
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -6809,7 +7719,9 @@ async fn account_ssl_rename(
     let acc = state
         .assert_can_access_account(&caller, &account, "ssl.update", true)
         .await?;
-    state.assert_account_features(&caller, &acc, &[tool]).await?;
+    state
+        .assert_account_features(&caller, &acc, &[tool])
+        .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .forward_agent_json(
@@ -6826,7 +7738,7 @@ async fn account_ssl_delete(
     State(state): State<AppState>,
     Path((account, kind, id)): Path<(String, String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let tool = validate_ssl_kind(&kind)?;
@@ -6836,7 +7748,9 @@ async fn account_ssl_delete(
     let acc = state
         .assert_can_access_account(&caller, &account, "ssl.delete", true)
         .await?;
-    state.assert_account_features(&caller, &acc, &[tool]).await?;
+    state
+        .assert_account_features(&caller, &acc, &[tool])
+        .await?;
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -6851,10 +7765,17 @@ async fn account_ssl_delete(
 async fn owner_ssl_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::GET, "/api/ssl", "ssl.read").await?;
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/ssl",
+        "ssl.read",
+    )
+    .await?;
     state
         .assert_account_features(&caller, &account, &["ssl-certificates"])
         .await?;
@@ -6873,11 +7794,12 @@ async fn owner_ssl_compat_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/ssl/{rest}"),
         "ssl.read",
@@ -6906,7 +7828,8 @@ async fn owner_ssl_compat_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/ssl/{rest}"),
         "ssl.create",
@@ -6930,11 +7853,12 @@ async fn owner_ssl_compat_post(
 async fn account_cron_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/cron",
         "cron.read",
@@ -6957,7 +7881,8 @@ async fn account_cron_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/cron",
         "cron.create",
@@ -6985,7 +7910,8 @@ async fn account_cron_preview(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/cron/preview",
         "cron.read",
@@ -7007,11 +7933,12 @@ async fn account_cron_preview(
 async fn account_cron_mailto_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/cron/mailto",
         "cron.read",
@@ -7034,7 +7961,8 @@ async fn account_cron_mailto_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/account/cron/mailto",
         "cron.write",
@@ -7062,11 +7990,15 @@ async fn account_cron_patch(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "cron job not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "cron job not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/account/cron/{id}"),
         "cron.update",
@@ -7090,14 +8022,18 @@ async fn account_cron_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "cron job not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "cron job not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/account/cron/{id}"),
         "cron.delete",
@@ -7120,14 +8056,18 @@ async fn account_cron_status(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "cron job not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "cron job not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/cron/{id}/status"),
         "cron.read",
@@ -7151,14 +8091,18 @@ async fn account_cron_run(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "cron job not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "cron job not found",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/cron/{id}/run"),
         "cron.run",
@@ -7182,11 +8126,12 @@ async fn cron_compat_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/cron/{rest}"),
         "cron.read",
@@ -7213,7 +8158,8 @@ async fn cron_compat_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/cron/{rest}"),
         "cron.write",
@@ -7236,10 +8182,17 @@ async fn cron_compat_post(
 async fn account_git_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let (caller, account) =
-        assert_active_owner(&state, &headers, meta.as_deref(), &Method::GET, "/api/account/git", "git.read").await?;
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/git",
+        "git.read",
+    )
+    .await?;
     state
         .assert_account_features(&caller, &account, &["git-version-control"])
         .await?;
@@ -7262,7 +8215,8 @@ async fn account_git_create(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/git",
         "git.write",
@@ -7291,7 +8245,8 @@ async fn account_git_view(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/git/view",
         "git.read",
@@ -7315,11 +8270,12 @@ async fn account_git_view(
 async fn log_settings_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/logs/settings",
         "logs.read",
@@ -7342,7 +8298,8 @@ async fn log_settings_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/account/logs/settings",
         "logs.write",
@@ -7365,11 +8322,12 @@ async fn log_settings_put(
 async fn log_archives_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/logs/archives",
         "logs.read",
@@ -7393,14 +8351,18 @@ async fn log_archive_download(
     State(state): State<AppState>,
     Path(archive): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !archive.ends_with(".gz") || archive.contains('/') || archive.contains("..") {
-        return Err(ApiError::unchanged(ErrorCode::Validation, "invalid log archive name"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "invalid log archive name",
+        ));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/logs/archives/{archive}"),
         "logs.read",
@@ -7432,7 +8394,8 @@ async fn domain_access_log(
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/logs/{domain_id}/access"),
         "logs.read",
@@ -7446,7 +8409,10 @@ async fn domain_access_log(
         .forward_agent_json(
             Some(&caller),
             Method::GET,
-            &format!("/accounts/{}/logs/{domain_id}/access{suffix}", account.username),
+            &format!(
+                "/accounts/{}/logs/{domain_id}/access{suffix}",
+                account.username
+            ),
             None,
         )
         .await?;
@@ -7457,14 +8423,15 @@ async fn domain_access_log_download(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&domain_id) {
         return Err(ApiError::unchanged(ErrorCode::NotFound, "domain not found"));
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/logs/{domain_id}/access/download"),
         "logs.read",
@@ -7477,7 +8444,10 @@ async fn domain_access_log_download(
         .forward_agent_raw(
             Some(&caller),
             Method::GET,
-            &format!("/accounts/{}/logs/{domain_id}/access/download", account.username),
+            &format!(
+                "/accounts/{}/logs/{domain_id}/access/download",
+                account.username
+            ),
             None,
             None,
         )
@@ -7496,7 +8466,8 @@ async fn domain_error_log(
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/logs/{domain_id}/error"),
         "logs.read",
@@ -7510,7 +8481,10 @@ async fn domain_error_log(
         .forward_agent_json(
             Some(&caller),
             Method::GET,
-            &format!("/accounts/{}/logs/{domain_id}/error{suffix}", account.username),
+            &format!(
+                "/accounts/{}/logs/{domain_id}/error{suffix}",
+                account.username
+            ),
             None,
         )
         .await?;
@@ -7520,11 +8494,12 @@ async fn domain_error_log(
 async fn account_web_stats_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (_caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/web-stats",
         "analytics.read",
@@ -7544,7 +8519,8 @@ async fn account_web_stats_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/account/web-stats",
         "analytics.write",
@@ -7568,7 +8544,7 @@ async fn account_webalizer_asset(
     State(state): State<AppState>,
     Path((scheme, domain, file)): Path<(String, String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !matches!(scheme.as_str(), "http" | "https") {
         return Err(ApiError::unchanged(ErrorCode::NotFound, "report not found"));
@@ -7576,7 +8552,8 @@ async fn account_webalizer_asset(
     let _ = normalize_domain_name(&domain)?;
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/account/web-stats/webalizer/{scheme}/{domain}/{file}"),
         "analytics.read",
@@ -7607,7 +8584,8 @@ async fn account_resources_live(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/resources/live",
         "accounts.read",
@@ -7631,11 +8609,12 @@ async fn account_resources_live(
 async fn account_resources_folders(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/resources/folders",
         "accounts.read",
@@ -7648,7 +8627,10 @@ async fn account_resources_folders(
         .forward_agent_json(
             Some(&caller),
             Method::GET,
-            &format!("/host/workspace/account-folders?username={}", account.username),
+            &format!(
+                "/host/workspace/account-folders?username={}",
+                account.username
+            ),
             None,
         )
         .await
@@ -7667,11 +8649,12 @@ async fn account_resources_folders(
 async fn account_site_health(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/site-health",
         "health.read",
@@ -7694,7 +8677,8 @@ async fn traffic_monitor_get(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/traffic-monitor",
         "analytics.read",
@@ -7723,7 +8707,8 @@ async fn traffic_monitor_block_ip(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/traffic-monitor/block-ip",
         "edge.write",
@@ -7746,7 +8731,7 @@ async fn traffic_monitor_block_ip(
 async fn analytics_io_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -7798,11 +8783,12 @@ async fn analytics_websites_get(
 async fn account_optimize_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/optimize",
         "optimize.read",
@@ -7825,7 +8811,8 @@ async fn account_php_ini_get(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/php/ini",
         "php.read",
@@ -7851,7 +8838,8 @@ async fn account_php_ini_preview(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/php/ini/preview",
         "php.read",
@@ -7878,7 +8866,8 @@ async fn account_php_ini_apply(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/php/ini/apply",
         "php.write",
@@ -7901,11 +8890,12 @@ async fn account_php_ini_apply(
 async fn account_packages_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/packages",
         "packages.read",
@@ -7933,7 +8923,8 @@ async fn account_packages_install(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/packages",
         "packages.write",
@@ -7957,11 +8948,12 @@ async fn account_packages_install(
 async fn account_server_information(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/server-information",
         "server_info.read",
@@ -7984,11 +8976,12 @@ async fn account_server_information(
 async fn account_perl_modules_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/perl-modules",
         "perl_modules.read",
@@ -8016,7 +9009,8 @@ async fn account_perl_modules_run(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/perl-modules",
         "perl_modules.write",
@@ -8040,11 +9034,12 @@ async fn account_perl_modules_run(
 async fn account_perl_modules_log(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/perl-modules/log",
         "perl_modules.read",
@@ -8072,7 +9067,8 @@ async fn account_perl_modules_search(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/perl-modules/search",
         "perl_modules.read",
@@ -8096,11 +9092,12 @@ async fn account_perl_modules_search(
 async fn account_images_status(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/images",
         "images.read",
@@ -8128,7 +9125,8 @@ async fn account_images_run(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/images",
         "images.write",
@@ -8152,11 +9150,12 @@ async fn account_images_run(
 async fn account_waf_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/sec/waf",
         "waf.read",
@@ -8179,7 +9178,8 @@ async fn account_waf_put(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/account/sec/waf",
         "waf.write",
@@ -8202,11 +9202,12 @@ async fn account_waf_put(
 async fn account_ip_blocker_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/ip-blocker",
         "edge.read",
@@ -8229,7 +9230,8 @@ async fn account_ip_blocker_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/ip-blocker",
         "edge.write",
@@ -8252,11 +9254,12 @@ async fn account_ip_blocker_post(
 async fn account_edge_cache_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/edge-cache",
         "edge.read",
@@ -8279,7 +9282,8 @@ async fn account_edge_cache_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/edge-cache",
         "edge.write",
@@ -8302,18 +9306,23 @@ async fn account_edge_cache_post(
 async fn account_leech_protection_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/leech-protection",
         "edge.read",
     )
     .await?;
     state
-        .assert_account_features(&caller, &account, &["directory-privacy", "leech-protection"])
+        .assert_account_features(
+            &caller,
+            &account,
+            &["directory-privacy", "leech-protection"],
+        )
         .await?;
     let res = state
         .store_read(
@@ -8332,14 +9341,19 @@ async fn account_leech_protection_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/leech-protection",
         "edge.write",
     )
     .await?;
     state
-        .assert_account_features(&caller, &account, &["directory-privacy", "leech-protection"])
+        .assert_account_features(
+            &caller,
+            &account,
+            &["directory-privacy", "leech-protection"],
+        )
         .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
@@ -8355,11 +9369,12 @@ async fn account_leech_protection_post(
 async fn account_cloudflare_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/sec/cloudflare",
         "cloudflare.read",
@@ -8382,7 +9397,8 @@ async fn account_cloudflare_zone(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/sec/cloudflare/zone",
         "cloudflare.read",
@@ -8408,7 +9424,8 @@ async fn account_cloudflare_purge(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/sec/cloudflare/purge",
         "cloudflare.purge",
@@ -8431,11 +9448,12 @@ async fn account_cloudflare_purge(
 async fn account_virus_scan_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/virus-scan",
         "virus_scan.read",
@@ -8463,7 +9481,8 @@ async fn account_virus_scan_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/virus-scan",
         "virus_scan.run",
@@ -8499,7 +9518,8 @@ async fn account_network_tool(
     }
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/account/network-tools/{tool}"),
         "network_tools.run",
@@ -8523,11 +9543,12 @@ async fn account_network_tool(
 async fn account_developer_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/developer",
         "developer.read",
@@ -8550,7 +9571,8 @@ async fn account_developer_post(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/developer",
         "developer.write",
@@ -8573,11 +9595,12 @@ async fn account_developer_post(
 async fn account_developer_functions(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/developer/functions",
         "developer.read",
@@ -8595,11 +9618,12 @@ async fn account_developer_functions(
 async fn account_developer_openapi(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/developer/openapi",
         "developer.read",
@@ -8622,7 +9646,8 @@ async fn account_developer_call(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/developer/call",
         "developer.call",
@@ -8645,11 +9670,12 @@ async fn account_developer_call(
 async fn account_runtime_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/runtime",
         "runtime.read",
@@ -8674,7 +9700,8 @@ async fn account_runtime_mutate(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/runtime",
         "runtime.write",
@@ -8700,7 +9727,8 @@ async fn account_runtime_log(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/runtime/log",
         "runtime.read",
@@ -8721,11 +9749,12 @@ async fn account_runtime_log(
 async fn account_applications_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/account/applications",
         "applications.read",
@@ -8753,7 +9782,8 @@ async fn account_applications_jobs(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/applications/jobs",
         "applications.write",
@@ -8782,7 +9812,8 @@ async fn account_applications_recover(
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/account/applications/recover",
         "applications.write",
@@ -8822,7 +9853,7 @@ async fn apps_list(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -8865,7 +9896,7 @@ async fn apps_delete(
     State(state): State<AppState>,
     Path((account, app_id)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -8934,18 +9965,22 @@ async fn apps_staging_action(
 async fn owner_containers_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/containers",
         "containers.manage",
     )
     .await?;
     let res = state
-        .store_read("containers.project", json!({ "caller": caller, "accountId": account.id }))
+        .store_read(
+            "containers.project",
+            json!({ "caller": caller, "accountId": account.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -8954,7 +9989,7 @@ async fn containers_list(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -8964,7 +9999,10 @@ async fn containers_list(
         .assert_can_access_account(&caller, &account, "containers.manage", true)
         .await?;
     let res = state
-        .store_read("containers.project", json!({ "caller": caller, "accountId": acc.id }))
+        .store_read(
+            "containers.project",
+            json!({ "caller": caller, "accountId": acc.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -8973,7 +10011,7 @@ async fn cache_get(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -8983,14 +10021,22 @@ async fn cache_get(
         .assert_can_access_account(&caller, &account, "cache.manage", true)
         .await?;
     let res = state
-        .store_read("cache.project", json!({ "caller": caller, "accountId": acc.id }))
+        .store_read(
+            "cache.project",
+            json!({ "caller": caller, "accountId": acc.id }),
+        )
         .await?;
     Ok(json_response(res))
 }
 
 // Keep unused imports clean if needed
 #[allow(dead_code)]
-fn _touch_audit_and_json_helpers(v: Value, _m: Map<String, Value>, _e: NewAuditEntry, _s: AuditScope) -> Value {
+fn _touch_audit_and_json_helpers(
+    v: Value,
+    _m: Map<String, Value>,
+    _e: NewAuditEntry,
+    _s: AuditScope,
+) -> Value {
     let _ = parse_json_value;
     v
 }

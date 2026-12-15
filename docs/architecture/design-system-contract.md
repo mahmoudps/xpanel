@@ -1,8 +1,8 @@
 # Unified Design System & Action Architecture Contract
 
 **Authority:** Governed by [DESIGN-SYSTEM.md](../DESIGN-SYSTEM.md).  
-**Applies to:** `xWHM`, `xPanel`, `xMail`, authentication, status, and unavailable surfaces  
-**Prelaunch Naming Rule:** Zero version suffixes (`v0`-`v9`), zero retired theme layer names (`classic`, `signature`), and zero marketing adjectives (`smart`, `legacy`, `hero`, `magic`, `super`) in new directories, filenames, exports, classes, tokens, or attributes.
+**Applies to:** `xWHM`, `xPanel`, `xMail`, authentication, status, and unavailable surfaces in `apps/ui/`  
+**Prelaunch Naming Rule:** Zero version suffixes (`v0`-`v9`), zero retired theme layer names, and zero marketing adjectives (`smart`, `legacy`, `hero`, `magic`, `super`) in new directories, filenames, exports, classes, tokens, or attributes.
 
 ---
 
@@ -14,9 +14,9 @@ No page may bypass the token scale, embed inline `style=` attributes, write raw 
 
 ---
 
-## 2. Single-Source Design Tokens (`tokens.json`)
+## 2. Single-Source Design Tokens (`apps/ui/src/tokens/tokens.json`)
 
-All CSS custom properties and TypeScript token constants derive from one canonical `tokens.json` file (see [DESIGN-SYSTEM.md](../DESIGN-SYSTEM.md)).
+All CSS custom properties (`apps/ui/src/tokens/tokens.css`) and TypeScript token definitions derive from one canonical `apps/ui/src/tokens/tokens.json` file (see [DESIGN-SYSTEM.md](../DESIGN-SYSTEM.md)).
 
 ### 2.1 Spacing Scale (8-Step Scale Only)
 
@@ -60,7 +60,7 @@ Allowed font sizes (in `px`): `12, 13, 14, 16, 20, 26, 32`.
 Both Light and Dark themes derive from the exact same semantic variable names (dark mode never invents a parallel vocabulary):
 - **Surfaces (4):** `--bg` (canvas), `--surface` (card/topbar), `--subtle` (elevated/hover fill), `--sunken` (well/disabled fill).
 - **Text (3):** `--text` (primary), `--text-2` (secondary), `--muted` (captions/meta).
-- **Borders & Focus (3):** `--line` (card/table separator), `--line-strong` (input/focus border), `--focus` (focus ring `#1D5BD6` light / `#84A9FA` dark, `2px` solid + `2px` offset).
+- **Borders & Focus (3):** `--line` (card/table separator), `--line-strong` (input/focus border), `--focus` (`#0A6A5F` xPanel/xMail or `#1A51C2` xWHM light; `#4FE0C2` or `#7EB0FF` dark; `2px` solid + `2px` offset).
 - **Accent (6):** `--accent`, `--accent-fill`, `--accent-fill-hover`, `--accent-soft`, `--accent-line`, `--on-accent`.
 - **Semantic Statuses — 3 grades each (`text`, `soft`, `line`) = 12:**
   - Success: `--ok`, `--ok-soft`, `--ok-line`
@@ -69,10 +69,10 @@ Both Light and Dark themes derive from the exact same semantic variable names (d
   - Info: `--info`, `--info-soft`, `--info-line`
 - **Code & Charts (4):** `--code`, `--code-text`, `--code-muted`, `--chart-2`.
 - **Navigation Surface Overrides (in Light Mode):**
-  - `xWHM` (`[data-surface="xwhm"]`): Deep navy/obsidian administration sidebar (`--nav: #0A1830`, `--nav-2: #14284B`, `--nav-line: #1E3660`, `--nav-text: #C5D0E2`, `--nav-muted: #8796AE`, `--nav-strong: #FFFFFF`, `--nav-accent: #4FE0C2` / `#6EA0FF`, `--nav-focus: #84A9FA`).
-  - `xPanel` (`[data-surface="xpanel"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F6F9F8`, `--nav-line: #E2E8F0`, `--nav-text: #334155`, `--nav-muted: #526074`, `--nav-strong: #0B1220`, `--nav-accent: #0A6A5F`, `--nav-focus: #0A6A5F`).
+  - `xWHM` (`[data-surface="xwhm"]`): Deep navy/obsidian administration sidebar (`--nav: #0A1830`, `--nav-2: #132647`, `--nav-line: #1C355E`, `--nav-text: #CBD5E1`, `--nav-muted: #94A3B8`, `--nav-strong: #FFFFFF`, `--nav-accent: #4FE0C2`, `--nav-focus: #6EA0FF`; content `--accent: #1A51C2`, `--accent-fill-hover: #14409E`).
+  - `xPanel` (`[data-surface="xpanel"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F1F5F9`, `--nav-line: #E2E8F0`, `--nav-text: #334155`, `--nav-muted: #526074`, `--nav-strong: #0B1220`, `--nav-accent: #0A6A5F`, `--nav-focus: #0A6A5F`).
   - `xMail` (`[data-surface="xmail"]` in light mode): White crisp sidebar (`--nav: #FFFFFF`, `--nav-2: #F1F5F9`, `--nav-line: #E2E8F0`, `--nav-text: #334155`, `--nav-muted: #526074`, `--nav-strong: #0B1220`, `--nav-accent: #0A6A5F`, `--nav-focus: #0A6A5F`) + 3-pane workbench.
-  - Dark mode (`[data-theme="dark"]`): Unified deep obsidian/navy rail & surfaces across all portals (`--nav: #070B13`, `--bg: #090D16`, `--surface: #111827`, `--subtle: #161F31`).
+  - Dark mode (`[data-theme="dark"]`): Unified deep obsidian/navy rail & surfaces across all portals (`--nav: #070B13`, `--bg: #090D16`, `--surface: #111827`, `--subtle: #161F31`, `--accent-fill: #0D7369` / `#1D4ED8` on xWHM, `--accent-fill-hover: #0A5D55` / `#1E40AF` on xWHM).
 
 ### 2.5 Motion, Scroll, Grid & Fixed Page Anatomy
 
@@ -93,32 +93,32 @@ Both Light and Dark themes derive from the exact same semantic variable names (d
 
 ---
 
-## 3. Canonical Component Library (30 Components) & Formatters
+## 3. Canonical Component Library & Formatters
 
-All components reside under `apps/web/src/design-system/components/` with stylesheets in `apps/web/src/design-system/styles/*.css`:
-- **Layout (6):** `AppShell`, `PageHeader`, `StatStrip`, `Card`, `Section`, `Tabs`.
-- **Data (10):** `DataTable` (sort, filter, `<= 25` row pagination, bulk selection, row `ActionMenu`, responsive card layout on mobile), `KeyValue`, `Metric`, `Sparkline`, `StatusBadge`, `EmptyState`, `ErrorState`, `Skeleton` (dimension-locked to avoid `CLS >= 0.05`), `LiveReadState`, `Pagination`.
-- **Actions (7):** `Button`, `SplitButton`, `ActionMenu`, `ConfirmDialog`, `Drawer`, `Toast` (supports inline `Undo` callback), `Wizard` (displays one active step at a time, live preflight, dry-run change plan, WebSocket execution stream, completion receipt).
-- **Inputs (8):** `Field`, `Input`, `Select`, `Combobox`, `Switch`, `RadioCard`, `CodeInput`, `CronBuilder` (preset + frequency controls with human-readable schedule summary in English and Arabic; raw cron syntax stays behind an optional toggle).
+All components reside under `apps/ui/src/components/` with shared token/component CSS in `apps/ui/src/tokens/tokens.css`:
+- **Layout:** `AppShell`, `PageHeader`, `StatStrip`, `Card` (`CardHeader`, `CardBody`, `CardFooter`), `Tabs`.
+- **Data:** `DataTable` (sort, filter, `<= 25` row pagination, bulk selection, row `ActionMenu`, responsive card layout on mobile), `Sparkline`, `StatusBadge`, `EmptyState`, `ErrorState`, `Skeleton` (`TableSkeleton`, dimension-locked to avoid `CLS >= 0.05`), `LiveReadState`, `Pagination`, `Bdi`.
+- **Actions & Overlays:** `Button`, `ActionMenu`, `ConfirmDialog`, `Dialog`, `Drawer`, `ToastProvider` (`useToast`, supports inline `Undo` callback), `Wizard` (displays one active step at a time, live preflight, dry-run change plan, WebSocket execution stream, completion receipt), `CommandPalette` (`Ctrl+K` / `Cmd+K`).
+- **Inputs:** `Field`, `Input`, `Select`, `Combobox`, `Switch`, `CronBuilder` (preset + frequency controls with human-readable schedule summary in English and Arabic; raw cron syntax stays behind an optional toggle).
 - **Auth / Touch Rule:** Primary login/challenge inputs remain `>= 48px` tall on auth screens; every interactive control meets `>= 44x44px` effective hit target on mobile (`G11`).
 
-**Canonical Formatters (`apps/web/src/design-system/formatters.ts`):**
+**Canonical Formatters (`apps/ui/src/lib/formatters.ts`):**
 Pages never hand-format bytes, durations, timestamps, counts, or technical identifiers:
-- `formatBytes(bytes, locale)`: Single IEC unit (`B`, `KiB`, `MiB`, `GiB`, `TiB`), 2 decimal places (`10.00 GiB`, `0.09 MiB` or `92.00 KiB`), ASCII `0-9`.
+- `formatBytes(bytes, locale)`: Single IEC unit (`B`, `KiB`, `MiB`, `GiB`, `TiB`, `PiB`), ASCII `0-9`.
 - `formatRate(bytesPerSec, locale)`: Single IEC `/s` rate.
-- `formatDuration(seconds, locale)`: Human-readable units everywhere (`13d 23h` / `13 يوم 23 ساعة`) — never raw `"522233 seconds"`.
-- `formatDateTime(input, { locale, timeZone, showUtc })`: Renders in the user's configured or detected timezone (with optional UTC note where audit precision requires), wrapped in `<bdi dir="ltr">` with ASCII `0-9`.
-- `formatNumber(value, locale, options)` & `formatPercent(value, locale, decimals)`: Thousands separators always enabled (`99,311`, `9,732,496`), ASCII `0-9`.
-- `isolateTechnical(value)`: Wraps IPs, domains, paths, emails, usernames, systemd units, and dates in `<bdi dir="ltr">` with HTML escaping.
+- `formatDuration(seconds, locale)`: Human-readable units everywhere (`13d 23h` / `13 ي 23 س`) — never raw `"522233 seconds"`.
+- `formatDateTime(value, locale, timeZone)`: Renders in the user's configured or detected timezone, paired with `<Bdi>` / `<bdi dir="ltr">` and ASCII `0-9`.
+- `formatNumber(value, locale, options)` & `formatPercent(value, locale, fractionDigits)`: Thousands separators enabled, ASCII `0-9`.
+- `toAsciiDigits(input)` & `<Bdi>` (`apps/ui/src/components/Bdi.tsx`): Enforces ASCII `0-9` digits and isolates IPs, domains, paths, emails, usernames, systemd units, and dates inside `<bdi dir="ltr">`.
 
 ---
 
 ## 4. Live On-Demand Data & 8-Step Action Lifecycle
 
-### 4.1 On-Demand Data Layer (`apps/web/src/data/` + Server Telemetry & Readers)
+### 4.1 On-Demand Data Layer (`apps/ui/src/lib/` + `xpanel-api` Telemetry & Readers)
 
-- **Single Authoritative Telemetry Service:** Every dashboard, accounts table, monitoring view, support bundle, upgrade panel, and database page reads host OS, CPU, memory, disk, inodes, uptime, and account usage from one authoritative server service so values match across `xWHM` and `xPanel` within the same TTL window.
-- **No Unassisted `"Not read"` / `"Not observed"`:** Data fetches automatically on view open and caches via `apps/web/src/data/` (`<= 1` `/api/auth/me` request per full page load, shared session/preferences/notifications/favorites store, focus + WebSocket revalidation). When a datum cannot yet be shown, `LiveReadState` displays exactly one of:
+- **Single Authoritative Telemetry Service:** Every dashboard, accounts table, monitoring view, support bundle, upgrade panel, and database page reads host OS, CPU, memory, disk, inodes, uptime, and account usage from the authoritative `xpanel-core`/`xpanel-api`/`xpanel-agent` telemetry pipeline so values match across `xWHM` and `xPanel` within the same TTL window.
+- **No Unassisted `"Not read"` / `"Not observed"`:** Data fetches automatically on view open through `apps/ui/src/lib/api-client.ts`, `auth-context.tsx`, and `ws-client.ts` (`<= 1` `/api/auth/me` request per full page load, shared session/preferences/notifications/favorites state, focus + WebSocket revalidation). When a datum cannot yet be shown, `LiveReadState` displays exactly one of:
   1. **Loading:** Dimension-locked skeleton + `"Loading..."` (`جاري القراءة...`).
   2. **Error with Retry:** Clear failure reason + `Retry` (`أعد المحاولة`) button triggering an on-demand read endpoint.
   3. **Disabled Service with Enable Link:** Explicit explanation + direct button/link to enable or configure the service.
@@ -171,9 +171,9 @@ Every mutating action (whether in a `<= 5`-field `Drawer` or a multi-step `Wizar
   11. System (Server setup, Networking, Terminal, OS & kernel, Upgrade)
   12. Integrations & Settings (API tokens, Notifications, Preferences, License/Support)
 - **Written Catalog Disposition Policy (`xWHM` Entries & Zero Orphans):**
-  Every capability listed in the catalog maps to a canonical sidebar route (`200` canonical pages plus `18` registered aliases = `218` registered documents, `G1` = `0` orphans), and `CATALOG_PAGE_DISPOSITIONS` (`packages/catalog/src/navigation.ts`) tracks explicit dispositions for conditional, host-gated, and unverified xWHM routes:
-  - **Live (`0.1.69` verified & wired):** `/whm/preferences`, `/whm/email/bcc`, `/whm/email/marketing`, `/whm/services/nginx-proxy` (alongside canonical routes `/email/spam-quarantine`, `/domains/reverse-proxy`, `/software/installer`, `/whm/software/catalog`, `/whm/software/site-software`, `/whm/databases/tuning`, `/whm/security/antivirus`, `/whm/security/intrusion`).
-  - **Host-gated (`0.1.69` verified, requires host service/runtime prerequisites):** `/whm/services/ftp-log-analysis`, `/whm/services/default-index`, `/whm/software/deployments`, `/whm/software/application-projects`, `/whm/software/composer`, `/whm/server/file-sharing`.
+  Every capability listed in the catalog maps to a canonical sidebar route (`200` canonical pages plus `18` registered aliases = `218` registered routes, `G1` = `0` orphans), and `apps/ui/src/surfaces/{xpanel,xwhm,xmail}/routes.ts` mirrors the dispositions in `rust/crates/xpanel-core/src/catalog_manifest.json` (`CATALOG_PAGE_DISPOSITIONS`):
+  - **Live (`0.1.69` catalog seal & wired):** `/whm/preferences`, `/whm/email/bcc`, `/whm/email/marketing`, `/whm/services/nginx-proxy` (alongside canonical routes `/email/spam-quarantine`, `/domains/reverse-proxy`, `/software/installer`, `/whm/software/catalog`, `/whm/software/site-software`, `/whm/databases/tuning`, `/whm/security/antivirus`, `/whm/security/intrusion`).
+  - **Host-gated (`0.1.69` catalog seal, requires host service/runtime prerequisites):** `/whm/services/ftp-log-analysis`, `/whm/services/default-index`, `/whm/software/deployments`, `/whm/software/application-projects`, `/whm/software/composer`, `/whm/server/file-sharing`.
   - **Unavailable (`researched` multi-server or external-provider tools pending qualification):** `/whm/dns/providers` (`cloudflare-integration` and DNS provider accounts), `/whm/dns/cluster` (`dns-cluster`, `dns-cluster-sync`), `/whm/transfers/server` (`aapanel-server-migrate`), and `/whm/server/nodes` (`linked-server-nodes`, `aapanel-node-*`, `configuration-cluster`), while `/domains/cloudflare` holds `cloudflare-account` (`researched`).
 - **`xPanel` & `xMail` Homes:**
   - `xPanel` home highlights **My Sites** and 1-click quick actions (Add domain, Create mailbox, Issue TLS, Create database, Create backup), followed by account usage & urgent alerts.

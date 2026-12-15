@@ -35,17 +35,44 @@ import {
 
 type UpdateTier = 'long-term' | 'stable' | 'release' | 'current' | 'edge'
 
-interface UpdatePreferencesResponse {
-  readonly revision: string
+const VALID_TIERS = new Set<UpdateTier>(['long-term', 'stable', 'release', 'current', 'edge'])
+
+interface UpdatePreferencesFields {
+  readonly revision?: string
+  readonly tier?: UpdateTier
+  readonly updates?: 'automatic' | 'manual'
+  readonly securityPatches?: boolean
+  readonly majorDelayDays?: number
+}
+
+interface UpdatePreferencesResponse extends UpdatePreferencesFields {
+  readonly ok?: boolean
+  readonly op?: string
+  readonly data?: UpdatePreferencesFields
+}
+
+function normalizeUpdatePreferences(raw: UpdatePreferencesResponse | null | undefined): {
+  readonly revision: string | undefined
   readonly tier: UpdateTier
   readonly updates: 'automatic' | 'manual'
   readonly securityPatches: boolean
   readonly majorDelayDays: number
+} {
+  const src = raw && typeof raw.data === 'object' && raw.data !== null ? raw.data : raw
+  const tier = src?.tier && VALID_TIERS.has(src.tier) ? src.tier : 'stable'
+  const updates = src?.updates === 'automatic' ? 'automatic' : 'manual'
+  const securityPatches = typeof src?.securityPatches === 'boolean' ? src.securityPatches : true
+  const majorDelayDays =
+    typeof src?.majorDelayDays === 'number' && Number.isFinite(src.majorDelayDays) ? src.majorDelayDays : 0
+  const revision = typeof src?.revision === 'string' && src.revision.length > 0 ? src.revision : undefined
+  return { revision, tier, updates, securityPatches, majorDelayDays }
 }
 
 interface UpgradePlanResponse {
   readonly currentVersion?: string
+  readonly current?: { readonly version?: string; readonly revision?: string }
   readonly targetVersion?: string | null
+  readonly lastUpgrade?: { readonly toVersion?: string | null; readonly status?: string } | null
   readonly revision?: string
   readonly available?: boolean
   readonly reason?: string | null
@@ -55,8 +82,11 @@ interface UpgradePlanResponse {
 interface UpgradeStatusResponse {
   readonly state?: string
   readonly targetVersion?: string | null
-  readonly progress?: number
+  readonly progress?: number | { readonly percent?: number } | null
   readonly message?: string | null
+  readonly lock?: { readonly locked?: boolean; readonly targetVersion?: string | null }
+  readonly maintenance?: { readonly active?: boolean }
+  readonly latest?: { readonly status?: string; readonly toVersion?: string | null } | null
 }
 
 interface GenerationRow {
@@ -69,14 +99,15 @@ interface GenerationRow {
 
 interface GenerationsResponse {
   readonly generations: readonly GenerationRow[]
-  readonly currentGeneration: number | null
-  readonly canRollback: boolean
-  readonly rollbackEligibleGenerationIds: readonly number[]
+  readonly currentGeneration?: number | null
+  readonly canRollback?: boolean
+  readonly rollbackEligibleGenerationIds?: readonly number[]
 }
 
 interface ReleasePackagesResponse {
   readonly state?: string
   readonly missing?: readonly string[]
+  readonly staged?: readonly unknown[]
   readonly revision?: string
 }
 
@@ -105,29 +136,41 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const [rollbackTarget, setRollbackTarget] = useState<GenerationRow | null>(null)
   const [reconciling, setReconciling] = useState(false)
   const [retryingPackages, setRetryingPackages] = useState(false)
+  const [hostProbeUnavailable, setHostProbeUnavailable] = useState(false)
 
   const loadAll = useCallback(async () => {
     setLoading(true)
     setError(null)
+    setHostProbeUnavailable(false)
     try {
-      const [prefsRes, planRes, statusRes, genRes, pkgRes] = await Promise.all([
-        apiGet<UpdatePreferencesResponse>('/api/server/update-preferences'),
-        apiGet<UpgradePlanResponse>('/api/server/upgrade').catch(() => null),
-        apiGet<UpgradeStatusResponse>('/api/server/upgrade/status').catch(() => null),
-        apiGet<GenerationsResponse>('/api/generations').catch(() => null),
-        apiGet<ReleasePackagesResponse>('/api/server/upgrade/packages').catch(() => null),
+      const prefsRes = await apiGet<UpdatePreferencesResponse>('/api/server/update-preferences')
+      const [planRes, statusRes, genRes, pkgRes] = await Promise.allSettled([
+        apiGet<UpgradePlanResponse>('/api/server/upgrade'),
+        apiGet<UpgradeStatusResponse>('/api/server/upgrade/status'),
+        apiGet<GenerationsResponse>('/api/generations'),
+        apiGet<ReleasePackagesResponse>('/api/server/upgrade/packages'),
       ])
-      setPrefs(prefsRes)
-      setUpgradePlan(planRes)
-      setUpgradeStatus(statusRes)
-      setGenerations(genRes)
-      setPackagesInfo(pkgRes)
+      const plan = planRes.status === 'fulfilled' ? planRes.value : null
+      const status = statusRes.status === 'fulfilled' ? statusRes.value : null
+      const gens = genRes.status === 'fulfilled' ? genRes.value : null
+      const pkgs = pkgRes.status === 'fulfilled' ? pkgRes.value : null
 
-      setTier(prefsRes.tier)
-      setUpdatesMode(prefsRes.updates)
-      setSecurityPatches(prefsRes.securityPatches)
-      setMajorDelayDays(String(prefsRes.majorDelayDays))
-      setTargetVersion(planRes?.targetVersion ?? '')
+      setHostProbeUnavailable(
+        planRes.status === 'rejected' || statusRes.status === 'rejected' || pkgRes.status === 'rejected',
+      )
+
+      const normalized = normalizeUpdatePreferences(prefsRes)
+      setPrefs(prefsRes)
+      setUpgradePlan(plan)
+      setUpgradeStatus(status)
+      setGenerations(gens)
+      setPackagesInfo(pkgs)
+
+      setTier(normalized.tier)
+      setUpdatesMode(normalized.updates)
+      setSecurityPatches(normalized.securityPatches)
+      setMajorDelayDays(String(normalized.majorDelayDays))
+      setTargetVersion(plan?.targetVersion ?? '')
     } catch (err) {
       setError(extractErrorInfo(err, locale))
     } finally {
@@ -151,14 +194,20 @@ export default function UpgradePage(props: WorkspacePageProps) {
     }
     setSavingPrefs(true)
     try {
+      const normalizedCurrent = normalizeUpdatePreferences(prefs)
       const res = await apiPut<UpdatePreferencesResponse>('/api/server/update-preferences', {
         tier,
         updates: updatesMode,
         securityPatches,
         majorDelayDays: delay,
-        expectedRevision: prefs.revision,
+        ...(normalizedCurrent.revision ? { expectedRevision: normalizedCurrent.revision } : {}),
       })
+      const saved = normalizeUpdatePreferences(res)
       setPrefs(res)
+      setTier(saved.tier)
+      setUpdatesMode(saved.updates)
+      setSecurityPatches(saved.securityPatches)
+      setMajorDelayDays(String(saved.majorDelayDays))
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Update preferences saved', 'تم حفظ تفضيلات التحديث'),
@@ -277,6 +326,21 @@ export default function UpgradePage(props: WorkspacePageProps) {
     }
   }
 
+  const activeGenerationId = useMemo(
+    () => generations?.currentGeneration ?? generations?.generations?.find((g) => g.status === 'active')?.id ?? null,
+    [generations],
+  )
+
+  const resolvedUpgradeState = useMemo(() => {
+    if (!upgradeStatus) return 'unavailable'
+    if (typeof upgradeStatus.state === 'string' && upgradeStatus.state.length > 0) {
+      return upgradeStatus.state
+    }
+    if (upgradeStatus.lock?.locked || upgradeStatus.maintenance?.active) return 'running'
+    if (upgradeStatus.latest?.status === 'failed') return 'failed'
+    return 'idle'
+  }, [upgradeStatus])
+
   const generationColumns = useMemo<DataTableColumn<GenerationRow>[]>(
     () => [
       {
@@ -287,7 +351,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         cell: (row) => (
           <div className="flex items-center gap-2">
             <span className="font-mono font-medium"><Bdi>#{formatCount(row.id, locale)}</Bdi></span>
-            {generations?.currentGeneration === row.id ? (
+            {activeGenerationId === row.id ? (
               <StatusBadge tone="ok" label={bi(locale, 'Active', 'نشط')} />
             ) : null}
           </div>
@@ -317,12 +381,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => {
-          const eligible = generations?.rollbackEligibleGenerationIds.includes(row.id) ?? false
+          const eligible = Array.isArray(generations?.rollbackEligibleGenerationIds)
+            ? generations.rollbackEligibleGenerationIds.includes(row.id)
+            : row.id !== activeGenerationId && (row.status === 'tested' || row.status === 'retired' || row.status === 'succeeded')
           return (
             <Button
               size="sm"
               variant="ghost"
-              disabled={!eligible || generations?.currentGeneration === row.id}
+              disabled={!eligible || activeGenerationId === row.id}
               onClick={() => setRollbackTarget(row)}
             >
               <RotateCcw className="size-4 me-1" />
@@ -332,7 +398,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         },
       },
     ],
-    [generations, locale, t],
+    [activeGenerationId, generations, locale, t],
   )
 
   return (
@@ -340,7 +406,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={<LiveReadState state={hostProbeUnavailable ? 'host-gated' : capabilityState} />}
         primaryAction={{
           label: bi(locale, 'Save update preferences', 'حفظ تفضيلات التحديث'),
           icon: <Save className="size-4" />,
@@ -386,22 +452,41 @@ export default function UpgradePage(props: WorkspacePageProps) {
               {
                 id: 'current-gen',
                 label: bi(locale, 'Active generation', 'الجيل النشط'),
-                value: generations?.currentGeneration != null ? `#${formatCount(generations.currentGeneration, locale)}` : '—',
-                helper: upgradePlan?.currentVersion ?? undefined,
+                value: activeGenerationId != null ? `#${formatCount(activeGenerationId, locale)}` : '—',
+                helper: upgradePlan?.currentVersion ?? upgradePlan?.current?.version ?? undefined,
               },
               {
                 id: 'upgrade-state',
                 label: bi(locale, 'Upgrade status', 'حالة الترقية'),
-                value: upgradeStatus?.state ?? bi(locale, 'Idle', 'خامل'),
+                value:
+                  resolvedUpgradeState === 'unavailable'
+                    ? t('states.unavailable')
+                    : resolvedUpgradeState === 'idle'
+                      ? bi(locale, 'Idle', 'خامل')
+                      : resolvedUpgradeState,
                 badge: {
-                  tone: upgradeStatus?.state === 'failed' ? 'bad' : upgradeStatus?.state === 'running' ? 'info' : 'neutral',
-                  label: upgradeStatus?.state ?? 'idle',
+                  tone:
+                    resolvedUpgradeState === 'failed'
+                      ? 'bad'
+                      : resolvedUpgradeState === 'running'
+                        ? 'info'
+                        : resolvedUpgradeState === 'unavailable'
+                          ? 'warn'
+                          : 'neutral',
+                  label:
+                    resolvedUpgradeState === 'unavailable'
+                      ? t('states.unavailable')
+                      : resolvedUpgradeState,
                 },
               },
               {
                 id: 'missing-packages',
                 label: bi(locale, 'Missing release packages', 'حزم الإصدار الناقصة'),
-                value: formatCount(packagesInfo?.missing?.length ?? 0, locale),
+                value:
+                  packagesInfo === null
+                    ? '—'
+                    : formatCount(Array.isArray(packagesInfo.missing) ? packagesInfo.missing.length : 0, locale),
+                helper: packagesInfo === null ? t('states.unavailable') : undefined,
               },
             ]}
           />

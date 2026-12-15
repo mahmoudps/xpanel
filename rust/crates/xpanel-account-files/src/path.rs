@@ -3,12 +3,12 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag};
-use nix::sys::stat::{fchmod, fstat, fstatat, Mode};
-use nix::unistd::{unlinkat, UnlinkatFlags};
+use nix::sys::stat::{Mode, fchmod, fstat, fstatat};
+use nix::unistd::{UnlinkatFlags, unlinkat};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xpanel_core::protocol::{FileEntry, FileEntryKind};
 use xpanel_core::ErrorCode;
+use xpanel_core::protocol::{FileEntry, FileEntryKind};
 
 use crate::error::{HelperError, HelperResult};
 use crate::syscall::{is_dir_mode, is_lnk_mode, xp_openat2};
@@ -241,8 +241,13 @@ pub fn file_entry_value(
         mode: mode & 0o7777,
         mtime: format_iso8601_utc(mtime_sec, mtime_nsec),
     };
-    serde_json::to_value(entry)
-        .map_err(|_| HelperError::new(ErrorCode::ConfigTestFailed, libc::EIO, "failed to serialize file entry"))
+    serde_json::to_value(entry).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize file entry",
+        )
+    })
 }
 
 pub fn discard_tree_at(parent_fd: BorrowedFd<'_>, name: &str, depth: usize) {

@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
-use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 // ---- Host Dashboard Mappers (`packages/core/src/host-dashboard.ts`) -------------------------
 
@@ -255,8 +255,8 @@ pub fn map_agent_host_info(info: &Value) -> Option<DashboardHostSample> {
         Some(ConfigCheckSample { ok, at })
     };
 
-    let sampled_at = agent_text(record, "sampledAt")
-        .filter(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok());
+    let sampled_at =
+        agent_text(record, "sampledAt").filter(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok());
 
     let enforced_limits = identity
         .and_then(|id| id.get("enforcedLimits"))
@@ -372,7 +372,9 @@ pub fn quota_bytes(disk_mb: Limit) -> Result<Option<u64>> {
             if mb > MAX_DISK_MB {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
-                    format!("disk limit must be an integer of MB between 0 and {MAX_DISK_MB}, or \"unlimited\""),
+                    format!(
+                        "disk limit must be an integer of MB between 0 and {MAX_DISK_MB}, or \"unlimited\""
+                    ),
                 ));
             }
             Ok(Some(mb * BYTES_PER_MB))
@@ -396,7 +398,10 @@ pub fn assert_upload_within_quota(
         let mut detail = BTreeMap::new();
         detail.insert("what".to_string(), Value::String("disk".to_string()));
         detail.insert("usedBytes".to_string(), Value::Number(used_bytes.into()));
-        detail.insert("incomingBytes".to_string(), Value::Number(incoming_bytes.into()));
+        detail.insert(
+            "incomingBytes".to_string(),
+            Value::Number(incoming_bytes.into()),
+        );
         detail.insert("limitBytes".to_string(), Value::Number(cap.into()));
         detail.insert(
             "remainingBytes".to_string(),
@@ -404,7 +409,9 @@ pub fn assert_upload_within_quota(
         );
         return Err(XpanelError::with_detail(
             ErrorCode::LimitExceeded,
-            format!("upload of {incoming_bytes} bytes exceeds the disk quota ({used_bytes} of {cap} bytes used)"),
+            format!(
+                "upload of {incoming_bytes} bytes exceeds the disk quota ({used_bytes} of {cap} bytes used)"
+            ),
             detail,
         ));
     }
@@ -508,8 +515,7 @@ fn quantity_state(input: Option<&Value>) -> ResourceQuantityState {
         Some(Value::Number(n)) => {
             if let Some(f) = n.as_f64()
                 && f.is_finite()
-                && f >= 0.0
-                && f <= 9_007_199_254_740_991.0
+                && (0.0..=9_007_199_254_740_991.0).contains(&f)
             {
                 let v = if f == 0.0 { 0.0 } else { f };
                 ResourceQuantityState {
@@ -530,7 +536,10 @@ fn quantity_state(input: Option<&Value>) -> ResourceQuantityState {
     }
 }
 
-pub fn resolve_resource_usage(used_input: Option<&Value>, limit_input: Option<&Value>) -> ResourceUsage {
+pub fn resolve_resource_usage(
+    used_input: Option<&Value>,
+    limit_input: Option<&Value>,
+) -> ResourceUsage {
     let used = quantity_state(used_input);
     let limit = quantity_state(limit_input);
     if used.availability != QuantityAvailability::Known
@@ -641,7 +650,10 @@ pub fn measured_total_text(total: Option<&MeasuredTotal>, locale: Locale) -> Str
     let observed_at = total.observed_at.as_deref().unwrap_or("");
     let Some(bytes) = total.bytes else {
         let mut values = BTreeMap::new();
-        values.insert("time".to_string(), MessageValue::Str(isolate_ltr(&utc_minute(observed_at))));
+        values.insert(
+            "time".to_string(),
+            MessageValue::Str(isolate_ltr(&utc_minute(observed_at))),
+        );
         return t.t_with("Not measured, observed {time}", &values);
     };
     let mut values = BTreeMap::new();
@@ -680,16 +692,56 @@ pub struct MonitoringAlertRow {
 }
 
 pub const MONITORING_ALERT_ROWS: [MonitoringAlertRow; 10] = [
-    MonitoringAlertRow { id: "load", title: "Load per processor", unit: Some("per processor") },
-    MonitoringAlertRow { id: "memory", title: "Available memory", unit: Some("% available") },
-    MonitoringAlertRow { id: "swap", title: "Swap use", unit: Some("% used") },
-    MonitoringAlertRow { id: "disk-space", title: "Disk space per filesystem", unit: Some("% used") },
-    MonitoringAlertRow { id: "disk-inodes", title: "Inodes per filesystem", unit: Some("% used") },
-    MonitoringAlertRow { id: "services", title: "Failed services", unit: None },
-    MonitoringAlertRow { id: "drift", title: "Configuration drift", unit: None },
-    MonitoringAlertRow { id: "certificates", title: "Certificates expiring", unit: Some("days left") },
-    MonitoringAlertRow { id: "reboot", title: "Reboot required", unit: None },
-    MonitoringAlertRow { id: "bandwidth", title: "Monthly bandwidth per account", unit: Some("% of plan limit") },
+    MonitoringAlertRow {
+        id: "load",
+        title: "Load per processor",
+        unit: Some("per processor"),
+    },
+    MonitoringAlertRow {
+        id: "memory",
+        title: "Available memory",
+        unit: Some("% available"),
+    },
+    MonitoringAlertRow {
+        id: "swap",
+        title: "Swap use",
+        unit: Some("% used"),
+    },
+    MonitoringAlertRow {
+        id: "disk-space",
+        title: "Disk space per filesystem",
+        unit: Some("% used"),
+    },
+    MonitoringAlertRow {
+        id: "disk-inodes",
+        title: "Inodes per filesystem",
+        unit: Some("% used"),
+    },
+    MonitoringAlertRow {
+        id: "services",
+        title: "Failed services",
+        unit: None,
+    },
+    MonitoringAlertRow {
+        id: "drift",
+        title: "Configuration drift",
+        unit: None,
+    },
+    MonitoringAlertRow {
+        id: "certificates",
+        title: "Certificates expiring",
+        unit: Some("days left"),
+    },
+    MonitoringAlertRow {
+        id: "reboot",
+        title: "Reboot required",
+        unit: None,
+    },
+    MonitoringAlertRow {
+        id: "bandwidth",
+        title: "Monthly bandwidth per account",
+        unit: Some("% of plan limit"),
+    },
 ];
 
 // ---- Website Analytics (`packages/core/src/website-analytics.ts`) --------------------------
@@ -777,7 +829,7 @@ pub struct WebsiteAnalyticsSnapshot {
 
 fn supplied_count(v: Option<&Value>) -> Option<f64> {
     let f = v?.as_f64()?;
-    if f.is_finite() && f >= 0.0 && f <= 9_007_199_254_740_991.0 {
+    if f.is_finite() && (0.0..=9_007_199_254_740_991.0).contains(&f) {
         Some(f)
     } else {
         None
@@ -1252,29 +1304,34 @@ fn ws_report(v: Option<&Value>) -> Option<WebStatsReport> {
     let totals = ws_month_totals(v)?;
     let obj = v?.as_object()?;
 
-    let parse_rows_4u = |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<(String, u64, u64, u64, u64)>> {
-        let arr = obj.get(field)?.as_array()?;
-        if arr.len() > WEB_STATS_ROWS_MAX {
-            return None;
-        }
-        arr.iter()
-            .map(|r| {
-                let row = r.as_array()?;
-                if row.len() != 5 {
-                    return None;
-                }
-                Some((
-                    check_key(&row[0])?,
-                    row[1].as_u64()?,
-                    row[2].as_u64()?,
-                    row[3].as_u64()?,
-                    row[4].as_u64()?,
-                ))
-            })
-            .collect()
-    };
+    type WebStatsRow4U = (String, u64, u64, u64, u64);
 
-    let parse_rows_3u = |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<(String, u64, u64, u64)>> {
+    let parse_rows_4u =
+        |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<WebStatsRow4U>> {
+            let arr = obj.get(field)?.as_array()?;
+            if arr.len() > WEB_STATS_ROWS_MAX {
+                return None;
+            }
+            arr.iter()
+                .map(|r| {
+                    let row = r.as_array()?;
+                    if row.len() != 5 {
+                        return None;
+                    }
+                    Some((
+                        check_key(&row[0])?,
+                        row[1].as_u64()?,
+                        row[2].as_u64()?,
+                        row[3].as_u64()?,
+                        row[4].as_u64()?,
+                    ))
+                })
+                .collect()
+        };
+
+    let parse_rows_3u = |field: &str,
+                         check_key: fn(&Value) -> Option<String>|
+     -> Option<Vec<(String, u64, u64, u64)>> {
         let arr = obj.get(field)?.as_array()?;
         if arr.len() > WEB_STATS_ROWS_MAX {
             return None;
@@ -1295,37 +1352,39 @@ fn ws_report(v: Option<&Value>) -> Option<WebStatsReport> {
             .collect()
     };
 
-    let parse_rows_2u = |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<(String, u64, u64)>> {
-        let arr = obj.get(field)?.as_array()?;
-        if arr.len() > WEB_STATS_ROWS_MAX {
-            return None;
-        }
-        arr.iter()
-            .map(|r| {
-                let row = r.as_array()?;
-                if row.len() != 3 {
-                    return None;
-                }
-                Some((check_key(&row[0])?, row[1].as_u64()?, row[2].as_u64()?))
-            })
-            .collect()
-    };
+    let parse_rows_2u =
+        |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<(String, u64, u64)>> {
+            let arr = obj.get(field)?.as_array()?;
+            if arr.len() > WEB_STATS_ROWS_MAX {
+                return None;
+            }
+            arr.iter()
+                .map(|r| {
+                    let row = r.as_array()?;
+                    if row.len() != 3 {
+                        return None;
+                    }
+                    Some((check_key(&row[0])?, row[1].as_u64()?, row[2].as_u64()?))
+                })
+                .collect()
+        };
 
-    let parse_rows_1u = |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<(String, u64)>> {
-        let arr = obj.get(field)?.as_array()?;
-        if arr.len() > WEB_STATS_ROWS_MAX {
-            return None;
-        }
-        arr.iter()
-            .map(|r| {
-                let row = r.as_array()?;
-                if row.len() != 2 {
-                    return None;
-                }
-                Some((check_key(&row[0])?, row[1].as_u64()?))
-            })
-            .collect()
-    };
+    let parse_rows_1u =
+        |field: &str, check_key: fn(&Value) -> Option<String>| -> Option<Vec<(String, u64)>> {
+            let arr = obj.get(field)?.as_array()?;
+            if arr.len() > WEB_STATS_ROWS_MAX {
+                return None;
+            }
+            arr.iter()
+                .map(|r| {
+                    let row = r.as_array()?;
+                    if row.len() != 2 {
+                        return None;
+                    }
+                    Some((check_key(&row[0])?, row[1].as_u64()?))
+                })
+                .collect()
+        };
 
     fn check_day(v: &Value) -> Option<String> {
         static RE: OnceLock<Regex> = OnceLock::new();
@@ -1568,7 +1627,8 @@ pub fn parse_web_stats_host_status(raw: &Value) -> Option<WebStatsHostStatus> {
         }
     };
     static USER_RE: OnceLock<Regex> = OnceLock::new();
-    let user_re = USER_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]{0,15}$").expect("valid user re"));
+    let user_re =
+        USER_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]{0,15}$").expect("valid user re"));
     let raw_behind = obj.get("behind")?.as_array()?;
     if raw_behind.len() > 200 {
         return None;
@@ -1784,7 +1844,11 @@ pub struct CanonicalIoAnalyticsUnavailable {
 fn obs_invalid(path: &str) -> XpanelError {
     let mut detail = BTreeMap::new();
     detail.insert("path".to_string(), Value::String(path.to_string()));
-    XpanelError::with_detail(ErrorCode::Validation, "invalid resource observation", detail)
+    XpanelError::with_detail(
+        ErrorCode::Validation,
+        "invalid resource observation",
+        detail,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1806,32 +1870,189 @@ struct ObsFieldDef {
 }
 
 const HOST_OBS_DEFS: [ObsFieldDef; 6] = [
-    ObsFieldDef { name: "cpuBusyPercent", unit: "percent", basis: "whole-host-excluding-idle-and-iowait", integer: false, maximum: Some(100.0), rate: Some(RateKind::Cpu), deferred: false, latency: false },
-    ObsFieldDef { name: "memoryUsedBytes", unit: "bytes", basis: "host-memtotal-minus-memavailable", integer: true, maximum: None, rate: None, deferred: false, latency: false },
-    ObsFieldDef { name: "memoryTotalBytes", unit: "bytes", basis: "host-memtotal", integer: true, maximum: None, rate: None, deferred: false, latency: false },
-    ObsFieldDef { name: "loadAvg1m", unit: "load", basis: "host-loadavg-1m", integer: false, maximum: None, rate: None, deferred: false, latency: false },
-    ObsFieldDef { name: "ioPressureSomeAvg10", unit: "percent", basis: "host-io-psi-some-avg10", integer: false, maximum: Some(100.0), rate: None, deferred: false, latency: false },
-    ObsFieldDef { name: "ioPressureFullAvg10", unit: "percent", basis: "host-io-psi-full-avg10", integer: false, maximum: Some(100.0), rate: None, deferred: false, latency: false },
+    ObsFieldDef {
+        name: "cpuBusyPercent",
+        unit: "percent",
+        basis: "whole-host-excluding-idle-and-iowait",
+        integer: false,
+        maximum: Some(100.0),
+        rate: Some(RateKind::Cpu),
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "memoryUsedBytes",
+        unit: "bytes",
+        basis: "host-memtotal-minus-memavailable",
+        integer: true,
+        maximum: None,
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "memoryTotalBytes",
+        unit: "bytes",
+        basis: "host-memtotal",
+        integer: true,
+        maximum: None,
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "loadAvg1m",
+        unit: "load",
+        basis: "host-loadavg-1m",
+        integer: false,
+        maximum: None,
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "ioPressureSomeAvg10",
+        unit: "percent",
+        basis: "host-io-psi-some-avg10",
+        integer: false,
+        maximum: Some(100.0),
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "ioPressureFullAvg10",
+        unit: "percent",
+        basis: "host-io-psi-full-avg10",
+        integer: false,
+        maximum: Some(100.0),
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
 ];
 
 const ACCOUNT_OBS_DEFS: [ObsFieldDef; 7] = [
-    ObsFieldDef { name: "cpuPercent", unit: "percent", basis: "cgroup-usage-of-one-core", integer: false, maximum: None, rate: Some(RateKind::Cpu), deferred: false, latency: false },
-    ObsFieldDef { name: "memoryCurrentBytes", unit: "bytes", basis: "cgroup-memory-current", integer: true, maximum: None, rate: None, deferred: false, latency: false },
-    ObsFieldDef { name: "pidsCurrent", unit: "count", basis: "cgroup-pids-current", integer: true, maximum: None, rate: None, deferred: false, latency: false },
-    ObsFieldDef { name: "readBytesPerSec", unit: "bytes/second", basis: "cgroup-read-byte-delta", integer: false, maximum: None, rate: Some(RateKind::Io), deferred: false, latency: false },
-    ObsFieldDef { name: "writeBytesPerSec", unit: "bytes/second", basis: "cgroup-write-byte-delta", integer: false, maximum: None, rate: Some(RateKind::Io), deferred: false, latency: false },
-    ObsFieldDef { name: "readIops", unit: "operations/second", basis: "cgroup-read-operation-delta", integer: false, maximum: None, rate: Some(RateKind::Io), deferred: false, latency: false },
-    ObsFieldDef { name: "writeIops", unit: "operations/second", basis: "cgroup-write-operation-delta", integer: false, maximum: None, rate: Some(RateKind::Io), deferred: false, latency: false },
+    ObsFieldDef {
+        name: "cpuPercent",
+        unit: "percent",
+        basis: "cgroup-usage-of-one-core",
+        integer: false,
+        maximum: None,
+        rate: Some(RateKind::Cpu),
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "memoryCurrentBytes",
+        unit: "bytes",
+        basis: "cgroup-memory-current",
+        integer: true,
+        maximum: None,
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "pidsCurrent",
+        unit: "count",
+        basis: "cgroup-pids-current",
+        integer: true,
+        maximum: None,
+        rate: None,
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "readBytesPerSec",
+        unit: "bytes/second",
+        basis: "cgroup-read-byte-delta",
+        integer: false,
+        maximum: None,
+        rate: Some(RateKind::Io),
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "writeBytesPerSec",
+        unit: "bytes/second",
+        basis: "cgroup-write-byte-delta",
+        integer: false,
+        maximum: None,
+        rate: Some(RateKind::Io),
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "readIops",
+        unit: "operations/second",
+        basis: "cgroup-read-operation-delta",
+        integer: false,
+        maximum: None,
+        rate: Some(RateKind::Io),
+        deferred: false,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "writeIops",
+        unit: "operations/second",
+        basis: "cgroup-write-operation-delta",
+        integer: false,
+        maximum: None,
+        rate: Some(RateKind::Io),
+        deferred: false,
+        latency: false,
+    },
 ];
 
 const DEFERRED_OBS_DEFS: [ObsFieldDef; 4] = [
-    ObsFieldDef { name: "diskUsedBytes", unit: "bytes", basis: "disk-provider-not-integrated", integer: true, maximum: None, rate: None, deferred: true, latency: false },
-    ObsFieldDef { name: "bandwidthBytesPerSec", unit: "bytes/second", basis: "bandwidth-provider-not-integrated", integer: false, maximum: None, rate: None, deferred: true, latency: false },
-    ObsFieldDef { name: "mailboxUsedBytes", unit: "bytes", basis: "mail-provider-not-integrated", integer: true, maximum: None, rate: None, deferred: true, latency: false },
-    ObsFieldDef { name: "aggregateAwaitMs", unit: "milliseconds", basis: "device-latency-provider-not-integrated", integer: false, maximum: None, rate: None, deferred: true, latency: true },
+    ObsFieldDef {
+        name: "diskUsedBytes",
+        unit: "bytes",
+        basis: "disk-provider-not-integrated",
+        integer: true,
+        maximum: None,
+        rate: None,
+        deferred: true,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "bandwidthBytesPerSec",
+        unit: "bytes/second",
+        basis: "bandwidth-provider-not-integrated",
+        integer: false,
+        maximum: None,
+        rate: None,
+        deferred: true,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "mailboxUsedBytes",
+        unit: "bytes",
+        basis: "mail-provider-not-integrated",
+        integer: true,
+        maximum: None,
+        rate: None,
+        deferred: true,
+        latency: false,
+    },
+    ObsFieldDef {
+        name: "aggregateAwaitMs",
+        unit: "milliseconds",
+        basis: "device-latency-provider-not-integrated",
+        integer: false,
+        maximum: None,
+        rate: None,
+        deferred: true,
+        latency: true,
+    },
 ];
 
-fn obs_record<'a>(input: &'a Value, keys: &[&str], path: &str) -> Result<&'a serde_json::Map<String, Value>> {
+fn obs_record<'a>(
+    input: &'a Value,
+    keys: &[&str],
+    path: &str,
+) -> Result<&'a serde_json::Map<String, Value>> {
     let obj = input.as_object().ok_or_else(|| obs_invalid(path))?;
     if obj.len() != keys.len() || !keys.iter().all(|k| obj.contains_key(*k)) {
         return Err(obs_invalid(path));
@@ -1885,8 +2106,16 @@ fn obs_uint64_str(input: &Value, path: &str) -> Result<String> {
 
 fn obs_read_span(input: &Value, path: &str) -> Result<ResourceReadSpan> {
     let obj = obs_record(input, &["startedMonotonicUs", "finishedMonotonicUs"], path)?;
-    let started = obs_natural(&obj["startedMonotonicUs"], &format!("{path}.startedMonotonicUs"), 0)?;
-    let finished = obs_natural(&obj["finishedMonotonicUs"], &format!("{path}.finishedMonotonicUs"), 0)?;
+    let started = obs_natural(
+        &obj["startedMonotonicUs"],
+        &format!("{path}.startedMonotonicUs"),
+        0,
+    )?;
+    let finished = obs_natural(
+        &obj["finishedMonotonicUs"],
+        &format!("{path}.finishedMonotonicUs"),
+        0,
+    )?;
     if finished < started {
         return Err(obs_invalid(path));
     }
@@ -1901,7 +2130,11 @@ fn obs_source_identity(
     path: &str,
     budget: &mut usize,
 ) -> Result<ResourceSourceIdentity> {
-    let obj = obs_record(input, &["bootId", "onlineCpuIds", "cgroup", "ioDevices"], path)?;
+    let obj = obs_record(
+        input,
+        &["bootId", "onlineCpuIds", "cgroup", "ioDevices"],
+        path,
+    )?;
     let boot_id = if obj["bootId"].is_null() {
         None
     } else {
@@ -1936,7 +2169,11 @@ fn obs_source_identity(
     let cgroup = if obj["cgroup"].is_null() {
         None
     } else {
-        let grp = obs_record(&obj["cgroup"], &["device", "inode"], &format!("{path}.cgroup"))?;
+        let grp = obs_record(
+            &obj["cgroup"],
+            &["device", "inode"],
+            &format!("{path}.cgroup"),
+        )?;
         Some(CgroupIdentity {
             device: obs_uint64_str(&grp["device"], &format!("{path}.cgroup.device"))?,
             inode: obs_uint64_str(&grp["inode"], &format!("{path}.cgroup.inode"))?,
@@ -2065,7 +2302,11 @@ fn obs_field(input: &Value, def: &ObsFieldDef, path: &str) -> Result<ResourceFie
     })
 }
 
-fn obs_fields(input: &Value, defs: &[ObsFieldDef], path: &str) -> Result<BTreeMap<String, ResourceFieldObservation>> {
+fn obs_fields(
+    input: &Value,
+    defs: &[ObsFieldDef],
+    path: &str,
+) -> Result<BTreeMap<String, ResourceFieldObservation>> {
     let keys: Vec<&str> = defs.iter().map(|d| d.name).collect();
     let obj = obs_record(input, &keys, path)?;
     let mut out = BTreeMap::new();
@@ -2099,7 +2340,8 @@ fn rate_unavailability(
     if prev.producer_epoch != producer_epoch
         || prev.identity.boot_id != identity.boot_id
         || (is_account && prev.identity.cgroup != identity.cgroup)
-        || (matches!(kind, RateKind::Cpu) && prev.identity.online_cpu_ids != identity.online_cpu_ids)
+        || (matches!(kind, RateKind::Cpu)
+            && prev.identity.online_cpu_ids != identity.online_cpu_ids)
         || (matches!(kind, RateKind::Io) && prev.identity.io_devices != identity.io_devices)
     {
         return Some("counter-reset");
@@ -2161,11 +2403,19 @@ pub fn parse_resource_observation_snapshot(input: &Value) -> Result<ResourceObse
 
     let read_span = obs_read_span(&obj["readSpan"], "$.readSpan")?;
 
-    let cfg_obj = obs_record(&obj["configuration"], &["revision", "accountIds"], "$.configuration")?;
+    let cfg_obj = obs_record(
+        &obj["configuration"],
+        &["revision", "accountIds"],
+        "$.configuration",
+    )?;
     let revision = cfg_obj["revision"]
         .as_str()
         .ok_or_else(|| obs_invalid("$.configuration.revision"))?;
-    if revision.len() != 64 || !revision.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if revision.len() != 64
+        || !revision
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(obs_invalid("$.configuration.revision"));
     }
     let raw_cfg_ids = obs_list(
@@ -2233,8 +2483,16 @@ pub fn parse_resource_observation_snapshot(input: &Value) -> Result<ResourceObse
             &apath,
         )?;
         let a_span = obs_read_span(&a_obj["readSpan"], &format!("{apath}.readSpan"))?;
-        let a_ident = obs_source_identity(&a_obj["identity"], &format!("{apath}.identity"), &mut budget)?;
-        let a_prev = obs_baseline(&a_obj["previous"], &format!("{apath}.previous"), &mut budget)?;
+        let a_ident = obs_source_identity(
+            &a_obj["identity"],
+            &format!("{apath}.identity"),
+            &mut budget,
+        )?;
+        let a_prev = obs_baseline(
+            &a_obj["previous"],
+            &format!("{apath}.previous"),
+            &mut budget,
+        )?;
         let cg_avail = match a_obj["cgroupAvailability"].as_str() {
             Some("present") => CgroupAvailability::Present,
             Some("missing") => CgroupAvailability::Missing,
@@ -2265,7 +2523,11 @@ pub fn parse_resource_observation_snapshot(input: &Value) -> Result<ResourceObse
             return Err(obs_invalid(&format!("{apath}.identity.cgroup")));
         }
 
-        let a_fields = obs_fields(&a_obj["fields"], &ACCOUNT_OBS_DEFS, &format!("{apath}.fields"))?;
+        let a_fields = obs_fields(
+            &a_obj["fields"],
+            &ACCOUNT_OBS_DEFS,
+            &format!("{apath}.fields"),
+        )?;
         accounts.push(AccountResourceObservation {
             account_id,
             cgroup_availability: cg_avail,

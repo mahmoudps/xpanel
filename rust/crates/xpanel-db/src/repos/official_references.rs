@@ -8,9 +8,7 @@ use crate::schema::{
     reviewed_migrations,
 };
 use crate::sql_lexer::{SegmentKind, lex_sql};
-use crate::validation::{
-    assert_id, assert_line, now_iso, parse_iso_ms, sha256_hex,
-};
+use crate::validation::{assert_id, assert_line, now_iso, parse_iso_ms, sha256_hex};
 use crate::{OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -210,7 +208,9 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
     let mut legacy_rows = Vec::new();
     {
         let mut stmt = conn
-            .prepare("SELECT job_id, reference_code, updated_at FROM job_runtime_leases ORDER BY job_id")
+            .prepare(
+                "SELECT job_id, reference_code, updated_at FROM job_runtime_leases ORDER BY job_id",
+            )
             .map_db()?;
         let rows = stmt
             .query_map([], |r| {
@@ -326,8 +326,10 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
 }
 
 pub fn initialize_operational_metadata(db: &Db) -> Result<OperationalInitResult> {
-    if !is_reviewed_operational_migration_set(reviewed_migrations(), OperationalMigrationMode::Complete)
-    {
+    if !is_reviewed_operational_migration_set(
+        reviewed_migrations(),
+        OperationalMigrationMode::Complete,
+    ) {
         return Err(fail_precondition(
             "this operational implementation supports only the reviewed migration set",
         ));
@@ -585,7 +587,8 @@ pub fn reserve_legacy_job_reference_repair(
             });
         }
 
-        let job: Option<(String, String, Option<String>, String, String, Option<String>)> = tx
+        type LegacyJobRow = (String, String, Option<String>, String, String, Option<String>);
+        let job: Option<LegacyJobRow> = tx
             .query_row(
                 "SELECT j.id, j.kind, j.account_id, j.actor, j.created_at, l.reference_code
                  FROM jobs j LEFT JOIN job_runtime_leases l ON l.job_id=j.id WHERE j.id=?1",
@@ -686,7 +689,7 @@ pub fn confirm_legacy_job_reference_repair(
     db.transaction(|tx| {
         require_operational_identity_tx(tx, mode)?;
 
-        let row: Option<(
+        type LegacyRepairRow = (
             String,
             String,
             String,
@@ -697,7 +700,8 @@ pub fn confirm_legacy_job_reference_repair(
             String,
             Option<String>,
             Option<String>,
-        )> = tx
+        );
+        let row: Option<LegacyRepairRow> = tx
             .query_row(
                 "SELECT id, job_id, request_key, principal_id, reason, original_reference,
                         request_fingerprint, state, intent_event_uid, intent_entry_hash

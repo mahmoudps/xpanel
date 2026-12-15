@@ -2,7 +2,6 @@ import { ArrowRight, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import {
-  Button,
   ErrorState,
   LiveReadState,
   PageHeader,

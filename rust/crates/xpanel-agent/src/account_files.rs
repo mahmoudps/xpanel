@@ -223,7 +223,10 @@ impl AccountFileRunner {
             request,
         };
         let stdin_json = serde_json::to_string(&payload).map_err(|e| {
-            xpanel_err(ErrorCode::Validation, format!("failed encoding helper payload: {e}"))
+            xpanel_err(
+                ErrorCode::Validation,
+                format!("failed encoding helper payload: {e}"),
+            )
         })?;
         if stdin_json.len() > MAX_HELPER_STDIN_BYTES {
             return Err(xpanel_err(
@@ -289,8 +292,8 @@ impl AccountFileRunner {
                         "confined file helper emitted non-UTF-8 output",
                     )
                 })?;
-                let envelope: HelperResponseEnvelope =
-                    serde_json::from_str(stdout_str.trim()).map_err(|_| {
+                let envelope: HelperResponseEnvelope = serde_json::from_str(stdout_str.trim())
+                    .map_err(|_| {
                         xpanel_err(
                             ErrorCode::ConfigTestFailed,
                             "confined file helper returned malformed JSON",
@@ -492,12 +495,13 @@ async fn preflight_account_cgroup(uid: u32, cgroup_path: &str) -> Result<()> {
             "the unified cgroup v2 hierarchy is required",
         ));
     }
-    let ctrls_raw = fs::read_to_string(format!("{cgroup_path}/cgroup.controllers")).map_err(|_| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            "account cgroup controllers unreadable",
-        )
-    })?;
+    let ctrls_raw =
+        fs::read_to_string(format!("{cgroup_path}/cgroup.controllers")).map_err(|_| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "account cgroup controllers unreadable",
+            )
+        })?;
     let ctrls: BTreeSet<&str> = ctrls_raw.split_whitespace().collect();
     if !["cpu", "memory", "pids", "io"]
         .iter()
@@ -530,9 +534,8 @@ pub fn read_installed_helper_digest(binary_path: &Path) -> Result<Option<String>
         ));
     }
     let mut raw = String::new();
-    f.read_to_string(&mut raw).map_err(|_| {
-        xpanel_err(ErrorCode::PreconditionFailed, "helper digest unreadable")
-    })?;
+    f.read_to_string(&mut raw)
+        .map_err(|_| xpanel_err(ErrorCode::PreconditionFailed, "helper digest unreadable"))?;
     let token = raw.split_whitespace().next().unwrap_or("").trim();
     if !is_hex_64(token) {
         return Err(xpanel_err(
@@ -550,9 +553,9 @@ pub fn verify_helper_binary(binary_path: &Path, expected_sha256: Option<&str>) -
             "helper binary path must be a canonical absolute Linux path",
         ));
     }
-    let parent = binary_path.parent().ok_or_else(|| {
-        xpanel_err(ErrorCode::PreconditionFailed, "helper path lacks parent")
-    })?;
+    let parent = binary_path
+        .parent()
+        .ok_or_else(|| xpanel_err(ErrorCode::PreconditionFailed, "helper path lacks parent"))?;
     assert_root_owned_agent_path(parent)?;
     let meta = fs::symlink_metadata(binary_path).map_err(|_| {
         xpanel_err(
@@ -652,9 +655,9 @@ pub fn parse_file_request(body: RawFileBody) -> Result<(AccountFileRequest, Opti
             path: body.path.unwrap_or_default(),
         },
         "write" => {
-            let content = body.content.ok_or_else(|| {
-                xpanel_err(ErrorCode::Validation, "write content is required")
-            })?;
+            let content = body
+                .content
+                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "write content is required"))?;
             AccountFileRequest::Write {
                 path: body.path.unwrap_or_default(),
                 content,
@@ -663,9 +666,9 @@ pub fn parse_file_request(body: RawFileBody) -> Result<(AccountFileRequest, Opti
             }
         }
         "put-bytes" => {
-            let content_base64 = body.content_base64.ok_or_else(|| {
-                xpanel_err(ErrorCode::Validation, "binary content is required")
-            })?;
+            let content_base64 = body
+                .content_base64
+                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "binary content is required"))?;
             AccountFileRequest::PutBytes {
                 path: body.path.unwrap_or_default(),
                 content_base64,

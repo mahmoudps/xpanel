@@ -9,7 +9,7 @@ const spaSmoke = (id, shard, surface) => ({
   output: { kind: 'directory', prefix: id },
 })
 export const BROWSER_ACCEPTANCE = Object.freeze([
-  { id: 'application', shard: 1, command: ['pnpm', 'test:browser'], env: {}, output: { kind: 'environment', key: 'XPANEL_BROWSER_OUTPUT', prefix: 'browser' } },
+  { id: 'application', shard: 1, command: ['node', 'scripts/test-browser.mjs'], env: {}, output: { kind: 'environment', key: 'XPANEL_BROWSER_OUTPUT', prefix: 'browser' } },
   spaSmoke('spa-xpanel', 1, 'xpanel'),
   spaSmoke('spa-xwhm', 2, 'xwhm'),
   spaSmoke('spa-xmail', 3, 'xmail'),
@@ -22,7 +22,7 @@ export function validateManifest(entries = BROWSER_ACCEPTANCE) {
     if (!REQUIRED_IDS.includes(entry.id) || seen.has(entry.id)) throw new Error('Unknown or duplicate acceptance ID')
     seen.add(entry.id)
     if (!Number.isInteger(entry.shard) || entry.shard < 1 || entry.shard > SHARD_COUNT) throw new Error('Invalid acceptance shard')
-    if (!Array.isArray(entry.command) || !['node', 'pnpm'].includes(entry.command[0]) || !entry.command.every(arg => typeof arg === 'string' && arg.length > 0)) throw new Error('Invalid acceptance command')
+    if (!Array.isArray(entry.command) || entry.command[0] !== 'node' || !entry.command.every(arg => typeof arg === 'string' && arg.length > 0)) throw new Error('Invalid acceptance command')
     if (!entry.output || !['directory', 'file', 'vitest', 'environment'].includes(entry.output.kind) || !/^[a-z0-9-]+$/.test(entry.output.prefix) || outputs.has(entry.output.prefix)) throw new Error('Invalid or duplicate acceptance output')
     outputs.add(entry.output.prefix)
   }

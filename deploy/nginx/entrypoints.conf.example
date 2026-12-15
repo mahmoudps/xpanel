@@ -1,7 +1,7 @@
 # Example only. Review with `nginx -t` on the target host before installation.
 # Include this file from the nginx http context. Replace the documentation IP,
 # names, SPA root and certificate paths with the reviewed deployment configuration.
-# Use an explicit public address, not a wildcard that conflicts with a legacy
+# Use an explicit public address, not a wildcard that conflicts with an existing
 # loopback listener. Never expose private HTTP ports through the firewall.
 # This static example is not an installed certificate or readiness claim.
 # The optional management-tls lifecycle renders its own dedicated files; do not

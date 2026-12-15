@@ -6,8 +6,8 @@ use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::ports::{
-    AgentDbPort, HostMetricsObservation, is_account_home, is_valid_domain_name, is_valid_username,
-    now_iso_millis_utc, now_iso_utc, AccountRecord, PlanRecord,
+    AccountRecord, AgentDbPort, HostMetricsObservation, PlanRecord, is_account_home,
+    is_valid_domain_name, is_valid_username, now_iso_millis_utc, now_iso_utc,
 };
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 use serde::{Deserialize, Serialize};
@@ -272,13 +272,13 @@ fn is_whole_disk(name: &str) -> bool {
                 && rest.bytes().all(|b| b.is_ascii_lowercase());
         }
     }
-    if let Some(rest) = name.strip_prefix("nvme") {
-        if let Some((ctrl, ns)) = rest.split_once('n') {
-            return !ctrl.is_empty()
-                && ctrl.bytes().all(|b| b.is_ascii_digit())
-                && !ns.is_empty()
-                && ns.bytes().all(|b| b.is_ascii_digit());
-        }
+    if let Some(rest) = name.strip_prefix("nvme")
+        && let Some((ctrl, ns)) = rest.split_once('n')
+    {
+        return !ctrl.is_empty()
+            && ctrl.bytes().all(|b| b.is_ascii_digit())
+            && !ns.is_empty()
+            && ns.bytes().all(|b| b.is_ascii_digit());
     }
     if let Some(rest) = name.strip_prefix("mmcblk") {
         return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
@@ -493,7 +493,9 @@ impl HostMetricsService {
                 .map(|p| acc.effective_resources(p));
             let memory_limit_mb = eff
                 .as_ref()
-                .map(|r| serde_json::to_value(r.memory_mb).unwrap_or(serde_json::json!("unlimited")))
+                .map(|r| {
+                    serde_json::to_value(r.memory_mb).unwrap_or(serde_json::json!("unlimited"))
+                })
                 .unwrap_or_else(|| serde_json::json!("unlimited"));
             let pids_limit = eff
                 .as_ref()
@@ -549,10 +551,9 @@ impl HostMetricsService {
                     entries
                         .flatten()
                         .filter(|e| {
-                            e.file_name()
-                                .to_str()
-                                .map(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                                .unwrap_or(false)
+                            e.file_name().to_str().is_some_and(|s| {
+                                !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+                            })
                         })
                         .count() as u64
                 })
@@ -560,12 +561,12 @@ impl HostMetricsService {
         );
 
         let mut obs = HostMetricsObservation::default();
-        if let Ok(Some(load_text)) = load_res {
-            if let Ok(l) = parse_loadavg(&load_text) {
-                obs.load1 = Some(l.load1);
-                obs.load5 = Some(l.load5);
-                obs.load15 = Some(l.load15);
-            }
+        if let Ok(Some(load_text)) = load_res
+            && let Ok(l) = parse_loadavg(&load_text)
+        {
+            obs.load1 = Some(l.load1);
+            obs.load5 = Some(l.load5);
+            obs.load15 = Some(l.load15);
         }
         if let Ok(Some(mem_text)) = mem_res {
             if let Ok(m) = parse_meminfo(&mem_text) {
@@ -575,28 +576,25 @@ impl HostMetricsService {
             if let (Some(st), Some(sf)) = (
                 parse_meminfo_kb(&mem_text, "SwapTotal"),
                 parse_meminfo_kb(&mem_text, "SwapFree"),
-            ) {
-                if sf <= st {
-                    obs.swap_total_bytes = Some(st);
-                    obs.swap_free_bytes = Some(sf);
-                }
+            ) && sf <= st
+            {
+                obs.swap_total_bytes = Some(st);
+                obs.swap_free_bytes = Some(sf);
             }
         }
-        if let Ok(df) = df_res {
-            if df.ok {
-                if let Ok(parsed) = parse_df(&df.stdout) {
-                    if parsed.mount == "/" {
-                        obs.disk_total_bytes = Some(parsed.total_bytes);
-                        obs.disk_used_bytes = Some(parsed.used_bytes);
-                        obs.disk_available_bytes = Some(parsed.available_bytes);
-                    }
-                }
-            }
+        if let Ok(df) = df_res
+            && df.ok
+            && let Ok(parsed) = parse_df(&df.stdout)
+            && parsed.mount == "/"
+        {
+            obs.disk_total_bytes = Some(parsed.total_bytes);
+            obs.disk_used_bytes = Some(parsed.used_bytes);
+            obs.disk_available_bytes = Some(parsed.available_bytes);
         }
-        if let Ok(Some(cnt)) = proc_count {
-            if cnt > 0 {
-                obs.processes = Some(cnt);
-            }
+        if let Ok(Some(cnt)) = proc_count
+            && cnt > 0
+        {
+            obs.processes = Some(cnt);
         }
 
         let cpu_ticks = stat_res.ok().flatten().and_then(|s| parse_cpu_ticks(&s));
@@ -620,8 +618,8 @@ impl HostMetricsService {
                     let mut total_ops = 0u64;
                     let mut total_wait_ms = 0u64;
                     for (name, cur) in &disk_map {
-                        if let Some(prev) = prev_map.get(name) {
-                            if let (
+                        if let Some(prev) = prev_map.get(name)
+                            && let (
                                 Some(reads),
                                 Some(writes),
                                 Some(read_ms),
@@ -633,27 +631,27 @@ impl HostMetricsService {
                                 cur.read_ms.checked_sub(prev.read_ms),
                                 cur.write_ms.checked_sub(prev.write_ms),
                                 cur.busy_ms.checked_sub(prev.busy_ms),
-                            ) {
-                                total_ops = total_ops.saturating_add(reads + writes);
-                                total_wait_ms = total_wait_ms.saturating_add(read_ms + write_ms);
-                                let round2 = |v: f64| (v * 100.0).round() / 100.0;
-                                devices.push(DiskDeviceLatency {
-                                    name: name.clone(),
-                                    read_await_ms: if reads > 0 {
-                                        Some(round2(read_ms as f64 / reads as f64))
-                                    } else {
-                                        None
-                                    },
-                                    write_await_ms: if writes > 0 {
-                                        Some(round2(write_ms as f64 / writes as f64))
-                                    } else {
-                                        None
-                                    },
-                                    util_percent: round2(
-                                        ((busy_ms as f64 / elapsed_ms) * 100.0).min(100.0),
-                                    ),
-                                });
-                            }
+                            )
+                        {
+                            total_ops = total_ops.saturating_add(reads + writes);
+                            total_wait_ms = total_wait_ms.saturating_add(read_ms + write_ms);
+                            let round2 = |v: f64| (v * 100.0).round() / 100.0;
+                            devices.push(DiskDeviceLatency {
+                                name: name.clone(),
+                                read_await_ms: if reads > 0 {
+                                    Some(round2(read_ms as f64 / reads as f64))
+                                } else {
+                                    None
+                                },
+                                write_await_ms: if writes > 0 {
+                                    Some(round2(write_ms as f64 / writes as f64))
+                                } else {
+                                    None
+                                },
+                                util_percent: round2(
+                                    ((busy_ms as f64 / elapsed_ms) * 100.0).min(100.0),
+                                ),
+                            });
                         }
                     }
                     if !devices.is_empty() {
@@ -681,8 +679,7 @@ impl HostMetricsService {
 
         let should_prune = st
             .last_pruned
-            .map(|p| now_inst.duration_since(p) >= Duration::from_secs(3600))
-            .unwrap_or(true);
+            .is_none_or(|p| now_inst.duration_since(p) >= Duration::from_secs(3600));
         if should_prune {
             st.last_pruned = Some(now_inst);
         }
@@ -738,19 +735,23 @@ impl HostMetricsCollector for HostMetricsService {
                 })?;
             rt.block_on(fut)?
         };
-        serde_json::to_value(obs)
-            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, format!("serialize error: {e}")))
+        serde_json::to_value(obs).map_err(|e| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!("serialize error: {e}"),
+            )
+        })
     }
 }
 
 fn parse_psi_avg10(line: &str) -> Option<f64> {
     for part in line.split_whitespace() {
-        if let Some(raw) = part.strip_prefix("avg10=") {
-            if let Ok(v) = raw.parse::<f64>() {
-                if v.is_finite() && v >= 0.0 {
-                    return Some(v);
-                }
-            }
+        if let Some(raw) = part.strip_prefix("avg10=")
+            && let Ok(v) = raw.parse::<f64>()
+            && v.is_finite()
+            && v >= 0.0
+        {
+            return Some(v);
         }
     }
     None
@@ -819,12 +820,11 @@ pub async fn build_host_info(
             "/home".to_string(),
         ])
         .await;
-    if let Ok(res) = home_df {
-        if res.ok {
-            if let Ok(parsed) = parse_df(&res.stdout) {
-                home_on_root = parsed.mount == "/" || parsed.filesystem == disk.filesystem;
-            }
-        }
+    if let Ok(res) = home_df
+        && res.ok
+        && let Ok(parsed) = parse_df(&res.stdout)
+    {
+        home_on_root = parsed.mount == "/" || parsed.filesystem == disk.filesystem;
     }
 
     let mut inodes: Option<HostInodes> = None;
@@ -836,15 +836,14 @@ pub async fn build_host_info(
             "/home".to_string(),
         ])
         .await;
-    if let Ok(res) = inode_df {
-        if res.ok {
-            if let Ok(parsed) = parse_df_inodes(&res.stdout) {
-                if parsed.mount == "/" {
-                    home_on_root = true;
-                }
-                inodes = Some(parsed);
-            }
+    if let Ok(res) = inode_df
+        && res.ok
+        && let Ok(parsed) = parse_df_inodes(&res.stdout)
+    {
+        if parsed.mount == "/" {
+            home_on_root = true;
         }
+        inodes = Some(parsed);
     }
 
     let mut body = serde_json::json!({
@@ -858,7 +857,10 @@ pub async fn build_host_info(
     });
     if let Some(map) = body.as_object_mut() {
         if let Some(ino) = inodes {
-            map.insert("inodes".into(), serde_json::to_value(ino).unwrap_or_default());
+            map.insert(
+                "inodes".into(),
+                serde_json::to_value(ino).unwrap_or_default(),
+            );
         }
         if home_on_root {
             map.insert("homeOnRoot".into(), serde_json::Value::Bool(true));
@@ -866,14 +868,16 @@ pub async fn build_host_info(
         if let Some(certs) = identity.get("certificates").cloned() {
             map.insert("certificates".into(), certs);
         }
-        if !config_checks.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        if config_checks.as_object().is_some_and(|o| !o.is_empty()) {
             map.insert("configChecks".into(), config_checks);
         }
     }
     Ok(body)
 }
 
-async fn read_host_disk_inventory(executor: &LinuxHostExecutor) -> (Vec<HostDisk>, serde_json::Value) {
+async fn read_host_disk_inventory(
+    executor: &LinuxHostExecutor,
+) -> (Vec<HostDisk>, serde_json::Value) {
     let sampled_at = now_iso_utc();
     let mountinfo = executor
         .read_file("/proc/self/mountinfo")
@@ -996,19 +1000,18 @@ async fn read_host_identity(
             }
         }
     }
-    if let Ok(Some(up)) = executor.read_file("/proc/uptime").await {
-        if let Some(secs) = up
+    if let Ok(Some(up)) = executor.read_file("/proc/uptime").await
+        && let Some(secs) = up
             .split_whitespace()
             .next()
             .and_then(|s| s.parse::<f64>().ok())
-        {
-            if secs.is_finite() && secs >= 0.0 {
-                map.insert(
-                    "uptimeSeconds".into(),
-                    serde_json::json!(secs.floor() as u64),
-                );
-            }
-        }
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        map.insert(
+            "uptimeSeconds".into(),
+            serde_json::json!(secs.floor() as u64),
+        );
     }
     if let Ok(u) = executor
         .run_command(&["/usr/bin/uname".to_string(), "-r".to_string()])
@@ -1020,24 +1023,20 @@ async fn read_host_identity(
         }
     }
     for bin in ["/usr/bin/hostname", "/bin/hostname"] {
-        if Path::new(bin).exists() {
-            if let Ok(h) = executor
+        if Path::new(bin).exists()
+            && let Ok(h) = executor
                 .run_command(&[bin.to_string(), "-f".to_string()])
                 .await
-            {
-                let name = h.stdout.trim();
-                if !name.is_empty() {
-                    map.insert("hostname".into(), serde_json::json!(name));
-                    break;
-                }
+        {
+            let name = h.stdout.trim();
+            if !name.is_empty() {
+                map.insert("hostname".into(), serde_json::json!(name));
+                break;
             }
         }
     }
     if let Ok(Some(cpu)) = executor.read_file("/proc/cpuinfo").await {
-        let cores = cpu
-            .lines()
-            .filter(|l| l.starts_with("processor"))
-            .count();
+        let cores = cpu.lines().filter(|l| l.starts_with("processor")).count();
         if cores > 0 {
             map.insert("cores".into(), serde_json::json!(cores));
         }
@@ -1046,10 +1045,9 @@ async fn read_host_identity(
             .find(|l| l.starts_with("model name"))
             .and_then(|l| l.split_once(':'))
             .map(|(_, v)| v.trim().to_string())
+            && !model.is_empty()
         {
-            if !model.is_empty() {
-                map.insert("model".into(), serde_json::json!(model));
-            }
+            map.insert("model".into(), serde_json::json!(model));
         }
     }
     if let Ok(Some(ver)) = executor.read_file("/opt/xpanel/VERSION").await {
@@ -1057,10 +1055,10 @@ async fn read_host_identity(
         if !v.is_empty() {
             map.insert("version".into(), serde_json::json!(v));
         }
-    } else if let Ok(v) = std::env::var("XPANEL_VERSION") {
-        if !v.trim().is_empty() {
-            map.insert("version".into(), serde_json::json!(v.trim()));
-        }
+    } else if let Ok(v) = std::env::var("XPANEL_VERSION")
+        && !v.trim().is_empty()
+    {
+        map.insert("version".into(), serde_json::json!(v.trim()));
     }
     for path in [
         "/sys/fs/cgroup/xpanel.slice/cgroup.subtree_control",
@@ -1089,25 +1087,29 @@ async fn read_host_config_checks(executor: &LinuxHostExecutor) -> serde_json::Va
     let at = now_iso_utc();
     let mut map = serde_json::Map::new();
     for bin in ["/usr/sbin/nginx", "/usr/bin/nginx"] {
-        if Path::new(bin).exists() {
-            if let Ok(res) = executor
+        if Path::new(bin).exists()
+            && let Ok(res) = executor
                 .run_command(&[bin.to_string(), "-t".to_string()])
                 .await
-            {
-                map.insert("nginx".into(), serde_json::json!({ "ok": res.ok, "at": at }));
-                break;
-            }
+        {
+            map.insert(
+                "nginx".into(),
+                serde_json::json!({ "ok": res.ok, "at": at }),
+            );
+            break;
         }
     }
     for bin in ["/usr/sbin/apachectl", "/usr/sbin/apache2ctl"] {
-        if Path::new(bin).exists() {
-            if let Ok(res) = executor
+        if Path::new(bin).exists()
+            && let Ok(res) = executor
                 .run_command(&[bin.to_string(), "configtest".to_string()])
                 .await
-            {
-                map.insert("apache".into(), serde_json::json!({ "ok": res.ok, "at": at }));
-                break;
-            }
+        {
+            map.insert(
+                "apache".into(),
+                serde_json::json!({ "ok": res.ok, "at": at }),
+            );
+            break;
         }
     }
     serde_json::Value::Object(map)
@@ -1340,19 +1342,19 @@ pub async fn restart_host_service(
     os: &SupportedOs,
 ) -> Result<HostServiceStatus> {
     let services = read_host_services(executor).await?;
-    let current = services
-        .into_iter()
-        .find(|s| s.id == id)
-        .ok_or_else(|| {
-            xpanel_err(
-                ErrorCode::NotFound,
-                "that service is not one of the services this panel restarts",
-            )
-        })?;
+    let current = services.into_iter().find(|s| s.id == id).ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::NotFound,
+            "that service is not one of the services this panel restarts",
+        )
+    })?;
     let Some(unit) = current.unit.as_deref() else {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
-            format!("{} is not installed or unchecked on this server", current.label),
+            format!(
+                "{} is not installed or unchecked on this server",
+                current.label
+            ),
         ));
     };
 
@@ -1577,15 +1579,14 @@ pub async fn observe_user_quota(
         ])
         .await?;
     let line = q.stdout.trim();
-    let status = if line.ends_with("is on (enforced)")
-        || (fstype != "xfs" && line.ends_with("is on"))
-    {
-        "enabled"
-    } else if line.ends_with("is off") || line.ends_with("is on (accounting)") {
-        "disabled"
-    } else {
-        "unavailable"
-    };
+    let status =
+        if line.ends_with("is on (enforced)") || (fstype != "xfs" && line.ends_with("is on")) {
+            "enabled"
+        } else if line.ends_with("is off") || line.ends_with("is on (accounting)") {
+            "disabled"
+        } else {
+            "unavailable"
+        };
     Ok(serde_json::json!({
         "filesystem": fs_path,
         "source": source,
@@ -1606,11 +1607,7 @@ pub async fn read_quota_usage(executor: &LinuxHostExecutor, home: &str) -> Quota
         };
     };
     let Ok(report) = executor
-        .run_command(&[
-            "/usr/sbin/repquota".to_string(),
-            "-u".to_string(),
-            mount,
-        ])
+        .run_command(&["/usr/sbin/repquota".to_string(), "-u".to_string(), mount])
         .await
     else {
         return QuotaUsageRead {
@@ -1705,8 +1702,7 @@ impl BandwidthMeterService {
         let snapshot = self.store.read_snapshot()?;
         let plans_by_id: BTreeMap<&str, &crate::ports::PlanRecord> =
             snapshot.plans.iter().map(|p| (p.id.as_str(), p)).collect();
-        let ledger: Option<BandwidthLedger> =
-            read_json_if_exists(&self.ledger_path).ok().flatten();
+        let ledger: Option<BandwidthLedger> = read_json_if_exists(&self.ledger_path).ok().flatten();
 
         let mut accounts_out = Vec::with_capacity(snapshot.accounts.len());
         for acc in &snapshot.accounts {
@@ -1737,7 +1733,11 @@ impl BandwidthMeterService {
                 } else {
                     (None, None, None, None)
                 }
-            } else if ledger.as_ref().and_then(|l| l.updated_at.as_ref()).is_some() {
+            } else if ledger
+                .as_ref()
+                .and_then(|l| l.updated_at.as_ref())
+                .is_some()
+            {
                 (
                     Some(BandwidthTotals::default()),
                     Some(BandwidthTotals::default()),
@@ -1779,7 +1779,7 @@ impl BandwidthMeterService {
                 "limitBytes": limit_bytes,
                 "usedPercent": used_percent,
                 "limitState": limit_state,
-                "enforced": plan.map(|p| p.enforce_bandwidth).unwrap_or(false),
+                "enforced": plan.is_some_and(|p| p.enforce_bandwidth),
                 "limited": acc.extra.bandwidth_limited_month.is_some(),
                 "customLimit": acc.extra.limits.as_ref().and_then(|l| l.resources.as_ref()).and_then(|r| r.bandwidth_mb_month).is_some(),
                 "reliefThrough": relief,
@@ -1833,7 +1833,7 @@ impl BandwidthMeterService {
 }
 
 fn ledger_writable(path: &Path) -> bool {
-    path.parent().map(|p| p.exists()).unwrap_or(false)
+    path.parent().is_some_and(|p| p.exists())
 }
 
 pub async fn read_account_usage(
@@ -1858,11 +1858,11 @@ pub async fn read_account_usage(
                     unit,
                 ])
                 .await
+                && res.ok
+                && res.stdout.trim() == "active"
             {
-                if res.ok && res.stdout.trim() == "active" {
-                    php_version = Some((*ver).to_string());
-                    break;
-                }
+                php_version = Some((*ver).to_string());
+                break;
             }
         }
         if let Ok(du) = executor
@@ -1873,17 +1873,14 @@ pub async fn read_account_usage(
                 home.to_string(),
             ])
             .await
+            && du.ok
+            && let Some(bytes) = du
+                .stdout
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
         {
-            if du.ok {
-                if let Some(bytes) = du
-                    .stdout
-                    .split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                {
-                    disk_bytes = Some(bytes);
-                }
-            }
+            disk_bytes = Some(bytes);
         }
         if let Ok(Some(slice)) = executor.read_slice_metrics(uid).await {
             memory_bytes = Some(slice.memory_current_bytes);
@@ -1900,29 +1897,25 @@ pub async fn read_account_usage(
         "ioEnforced": null,
     });
 
-    if let Ok(report) = bandwidth.report().await {
-        if report.get("state").and_then(|v| v.as_str()) != Some("unavailable") {
-            if let Some(accounts) = report.get("accounts").and_then(|v| v.as_array()) {
-                if let Some(row) = accounts
-                    .iter()
-                    .find(|r| r.get("username").and_then(|u| u.as_str()) == Some(username))
-                {
-                    if let Some(obj) = out.as_object_mut() {
-                        obj.insert(
-                            "bandwidthMonth".into(),
-                            serde_json::json!({
-                                "month": report.get("month").cloned().unwrap_or_default(),
-                                "totalBytes": row.get("totalBytes").cloned().unwrap_or(serde_json::Value::Null),
-                                "limitBytes": row.get("limitBytes").cloned().unwrap_or(serde_json::Value::Null),
-                                "usedPercent": row.get("usedPercent").cloned().unwrap_or(serde_json::Value::Null),
-                                "enforced": row.get("enforced").cloned().unwrap_or(serde_json::Value::Bool(false)),
-                                "limited": row.get("limited").cloned().unwrap_or(serde_json::Value::Bool(false)),
-                            }),
-                        );
-                    }
-                }
-            }
-        }
+    if let Ok(report) = bandwidth.report().await
+        && report.get("state").and_then(|v| v.as_str()) != Some("unavailable")
+        && let Some(accounts) = report.get("accounts").and_then(|v| v.as_array())
+        && let Some(row) = accounts
+            .iter()
+            .find(|r| r.get("username").and_then(|u| u.as_str()) == Some(username))
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert(
+            "bandwidthMonth".into(),
+            serde_json::json!({
+                "month": report.get("month").cloned().unwrap_or_default(),
+                "totalBytes": row.get("totalBytes").cloned().unwrap_or(serde_json::Value::Null),
+                "limitBytes": row.get("limitBytes").cloned().unwrap_or(serde_json::Value::Null),
+                "usedPercent": row.get("usedPercent").cloned().unwrap_or(serde_json::Value::Null),
+                "enforced": row.get("enforced").cloned().unwrap_or(serde_json::Value::Bool(false)),
+                "limited": row.get("limited").cloned().unwrap_or(serde_json::Value::Bool(false)),
+            }),
+        );
     }
     out
 }
@@ -1959,7 +1952,12 @@ pub fn probe_dkim_outcome() -> serde_json::Value {
         {
             let selector = line.split_whitespace().find_map(|tok| {
                 tok.strip_prefix("s=")
-                    .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_' && c != '-').to_string())
+                    .map(|s| {
+                        s.trim_matches(|c: char| {
+                            !c.is_ascii_alphanumeric() && c != '.' && c != '_' && c != '-'
+                        })
+                        .to_string()
+                    })
                     .filter(|s| !s.is_empty())
             });
             found = Some(("signing".to_string(), selector));
@@ -1986,8 +1984,8 @@ pub fn probe_dkim_outcome() -> serde_json::Value {
                 // Check via runuser -u postfix if available
                 let mut ok = false;
                 for bin in ["/usr/sbin/runuser", "/usr/bin/runuser"] {
-                    if Path::new(bin).exists() {
-                        if let Ok(out) = std::process::Command::new(bin)
+                    if Path::new(bin).exists()
+                        && let Ok(out) = std::process::Command::new(bin)
                             .args([
                                 "-u",
                                 "postfix",
@@ -2000,10 +1998,9 @@ pub fn probe_dkim_outcome() -> serde_json::Value {
                                 OPENDKIM_SOCKET_PATH,
                             ])
                             .status()
-                        {
-                            ok = out.success();
-                            break;
-                        }
+                    {
+                        ok = out.success();
+                        break;
                     }
                 }
                 if ok { "signing" } else { "refused" }
@@ -2025,10 +2022,7 @@ pub async fn read_opendkim_public_material(
         return Ok(None);
     };
     let parsed: serde_json::Value = serde_json::from_str(&signing_raw).unwrap_or_default();
-    let Some(mat) = parsed
-        .get("domains")
-        .and_then(|d| d.get(&domain))
-    else {
+    let Some(mat) = parsed.get("domains").and_then(|d| d.get(&domain)) else {
         return Ok(None);
     };
     let Some(selector) = mat.get("selector").and_then(|v| v.as_str()) else {
@@ -2077,10 +2071,10 @@ pub async fn read_host_addresses(executor: &LinuxHostExecutor) -> Vec<String> {
         for iface in parsed {
             if let Some(infos) = iface.get("addr_info").and_then(|v| v.as_array()) {
                 for info in infos {
-                    if let Some(local) = info.get("local").and_then(|v| v.as_str()) {
-                        if !local.is_empty() {
-                            addresses.push(local.to_string());
-                        }
+                    if let Some(local) = info.get("local").and_then(|v| v.as_str())
+                        && !local.is_empty()
+                    {
+                        addresses.push(local.to_string());
                     }
                 }
             }
@@ -2145,12 +2139,9 @@ pub fn probe_host_capabilities_with_evidence(
         "/usr/lib/python3.12/site-packages/radicale/__init__.py",
     ];
 
-    let awstats_ready = any(&awstats_bins)
-        && present("/usr/bin/perl")
-        && evidence.awstats_ok
-        && all(&stats_runner);
-    let webalizer_ready =
-        present(webalizer_bin) && evidence.webalizer_ok && all(&stats_runner);
+    let awstats_ready =
+        any(&awstats_bins) && present("/usr/bin/perl") && evidence.awstats_ok && all(&stats_runner);
+    let webalizer_ready = present(webalizer_bin) && evidence.webalizer_ok && all(&stats_runner);
 
     let acme_present = Path::new("/var/lib/xpanel/acme").is_dir()
         || any(&[
@@ -2204,7 +2195,8 @@ pub fn probe_host_capabilities(
         .ok()
         .is_some_and(|raw| parse_net_dev_has_counters(&raw));
     let acme_reachable = Path::new("/var/lib/xpanel/acme").is_dir();
-    let host_jobs = Path::new("/usr/bin/systemctl").exists() && Path::new("/var/lib/xpanel").is_dir();
+    let host_jobs =
+        Path::new("/usr/bin/systemctl").exists() && Path::new("/var/lib/xpanel").is_dir();
     probe_host_capabilities_with_evidence(
         files_ready,
         &HostProbeMeasurements {
@@ -2257,16 +2249,16 @@ pub async fn probe_host_capabilities_measured(
         OsFamily::Rhel => "nginx",
     };
     let mut acme_reachable = false;
-    if Path::new("/var/lib/xpanel/acme").is_dir() {
-        if let Ok(argv_list) = xpanel_os::profiles::acme_traverse_probe_argv(nginx_user) {
-            acme_reachable = true;
-            for argv in argv_list {
-                match executor.run_command(&argv).await {
-                    Ok(res) if res.ok => {}
-                    _ => {
-                        acme_reachable = false;
-                        break;
-                    }
+    if Path::new("/var/lib/xpanel/acme").is_dir()
+        && let Ok(argv_list) = xpanel_os::profiles::acme_traverse_probe_argv(nginx_user)
+    {
+        acme_reachable = true;
+        for argv in argv_list {
+            match executor.run_command(&argv).await {
+                Ok(res) if res.ok => {}
+                _ => {
+                    acme_reachable = false;
+                    break;
                 }
             }
         }
@@ -2282,7 +2274,11 @@ pub async fn probe_host_capabilities_measured(
     let awstats_ok = match awstats_bin {
         None => true,
         Some(bin) => executor
-            .run_command(&["/usr/bin/perl".to_string(), "-c".to_string(), bin.to_string()])
+            .run_command(&[
+                "/usr/bin/perl".to_string(),
+                "-c".to_string(),
+                bin.to_string(),
+            ])
             .await
             .is_ok_and(|r| r.ok),
     };
@@ -2377,9 +2373,7 @@ fn parse_io_max_rows(io_max: &str) -> Option<BTreeMap<String, BTreeMap<String, S
         }
         let mut parts = trimmed.split_whitespace();
         let Some(dev) = parts.next() else { continue };
-        let Some((maj, min)) = dev.split_once(':') else {
-            return None;
-        };
+        let (maj, min) = dev.split_once(':')?;
         if maj.is_empty()
             || !maj.bytes().all(|b| b.is_ascii_digit())
             || min.is_empty()
@@ -2390,9 +2384,7 @@ fn parse_io_max_rows(io_max: &str) -> Option<BTreeMap<String, BTreeMap<String, S
         }
         let mut kv = BTreeMap::new();
         for tok in parts {
-            let Some((k, v)) = tok.split_once('=') else {
-                return None;
-            };
+            let (k, v) = tok.split_once('=')?;
             if !matches!(k, "rbps" | "wbps" | "riops" | "wiops") || kv.contains_key(k) {
                 return None;
             }
@@ -2431,7 +2423,12 @@ fn compare_account_limits(
         }
     };
 
-    check_u64_cap("memory", limits.memory_mb, slice.memory_max.as_deref(), 1024 * 1024);
+    check_u64_cap(
+        "memory",
+        limits.memory_mb,
+        slice.memory_max.as_deref(),
+        1024 * 1024,
+    );
     check_u64_cap("pids", limits.max_processes, slice.pids_max.as_deref(), 1);
 
     if let Limit::Bounded(pct) = limits.cpu_percent {
@@ -2474,10 +2471,9 @@ fn compare_account_limits(
             Some(rows) => {
                 let missing_match = rows.values().any(|kv| {
                     io_caps.iter().any(|(k, l)| match l {
-                        Limit::Bounded(expected) => kv
-                            .get(*k)
-                            .and_then(|s| s.parse::<u64>().ok())
-                            != Some(*expected),
+                        Limit::Bounded(expected) => {
+                            kv.get(*k).and_then(|s| s.parse::<u64>().ok()) != Some(*expected)
+                        }
                         Limit::Unlimited => false,
                     })
                 });
@@ -2547,11 +2543,19 @@ pub async fn observe_host_limits(
     let mut unavailable_accounts = 0usize;
 
     for account in active {
-        let Some(plan) = snapshot.plans.iter().find(|p| p.id == account.account.plan_id) else {
+        let Some(plan) = snapshot
+            .plans
+            .iter()
+            .find(|p| p.id == account.account.plan_id)
+        else {
             unavailable_accounts += 1;
             continue;
         };
-        let slice = executor.read_slice_metrics(account.account.uid).await.ok().flatten();
+        let slice = executor
+            .read_slice_metrics(account.account.uid)
+            .await
+            .ok()
+            .flatten();
         let disk_kb = hard_quotas
             .as_ref()
             .and_then(|m| m.get(&account.account.username).copied());
@@ -2626,7 +2630,11 @@ pub async fn read_server_limits(
     let mut rows = Vec::with_capacity(selected.len());
     for acc in selected {
         let plan = snapshot.plans.iter().find(|p| p.id == acc.account.plan_id);
-        let slice = executor.read_slice_metrics(acc.account.uid).await.ok().flatten();
+        let slice = executor
+            .read_slice_metrics(acc.account.uid)
+            .await
+            .ok()
+            .flatten();
         let disk_kb = hard_quotas
             .as_ref()
             .and_then(|m| m.get(&acc.account.username).copied());
@@ -2662,7 +2670,10 @@ pub async fn evaluate_server_health(
     let mut failing = 0usize;
     let mut warnings = 0usize;
 
-    let load1 = info.get("load").and_then(|l| l.get("load1")).and_then(|v| v.as_f64());
+    let load1 = info
+        .get("load")
+        .and_then(|l| l.get("load1"))
+        .and_then(|v| v.as_f64());
     let cores = info.get("cores").and_then(|v| v.as_f64()).unwrap_or(1.0);
     if let Some(l1) = load1 {
         let high = l1 > cores * 2.0;
@@ -2689,7 +2700,8 @@ pub async fn evaluate_server_health(
             }));
         }
     }
-    let failed_svcs: Vec<&HostServiceStatus> = services.iter().filter(|s| s.state == "failed").collect();
+    let failed_svcs: Vec<&HostServiceStatus> =
+        services.iter().filter(|s| s.state == "failed").collect();
     failing += failed_svcs.len();
     checks.push(serde_json::json!({
         "id": "services",
@@ -2761,7 +2773,11 @@ pub async fn read_account_live_resources(
         bandwidth,
     )
     .await;
-    let slice = executor.read_slice_metrics(account.account.uid).await.ok().flatten();
+    let slice = executor
+        .read_slice_metrics(account.account.uid)
+        .await
+        .ok()
+        .flatten();
     let limits = plan.map(|p| account.effective_resources(p));
     serde_json::json!({
         "observedAt": now_iso_millis_utc(),
@@ -2773,4 +2789,3 @@ pub async fn read_account_live_resources(
         "limits": limits,
     })
 }
-

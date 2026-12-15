@@ -3,8 +3,7 @@
 
 /// Standard FIPS 180-4 SHA-256 initial hash values.
 const H_INIT: [u32; 8] = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 /// Standard FIPS 180-4 SHA-256 round constants.
@@ -103,13 +102,9 @@ impl Sha256 {
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
-    for i in 0..16 {
-        w[i] = u32::from_be_bytes([
-            block[i * 4],
-            block[i * 4 + 1],
-            block[i * 4 + 2],
-            block[i * 4 + 3],
-        ]);
+    let (word_chunks, _) = block.as_chunks::<4>();
+    for (dst, &chunk) in w[..16].iter_mut().zip(word_chunks) {
+        *dst = u32::from_be_bytes(chunk);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -224,12 +219,13 @@ fn encode_with_table(input: &[u8], table: &[u8; 64], pad: bool) -> String {
 
 pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let cleaned = input.trim();
-    if cleaned.len() % 4 != 0 {
+    if !cleaned.len().is_multiple_of(4) {
         return None;
     }
     let bytes = cleaned.as_bytes();
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for &chunk in chunks {
         let mut vals = [0u8; 4];
         let mut pads = 0usize;
         for (i, &c) in chunk.iter().enumerate() {

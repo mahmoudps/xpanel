@@ -4,22 +4,22 @@ use std::convert::Infallible;
 use std::fs;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
-use axum::Router;
 use bytes::Bytes;
-use futures::stream;
 use futures::Stream;
-use serde::de::DeserializeOwned;
+use futures::stream;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -30,23 +30,23 @@ use xpanel_state::lifecycle_admission::{
     LifecycleAdmissionController, LifecycleAdmissionError, WriterAdmissionGuard,
 };
 
-use crate::account_files::{parse_file_request, AccountFileRunner, RawFileBody};
+use crate::account_files::{AccountFileRunner, RawFileBody, parse_file_request};
 use crate::backups::{
-    create_account_backup, create_panel_backup, handle_panel_backup_upload, list_account_backups,
-    list_panel_backups, restore_account_backup, restore_panel_snapshot, BackupRunController,
+    BackupRunController, backup_media_type, create_account_backup, create_panel_backup,
+    handle_panel_backup_upload, list_account_backups, list_panel_backups, restore_account_backup,
+    restore_panel_snapshot,
 };
-use crate::error::{json_no_store, json_response, xpanel_err, AgentProblem};
+use crate::error::{AgentProblem, json_no_store, json_response, xpanel_err};
 use crate::executor::LinuxHostExecutor;
 use crate::firewall_services::{
     execute_service_manager_action, read_bans, read_service_manager, unban_addresses,
 };
 use crate::host_info::{
-    build_host_info, evaluate_server_health, observe_user_quota, probe_dkim_outcome,
-    probe_host_capabilities_measured, read_account_live_resources, read_account_usage,
-    read_host_addresses, read_host_services, read_monitoring_metrics,
-    read_opendkim_public_material, read_quota_usage, read_server_limits,
-    resolve_home_quota_filesystem, restart_host_service, BandwidthMeterService,
-    HostMetricsService,
+    BandwidthMeterService, HostMetricsService, build_host_info, evaluate_server_health,
+    observe_user_quota, probe_dkim_outcome, probe_host_capabilities_measured,
+    read_account_live_resources, read_account_usage, read_host_addresses, read_host_services,
+    read_monitoring_metrics, read_opendkim_public_material, read_quota_usage, read_server_limits,
+    resolve_home_quota_filesystem, restart_host_service,
 };
 use crate::host_ops::{
     account_backup_preview, account_cron_action, account_ftp_sessions, account_network_tool,
@@ -61,12 +61,13 @@ use crate::mail_ops::{
     render_calendar_ics, render_contacts_vcf, render_mobileconfig_xml, resolve_mailbox_context,
 };
 use crate::peer_auth::{
-    assert_account_caller, assert_root_caller, assert_socket_peer_authorized, authenticate_caller,
-    authenticate_service_token, AgentCallerIdentity, CallerRole, VerifiedRequestPeer,
+    AgentCallerIdentity, CallerRole, VerifiedRequestPeer, assert_account_caller,
+    assert_root_caller, assert_socket_peer_authorized, authenticate_caller,
+    authenticate_service_token,
 };
 use crate::ports::{
-    is_valid_domain_name, is_valid_username, now_iso_millis_utc, now_iso_utc, AccountRecord,
-    AgentDbPort, LiveEventScope,
+    AccountRecord, AgentDbPort, LiveEventScope, is_valid_domain_name, is_valid_username,
+    now_iso_millis_utc, now_iso_utc,
 };
 use crate::reconciler::HostReconciler;
 use crate::state_store::FileDesiredStateStore;
@@ -160,7 +161,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route("/host/quota", get(host_quota_handler))
         .route("/host/quota/usage", get(host_quota_usage_handler))
-        .route("/host/quota/initialize", post(host_quota_initialize_handler))
+        .route(
+            "/host/quota/initialize",
+            post(host_quota_initialize_handler),
+        )
         .route("/host/quotas/init", post(host_quota_initialize_handler))
         .route(
             "/host/monitoring/bandwidth",
@@ -180,7 +184,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(host_monitoring_log_rotation_handler),
         )
         .route("/analytics/io", get(analytics_io_handler))
-        .route("/metrics/collect", post(metrics_collect_handler).get(metrics_collect_handler))
+        .route(
+            "/metrics/collect",
+            post(metrics_collect_handler).get(metrics_collect_handler),
+        )
         .route("/host/account-usage", get(host_account_usage_handler))
         .route(
             "/host/workspace/account-folders",
@@ -202,7 +209,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(service_manager_action_handler),
         )
         .route("/host/security/ssh", get(host_security_ssh_handler))
-        .route("/host/security/ssh/keys", get(host_security_ssh_keys_handler))
+        .route(
+            "/host/security/ssh/keys",
+            get(host_security_ssh_keys_handler),
+        )
         .route("/host/ssh/service", post(host_ssh_service_handler))
         .route(
             "/host/security-tools/{*rest}",
@@ -255,9 +265,15 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         // Host mail administration
         .route("/host/mail/queue", get(host_mail_queue_handler))
-        .route("/host/mail/queue/action", post(host_mail_queue_action_handler))
+        .route(
+            "/host/mail/queue/action",
+            post(host_mail_queue_action_handler),
+        )
         .route("/host/mail/log", get(host_mail_log_handler))
-        .route("/host/mail/reports/relayers", get(host_mail_relayers_handler))
+        .route(
+            "/host/mail/reports/relayers",
+            get(host_mail_relayers_handler),
+        )
         .route(
             "/host/mail/reports/sent-summary",
             get(host_mail_sent_summary_handler),
@@ -280,6 +296,15 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/mailx-config/{*rest}",
             get(host_mailx_config_handler).post(host_mailx_config_handler),
         )
+        .route(
+            "/host/mailx/accounts/{username}/boxtrapper",
+            post(host_mailx_boxtrapper_handler),
+        )
+        .route(
+            "/host/mailx/accounts/{username}/list-moderation",
+            post(host_mailx_list_moderation_handler),
+        )
+        .route("/host/tasks/{id}/run", post(host_task_run_handler))
         // Host operational tools, DB profiles, updates & upgrades
         .route(
             "/host/db-profiles",
@@ -304,7 +329,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(host_application_projects_log_handler),
         )
         .route("/host/composer", get(host_composer_handler))
-        .route("/host/composer/jobs/{action}", post(host_composer_job_handler))
+        .route(
+            "/host/composer/jobs/{action}",
+            post(host_composer_job_handler),
+        )
         .route(
             "/host/dns-tools/{*rest}",
             get(host_dns_tools_handler).post(host_dns_tools_handler),
@@ -320,9 +348,18 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route("/host/support/bundle", get(host_support_bundle_handler))
         .route("/host/updates/{action}", post(host_updates_handler))
-        .route("/host/web-stats/process", post(host_web_stats_process_handler))
-        .route("/host/panel-backups", get(panel_backups_list_handler).post(panel_backups_create_handler))
-        .route("/host/panel-backups/upload", post(panel_backups_upload_handler))
+        .route(
+            "/host/web-stats/process",
+            post(host_web_stats_process_handler),
+        )
+        .route(
+            "/host/panel-backups",
+            get(panel_backups_list_handler).post(panel_backups_create_handler),
+        )
+        .route(
+            "/host/panel-backups/upload",
+            post(panel_backups_upload_handler),
+        )
         .route(
             "/host/panel-backups/{file}",
             get(panel_backup_download_handler).delete(panel_backup_delete_handler),
@@ -331,13 +368,19 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/panel-backups/{file}/restore",
             post(panel_backup_restore_handler),
         )
-        .route("/host/backups/runs", get(backup_runs_view_handler).post(backup_runs_start_handler))
+        .route(
+            "/host/backups/runs",
+            get(backup_runs_view_handler).post(backup_runs_start_handler),
+        )
         .route("/host/upgrade", get(upgrade_observe_handler))
         .route("/host/upgrade/status", get(upgrade_status_handler))
         .route("/host/upgrade/preflight", post(upgrade_preflight_handler))
         .route("/host/upgrade/start", post(upgrade_start_handler))
         .route("/host/upgrade/packages", get(upgrade_packages_handler))
-        .route("/host/upgrade/packages/retry", post(upgrade_packages_retry_handler))
+        .route(
+            "/host/upgrade/packages/retry",
+            post(upgrade_packages_retry_handler),
+        )
         // Jobs & DB dumps
         .route("/jobs/{id}/log", get(job_log_handler))
         .route("/jobs/{id}/cancel", post(job_cancel_handler))
@@ -346,7 +389,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/accounts/{username}/files", post(account_files_handler))
         .route("/accounts/{username}/purge", post(account_purge_handler))
         .route("/accounts/{username}/usage", get(account_usage_handler))
-        .route("/accounts/{username}/resources/live", get(account_resources_live_handler))
+        .route(
+            "/accounts/{username}/resources/live",
+            get(account_resources_live_handler),
+        )
         .route(
             "/accounts/{username}/server-information",
             get(account_server_info_handler),
@@ -498,7 +544,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/accounts/{username}/git",
             get(account_git_handler).post(account_git_handler),
         )
-        .route("/accounts/{username}/git/view", get(account_git_view_handler))
+        .route(
+            "/accounts/{username}/git/view",
+            get(account_git_view_handler),
+        )
         .route(
             "/accounts/{username}/images",
             get(account_images_handler).post(account_images_handler),
@@ -564,16 +613,34 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         // Terminal sessions
         .route("/terminal", get(terminal_capability_handler))
         .route("/terminal/sessions", post(terminal_open_handler))
-        .route("/terminal/sessions/{id}/input", post(terminal_input_handler))
-        .route("/terminal/sessions/{id}/resize", post(terminal_resize_handler))
-        .route("/terminal/sessions/{id}/close", post(terminal_close_post_handler))
-        .route("/terminal/sessions/{id}", delete(terminal_close_delete_handler))
+        .route(
+            "/terminal/sessions/{id}/input",
+            post(terminal_input_handler),
+        )
+        .route(
+            "/terminal/sessions/{id}/resize",
+            post(terminal_resize_handler),
+        )
+        .route(
+            "/terminal/sessions/{id}/close",
+            post(terminal_close_post_handler),
+        )
+        .route(
+            "/terminal/sessions/{id}",
+            delete(terminal_close_delete_handler),
+        )
         // Mail & collaboration operations (`xpanel-api::mailbox_op`)
         .route("/mail/op/{op}", post(mail_op_handler))
         // Integrations, webhooks, DynDNS, server packages & transfers
         .route("/integrations/whmcs/module", get(whmcs_module_handler))
-        .route("/integrations/whmcs/provision", post(whmcs_provision_handler))
-        .route("/nic/update", get(nic_update_handler).post(nic_update_handler))
+        .route(
+            "/integrations/whmcs/provision",
+            post(whmcs_provision_handler),
+        )
+        .route(
+            "/nic/update",
+            get(nic_update_handler).post(nic_update_handler),
+        )
         .route("/git/webhook/{wid}", post(git_webhook_handler))
         .route(
             "/server/plugins/{name}/package",
@@ -605,8 +672,14 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
 
     let streaming_routes = Router::new()
         .route("/internal/events", get(internal_events_handler))
-        .route("/terminal/sessions/{id}/stream", get(terminal_stream_handler))
-        .route("/terminal/sessions/{id}/output", get(terminal_stream_handler))
+        .route(
+            "/terminal/sessions/{id}/stream",
+            get(terminal_stream_handler),
+        )
+        .route(
+            "/terminal/sessions/{id}/output",
+            get(terminal_stream_handler),
+        )
         .route(
             "/host/software/containers/log-stream",
             get(host_container_log_stream_handler),
@@ -621,7 +694,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
 
 async fn fallback_not_found(uri: Uri) -> Response {
     AgentProblem::from_xpanel_error(
-        &xpanel_err(ErrorCode::NotFound, format!("Route {} not found", uri.path())),
+        &xpanel_err(
+            ErrorCode::NotFound,
+            format!("Route {} not found", uri.path()),
+        ),
         uri.path().to_string(),
     )
     .into_response()
@@ -674,7 +750,10 @@ async fn verify_service(
     .map_err(|e| RouteError::from_err(e, uri))?
     .ok_or_else(|| {
         RouteError::from_err(
-            xpanel_err(ErrorCode::Forbidden, "unix socket peer verification missing"),
+            xpanel_err(
+                ErrorCode::Forbidden,
+                "unix socket peer verification missing",
+            ),
             uri,
         )
     })?;
@@ -719,11 +798,12 @@ async fn require_account_or_mailbox_scope(
     let _ = verify_service(state, peer, headers, uri).await?;
     let acc = resolve_account_by_username(state, username, uri)?;
     if headers.contains_key("x-xpanel-principal-id") {
-        if let Ok(caller) = authenticate_caller(headers, state.db.as_ref(), state.store.as_ref()).await {
-            assert_account_caller(&caller, &acc, state.db.as_ref(), op_name)
-                .await
-                .map_err(|e| RouteError::from_err(e, uri))?;
-        }
+        let caller = authenticate_caller(headers, state.db.as_ref(), state.store.as_ref())
+            .await
+            .map_err(|e| RouteError::from_err(e, uri))?;
+        assert_account_caller(&caller, &acc, state.db.as_ref(), op_name)
+            .await
+            .map_err(|e| RouteError::from_err(e, uri))?;
     }
     Ok(acc)
 }
@@ -794,7 +874,10 @@ fn parse_json_body<T: DeserializeOwned>(body: &[u8], uri: &Uri) -> RouteResult<T
     })
 }
 
-fn parse_optional_json_body<T: DeserializeOwned + Default>(body: &[u8], uri: &Uri) -> RouteResult<T> {
+fn parse_optional_json_body<T: DeserializeOwned + Default>(
+    body: &[u8],
+    uri: &Uri,
+) -> RouteResult<T> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(T::default());
     }
@@ -825,7 +908,10 @@ fn resolve_account_by_username(
         .map_err(|e| RouteError::from_err(e, uri))?
         .ok_or_else(|| {
             RouteError::from_err(
-                xpanel_err(ErrorCode::NotFound, format!("Account '{username}' not found")),
+                xpanel_err(
+                    ErrorCode::NotFound,
+                    format!("Account '{username}' not found"),
+                ),
                 uri,
             )
         })
@@ -1194,7 +1280,12 @@ async fn host_services_sub_get_handler(
                 "--no-pager".to_string(),
             ])
             .await
-            .map(|r| r.stdout.lines().map(ToString::to_string).collect::<Vec<_>>())
+            .map(|r| {
+                r.stdout
+                    .lines()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         return Ok(json_response(
             StatusCode::OK,
@@ -1354,7 +1445,10 @@ async fn host_quota_initialize_handler(
             return Err(RouteError::from_err(
                 xpanel_err(
                     ErrorCode::PreconditionFailed,
-                    format!("quotacheck failed for {fs_path}: {}", quotacheck.stderr.trim()),
+                    format!(
+                        "quotacheck failed for {fs_path}: {}",
+                        quotacheck.stderr.trim()
+                    ),
                 ),
                 &uri,
             ));
@@ -1424,7 +1518,7 @@ async fn host_monitoring_bandwidth_limits_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: BandwidthLimitsBody = parse_json_body(&body, &uri)?;
     let changes: Vec<(String, Option<String>)> = parsed.limits.into_iter().collect();
-    let _rev = state
+    state
         .store
         .set_bandwidth_limits(&changes, parsed.expected_revision)
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -1889,7 +1983,15 @@ async fn account_usage_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "usage").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "usage",
+    )
+    .await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let usage = read_account_usage(
             &state.executor,
@@ -1912,9 +2014,18 @@ async fn account_resources_live_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "resources.live").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "resources.live",
+    )
+    .await?;
     let plan = state.store.get_plan(&acc.account.plan_id).ok().flatten();
-    let res = read_account_live_resources(&state.executor, &acc, plan.as_ref(), &state.bandwidth).await;
+    let res =
+        read_account_live_resources(&state.executor, &acc, plan.as_ref(), &state.bandwidth).await;
     Ok(json_no_store(StatusCode::OK, &res))
 }
 
@@ -1926,7 +2037,15 @@ async fn account_server_info_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "server_info").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "server_info",
+    )
+    .await?;
     let info = build_host_info(&state.executor, &state.store)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -1952,7 +2071,15 @@ async fn account_traffic_monitor_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "traffic").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "traffic",
+    )
+    .await?;
     let report = state
         .bandwidth
         .report()
@@ -1978,12 +2105,20 @@ async fn account_ssh_keys_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    if method != Method::GET {
-        if let Some(fenced) = check_lifecycle_fence(&state) {
-            return Ok(fenced);
-        }
+    if method != Method::GET
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
     }
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "ssh.keys").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ssh.keys",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
     let out = account_ssh_keys(&state.executor, &acc, method.as_str(), &payload)
         .await
@@ -1999,7 +2134,15 @@ async fn account_ssl_root_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "ssl.read").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ssl.read",
+    )
+    .await?;
     let out = host_ssl_route(
         &state.executor,
         &state.store,
@@ -2025,12 +2168,20 @@ async fn account_ssl_rest_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    if method != Method::GET {
-        if let Some(fenced) = check_lifecycle_fence(&state) {
-            return Ok(fenced);
-        }
+    if method != Method::GET
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
     }
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "ssl.op").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ssl.op",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
     let mut parts = rest.splitn(2, '/');
     let kind = parts.next().filter(|s| !s.is_empty());
@@ -2058,14 +2209,28 @@ async fn account_certificates_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "certificates").await?;
-    let snap = state.store.read_snapshot().map_err(|e| RouteError::from_err(e, &uri))?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "certificates",
+    )
+    .await?;
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     let certs: Vec<_> = snap
         .certificates
         .into_iter()
         .filter(|c| c.account_id.as_deref() == Some(acc.account.id.as_str()))
         .collect();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "certificates": certs })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "certificates": certs }),
+    ))
 }
 
 async fn account_backups_list_handler(
@@ -2081,8 +2246,8 @@ async fn account_backups_list_handler(
     assert_account_caller(&caller, &acc, state.db.as_ref(), "backups.list")
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let archives =
-        list_account_backups(&state.backup_root, &acc).map_err(|e| RouteError::from_err(e, &uri))?;
+    let archives = list_account_backups(&state.backup_root, &acc)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -2117,9 +2282,14 @@ async fn account_backups_create_handler(
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let parsed: AccountBackupCreateBody = parse_optional_json_body(&body, &uri)?;
-    let archive = create_account_backup(&state.executor, &state.backup_root, &acc, parsed.exclude_mail)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let archive = create_account_backup(
+        &state.executor,
+        &state.backup_root,
+        &acc,
+        parsed.exclude_mail,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::CREATED, &archive))
 }
 
@@ -2131,7 +2301,15 @@ async fn account_backup_download_handler(
     Path((username, backup)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "backups.download").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "backups.download",
+    )
+    .await?;
     if !crate::backups::is_valid_account_backup_name(&acc.account.username, &backup) {
         return Err(RouteError::from_err(
             xpanel_err(ErrorCode::Validation, "Invalid backup archive filename"),
@@ -2139,8 +2317,13 @@ async fn account_backup_download_handler(
         ));
     }
     let path = state.backup_root.join(&acc.account.username).join(&backup);
-    let bytes = read_backup_bytes(&path, 64 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(StatusCode::OK, "application/gzip", bytes))
+    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(raw_response(
+        StatusCode::OK,
+        backup_media_type(&backup),
+        bytes,
+    ))
 }
 
 async fn account_backup_preview_handler(
@@ -2151,7 +2334,15 @@ async fn account_backup_preview_handler(
     Path((username, backup)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "backups.preview").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "backups.preview",
+    )
+    .await?;
     let entries = account_backup_preview(&state.executor, &state.backup_root, &acc, &backup)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -2169,7 +2360,15 @@ async fn account_backup_preview_csv_handler(
     Path((username, backup)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "backups.preview").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "backups.preview",
+    )
+    .await?;
     let entries = account_backup_preview(&state.executor, &state.backup_root, &acc, &backup)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -2178,9 +2377,16 @@ async fn account_backup_preview_csv_handler(
         let mode = e.get("mode").and_then(|v| v.as_str()).unwrap_or("");
         let size = e.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0);
         let path = e.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        csv.push_str(&format!("{mode},{size},\"{}\"\n", path.replace('"', "\"\"")));
+        csv.push_str(&format!(
+            "{mode},{size},\"{}\"\n",
+            path.replace('"', "\"\"")
+        ));
     }
-    Ok(raw_response(StatusCode::OK, "text/csv; charset=utf-8", csv.into_bytes()))
+    Ok(raw_response(
+        StatusCode::OK,
+        "text/csv; charset=utf-8",
+        csv.into_bytes(),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2233,17 +2439,40 @@ async fn account_backup_components_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "backups.components").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "backups.components",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let file = payload.get("backup").or_else(|| payload.get("file")).and_then(|v| v.as_str()).unwrap_or("");
+    let file = payload
+        .get("backup")
+        .or_else(|| payload.get("file"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if action == "restore" && !file.is_empty() {
-        let out = restore_account_backup(&state.executor, &state.backup_root, &acc, file, true, state.os.family)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let out = restore_account_backup(
+            &state.executor,
+            &state.backup_root,
+            &acc,
+            file,
+            true,
+            state.os.family,
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
         return Ok(json_response(StatusCode::OK, &out));
     }
-    let list = list_account_backups(&state.backup_root, &acc).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "action": action, "backups": list })))
+    let list = list_account_backups(&state.backup_root, &acc)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "action": action, "backups": list }),
+    ))
 }
 
 async fn account_backup_files_handler(
@@ -2255,10 +2484,22 @@ async fn account_backup_files_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "backups.files").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "backups.files",
+    )
+    .await?;
     let _ = parse_json_value(&body, &uri)?;
-    let archives = list_account_backups(&state.backup_root, &acc).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "action": action, "backups": archives })))
+    let archives = list_account_backups(&state.backup_root, &acc)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "action": action, "backups": archives }),
+    ))
 }
 
 async fn account_file_restoration_handler(
@@ -2269,9 +2510,21 @@ async fn account_file_restoration_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "file_restoration").await?;
-    let archives = list_account_backups(&state.backup_root, &acc).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "snapshots": archives })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "file_restoration",
+    )
+    .await?;
+    let archives = list_account_backups(&state.backup_root, &acc)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "snapshots": archives }),
+    ))
 }
 
 async fn account_file_restoration_action_handler(
@@ -2286,16 +2539,38 @@ async fn account_file_restoration_action_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "file_restoration").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "file_restoration",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let file = payload.get("backup").or_else(|| payload.get("snapshot")).and_then(|v| v.as_str()).unwrap_or("");
+    let file = payload
+        .get("backup")
+        .or_else(|| payload.get("snapshot"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if action == "restore" && !file.is_empty() {
-        let out = restore_account_backup(&state.executor, &state.backup_root, &acc, file, true, state.os.family)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let out = restore_account_backup(
+            &state.executor,
+            &state.backup_root,
+            &acc,
+            file,
+            true,
+            state.os.family,
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
         return Ok(json_response(StatusCode::OK, &out));
     }
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "action": action, "username": acc.account.username })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "action": action, "username": acc.account.username }),
+    ))
 }
 
 async fn account_website_backups_handler(
@@ -2308,7 +2583,15 @@ async fn account_website_backups_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "website_backups").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "website_backups",
+    )
+    .await?;
     if method == Method::POST {
         if let Some(fenced) = check_lifecycle_fence(&state) {
             return Ok(fenced);
@@ -2319,8 +2602,12 @@ async fn account_website_backups_handler(
             .map_err(|e| RouteError::from_err(e, &uri))?;
         return Ok(json_response(StatusCode::CREATED, &archive));
     }
-    let archives = list_account_backups(&state.backup_root, &acc).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "backups": archives })))
+    let archives = list_account_backups(&state.backup_root, &acc)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "backups": archives }),
+    ))
 }
 
 // ============================================================================
@@ -2335,7 +2622,10 @@ async fn terminal_capability_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_no_store(StatusCode::OK, &state.terminal.capability_json()))
+    Ok(json_no_store(
+        StatusCode::OK,
+        &state.terminal.capability_json(),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2364,10 +2654,11 @@ async fn terminal_open_handler(
     let cols = parsed.cols.unwrap_or(80);
     let rows = parsed.rows.unwrap_or(24);
     let username_hint = parsed.username.or_else(|| {
-        parsed
-            .account
-            .as_ref()
-            .and_then(|a| a.get("username").and_then(|v| v.as_str()).map(ToString::to_string))
+        parsed.account.as_ref().and_then(|a| {
+            a.get("username")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
     });
     let target = match username_hint.as_deref() {
         Some(uname) => {
@@ -2826,10 +3117,20 @@ async fn host_repair_handler(
             .reconcile_async(true, &caller.actor, LiveEventScope::default())
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(json_response(StatusCode::OK, &serde_json::json!({ "action": action, "outcome": outcome })));
+        return Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({ "action": action, "outcome": outcome }),
+        ));
     }
-    let drift = state.reconciler.check_drift().await.map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "action": action, "drift": drift })))
+    let drift = state
+        .reconciler
+        .check_drift()
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "action": action, "drift": drift }),
+    ))
 }
 
 async fn host_accounts_repair_preview_handler(
@@ -2842,8 +3143,15 @@ async fn host_accounts_repair_preview_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let _ = parse_json_value(&body, &uri)?;
-    let drift = state.reconciler.check_drift().await.map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "preview": true, "drift": drift })))
+    let drift = state
+        .reconciler
+        .check_drift()
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "preview": true, "drift": drift }),
+    ))
 }
 
 async fn host_accounts_repair_run_handler(
@@ -2885,10 +3193,14 @@ async fn host_account_rearrange_handler(
     let _ = parse_json_value(&body, &uri)?;
     let outcome = state
         .reconciler
-        .reconcile_async(false, &caller.actor, LiveEventScope {
-            account_id: Some(acc.account.id),
-            reseller_id: acc.account.owner_id,
-        })
+        .reconcile_async(
+            false,
+            &caller.actor,
+            LiveEventScope {
+                account_id: Some(acc.account.id),
+                reseller_id: acc.account.owner_id,
+            },
+        )
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
@@ -3012,10 +3324,10 @@ async fn host_ssl_kind_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    if method != Method::GET {
-        if let Some(fenced) = check_lifecycle_fence(&state) {
-            return Ok(fenced);
-        }
+    if method != Method::GET
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
@@ -3044,10 +3356,10 @@ async fn host_ssl_item_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    if method != Method::GET {
-        if let Some(fenced) = check_lifecycle_fence(&state) {
-            return Ok(fenced);
-        }
+    if method != Method::GET
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
@@ -3182,7 +3494,10 @@ async fn host_mail_maintenance_jobs_handler(
         .list_durable_jobs(Some("mail."), None, 50)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "jobs": jobs })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "jobs": jobs }),
+    ))
 }
 
 async fn host_mail_maintenance_repair_handler(
@@ -3235,7 +3550,12 @@ async fn host_mail_trace_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let query = payload
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let logs = host_mail_log_or_report(&state.executor, "trace", 300)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -3247,7 +3567,10 @@ async fn host_mail_trace_handler(
         .filter(|l| query.is_empty() || l.as_str().is_some_and(|s| s.contains(&query)))
         .cloned()
         .collect();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "matches": matched })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "matches": matched }),
+    ))
 }
 
 async fn host_mailx_config_handler(
@@ -3284,8 +3607,7 @@ async fn panel_backups_list_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let rows =
-        list_panel_backups(&state.backup_root).map_err(|e| RouteError::from_err(e, &uri))?;
+    let rows = list_panel_backups(&state.backup_root).map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -3306,10 +3628,9 @@ async fn panel_backups_create_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let archive =
-        create_panel_backup(&state.executor, &state.backup_root, state.store.root_dir())
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+    let archive = create_panel_backup(&state.executor, &state.backup_root, state.store.root_dir())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::CREATED, &archive))
 }
 
@@ -3359,8 +3680,10 @@ async fn panel_backup_download_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let (path, media) = panel_backup_path(&state.backup_root, &file).map_err(|e| RouteError::from_err(e, &uri))?;
-    let bytes = read_backup_bytes(&path, 64 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
+    let (path, media) =
+        panel_backup_path(&state.backup_root, &file).map_err(|e| RouteError::from_err(e, &uri))?;
+    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(raw_response(StatusCode::OK, media, bytes))
 }
 
@@ -3376,7 +3699,8 @@ async fn panel_backup_delete_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let res = delete_panel_backup(&state.backup_root, &file).map_err(|e| RouteError::from_err(e, &uri))?;
+    let res = delete_panel_backup(&state.backup_root, &file)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &res))
 }
 
@@ -3839,8 +4163,15 @@ async fn host_application_projects_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let jobs = state.db.list_durable_jobs(Some("app."), None, 50).await.unwrap_or_default();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "projects": jobs })))
+    let jobs = state
+        .db
+        .list_durable_jobs(Some("app."), None, 50)
+        .await
+        .unwrap_or_default();
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "projects": jobs }),
+    ))
 }
 
 async fn host_application_projects_log_handler(
@@ -3851,7 +4182,10 @@ async fn host_application_projects_log_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "lines": [] })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "lines": [] }),
+    ))
 }
 
 async fn host_composer_handler(
@@ -3880,7 +4214,10 @@ async fn host_composer_job_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "action": action, "jobs": [] })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "action": action, "jobs": [] }),
+    ))
 }
 
 async fn host_dns_tools_handler(
@@ -3894,14 +4231,19 @@ async fn host_dns_tools_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    if let Some(target) = payload.get("domain").or_else(|| payload.get("host")).and_then(|v| v.as_str()) {
-        if let Ok(dom) = is_valid_domain_name(target) {
-            let dig = account_network_tool(&state.executor, "dig", &dom).await.ok();
-            return Ok(json_response(
-                StatusCode::OK,
-                &serde_json::json!({ "tool": rest, "domain": dom, "result": dig }),
-            ));
-        }
+    if let Some(target) = payload
+        .get("domain")
+        .or_else(|| payload.get("host"))
+        .and_then(|v| v.as_str())
+        && let Ok(dom) = is_valid_domain_name(target)
+    {
+        let dig = account_network_tool(&state.executor, "dig", &dom)
+            .await
+            .ok();
+        return Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({ "tool": rest, "domain": dom, "result": dig }),
+        ));
     }
     Ok(json_response(
         StatusCode::OK,
@@ -3921,9 +4263,18 @@ async fn host_ftp_log_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let raw = state.executor.read_file("/var/log/pure-ftpd.log").await.ok().flatten().unwrap_or_default();
+    let raw = state
+        .executor
+        .read_file("/var/log/pure-ftpd.log")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let lines: Vec<&str> = raw.lines().rev().take(200).collect();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "lines": lines })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "lines": lines }),
+    ))
 }
 
 async fn host_ftp_log_raw_handler(
@@ -3934,8 +4285,18 @@ async fn host_ftp_log_raw_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let raw = state.executor.read_file("/var/log/pure-ftpd.log").await.ok().flatten().unwrap_or_default();
-    Ok(raw_response(StatusCode::OK, "text/plain; charset=utf-8", raw.into_bytes()))
+    let raw = state
+        .executor
+        .read_file("/var/log/pure-ftpd.log")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Ok(raw_response(
+        StatusCode::OK,
+        "text/plain; charset=utf-8",
+        raw.into_bytes(),
+    ))
 }
 
 async fn host_logs_handler(
@@ -3961,7 +4322,10 @@ async fn host_logs_handler(
     let lines: Vec<String> = res
         .map(|r| r.stdout.lines().map(ToString::to_string).collect())
         .unwrap_or_default();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "source": unit, "lines": lines })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "source": unit, "lines": lines }),
+    ))
 }
 
 async fn host_nginx_cache_handler(
@@ -3987,8 +4351,13 @@ async fn host_software_center_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let services = read_host_services(&state.executor).await.unwrap_or_default();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "services": services })))
+    let services = read_host_services(&state.executor)
+        .await
+        .unwrap_or_default();
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "services": services }),
+    ))
 }
 
 async fn host_software_center_sub_handler(
@@ -4000,8 +4369,13 @@ async fn host_software_center_sub_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let services = read_host_services(&state.executor).await.unwrap_or_default();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "section": rest, "services": services })))
+    let services = read_host_services(&state.executor)
+        .await
+        .unwrap_or_default();
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "section": rest, "services": services }),
+    ))
 }
 
 async fn host_container_log_stream_handler(
@@ -4027,7 +4401,9 @@ async fn host_support_bundle_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let info = build_host_info(&state.executor, &state.store).await.unwrap_or_else(|_| serde_json::json!({}));
+    let info = build_host_info(&state.executor, &state.store)
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
     let drift = state.reconciler.check_drift().await.ok();
     Ok(json_no_store(
         StatusCode::OK,
@@ -4090,8 +4466,13 @@ async fn job_log_handler(
         .get_durable_job(&id)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?
-        .ok_or_else(|| RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri))?;
-    Ok(json_no_store(StatusCode::OK, &serde_json::json!({ "job": job, "lines": [] })))
+        .ok_or_else(|| {
+            RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri)
+        })?;
+    Ok(json_no_store(
+        StatusCode::OK,
+        &serde_json::json!({ "job": job, "lines": [] }),
+    ))
 }
 
 async fn job_cancel_handler(
@@ -4108,11 +4489,20 @@ async fn job_cancel_handler(
         .get_durable_job(&id)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?
-        .ok_or_else(|| RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri))?;
+        .ok_or_else(|| {
+            RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri)
+        })?;
     job.cancel_requested = true;
     job.updated_at = now_iso_utc();
-    let updated = state.db.update_durable_job(job).await.map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "job": updated })))
+    let updated = state
+        .db
+        .update_durable_job(job)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "job": updated }),
+    ))
 }
 
 async fn database_dump_handler(
@@ -4123,21 +4513,56 @@ async fn database_dump_handler(
     Path(id): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
-    let snap = state.store.read_snapshot().map_err(|e| RouteError::from_err(e, &uri))?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     let db_rec = snap
         .databases
         .into_iter()
-        .find(|d| d.id == id)
-        .ok_or_else(|| RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Database not found"), &uri))?;
-    let dump_bin = if db_rec.engine.eq_ignore_ascii_case("postgres") || db_rec.engine.eq_ignore_ascii_case("postgresql") {
+        .find(|d| d.id == id && d.trashed_at.is_none())
+        .ok_or_else(|| {
+            RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Database not found"), &uri)
+        })?;
+    let owner_acc = snap
+        .accounts
+        .into_iter()
+        .find(|a| a.account.id == db_rec.account_id)
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::NotFound, "Database owner account not found"),
+                &uri,
+            )
+        })?;
+    assert_account_caller(&caller, &owner_acc, state.db.as_ref(), "database.dump")
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if db_rec.name.is_empty()
+        || db_rec.name.starts_with('-')
+        || !db_rec
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'$'))
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "Invalid database name"),
+            &uri,
+        ));
+    }
+    let dump_bin = if db_rec.engine.eq_ignore_ascii_case("postgres")
+        || db_rec.engine.eq_ignore_ascii_case("postgresql")
+    {
         "/usr/bin/pg_dump"
     } else {
         "/usr/bin/mariadb-dump"
     };
     if !std::path::Path::new(dump_bin).exists() {
         return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::PreconditionFailed, format!("Database dump binary {dump_bin} not installed")),
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("Database dump binary {dump_bin} not installed"),
+            ),
             &uri,
         ));
     }
@@ -4148,11 +4573,28 @@ async fn database_dump_handler(
         .map_err(|e| RouteError::from_err(e, &uri))?;
     if !res.ok {
         return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::PreconditionFailed, format!("Database dump failed: {}", res.stderr.trim())),
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("Database dump failed: {}", res.stderr.trim()),
+            ),
             &uri,
         ));
     }
-    Ok(raw_response(StatusCode::OK, "application/sql; charset=utf-8", res.stdout.into_bytes()))
+    let bytes = res.stdout.into_bytes();
+    if bytes.len() > MAX_AGENT_BODY_BYTES {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::LimitExceeded,
+                "Database dump exceeds inline download limit",
+            ),
+            &uri,
+        ));
+    }
+    Ok(raw_response(
+        StatusCode::OK,
+        "application/sql; charset=utf-8",
+        bytes,
+    ))
 }
 
 async fn account_cron_status_handler(
@@ -4163,7 +4605,29 @@ async fn account_cron_status_handler(
     Path((username, id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "cron.status").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "cron.status",
+    )
+    .await?;
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if !snap
+        .cron_jobs
+        .iter()
+        .any(|c| c.id == id && c.account_id == acc.account.id)
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "Cron job not found"),
+            &uri,
+        ));
+    }
     let out = account_cron_action(&state.executor, &acc, &id, false)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -4178,7 +4642,29 @@ async fn account_cron_run_handler(
     Path((username, id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "cron.run").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "cron.run",
+    )
+    .await?;
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if !snap
+        .cron_jobs
+        .iter()
+        .any(|c| c.id == id && c.account_id == acc.account.id)
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "Cron job not found"),
+            &uri,
+        ));
+    }
     let out = account_cron_action(&state.executor, &acc, &id, true)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -4193,8 +4679,19 @@ async fn account_ftp_sessions_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "ftp.sessions").await?;
-    Ok(json_no_store(StatusCode::OK, &account_ftp_sessions(&state.executor, &acc.account.username).await))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ftp.sessions",
+    )
+    .await?;
+    Ok(json_no_store(
+        StatusCode::OK,
+        &account_ftp_sessions(&state.executor, &acc.account.username).await,
+    ))
 }
 
 async fn account_ftp_disconnect_handler(
@@ -4205,8 +4702,19 @@ async fn account_ftp_disconnect_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "ftp.disconnect").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "disconnected": 0 })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ftp.disconnect",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "disconnected": 0 }),
+    ))
 }
 
 async fn account_ftp_monthly_report_handler(
@@ -4217,9 +4725,24 @@ async fn account_ftp_monthly_report_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "ftp.report").await?;
-    let report = state.bandwidth.report().await.map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "bandwidth": report })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ftp.report",
+    )
+    .await?;
+    let report = state
+        .bandwidth
+        .report()
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "bandwidth": report }),
+    ))
 }
 
 async fn account_logs_archives_handler(
@@ -4230,13 +4753,28 @@ async fn account_logs_archives_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "logs.archives").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "logs.archives",
+    )
+    .await?;
     let dir = std::path::PathBuf::from(&acc.account.home).join("logs");
     let archives: Vec<String> = fs::read_dir(&dir)
         .ok()
-        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
         .unwrap_or_default();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "archives": archives })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "archives": archives }),
+    ))
 }
 
 async fn account_logs_archive_download_handler(
@@ -4247,13 +4785,31 @@ async fn account_logs_archive_download_handler(
     Path((username, archive)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "logs.download").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "logs.download",
+    )
+    .await?;
     if archive.contains("..") || archive.contains('/') || archive.contains('\\') {
-        return Err(RouteError::from_err(xpanel_err(ErrorCode::Validation, "Invalid log archive name"), &uri));
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "Invalid log archive name"),
+            &uri,
+        ));
     }
-    let path = std::path::PathBuf::from(&acc.account.home).join("logs").join(&archive);
-    let bytes = read_backup_bytes(&path, 16 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(StatusCode::OK, "application/octet-stream", bytes))
+    let path = std::path::PathBuf::from(&acc.account.home)
+        .join("logs")
+        .join(&archive);
+    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(raw_response(
+        StatusCode::OK,
+        "application/octet-stream",
+        bytes,
+    ))
 }
 
 async fn account_domain_access_log_handler(
@@ -4264,11 +4820,28 @@ async fn account_domain_access_log_handler(
     Path((username, domain_id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "logs.access").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "logs.access",
+    )
+    .await?;
     let path = format!("{}/logs/{domain_id}-access.log", acc.account.home);
-    let raw = state.executor.read_file(&path).await.ok().flatten().unwrap_or_default();
+    let raw = state
+        .executor
+        .read_file(&path)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let lines: Vec<&str> = raw.lines().rev().take(200).collect();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "lines": lines })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "lines": lines }),
+    ))
 }
 
 async fn account_domain_access_download_handler(
@@ -4279,10 +4852,28 @@ async fn account_domain_access_download_handler(
     Path((username, domain_id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "logs.download").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "logs.download",
+    )
+    .await?;
     let path = format!("{}/logs/{domain_id}-access.log", acc.account.home);
-    let raw = state.executor.read_file(&path).await.ok().flatten().unwrap_or_default();
-    Ok(raw_response(StatusCode::OK, "text/plain; charset=utf-8", raw.into_bytes()))
+    let raw = state
+        .executor
+        .read_file(&path)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Ok(raw_response(
+        StatusCode::OK,
+        "text/plain; charset=utf-8",
+        raw.into_bytes(),
+    ))
 }
 
 async fn account_domain_error_log_handler(
@@ -4293,11 +4884,28 @@ async fn account_domain_error_log_handler(
     Path((username, domain_id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "logs.error").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "logs.error",
+    )
+    .await?;
     let path = format!("{}/logs/{domain_id}-error.log", acc.account.home);
-    let raw = state.executor.read_file(&path).await.ok().flatten().unwrap_or_default();
+    let raw = state
+        .executor
+        .read_file(&path)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let lines: Vec<&str> = raw.lines().rev().take(200).collect();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "lines": lines })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "lines": lines }),
+    ))
 }
 
 async fn account_database_insights_handler(
@@ -4308,9 +4916,23 @@ async fn account_database_insights_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "db.insights").await?;
-    let dbs = state.store.list_databases(&acc.account.id).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "databases": dbs })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "db.insights",
+    )
+    .await?;
+    let dbs = state
+        .store
+        .list_databases(&acc.account.id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "databases": dbs }),
+    ))
 }
 
 async fn account_databases_inspect_handler(
@@ -4332,9 +4954,20 @@ async fn account_databases_maintenance_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "db.maintenance").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "db.maintenance",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let dbs = state.store.list_databases(&acc.account.id).map_err(|e| RouteError::from_err(e, &uri))?;
+    let dbs = state
+        .store
+        .list_databases(&acc.account.id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -4353,7 +4986,15 @@ async fn account_email_disk_usage_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "email.disk_usage").await?;
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "email.disk_usage",
+    )
+    .await?;
     let out = handle_account_email_disk_usage(&state.store, &username, None)
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
@@ -4368,9 +5009,20 @@ async fn account_email_disk_usage_cleanup_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "email.disk_cleanup").await?;
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "email.disk_cleanup",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let days = payload.get("olderThanDays").and_then(|v| v.as_u64()).unwrap_or(30);
+    let days = payload
+        .get("olderThanDays")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(30);
     let out = handle_account_email_disk_usage(&state.store, &username, Some(days))
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -4384,7 +5036,15 @@ async fn account_email_connect_devices_handler(
     Path((username, kind)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "email.connect").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "email.connect",
+    )
+    .await?;
     let dom = state
         .store
         .list_domains(Some(&acc.account.id))
@@ -4415,7 +5075,15 @@ async fn account_dav_mobileconfig_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "dav.config").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "dav.config",
+    )
+    .await?;
     let dom = state
         .store
         .list_domains(Some(&acc.account.id))
@@ -4464,12 +5132,20 @@ async fn account_webmail_file_handler(
     if rest.starts_with("calendars/") {
         let cal_id = rest.split('/').nth(1).unwrap_or("default");
         let ics = render_calendar_ics(&ctx, cal_id).map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(raw_response(StatusCode::OK, "text/calendar; charset=utf-8", ics.into_bytes()));
+        return Ok(raw_response(
+            StatusCode::OK,
+            "text/calendar; charset=utf-8",
+            ics.into_bytes(),
+        ));
     }
     if rest.starts_with("contacts/") {
         let cid = rest.split('/').nth(1).filter(|s| *s != "export");
         let vcf = render_contacts_vcf(&ctx, cid).map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(raw_response(StatusCode::OK, "text/vcard; charset=utf-8", vcf.into_bytes()));
+        return Ok(raw_response(
+            StatusCode::OK,
+            "text/vcard; charset=utf-8",
+            vcf.into_bytes(),
+        ));
     }
     Err(RouteError::from_err(
         xpanel_err(ErrorCode::NotFound, "Webmail artifact not found"),
@@ -4485,8 +5161,19 @@ async fn account_applications_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "apps.list").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "applications": [] })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "apps.list",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "applications": [] }),
+    ))
 }
 
 async fn account_applications_jobs_handler(
@@ -4497,9 +5184,24 @@ async fn account_applications_jobs_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "apps.jobs").await?;
-    let jobs = state.db.list_durable_jobs(Some("app."), None, 30).await.unwrap_or_default();
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "jobs": jobs })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "apps.jobs",
+    )
+    .await?;
+    let jobs = state
+        .db
+        .list_durable_jobs(Some("app."), None, 30)
+        .await
+        .unwrap_or_default();
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "jobs": jobs }),
+    ))
 }
 
 async fn account_applications_recover_handler(
@@ -4510,8 +5212,19 @@ async fn account_applications_recover_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "apps.recover").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "recovered": false, "username": acc.account.username })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "apps.recover",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "recovered": false, "username": acc.account.username }),
+    ))
 }
 
 async fn account_git_handler(
@@ -4522,7 +5235,9 @@ async fn account_git_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "git").await?;
+    let acc =
+        require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "git")
+            .await?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -4551,8 +5266,19 @@ async fn account_images_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "images").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "images": [] })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "images",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "images": [] }),
+    ))
 }
 
 async fn account_network_tool_handler(
@@ -4564,9 +5290,21 @@ async fn account_network_tool_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "network_tools").await?;
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "network_tools",
+    )
+    .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let target = payload.get("target").or_else(|| payload.get("host")).and_then(|v| v.as_str()).unwrap_or("");
+    let target = payload
+        .get("target")
+        .or_else(|| payload.get("host"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let out = account_network_tool(&state.executor, &tool, target)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -4581,8 +5319,19 @@ async fn account_packages_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "packages").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "packages": [] })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "packages",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "packages": [] }),
+    ))
 }
 
 async fn account_perl_modules_handler(
@@ -4593,8 +5342,19 @@ async fn account_perl_modules_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "perl").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "username": acc.account.username, "modules": [] })))
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "perl",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "username": acc.account.username, "modules": [] }),
+    ))
 }
 
 async fn account_perl_modules_log_handler(
@@ -4605,8 +5365,19 @@ async fn account_perl_modules_log_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "perl.log").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "lines": [] })))
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "perl.log",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "lines": [] }),
+    ))
 }
 
 async fn account_perl_modules_search_handler(
@@ -4617,8 +5388,19 @@ async fn account_perl_modules_search_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "perl.search").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "results": [] })))
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "perl.search",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "results": [] }),
+    ))
 }
 
 async fn account_pgp_handler(
@@ -4629,7 +5411,9 @@ async fn account_pgp_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "pgp").await?;
+    let acc =
+        require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "pgp")
+            .await?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -4648,9 +5432,20 @@ async fn account_pgp_public_handler(
     Path((username, fingerprint)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "pgp.public").await?;
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "pgp.public",
+    )
+    .await?;
     Err(RouteError::from_err(
-        xpanel_err(ErrorCode::NotFound, format!("PGP key '{fingerprint}' not found")),
+        xpanel_err(
+            ErrorCode::NotFound,
+            format!("PGP key '{fingerprint}' not found"),
+        ),
         &uri,
     ))
 }
@@ -4678,7 +5473,15 @@ async fn account_runtime_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "runtime").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "runtime",
+    )
+    .await?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -4697,8 +5500,19 @@ async fn account_runtime_log_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "runtime.log").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "lines": [] })))
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "runtime.log",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "lines": [] }),
+    ))
 }
 
 async fn account_site_publisher_handler(
@@ -4709,8 +5523,19 @@ async fn account_site_publisher_handler(
     Path((username, domain_id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "site_publisher").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "domainId": domain_id, "templates": [] })))
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "site_publisher",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "domainId": domain_id, "templates": [] }),
+    ))
 }
 
 async fn account_site_publisher_action_handler(
@@ -4721,8 +5546,19 @@ async fn account_site_publisher_action_handler(
     Path((username, domain_id, action)): Path<(String, String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "site_publisher").await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "domainId": domain_id, "action": action })))
+    let _ = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "site_publisher",
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "domainId": domain_id, "action": action }),
+    ))
 }
 
 async fn account_virus_scan_handler(
@@ -4734,10 +5570,21 @@ async fn account_virus_scan_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "virus_scan").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "virus_scan",
+    )
+    .await?;
     if !std::path::Path::new("/usr/bin/clamscan").exists() && method == Method::POST {
         return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::PreconditionFailed, "/usr/bin/clamscan is not installed"),
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "/usr/bin/clamscan is not installed",
+            ),
             &uri,
         ));
     }
@@ -4759,16 +5606,32 @@ async fn account_web_stats_file_handler(
     Path((username, _scheme, domain, file)): Path<(String, String, String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "web_stats").await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "web_stats",
+    )
+    .await?;
     if file.contains("..") || file.contains('/') || domain.contains("..") || domain.contains('/') {
-        return Err(RouteError::from_err(xpanel_err(ErrorCode::Validation, "Invalid web-stats path"), &uri));
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "Invalid web-stats path"),
+            &uri,
+        ));
     }
     let path = std::path::PathBuf::from(&acc.account.home)
         .join("tmp/webalizer")
         .join(&domain)
         .join(&file);
-    let bytes = read_backup_bytes(&path, 8 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
-    let media = if file.ends_with(".png") { "image/png" } else { "text/html; charset=utf-8" };
+    let bytes =
+        read_backup_bytes(&path, 8 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
+    let media = if file.ends_with(".png") {
+        "image/png"
+    } else {
+        "text/html; charset=utf-8"
+    };
     Ok(raw_response(StatusCode::OK, media, bytes))
 }
 
@@ -4797,7 +5660,10 @@ async fn whmcs_module_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(StatusCode::OK, &whmcs_module_metadata(&state.store)))
+    Ok(json_response(
+        StatusCode::OK,
+        &whmcs_module_metadata(&state.store),
+    ))
 }
 
 async fn whmcs_provision_handler(
@@ -4836,10 +5702,20 @@ async fn nic_update_handler(
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     let payload = parse_json_value(&body, &uri).unwrap_or_else(|_| serde_json::json!({}));
-    let txt = handle_nic_update(&state.store, &state.reconciler, state.db.as_ref(), &query, &payload)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(StatusCode::OK, "text/plain; charset=utf-8", txt.into_bytes()))
+    let txt = handle_nic_update(
+        &state.store,
+        &state.reconciler,
+        state.db.as_ref(),
+        &query,
+        &payload,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(raw_response(
+        StatusCode::OK,
+        "text/plain; charset=utf-8",
+        txt.into_bytes(),
+    ))
 }
 
 async fn git_webhook_handler(
@@ -4853,7 +5729,10 @@ async fn git_webhook_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let _ = parse_json_value(&body, &uri)?;
-    Ok(json_response(StatusCode::ACCEPTED, &serde_json::json!({ "accepted": true, "webhookId": wid })))
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "accepted": true, "webhookId": wid }),
+    ))
 }
 
 async fn server_plugin_package_handler(
@@ -4866,7 +5745,10 @@ async fn server_plugin_package_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     Err(RouteError::from_err(
-        xpanel_err(ErrorCode::NotFound, format!("Plugin package '{name}' not found")),
+        xpanel_err(
+            ErrorCode::NotFound,
+            format!("Plugin package '{name}' not found"),
+        ),
         &uri,
     ))
 }
@@ -4881,7 +5763,10 @@ async fn server_theme_package_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     Err(RouteError::from_err(
-        xpanel_err(ErrorCode::NotFound, format!("Theme package '{id}' not found")),
+        xpanel_err(
+            ErrorCode::NotFound,
+            format!("Theme package '{id}' not found"),
+        ),
         &uri,
     ))
 }
@@ -4894,7 +5779,9 @@ async fn transfers_ssh_key_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = transfer_ssh_key(&state.executor).await.map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = transfer_ssh_key(&state.executor)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
@@ -4934,8 +5821,12 @@ async fn transfers_source_package_status_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let acc = resolve_account_by_username(&state, &username, &uri)?;
-    let archives = list_account_backups(&state.backup_root, &acc).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "id": id, "username": username, "archives": archives })))
+    let archives = list_account_backups(&state.backup_root, &acc)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "id": id, "username": username, "archives": archives }),
+    ))
 }
 
 async fn transfers_source_package_delete_handler(
@@ -4947,7 +5838,10 @@ async fn transfers_source_package_delete_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(StatusCode::OK, &serde_json::json!({ "deleted": true, "username": username, "id": id })))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "deleted": true, "username": username, "id": id }),
+    ))
 }
 
 async fn transfers_source_package_artifact_handler(
@@ -4961,9 +5855,406 @@ async fn transfers_source_package_artifact_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let acc = resolve_account_by_username(&state, &username, &uri)?;
     if !crate::backups::is_valid_account_backup_name(&acc.account.username, &artifact) {
-        return Err(RouteError::from_err(xpanel_err(ErrorCode::Validation, "Invalid transfer artifact"), &uri));
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "Invalid transfer artifact"),
+            &uri,
+        ));
     }
-    let path = state.backup_root.join(&acc.account.username).join(&artifact);
-    let bytes = read_backup_bytes(&path, 64 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(StatusCode::OK, "application/gzip", bytes))
+    let path = state
+        .backup_root
+        .join(&acc.account.username)
+        .join(&artifact);
+    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(raw_response(
+        StatusCode::OK,
+        backup_media_type(&artifact),
+        bytes,
+    ))
+}
+
+async fn host_mailx_boxtrapper_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "boxtrapper",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let mailbox = payload
+        .get("mailbox")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "a mailbox is required"),
+                &uri,
+            )
+        })?;
+    let call = payload.get("call").ok_or_else(|| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "a BoxTrapper call is required"),
+            &uri,
+        )
+    })?;
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if !snap.service_users.iter().any(|u| {
+        u.account_id == acc.account.id && u.services.email && u.login.eq_ignore_ascii_case(&mailbox)
+    }) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "mailbox not found"),
+            &uri,
+        ));
+    }
+    let (local_part, domain) = mailbox.split_once('@').ok_or_else(|| {
+        RouteError::from_err(xpanel_err(ErrorCode::Validation, "invalid mailbox"), &uri)
+    })?;
+    let out = crate::mail_ops::execute_boxtrapper_call(
+        &state.executor,
+        &acc,
+        &mailbox,
+        domain,
+        local_part,
+        call,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_mailx_list_moderation_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "mailing_lists.moderation",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let address = payload
+        .get("address")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "a list address is required"),
+                &uri,
+            )
+        })?;
+    let call = payload.get("call").ok_or_else(|| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "a list moderation call is required"),
+            &uri,
+        )
+    })?;
+    let (_, domain) = address.split_once('@').ok_or_else(|| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid list address"),
+            &uri,
+        )
+    })?;
+    let snap = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if !snap
+        .domains
+        .iter()
+        .any(|d| d.account_id == acc.account.id && d.name == domain)
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "mailing list not found"),
+            &uri,
+        ));
+    }
+    let out = crate::mail_ops::execute_list_gate_call(&state.executor, &acc, &address, call)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_task_run_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "Invalid host task ID"),
+            &uri,
+        ));
+    }
+    let spec_path =
+        std::path::PathBuf::from(crate::reconciler::HOST_TASK_DIR).join(format!("{id}.json"));
+    if !spec_path.is_file() {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "Host task spec not found"),
+            &uri,
+        ));
+    }
+    let unit = format!("xpanel-task-{id}.service");
+    let res = state
+        .executor
+        .run_command(&[
+            "/usr/bin/systemctl".to_string(),
+            "start".to_string(),
+            "--no-block".to_string(),
+            "--".to_string(),
+            unit.clone(),
+        ])
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(
+        StatusCode::OK,
+        &serde_json::json!({
+            "triggered": res.ok,
+            "unit": unit,
+            "stderr": res.stderr,
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AgentAppState, MAX_AGENT_INFLIGHT_REQUESTS, database_dump_handler,
+        require_account_or_mailbox_scope,
+    };
+    use crate::backups::BackupRunController;
+    use crate::db_adapter::SqliteAgentDb;
+    use crate::error::xpanel_err;
+    use crate::executor::LinuxHostExecutor;
+    use crate::host_info::{BandwidthMeterService, HostMetricsService};
+    use crate::lifecycle_client::LifecycleClient;
+    use crate::peer_auth::VerifiedRequestPeer;
+    use crate::reconciler::HostReconciler;
+    use crate::state_store::FileDesiredStateStore;
+    use crate::terminal::{DEFAULT_TERMINAL_PTY_HELPER, TerminalSessionManager};
+    use axum::extract::{Extension, Path, State};
+    use axum::http::{HeaderMap, HeaderValue, Uri};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::Semaphore;
+    use xpanel_core::{ErrorCode, OsFamily};
+    use xpanel_db::client::Db;
+    use xpanel_os::{SupportedOs, SupportedOsId};
+    use xpanel_peer_identity::KernelPeerCredentials;
+    use xpanel_state::lifecycle_admission::LifecycleAdmissionController;
+
+    fn test_state(root: &std::path::Path) -> (Arc<AgentAppState>, Db) {
+        let acc_dir = root.join("accounts/alice");
+        let db_dir = acc_dir.join("databases");
+        let other_dir = root.join("accounts/bob");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::fs::write(
+            root.join("authority.json"),
+            r#"{"revision":1,"fencingToken":1,"updatedAt":"2026-01-01T00:00:00Z","references":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            acc_dir.join("account.json"),
+            r#"{"id":"11111111-1111-4111-8111-111111111111","username":"alice","uid":1001,"gid":1001,"home":"/home/alice","primaryDomain":"alice.example.test","planId":"p1","ownerId":null,"status":"active","suspendReason":null,"contactEmail":"alice@example.test","ipv4":"192.0.2.10","shell":"none","createdAt":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            other_dir.join("account.json"),
+            r#"{"id":"44444444-4444-4444-8444-444444444444","username":"bob","uid":1002,"gid":1002,"home":"/home/bob","primaryDomain":"bob.example.test","planId":"p1","ownerId":null,"status":"active","suspendReason":null,"contactEmail":"bob@example.test","ipv4":"192.0.2.11","shell":"none","createdAt":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            db_dir.join("alice_db.json"),
+            r#"{"id":"33333333-3333-4333-8333-333333333333","accountId":"11111111-1111-4111-8111-111111111111","engine":"mariadb","name":"alice_db","trashedAt":null}"#,
+        )
+        .unwrap();
+
+        let store = Arc::new(FileDesiredStateStore::new(root));
+        let raw_db = Db::open_test().unwrap();
+        raw_db
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO principals (
+                        id, kind, username, password_hash, force_password_change,
+                        password_changed_at, account_id, disabled, created_at, updated_at
+                    ) VALUES (
+                        '55555555-5555-4555-8555-555555555555',
+                        'user',
+                        'bob',
+                        '$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g',
+                        0,
+                        '2026-01-01T00:00:00.000Z',
+                        '44444444-4444-4444-8444-444444444444',
+                        0,
+                        '2026-01-01T00:00:00.000Z',
+                        '2026-01-01T00:00:00.000Z'
+                    );",
+                )
+                .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("{e}")))
+            })
+            .unwrap();
+
+        let db: Arc<dyn crate::ports::AgentDbPort> =
+            Arc::new(SqliteAgentDb::from_db(raw_db.clone(), None));
+        let executor = Arc::new(LinuxHostExecutor::default());
+        let os = SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Ubuntu,
+            version_id: "24.04".to_string(),
+            major: 24,
+            codename: "noble".to_string(),
+        };
+        let reconciler = Arc::new(HostReconciler::new(
+            store.clone(),
+            db.clone(),
+            executor.clone(),
+            os.clone(),
+            None,
+        ));
+        let metrics = Arc::new(HostMetricsService::new(executor.clone(), db.clone()));
+        let bandwidth = Arc::new(BandwidthMeterService::new(store.clone()));
+        let terminal = Arc::new(TerminalSessionManager::initialize(
+            std::path::PathBuf::from(DEFAULT_TERMINAL_PTY_HELPER),
+        ));
+        let backups = Arc::new(BackupRunController::new(
+            store.clone(),
+            db.clone(),
+            executor.clone(),
+            root.join("backups"),
+        ));
+        let lifecycle = Arc::new(LifecycleClient::new(
+            root.join("upgrade.sock"),
+            root.join("operator.sock"),
+            root.join("pub"),
+            root.join("releases"),
+            store.clone(),
+            db.clone(),
+            executor.clone(),
+            backups.clone(),
+        ));
+        let admission = Arc::new(LifecycleAdmissionController::new());
+        let uid = unsafe { libc::geteuid() };
+        let mut allowed_peer_uids = BTreeSet::new();
+        allowed_peer_uids.insert(uid);
+        let state = Arc::new(AgentAppState {
+            service_token: "test-svc-token".to_string(),
+            allowed_peer_uids,
+            os,
+            store,
+            db,
+            executor,
+            reconciler,
+            metrics,
+            bandwidth,
+            file_runner: None,
+            terminal,
+            backups,
+            backup_root: root.join("backups"),
+            lifecycle,
+            admission,
+            fenced: Arc::new(AtomicBool::new(false)),
+            inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
+            route_timeout_ms: 5_000,
+        });
+        (state, raw_db)
+    }
+
+    #[tokio::test]
+    async fn require_account_scope_and_db_dump_fail_closed() {
+        let dir = std::env::temp_dir().join(format!("xpanel-route-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, _raw_db) = test_state(&dir);
+        let uid = unsafe { libc::geteuid() };
+        let mut allowed_uids = BTreeSet::new();
+        allowed_uids.insert(uid);
+        let peer = VerifiedRequestPeer {
+            peer: KernelPeerCredentials {
+                pid: 1,
+                uid,
+                gid: unsafe { libc::getegid() },
+            },
+            allowed_uids,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-xpanel-agent-token",
+            HeaderValue::from_static("test-svc-token"),
+        );
+        headers.insert(
+            "x-xpanel-principal-id",
+            HeaderValue::from_static("99999999-9999-4999-8999-999999999999"),
+        );
+        let uri: Uri = "/accounts/alice/usage".parse().unwrap();
+
+        let err = require_account_or_mailbox_scope(
+            &state,
+            Some(&peer),
+            &headers,
+            &uri,
+            "alice",
+            "usage.read",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.err.code, ErrorCode::Unauthenticated);
+
+        let mut dump_headers = HeaderMap::new();
+        dump_headers.insert(
+            "x-xpanel-agent-token",
+            HeaderValue::from_static("test-svc-token"),
+        );
+        dump_headers.insert(
+            "x-xpanel-principal-id",
+            HeaderValue::from_static("55555555-5555-4555-8555-555555555555"),
+        );
+        let dump_uri: Uri = "/databases/33333333-3333-4333-8333-333333333333/dump"
+            .parse()
+            .unwrap();
+        let Err(dump_err) = database_dump_handler(
+            State(state),
+            Some(Extension(peer)),
+            dump_headers,
+            dump_uri,
+            Path("33333333-3333-4333-8333-333333333333".to_string()),
+        )
+        .await
+        else {
+            panic!("cross-account database dump must fail closed");
+        };
+        assert_eq!(dump_err.err.code, ErrorCode::Forbidden);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

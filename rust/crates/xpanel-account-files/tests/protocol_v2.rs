@@ -88,8 +88,14 @@ fn is_safe_archive_member_path(raw: &str) -> bool {
 #[test]
 fn protocol_v2_stdin_envelopes_parse_all_17_ops() {
     let requests = vec![
-        ("list", json!({ "op": "list", "path": "public_html", "showHidden": true })),
-        ("read", json!({ "op": "read", "path": "public_html/index.php" })),
+        (
+            "list",
+            json!({ "op": "list", "path": "public_html", "showHidden": true }),
+        ),
+        (
+            "read",
+            json!({ "op": "read", "path": "public_html/index.php" }),
+        ),
         (
             "write",
             json!({ "op": "write", "path": "public_html/new.txt", "content": "hello", "overwrite": false, "mode": 0o640 }),
@@ -117,20 +123,47 @@ fn protocol_v2_stdin_envelopes_parse_all_17_ops() {
                 "mode": 0o640
             }),
         ),
-        ("get-bytes", json!({ "op": "get-bytes", "path": "public_html/logo.bin" })),
-        ("mkdir", json!({ "op": "mkdir", "path": "public_html/assets", "mode": 0o750 })),
-        ("chmod", json!({ "op": "chmod", "path": "public_html/new.txt", "mode": 0o640 })),
-        ("move", json!({ "op": "move", "path": "public_html/a.txt", "destination": "public_html/b.txt" })),
-        ("copy", json!({ "op": "copy", "path": "public_html/b.txt", "destination": "public_html/c.txt" })),
+        (
+            "get-bytes",
+            json!({ "op": "get-bytes", "path": "public_html/logo.bin" }),
+        ),
+        (
+            "mkdir",
+            json!({ "op": "mkdir", "path": "public_html/assets", "mode": 0o750 }),
+        ),
+        (
+            "chmod",
+            json!({ "op": "chmod", "path": "public_html/new.txt", "mode": 0o640 }),
+        ),
+        (
+            "move",
+            json!({ "op": "move", "path": "public_html/a.txt", "destination": "public_html/b.txt" }),
+        ),
+        (
+            "copy",
+            json!({ "op": "copy", "path": "public_html/b.txt", "destination": "public_html/c.txt" }),
+        ),
         (
             "compress",
             json!({ "op": "compress", "paths": ["public_html/b.txt", "public_html/assets"], "destination": "archive/site.tar.gz" }),
         ),
-        ("extract", json!({ "op": "extract", "path": "archive/site.tar.gz", "destination": "restore" })),
-        ("trash", json!({ "op": "trash", "path": "public_html/c.txt" })),
+        (
+            "extract",
+            json!({ "op": "extract", "path": "archive/site.tar.gz", "destination": "restore" }),
+        ),
+        (
+            "trash",
+            json!({ "op": "trash", "path": "public_html/c.txt" }),
+        ),
         ("list-trash", json!({ "op": "list-trash" })),
-        ("restore", json!({ "op": "restore", "trashId": "tr_001", "overwrite": false })),
-        ("empty-trash", json!({ "op": "empty-trash", "olderThanDays": 7 })),
+        (
+            "restore",
+            json!({ "op": "restore", "trashId": "tr_001", "overwrite": false }),
+        ),
+        (
+            "empty-trash",
+            json!({ "op": "empty-trash", "olderThanDays": 7 }),
+        ),
         (
             "purge-trash",
             json!({
@@ -142,7 +175,11 @@ fn protocol_v2_stdin_envelopes_parse_all_17_ops() {
         ),
     ];
 
-    assert_eq!(requests.len(), 17, "must cover all 17 protocolVersion 2 operations");
+    assert_eq!(
+        requests.len(),
+        17,
+        "must cover all 17 protocolVersion 2 operations"
+    );
 
     for (expected_op, req_json) in requests {
         let envelope_json = json!({
@@ -254,7 +291,10 @@ fn protocol_v2_response_envelopes_and_error_payloads_match_contract() {
         "mtime": "2026-12-14T00:00:00Z"
     }))
     .expect("FileBytes");
-    assert_eq!(BASE64_STANDARD.decode(&bytes_dto.content_base64).unwrap(), b"xyz");
+    assert_eq!(
+        BASE64_STANDARD.decode(&bytes_dto.content_base64).unwrap(),
+        b"xyz"
+    );
 
     let trash_dto: TrashItem = serde_json::from_value(json!({
         "id": "tr_1",
@@ -344,7 +384,9 @@ fn size_bounds_and_identity_limits_match_spec_4mib_128mib_512mib() {
                 context: context.clone(),
                 request: request.clone(),
             };
-            if serde_json::to_vec(&envelope).map_err(|e| XpanelError::new(ErrorCode::Validation, e.to_string()))?.len()
+            if serde_json::to_vec(&envelope)
+                .map_err(|e| XpanelError::new(ErrorCode::Validation, e.to_string()))?
+                .len()
                 > MAX_HELPER_STDIN_BYTES
             {
                 return Err(XpanelError::new(
@@ -353,12 +395,9 @@ fn size_bounds_and_identity_limits_match_spec_4mib_128mib_512mib() {
                 ));
             }
             match request {
-                AccountFileRequest::Copy { .. } if self.planned_copy_bytes > MAX_COPY_BYTES => {
-                    Err(XpanelError::new(
-                        ErrorCode::LimitExceeded,
-                        "copy exceeds 128 MiB limit",
-                    ))
-                }
+                AccountFileRequest::Copy { .. } if self.planned_copy_bytes > MAX_COPY_BYTES => Err(
+                    XpanelError::new(ErrorCode::LimitExceeded, "copy exceeds 128 MiB limit"),
+                ),
                 AccountFileRequest::Compress { .. } | AccountFileRequest::Extract { .. }
                     if self.planned_archive_bytes > MAX_ARCHIVE_BYTES =>
                 {
@@ -423,7 +462,11 @@ fn size_bounds_and_identity_limits_match_spec_4mib_128mib_512mib() {
 }
 
 #[cfg(target_os = "linux")]
-fn open_confined_beneath(dir_fd: libc::c_int, rel_path: &str, flags: u64) -> std::result::Result<libc::c_int, i32> {
+fn open_confined_beneath(
+    dir_fd: libc::c_int,
+    rel_path: &str,
+    flags: u64,
+) -> std::result::Result<libc::c_int, i32> {
     use std::ffi::CString;
 
     let c_path = CString::new(rel_path).map_err(|_| libc::EINVAL)?;
@@ -614,7 +657,13 @@ fn archive_roundtrip_tar_codecs_and_zip_and_member_safety() {
     }
 
     // Malicious archive member paths & symlink entries must be rejected
-    for bad in ["../escape.txt", "a/../../escape.txt", "/etc/shadow", ".trash/item", "a\\b"] {
+    for bad in [
+        "../escape.txt",
+        "a/../../escape.txt",
+        "/etc/shadow",
+        ".trash/item",
+        "a\\b",
+    ] {
         assert!(!is_safe_archive_member_path(bad), "expected {bad} rejected");
     }
 
@@ -627,7 +676,9 @@ fn archive_roundtrip_tar_codecs_and_zip_and_member_safety() {
         sym_hdr.set_mode(0o777);
         sym_hdr.set_link_name("/etc/passwd").unwrap();
         sym_hdr.set_cksum();
-        builder.append_data(&mut sym_hdr, "bad_link", std::io::empty()).unwrap();
+        builder
+            .append_data(&mut sym_hdr, "bad_link", std::io::empty())
+            .unwrap();
         builder.finish().unwrap();
     }
     let mut archive = tar::Archive::new(Cursor::new(&evil_tar));

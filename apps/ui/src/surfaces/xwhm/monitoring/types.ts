@@ -83,6 +83,13 @@ export interface AuditChainSummary {
   readonly brokenAtSeq: number | null
 }
 
+export interface PerformanceHistorySample {
+  readonly at?: string
+  readonly cpuPercent?: number | null
+  readonly memoryMb?: number | null
+  readonly load1?: number | null
+}
+
 export interface ServerOverviewPayload {
   readonly hostname: string | null
   readonly panelHostname: string | null
@@ -97,10 +104,11 @@ export interface ServerOverviewPayload {
   readonly generationActivatedAt: string | null
   readonly rollbackGenerationId: number | null
   readonly performanceHistory: {
-    readonly from: string
-    readonly to: string
-    readonly cpuPercent: readonly (number | null)[]
-    readonly memoryMb: readonly (number | null)[]
+    readonly from?: string
+    readonly to?: string
+    readonly cpuPercent?: readonly (number | null)[]
+    readonly memoryMb?: readonly (number | null)[]
+    readonly samples?: readonly PerformanceHistorySample[]
   } | null
   readonly recentAudit: readonly AuditEntry[]
   readonly serverSettings: {

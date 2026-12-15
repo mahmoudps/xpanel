@@ -1,10 +1,12 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
-import { canonicalNavigationRoute, navigation } from '../../packages/catalog/src/index.ts'
-
 const ROOT = resolve(import.meta.dirname, '../..')
 const DEFAULT_DIST_DIR = resolve(ROOT, 'apps/ui/dist')
+const CATALOG_MANIFEST_PATH = resolve(ROOT, 'rust/crates/xpanel-core/src/catalog_manifest.json')
+const catalogManifest = JSON.parse(readFileSync(CATALOG_MANIFEST_PATH, 'utf8'))
+const canonicalParents = new Map((catalogManifest.aliases ?? []).map(row => [row.route, row.parentRoute]))
+const canonicalNavigationRoute = route => canonicalParents.get(route) ?? route
 const CSP_HEADER =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;"
 
@@ -24,7 +26,9 @@ const KNOWN_SPA_ROUTES = new Set([
   '/panel',
   '/whm',
   '/mail',
-  ...navigation.flatMap(surface => surface.sections.flatMap(section => section.pages.map(page => canonicalNavigationRoute(page.route)))),
+  ...(catalogManifest.navigation ?? []).flatMap(surface =>
+    surface.sections.flatMap(section => section.pages.map(page => canonicalNavigationRoute(page.route))),
+  ),
 ])
 
 const at = '2026-10-22T12:00:00Z'

@@ -84,20 +84,20 @@ fn resolve_state_owner(path: &Path) -> Option<(u32, u32)> {
     if unsafe { libc::geteuid() } != 0 {
         return None;
     }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.uid() != 0 || meta.gid() != 0 {
-            return Some((meta.uid(), meta.gid()));
-        }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.uid() != 0 || meta.gid() != 0)
+    {
+        return Some((meta.uid(), meta.gid()));
     }
     let mut cursor = path.parent();
     while let Some(dir) = cursor {
         if dir.as_os_str().is_empty() {
             break;
         }
-        if let Ok(meta) = fs::symlink_metadata(dir) {
-            if meta.uid() != 0 || meta.gid() != 0 {
-                return Some((meta.uid(), meta.gid()));
-            }
+        if let Ok(meta) = fs::symlink_metadata(dir)
+            && (meta.uid() != 0 || meta.gid() != 0)
+        {
+            return Some((meta.uid(), meta.gid()));
         }
         cursor = dir.parent();
     }
@@ -124,7 +124,10 @@ fn ensure_state_dir_with_owner(dir: &Path, owner: Option<(u32, u32)>) -> Result<
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     return Err(xpanel_err(
                         ErrorCode::Validation,
-                        format!("state directory path {} is not a real directory", cursor.display()),
+                        format!(
+                            "state directory path {} is not a real directory",
+                            cursor.display()
+                        ),
                     ));
                 }
                 break;
@@ -152,12 +155,11 @@ fn ensure_state_dir_with_owner(dir: &Path, owner: Option<(u32, u32)>) -> Result<
                 if let Some(own) = owner {
                     lchown_path(level, own);
                 }
-                if let Some(parent) = level.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        if let Ok(df) = File::open(parent) {
-                            let _ = df.sync_all();
-                        }
-                    }
+                if let Some(parent) = level.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Ok(df) = File::open(parent)
+                {
+                    let _ = df.sync_all();
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -170,7 +172,10 @@ fn ensure_state_dir_with_owner(dir: &Path, owner: Option<(u32, u32)>) -> Result<
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     return Err(xpanel_err(
                         ErrorCode::Validation,
-                        format!("state directory path {} is not a real directory", level.display()),
+                        format!(
+                            "state directory path {} is not a real directory",
+                            level.display()
+                        ),
                     ));
                 }
             }
@@ -187,7 +192,10 @@ fn ensure_state_dir_with_owner(dir: &Path, owner: Option<(u32, u32)>) -> Result<
 
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        xpanel_err(ErrorCode::Validation, "atomic write requires parent directory")
+        xpanel_err(
+            ErrorCode::Validation,
+            "atomic write requires parent directory",
+        )
     })?;
     let target_owner = resolve_state_owner(path);
     ensure_state_dir_with_owner(parent, target_owner)?;
@@ -312,7 +320,10 @@ fn list_json_files(dir: &Path) -> Result<Vec<PathBuf>> {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !ft.is_symlink() && ft.is_file() && !name_str.starts_with('.') && name_str.ends_with(".json")
+        if !ft.is_symlink()
+            && ft.is_file()
+            && !name_str.starts_with('.')
+            && name_str.ends_with(".json")
         {
             files.push(entry.path());
         }
@@ -416,10 +427,10 @@ fn sync_json_dir(dir: &Path, items: &[(String, serde_json::Value)], mode: u32) -
         atomic_write_json(&dir.join(filename), value, mode)?;
     }
     for existing in list_json_files(dir)? {
-        if let Some(name) = existing.file_name().and_then(|s| s.to_str()) {
-            if !expected.contains(name) {
-                remove_file_if_exists(&existing)?;
-            }
+        if let Some(name) = existing.file_name().and_then(|s| s.to_str())
+            && !expected.contains(name)
+        {
+            remove_file_if_exists(&existing)?;
         }
     }
     Ok(())
@@ -493,13 +504,12 @@ impl FileDesiredStateStore {
                     format!("unable to open writer lock: {e}"),
                 )
             })?;
-        if unsafe { libc::geteuid() } == 0 {
-            if let Ok(pmeta) = fs::symlink_metadata(&self.root) {
-                if pmeta.uid() != 0 || pmeta.gid() != 0 {
-                    lchown_path(&lock_path, (pmeta.uid(), pmeta.gid()));
-                    let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o660));
-                }
-            }
+        if unsafe { libc::geteuid() } == 0
+            && let Ok(pmeta) = fs::symlink_metadata(&self.root)
+            && (pmeta.uid() != 0 || pmeta.gid() != 0)
+        {
+            lchown_path(&lock_path, (pmeta.uid(), pmeta.gid()));
+            let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o660));
         }
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
         if rc != 0 {
@@ -508,14 +518,16 @@ impl FileDesiredStateStore {
                 "failed to acquire exclusive state writer lock",
             ));
         }
-        let meta = self.read_authority_metadata().unwrap_or(StateAuthorityMetadata {
-            committed_lease_id: None,
-            revision: 0,
-            fencing_token: 0,
-            updated_at: now_iso_utc(),
-            references: BTreeMap::new(),
-            allocated_references: None,
-        });
+        let meta = self
+            .read_authority_metadata()
+            .unwrap_or(StateAuthorityMetadata {
+                committed_lease_id: None,
+                revision: 0,
+                fencing_token: 0,
+                updated_at: now_iso_utc(),
+                references: BTreeMap::new(),
+                allocated_references: None,
+            });
         Ok(FileWriterLease {
             file,
             fencing_token: meta.fencing_token.saturating_add(1),
@@ -548,10 +560,10 @@ impl FileDesiredStateStore {
 
     fn read_mail_routing(&self) -> Result<Option<serde_json::Value>> {
         let read_list = |rel: &str| -> Result<Vec<serde_json::Value>> {
-            Ok(
-                read_json_if_exists::<Vec<serde_json::Value>>(&self.root.join("extended").join(rel))?
-                    .unwrap_or_default(),
-            )
+            Ok(read_json_if_exists::<Vec<serde_json::Value>>(
+                &self.root.join("extended").join(rel),
+            )?
+            .unwrap_or_default())
         };
         let forwarders = read_list("mail/forwarders.json")?;
         let domain_forwarders = read_list("mail/domain-forwarders.json")?;
@@ -599,8 +611,7 @@ impl FileDesiredStateStore {
         let mut plans: Vec<PlanRecord> = read_collection_dir(&self.root.join("plans"))?;
         plans.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
 
-        let mut resellers: Vec<ResellerRecord> =
-            read_collection_dir(&self.root.join("resellers"))?;
+        let mut resellers: Vec<ResellerRecord> = read_collection_dir(&self.root.join("resellers"))?;
         resellers.sort_by(|a, b| a.username.cmp(&b.username).then_with(|| a.id.cmp(&b.id)));
 
         let mut feature_lists: Vec<FeatureListRecord> =
@@ -624,7 +635,9 @@ impl FileDesiredStateStore {
 
         for (account_dir, acc) in account_entries {
             accounts.push(acc);
-            domains.extend(read_collection_dir::<DomainRecord>(&account_dir.join("domains"))?);
+            domains.extend(read_collection_dir::<DomainRecord>(
+                &account_dir.join("domains"),
+            )?);
             service_users.extend(read_collection_dir::<ServiceUserRecord>(
                 &account_dir.join("users"),
             )?);
@@ -750,13 +763,11 @@ impl FileDesiredStateStore {
 
     pub fn get_plan(&self, id: &str) -> Result<Option<PlanRecord>> {
         let dir = self.root.join("plans");
-        if is_safe_segment(id) {
-            if let Some(plan) = read_json_if_exists::<PlanRecord>(&dir.join(format!("{id}.json")))?
-            {
-                if plan.id == id {
-                    return Ok(Some(plan));
-                }
-            }
+        if is_safe_segment(id)
+            && let Some(plan) = read_json_if_exists::<PlanRecord>(&dir.join(format!("{id}.json")))?
+            && plan.id == id
+        {
+            return Ok(Some(plan));
         }
         let plans: Vec<PlanRecord> = read_collection_dir(&dir)?;
         Ok(plans.into_iter().find(|p| p.id == id))
@@ -764,14 +775,12 @@ impl FileDesiredStateStore {
 
     pub fn get_reseller(&self, id: &str) -> Result<Option<ResellerRecord>> {
         let dir = self.root.join("resellers");
-        if is_safe_segment(id) {
-            if let Some(reseller) =
+        if is_safe_segment(id)
+            && let Some(reseller) =
                 read_json_if_exists::<ResellerRecord>(&dir.join(format!("{id}.json")))?
-            {
-                if reseller.id == id {
-                    return Ok(Some(reseller));
-                }
-            }
+            && reseller.id == id
+        {
+            return Ok(Some(reseller));
         }
         let resellers: Vec<ResellerRecord> = read_collection_dir(&dir)?;
         Ok(resellers.into_iter().find(|r| r.id == id))
@@ -779,14 +788,12 @@ impl FileDesiredStateStore {
 
     pub fn get_feature_list(&self, id: &str) -> Result<Option<FeatureListRecord>> {
         let dir = self.root.join("feature-lists");
-        if is_safe_segment(id) {
-            if let Some(fl) =
+        if is_safe_segment(id)
+            && let Some(fl) =
                 read_json_if_exists::<FeatureListRecord>(&dir.join(format!("{id}.json")))?
-            {
-                if fl.id == id {
-                    return Ok(Some(fl));
-                }
-            }
+            && fl.id == id
+        {
+            return Ok(Some(fl));
         }
         let lists: Vec<FeatureListRecord> = read_collection_dir(&dir)?;
         Ok(lists.into_iter().find(|f| f.id == id))
@@ -795,10 +802,10 @@ impl FileDesiredStateStore {
     pub fn list_domains(&self, account_id: Option<&str>) -> Result<Vec<DomainRecord>> {
         let mut out = Vec::new();
         for (account_dir, acc) in self.list_account_entries()? {
-            if let Some(aid) = account_id {
-                if acc.account.id != aid {
-                    continue;
-                }
+            if let Some(aid) = account_id
+                && acc.account.id != aid
+            {
+                continue;
             }
             for dom in read_collection_dir::<DomainRecord>(&account_dir.join("domains"))? {
                 if account_id.is_none_or(|aid| dom.account_id == aid) {
@@ -816,8 +823,7 @@ impl FileDesiredStateStore {
 
     pub fn get_service_user_by_login(&self, login: &str) -> Result<Option<ServiceUserRecord>> {
         for (account_dir, _) in self.list_account_entries()? {
-            let users: Vec<ServiceUserRecord> =
-                read_collection_dir(&account_dir.join("users"))?;
+            let users: Vec<ServiceUserRecord> = read_collection_dir(&account_dir.join("users"))?;
             if let Some(found) = users
                 .into_iter()
                 .find(|u| u.login.eq_ignore_ascii_case(login))
@@ -834,8 +840,7 @@ impl FileDesiredStateStore {
             if acc.account.id != account_id {
                 continue;
             }
-            let users: Vec<ServiceUserRecord> =
-                read_collection_dir(&account_dir.join("users"))?;
+            let users: Vec<ServiceUserRecord> = read_collection_dir(&account_dir.join("users"))?;
             out.extend(users.into_iter().filter(|u| u.account_id == account_id));
         }
         out.sort_by(|a, b| a.login.cmp(&b.login).then_with(|| a.id.cmp(&b.id)));
@@ -848,8 +853,7 @@ impl FileDesiredStateStore {
             if acc.account.id != account_id {
                 continue;
             }
-            let maria: Vec<DatabaseRecord> =
-                read_collection_dir(&account_dir.join("databases"))?;
+            let maria: Vec<DatabaseRecord> = read_collection_dir(&account_dir.join("databases"))?;
             let pg: Vec<DatabaseRecord> =
                 read_collection_dir(&account_dir.join("postgresql").join("databases"))?;
             out.extend(
@@ -894,22 +898,24 @@ impl FileDesiredStateStore {
         expected_revision: Option<u64>,
     ) -> Result<()> {
         let _lease = self.acquire_writer_lock()?;
-        let mut meta = self.read_authority_metadata().unwrap_or(StateAuthorityMetadata {
-            committed_lease_id: None,
-            revision: 0,
-            fencing_token: 0,
-            updated_at: now_iso_utc(),
-            references: BTreeMap::new(),
-            allocated_references: None,
-        });
-        if let Some(exp) = expected_revision {
-            if meta.revision != exp {
-                return Err(xpanel_err_detail(
-                    ErrorCode::Conflict,
-                    "state revision changed before bandwidth limits could be saved",
-                    &[("stateChanged", serde_json::Value::Bool(false))],
-                ));
-            }
+        let mut meta = self
+            .read_authority_metadata()
+            .unwrap_or(StateAuthorityMetadata {
+                committed_lease_id: None,
+                revision: 0,
+                fencing_token: 0,
+                updated_at: now_iso_utc(),
+                references: BTreeMap::new(),
+                allocated_references: None,
+            });
+        if let Some(exp) = expected_revision
+            && meta.revision != exp
+        {
+            return Err(xpanel_err_detail(
+                ErrorCode::Conflict,
+                "state revision changed before bandwidth limits could be saved",
+                &[("stateChanged", serde_json::Value::Bool(false))],
+            ));
         }
         let entries = self.list_account_entries()?;
         let mut by_id: BTreeMap<String, PathBuf> = entries
@@ -925,7 +931,10 @@ impl FileDesiredStateStore {
                 let Some(obj) = raw.as_object_mut() else {
                     return Err(xpanel_err(
                         ErrorCode::Validation,
-                        format!("account state {} is not a JSON object", account_path.display()),
+                        format!(
+                            "account state {} is not a JSON object",
+                            account_path.display()
+                        ),
                     ));
                 };
                 match month {
@@ -954,14 +963,16 @@ impl FileDesiredStateStore {
             let target = self.root.join(rel);
             atomic_write_bytes(&target, bytes, *mode)?;
         }
-        let mut meta = self.read_authority_metadata().unwrap_or(StateAuthorityMetadata {
-            committed_lease_id: None,
-            revision: 0,
-            fencing_token: 0,
-            updated_at: now_iso_utc(),
-            references: BTreeMap::new(),
-            allocated_references: None,
-        });
+        let mut meta = self
+            .read_authority_metadata()
+            .unwrap_or(StateAuthorityMetadata {
+                committed_lease_id: None,
+                revision: 0,
+                fencing_token: 0,
+                updated_at: now_iso_utc(),
+                references: BTreeMap::new(),
+                allocated_references: None,
+            });
         meta.revision = meta.revision.saturating_add(1);
         meta.updated_at = now_iso_utc();
         atomic_write_json(&self.root.join("authority.json"), &meta, 0o640)?;
@@ -992,58 +1003,60 @@ impl DesiredStateStore for FileDesiredStateStore {
     }
 
     fn read_account(&self, username: &str) -> Result<Option<Account>> {
-        Ok(self
-            .get_account_by_username(username)?
-            .map(|r| r.account))
+        Ok(self.get_account_by_username(username)?.map(|r| r.account))
     }
 
     fn snapshot_generation(&self, generation_id: &str) -> Result<()> {
-        let gen_num: u64 = generation_id.parse().map_err(|_| {
-            xpanel_err(ErrorCode::Validation, "generation id must be numeric")
-        })?;
+        let gen_num: u64 = generation_id
+            .parse()
+            .map_err(|_| xpanel_err(ErrorCode::Validation, "generation id must be numeric"))?;
         let snap = self.read_snapshot()?;
         self.save_generation_snapshot(gen_num, &snap)
     }
 
     fn rollback_generation(&self, generation_id: &str, opts: &MutationOptions) -> Result<()> {
         let _lease = self.acquire_writer_lock()?;
-        let gen_num: u64 = generation_id.parse().map_err(|_| {
-            xpanel_err(ErrorCode::Validation, "generation id must be numeric")
-        })?;
+        let gen_num: u64 = generation_id
+            .parse()
+            .map_err(|_| xpanel_err(ErrorCode::Validation, "generation id must be numeric"))?;
         let mut meta = self.read_authority_metadata()?;
-        if let Some(exp) = opts.expected_revision {
-            if meta.revision != exp {
-                return Err(xpanel_err(
-                    ErrorCode::Conflict,
-                    "state revision changed before rollback",
-                ));
-            }
+        if let Some(exp) = opts.expected_revision
+            && meta.revision != exp
+        {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "state revision changed before rollback",
+            ));
         }
-        let gen_path = self.root.join("generations").join(format!("{gen_num}.json"));
+        let gen_path = self
+            .root
+            .join("generations")
+            .join(format!("{gen_num}.json"));
         let Some(snap) = read_json_if_exists::<StateSnapshot>(&gen_path)? else {
             return Err(xpanel_err(
                 ErrorCode::NotFound,
                 "generation snapshot not found",
             ));
         };
-        let raw_val = read_json_if_exists::<serde_json::Value>(&gen_path)?
-            .unwrap_or(serde_json::Value::Null);
+        let raw_val =
+            read_json_if_exists::<serde_json::Value>(&gen_path)?.unwrap_or(serde_json::Value::Null);
 
-        let raw_array_by_key = |field: &str, key_field: &str| -> BTreeMap<String, serde_json::Value> {
-            raw_val
-                .get(field)
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            item.get(key_field)
-                                .and_then(|k| k.as_str())
-                                .map(|k| (k.to_string(), item.clone()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let raw_array_by_key =
+            |field: &str, key_field: &str| -> BTreeMap<String, serde_json::Value> {
+                raw_val
+                    .get(field)
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                item.get(key_field)
+                                    .and_then(|k| k.as_str())
+                                    .map(|k| (k.to_string(), item.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
 
         let mut account_usernames_by_id: BTreeMap<String, String> = BTreeMap::new();
         let mut kept_usernames = BTreeSet::new();
@@ -1051,7 +1064,10 @@ impl DesiredStateStore for FileDesiredStateStore {
             if !is_safe_segment(&acc.account.username) {
                 return Err(xpanel_err(
                     ErrorCode::Validation,
-                    format!("invalid account username '{}' in snapshot", acc.account.username),
+                    format!(
+                        "invalid account username '{}' in snapshot",
+                        acc.account.username
+                    ),
                 ));
             }
             account_usernames_by_id.insert(acc.account.id.clone(), acc.account.username.clone());
@@ -1073,13 +1089,13 @@ impl DesiredStateStore for FileDesiredStateStore {
             atomic_write_json(&self.root.join("firewall.json"), fw, 0o640)?;
         }
 
-        if let Some(raw_uid) = raw_val.get("uidAllocator").filter(|v| v.is_object()) {
-            if let Ok(target_uids) = serde_json::from_value::<UidAllocatorState>(raw_uid.clone()) {
-                let current_uids: Option<UidAllocatorState> =
-                    read_json_if_exists(&self.root.join("uid-allocator.json"))?;
-                let merged = merge_uid_allocator_monotonically(current_uids.as_ref(), &target_uids);
-                atomic_write_json(&self.root.join("uid-allocator.json"), &merged, 0o640)?;
-            }
+        if let Some(raw_uid) = raw_val.get("uidAllocator").filter(|v| v.is_object())
+            && let Ok(target_uids) = serde_json::from_value::<UidAllocatorState>(raw_uid.clone())
+        {
+            let current_uids: Option<UidAllocatorState> =
+                read_json_if_exists(&self.root.join("uid-allocator.json"))?;
+            let merged = merge_uid_allocator_monotonically(current_uids.as_ref(), &target_uids);
+            atomic_write_json(&self.root.join("uid-allocator.json"), &merged, 0o640)?;
         }
 
         if !snap.ip_pool.is_empty() {
@@ -1112,73 +1128,68 @@ impl DesiredStateStore for FileDesiredStateStore {
 
         // Top-level directories
         let raw_fl = raw_array_by_key("featureLists", "id");
-        let fl_items: Vec<(String, serde_json::Value)> = snap
-            .feature_lists
-            .iter()
-            .map(|fl| {
-                let val = raw_fl
-                    .get(&fl.id)
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::to_value(fl).unwrap_or(serde_json::Value::Null));
-                (format!("{}.json", fl.id), val)
-            })
-            .collect();
+        let fl_items: Vec<(String, serde_json::Value)> =
+            snap.feature_lists
+                .iter()
+                .map(|fl| {
+                    let val = raw_fl.get(&fl.id).cloned().unwrap_or_else(|| {
+                        serde_json::to_value(fl).unwrap_or(serde_json::Value::Null)
+                    });
+                    (format!("{}.json", fl.id), val)
+                })
+                .collect();
         sync_json_dir(&self.root.join("feature-lists"), &fl_items, 0o640)?;
 
         let raw_plans = raw_array_by_key("plans", "id");
-        let plan_items: Vec<(String, serde_json::Value)> = snap
-            .plans
-            .iter()
-            .map(|p| {
-                let val = raw_plans
-                    .get(&p.id)
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::to_value(p).unwrap_or(serde_json::Value::Null));
-                (format!("{}.json", p.id), val)
-            })
-            .collect();
+        let plan_items: Vec<(String, serde_json::Value)> =
+            snap.plans
+                .iter()
+                .map(|p| {
+                    let val = raw_plans.get(&p.id).cloned().unwrap_or_else(|| {
+                        serde_json::to_value(p).unwrap_or(serde_json::Value::Null)
+                    });
+                    (format!("{}.json", p.id), val)
+                })
+                .collect();
         sync_json_dir(&self.root.join("plans"), &plan_items, 0o640)?;
 
         let raw_resellers = raw_array_by_key("resellers", "id");
-        let reseller_items: Vec<(String, serde_json::Value)> = snap
-            .resellers
-            .iter()
-            .map(|r| {
-                let val = raw_resellers
-                    .get(&r.id)
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::to_value(r).unwrap_or(serde_json::Value::Null));
-                (format!("{}.json", r.id), val)
-            })
-            .collect();
+        let reseller_items: Vec<(String, serde_json::Value)> =
+            snap.resellers
+                .iter()
+                .map(|r| {
+                    let val = raw_resellers.get(&r.id).cloned().unwrap_or_else(|| {
+                        serde_json::to_value(r).unwrap_or(serde_json::Value::Null)
+                    });
+                    (format!("{}.json", r.id), val)
+                })
+                .collect();
         sync_json_dir(&self.root.join("resellers"), &reseller_items, 0o640)?;
 
         let raw_certs = raw_array_by_key("certificates", "id");
-        let cert_items: Vec<(String, serde_json::Value)> = snap
-            .certificates
-            .iter()
-            .map(|c| {
-                let val = raw_certs
-                    .get(&c.id)
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::to_value(c).unwrap_or(serde_json::Value::Null));
-                (format!("{}.json", c.id), val)
-            })
-            .collect();
+        let cert_items: Vec<(String, serde_json::Value)> =
+            snap.certificates
+                .iter()
+                .map(|c| {
+                    let val = raw_certs.get(&c.id).cloned().unwrap_or_else(|| {
+                        serde_json::to_value(c).unwrap_or(serde_json::Value::Null)
+                    });
+                    (format!("{}.json", c.id), val)
+                })
+                .collect();
         sync_json_dir(&self.root.join("certificates"), &cert_items, 0o640)?;
 
         let raw_zones = raw_array_by_key("zones", "name");
-        let zone_items: Vec<(String, serde_json::Value)> = snap
-            .zones
-            .iter()
-            .map(|z| {
-                let val = raw_zones
-                    .get(&z.name)
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::to_value(z).unwrap_or(serde_json::Value::Null));
-                (format!("{}.json", z.name), val)
-            })
-            .collect();
+        let zone_items: Vec<(String, serde_json::Value)> =
+            snap.zones
+                .iter()
+                .map(|z| {
+                    let val = raw_zones.get(&z.name).cloned().unwrap_or_else(|| {
+                        serde_json::to_value(z).unwrap_or(serde_json::Value::Null)
+                    });
+                    (format!("{}.json", z.name), val)
+                })
+                .collect();
         sync_json_dir(&self.root.join("zones"), &zone_items, 0o640)?;
 
         let acl_items: Vec<(String, serde_json::Value)> = raw_val
@@ -1212,14 +1223,15 @@ impl DesiredStateStore for FileDesiredStateStore {
 
         let mut domains_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
         for d in &snap.domains {
-            let username = account_usernames_by_id
-                .get(&d.account_id)
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!("domain {} references unknown account {}", d.id, d.account_id),
-                    )
-                })?;
+            let username = account_usernames_by_id.get(&d.account_id).ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    format!(
+                        "domain {} references unknown account {}",
+                        d.id, d.account_id
+                    ),
+                )
+            })?;
             let val = raw_domains
                 .get(&d.id)
                 .cloned()
@@ -1232,17 +1244,15 @@ impl DesiredStateStore for FileDesiredStateStore {
 
         let mut users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
         for u in &snap.service_users {
-            let username = account_usernames_by_id
-                .get(&u.account_id)
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!(
-                            "service user {} references unknown account {}",
-                            u.id, u.account_id
-                        ),
-                    )
-                })?;
+            let username = account_usernames_by_id.get(&u.account_id).ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    format!(
+                        "service user {} references unknown account {}",
+                        u.id, u.account_id
+                    ),
+                )
+            })?;
             let val = raw_users
                 .get(&u.id)
                 .cloned()
@@ -1265,17 +1275,15 @@ impl DesiredStateStore for FileDesiredStateStore {
         let mut dbs_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
         let mut pg_dbs_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
         for db in &snap.databases {
-            let username = account_usernames_by_id
-                .get(&db.account_id)
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!(
-                            "database {} references unknown account {}",
-                            db.id, db.account_id
-                        ),
-                    )
-                })?;
+            let username = account_usernames_by_id.get(&db.account_id).ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    format!(
+                        "database {} references unknown account {}",
+                        db.id, db.account_id
+                    ),
+                )
+            })?;
             let val = raw_dbs
                 .get(&db.id)
                 .cloned()
@@ -1292,18 +1300,20 @@ impl DesiredStateStore for FileDesiredStateStore {
                     .push((format!("{}.json", db.name), val));
             }
         }
-        if let Some(raw_pg_dbs) = raw_val.get("postgresqlDatabases").and_then(|v| v.as_array()) {
+        if let Some(raw_pg_dbs) = raw_val
+            .get("postgresqlDatabases")
+            .and_then(|v| v.as_array())
+        {
             for item in raw_pg_dbs {
                 if let (Some(aid), Some(name)) = (
                     item.get("accountId").and_then(|v| v.as_str()),
                     item.get("name").and_then(|v| v.as_str()),
-                ) {
-                    if let Some(username) = account_usernames_by_id.get(aid) {
-                        pg_dbs_by_acc
-                            .entry(username.as_str())
-                            .or_default()
-                            .push((format!("{name}.json"), item.clone()));
-                    }
+                ) && let Some(username) = account_usernames_by_id.get(aid)
+                {
+                    pg_dbs_by_acc
+                        .entry(username.as_str())
+                        .or_default()
+                        .push((format!("{name}.json"), item.clone()));
                 }
             }
         }
@@ -1343,55 +1353,51 @@ impl DesiredStateStore for FileDesiredStateStore {
                 if let (Some(aid), Some(name)) = (
                     item.get("accountId").and_then(|v| v.as_str()),
                     item.get("name").and_then(|v| v.as_str()),
-                ) {
-                    if let Some(username) = account_usernames_by_id.get(aid) {
-                        pg_users_by_acc
-                            .entry(username.as_str())
-                            .or_default()
-                            .push((format!("{name}.json"), item.clone()));
-                    }
+                ) && let Some(username) = account_usernames_by_id.get(aid)
+                {
+                    pg_users_by_acc
+                        .entry(username.as_str())
+                        .or_default()
+                        .push((format!("{name}.json"), item.clone()));
                 }
             }
         }
 
         let mut userdata_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
-        if let Some(raw_cfgs) = raw_val.get("domainCustomConfigs").and_then(|v| v.as_array()) {
+        if let Some(raw_cfgs) = raw_val
+            .get("domainCustomConfigs")
+            .and_then(|v| v.as_array())
+        {
             for item in raw_cfgs {
                 if let (Some(aid), Some(did)) = (
                     item.get("accountId").and_then(|v| v.as_str()),
                     item.get("domainId").and_then(|v| v.as_str()),
-                ) {
-                    if let Some(username) = account_usernames_by_id.get(aid) {
-                        userdata_by_acc
-                            .entry(username.as_str())
-                            .or_default()
-                            .push((format!("{did}.json"), item.clone()));
-                    }
+                ) && let Some(username) = account_usernames_by_id.get(aid)
+                {
+                    userdata_by_acc
+                        .entry(username.as_str())
+                        .or_default()
+                        .push((format!("{did}.json"), item.clone()));
                 }
             }
         }
 
         let mut crons_by_acc: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
         for cj in &snap.cron_jobs {
-            let username = account_usernames_by_id
-                .get(&cj.account_id)
-                .ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::Validation,
-                        format!(
-                            "cron job {} references unknown account {}",
-                            cj.id, cj.account_id
-                        ),
-                    )
-                })?;
+            let username = account_usernames_by_id.get(&cj.account_id).ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    format!(
+                        "cron job {} references unknown account {}",
+                        cj.id, cj.account_id
+                    ),
+                )
+            })?;
             let val = raw_crons
                 .get(&cj.id)
                 .cloned()
                 .unwrap_or_else(|| serde_json::to_value(cj).unwrap_or(serde_json::Value::Null));
-            crons_by_acc
-                .entry(username.as_str())
-                .or_default()
-                .push(val);
+            crons_by_acc.entry(username.as_str()).or_default().push(val);
         }
 
         for acc in &snap.accounts {
@@ -1405,37 +1411,37 @@ impl DesiredStateStore for FileDesiredStateStore {
 
             sync_json_dir(
                 &acc_dir.join("domains"),
-                domains_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                domains_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
             sync_json_dir(
                 &acc_dir.join("users"),
-                users_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                users_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
             sync_json_dir(
                 &acc_dir.join("databases"),
-                dbs_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                dbs_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
             sync_json_dir(
                 &acc_dir.join("db-users"),
-                db_users_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                db_users_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
             sync_json_dir(
                 &acc_dir.join("postgresql").join("databases"),
-                pg_dbs_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                pg_dbs_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
             sync_json_dir(
                 &acc_dir.join("postgresql").join("users"),
-                pg_users_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                pg_users_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
             sync_json_dir(
                 &acc_dir.join("userdata"),
-                userdata_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                userdata_by_acc.get(uname).map_or(&[][..], Vec::as_slice),
                 0o640,
             )?;
 
@@ -1483,7 +1489,10 @@ impl DesiredStateStore for FileDesiredStateStore {
                                 .and_then(|m| m.as_str())
                                 .filter(|m| !m.is_empty())
                                 .map(|mailbox| {
-                                    (format!("{}.json", encode_uri_component(mailbox)), vac.clone())
+                                    (
+                                        format!("{}.json", encode_uri_component(mailbox)),
+                                        vac.clone(),
+                                    )
                                 })
                         })
                         .collect()
@@ -1544,10 +1553,7 @@ impl LocalAgentDb {
         let runtime_dir = if db_path == Path::new(":memory:") {
             state_root.join("agent-runtime")
         } else {
-            db_path
-                .parent()
-                .unwrap_or(state_root)
-                .join("agent-runtime")
+            db_path.parent().unwrap_or(state_root).join("agent-runtime")
         };
         Self {
             runtime_dir,
@@ -1641,7 +1647,7 @@ impl AgentDbPort for LocalAgentDb {
         Box::pin(async move {
             let _lock = self.guard.lock().await;
             let mut gens = self.read_tables_sync()?.generations;
-            gens.sort_by(|a, b| b.id.cmp(&a.id));
+            gens.sort_by_key(|g| std::cmp::Reverse(g.id));
             gens.truncate(limit);
             Ok(gens)
         })
@@ -1931,14 +1937,13 @@ impl AgentDbPort for LocalAgentDb {
         Box::pin(async move {
             let _lock = self.guard.lock().await;
             let mut tables = self.read_tables_sync()?;
-            if let Some(ref key) = job.idempotency_key {
-                if let Some(existing) = tables
+            if let Some(ref key) = job.idempotency_key
+                && let Some(existing) = tables
                     .jobs
                     .iter()
                     .find(|j| j.idempotency_key.as_deref() == Some(key.as_str()))
-                {
-                    return Ok((existing.clone(), true));
-                }
+            {
+                return Ok((existing.clone(), true));
             }
             tables.jobs.push(job.clone());
             self.write_tables_sync(&tables)?;

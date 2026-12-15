@@ -1,7 +1,7 @@
 # xPanel Design System
 
-**Scope:** `xPanel` (`:2083`), `xWHM` (`:2087`), `xMail` (`:2096`), authentication, status, and unavailable screens.  
-**Authority:** Sole design specification for xPanel UI. Supersedes all prior artboard, classic, signature, and versioned theme documents.
+**Scope:** `xPanel` (`:2083`), `xWHM` (`:2087`), `xMail` (`:2096`), authentication, status, and unavailable screens (`apps/ui/`).  
+**Authority:** Sole design specification for xPanel UI. Supersedes all prior portal design drafts and retired theme documents.
 
 ---
 
@@ -11,9 +11,9 @@ xPanel delivers cPanel/WHM-grade operational clarity with restrained, high-contr
 
 | Portal | Port | Light Mode Sidebar | Primary Accent / Active Indicator | Layout Posture |
 |---|---|---|---|---|
-| **xPanel** | `:2083` | Crisp white (`#FFFFFF`, border `#E2E8F0`) | Obsidian Jade (`#0A6A5F`, active soft `#E1F2EE`) | Account dashboard (My Sites, quick actions, quotas) + focused tool workspaces |
-| **xWHM** | `:2087` | Deep navy/obsidian rail (`#0A1830` / `#091D1A`) | `#4FE0C2` / `#6EA0FF` focus & active rail indicator | Server administration overview, dense tables, progressive wizards |
-| **xMail** | `:2096` | Crisp white (`#FFFFFF`, border `#E2E8F0`) | `#0A6A5F` / `#1D5BD6` | Dedicated 3-pane mail workbench (Folders, Message List, Reader/Composer) |
+| **xPanel** | `:2083` | Crisp white (`#FFFFFF`, border `#E2E8F0`) | `#0A6A5F` (active soft `#E1F2EE`) | Account dashboard (My Sites, quick actions, quotas) + focused tool workspaces |
+| **xWHM** | `:2087` | Deep navy/obsidian rail (`#0A1830`, border `#1C355E`) | `#1A51C2` content accent; `#4FE0C2` / `#6EA0FF` rail active & focus | Server administration overview, dense tables, progressive wizards |
+| **xMail** | `:2096` | Crisp white (`#FFFFFF`, border `#E2E8F0`) | `#0A6A5F` (active soft `#E1F2EE`) | Dedicated 3-pane mail workbench (Folders, Message List, Reader/Composer) |
 
 In **Dark Mode** (`[data-theme="dark"]`), all three portals converge onto unified deep obsidian/navy surfaces (`--bg: #090D16`, `--surface: #111827`, `--nav: #070B13`) with `>= 4.5:1` WCAG 2.2 AA contrast preserved on every semantic pair.
 
@@ -21,7 +21,7 @@ In **Dark Mode** (`[data-theme="dark"]`), all three portals converge onto unifie
 
 ## 2. Color Tokens (`<= 35` Semantic Roles)
 
-All colors derive from one canonical `tokens.json` source. Raw hex literals, `!important`, and inline `style=` attributes (except dynamic chart bar widths) are forbidden in UI code.
+All colors derive from one canonical `apps/ui/src/tokens/tokens.json` source and compile into `apps/ui/src/tokens/tokens.css`. Raw hex literals, `!important`, and inline `style=` attributes (except dynamic chart bar widths) are forbidden in UI code.
 
 | Category | CSS Custom Property | Light Mode | Dark Mode | Role |
 |---|---|---|---|---|
@@ -34,19 +34,19 @@ All colors derive from one canonical `tokens.json` source. Raw hex literals, `!i
 | | `--muted` | `#526074` | `#94A3B8` | Captions, hints, secondary timestamps |
 | **Lines & Focus (3)** | `--line` | `#E2E8F0` | `#1E293B` | Card & table hairline borders |
 | | `--line-strong` | `#64748B` | `#64748B` | Input borders, emphasized dividers |
-| | `--focus` | `#0A6A5F` (xPanel/xMail) / `#1D5BD6` (xWHM) | `#4FE0C2` / `#7EB0FF` | `2px` solid focus ring + `2px` offset |
-| **Accent (6)** | `--accent` | `#0A6A5F` (xPanel/xMail) / `#1D5BD6` (xWHM) | `#4FE0C2` / `#7EB0FF` | Accent text & active icon |
-| | `--accent-fill` | `#0A6A5F` / `#1D5BD6` | `#0D7369` / `#2563EB` | Primary button fill |
-| | `--accent-fill-hover` | `#075249` / `#174BB8` | `#0A5D55` / `#1D4ED8` | Primary button hover fill |
-| | `--accent-soft` | `#E1F2EE` / `#EFF5FF` | `rgba(79,224,194,.14)` / `rgba(126,176,255,.14)` | Active row, selected chip, pill bg |
-| | `--accent-line` | `#9BD2C6` / `#BFDBFE` | `rgba(79,224,194,.34)` / `rgba(126,176,255,.32)` | Active border & pill stroke |
+| | `--focus` | `#0A6A5F` (xPanel/xMail) / `#1A51C2` (xWHM) | `#4FE0C2` (xPanel/xMail) / `#7EB0FF` (xWHM) | `2px` solid focus ring + `2px` offset |
+| **Accent (6)** | `--accent` | `#0A6A5F` (xPanel/xMail) / `#1A51C2` (xWHM) | `#4FE0C2` (xPanel/xMail) / `#7EB0FF` (xWHM) | Accent text & active icon |
+| | `--accent-fill` | `#0A6A5F` (xPanel/xMail) / `#1A51C2` (xWHM) | `#0D7369` (xPanel/xMail) / `#1D4ED8` (xWHM) | Primary button fill |
+| | `--accent-fill-hover` | `#075249` (xPanel/xMail) / `#14409E` (xWHM) | `#0A5D55` (xPanel/xMail) / `#1E40AF` (xWHM) | Primary button hover fill |
+| | `--accent-soft` | `#E1F2EE` (xPanel/xMail) / `#EFF5FF` (xWHM) | `rgba(79, 224, 194, 0.14)` / `rgba(126, 176, 255, 0.14)` | Active row, selected chip, pill bg |
+| | `--accent-line` | `#9BD2C6` (xPanel/xMail) / `#BFDBFE` (xWHM) | `rgba(79, 224, 194, 0.34)` / `rgba(126, 176, 255, 0.32)` | Active border & pill stroke |
 | | `--on-accent` | `#FFFFFF` | `#FFFFFF` | Text/icons on `--accent-fill` |
-| **Status (12)** | `--ok`, `--ok-soft`, `--ok-line` | `#047857`, `#ECFDF5`, `#A7F3D0` | `#34D399`, `rgba(52,211,153,.14)`, `rgba(52,211,153,.34)` | Healthy, active, succeeded |
-| | `--warn`, `--warn-soft`, `--warn-line` | `#B45309`, `#FFFBEB`, `#FDE68A` | `#FBBF24`, `rgba(251,191,36,.14)`, `rgba(251,191,36,.34)` | Warning, pending, host-gated |
-| | `--bad`, `--bad-soft`, `--bad-line` | `#B91C1C`, `#FEF2F2`, `#FECACA` | `#F87171`, `rgba(248,113,113,.14)`, `rgba(248,113,113,.34)` | Error, failed, destructive |
-| | `--info`, `--info-soft`, `--info-line` | `#1D5BD6`, `#EFF5FF`, `#BFDBFE` | `#7EB0FF`, `rgba(126,176,255,.14)`, `rgba(126,176,255,.32)` | Informational & in-progress |
+| **Status (12)** | `--ok`, `--ok-soft`, `--ok-line` | `#047857`, `#ECFDF5`, `#A7F3D0` | `#34D399`, `rgba(52, 211, 153, 0.14)`, `rgba(52, 211, 153, 0.34)` | Healthy, active, succeeded |
+| | `--warn`, `--warn-soft`, `--warn-line` | `#9A4506`, `#FFFBEB`, `#FDE68A` | `#FBBF24`, `rgba(251, 191, 36, 0.14)`, `rgba(251, 191, 36, 0.34)` | Warning, pending, host-gated |
+| | `--bad`, `--bad-soft`, `--bad-line` | `#B91C1C`, `#FEF2F2`, `#FECACA` | `#F87171`, `rgba(248, 113, 113, 0.14)`, `rgba(248, 113, 113, 0.34)` | Error, failed, destructive |
+| | `--info`, `--info-soft`, `--info-line` | `#1A51C2`, `#EFF5FF`, `#BFDBFE` | `#7EB0FF`, `rgba(126, 176, 255, 0.14)`, `rgba(126, 176, 255, 0.32)` | Informational & in-progress |
 | **Code & Chart (4)** | `--code`, `--code-text`, `--code-muted`, `--chart-2` | `#0B1220`, `#E2E8F0`, `#94A3B8`, `#B45309` | `#060A12`, `#E2E8F0`, `#94A3B8`, `#2DD4BF` | Code blocks, terminal, secondary series |
-| **Nav Rail (3 core)** | `--nav`, `--nav-2`, `--nav-line` | `#FFFFFF` / `#0A1830` (xWHM) | `#070B13`, `#131C2E`, `#1E293B` | Rail background, hover, divider |
+| **Nav Rail (3 core)** | `--nav`, `--nav-2`, `--nav-line` | `#FFFFFF`, `#F1F5F9`, `#E2E8F0` (xPanel/xMail) / `#0A1830`, `#132647`, `#1C355E` (xWHM) | `#070B13`, `#131C2E`, `#1E293B` | Rail background, hover, divider |
 
 All foreground/background combinations must maintain `>= 4.5:1` contrast (normal text) and `>= 3:1` (large text and UI boundaries).
 
@@ -55,7 +55,7 @@ All foreground/background combinations must maintain `>= 4.5:1` contrast (normal
 ## 3. Typography & Internationalization
 
 ### 3.1 Self-Hosted Font Families
-Ship `.woff2` files exclusively from same-origin `/fonts/` (zero external CDNs or preconnects):
+Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external CDNs or preconnects):
 - **English (`lang="en"`, `dir="ltr"`):** `'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif`
 - **Arabic (`lang="ar"`, `dir="rtl"`):** `'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif`
 - **Code, Paths, IDs & Wordmarks:** `'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif` (always ends in `sans-serif` so embedded Arabic characters remain connected).
@@ -126,10 +126,10 @@ Ship `.woff2` files exclusively from same-origin `/fonts/` (zero external CDNs o
 ## 6. Automated Quality Gates Contract
 
 Every UI and design-system change must pass:
-1. **`pnpm typecheck`:** Strict TypeScript checking (`exit 0`).
-2. **Static Design Gate (`node scripts/design-qa-gates.mjs --static`):** Zero raw hex outside `tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths), zero forbidden prelaunch identifiers (`v0`-`v9`, `classic`, `signature`, `smart`, `legacy`, `hero`, `magic`, `super`), and 100% route parity against `packages/catalog` (`200` canonical + `18` aliases).
-3. **Bundle Size Gate (`pnpm --filter @xpanel/ui check:bundle`):** Initial JS `<= 200 KB` gzip, per-route lazy chunk `<= 60 KB` gzip, CSS `<= 40 KB` gzip.
-4. **Automated Browser Gate (`node scripts/design-qa-gates.mjs --browser`):** Across `en`/`ar` × `light`/`dark` × `desktop (1440x900)` / `mobile (390x844)`:
+1. **`pnpm --filter @xpanel/ui typecheck`:** Strict TypeScript checking (`exit 0`).
+2. **Static Design & i18n Gates (`node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check`):** Zero raw hex outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths), zero forbidden prelaunch identifiers, EN/AR key parity with ASCII `0-9` digits, and 100% route parity between `apps/ui/src/surfaces/` and `rust/crates/xpanel-core/src/catalog_manifest.json` (`200` canonical + `18` aliases).
+3. **Bundle Size Gate (`pnpm --filter @xpanel/ui build` && `pnpm --filter @xpanel/ui check:bundle`):** Initial JS `<= 200 KB` gzip, per-route lazy chunk `<= 60 KB` gzip (excluding the isolated `@xterm/*` terminal vendor chunk), CSS `<= 40 KB` gzip.
+4. **Automated Browser Gate (`node scripts/design-qa-gates.mjs --browser` & `node tests/ui/playwright-spa-smoke.mjs --rust`):** Across `en`/`ar` × `light`/`dark` × `desktop (1440x900)` / `mobile (390x844)`:
    - `axe-core` WCAG 2.2 AA (`0` serious/critical violations, visible focus, Escape/focus-return)
    - Same-origin CDP font check (`IBM Plex Sans` / `IBM Plex Sans Arabic` loaded, zero external CDN requests)
    - RTL/LTR directionality, zero non-ASCII digits, `8/16/24/32` spacing alignment, `>= 44x44px` mobile hit targets, zero horizontal overflow

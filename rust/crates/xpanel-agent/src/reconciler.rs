@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, broadcast};
 use xpanel_core::{AccountStatus, AuditOutcome, Engine, ErrorCode, Limit, OsFamily, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::SupportedOs;
+use xpanel_os::systemd::{CronJobInput, cron_unit_names, render_cron_units};
 use xpanel_state::DesiredStateStore;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,7 +237,11 @@ impl ReconcilerJournal {
 
     pub fn save_journal(&self, record: &mut ReconcileJournalRecord) -> Result<()> {
         record.updated_at = now_iso_utc();
-        atomic_write_json(&self.history_journal_path(record.generation_id), record, 0o600)?;
+        atomic_write_json(
+            &self.history_journal_path(record.generation_id),
+            record,
+            0o600,
+        )?;
         if matches!(
             record.phase.as_str(),
             "committed" | "rolled_back" | "failed"
@@ -414,15 +419,12 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
         );
     }
     if path.contains("/systemd/") {
-        return (
-            "systemd".to_string(),
-            format!("systemd:{path}"),
-            Vec::new(),
-        );
+        return ("systemd".to_string(), format!("systemd:{path}"), Vec::new());
     }
     ("system".to_string(), "server".to_string(), Vec::new())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_generation_manifest(
     gen_id: u64,
     state_checksum: &str,
@@ -458,10 +460,10 @@ pub fn build_generation_manifest(
         });
     }
     for action in post_actions {
-        if let HostAction::Systemd { verb, unit } = action {
-            if verb == "enable" || verb == "start" {
-                managed_units.insert(unit.clone());
-            }
+        if let HostAction::Systemd { verb, unit } = action
+            && (verb == "enable" || verb == "start")
+        {
+            managed_units.insert(unit.clone());
         }
     }
     let pre_hashes: BTreeSet<String> = pre_actions
@@ -622,10 +624,27 @@ pub fn compile_desired_generation(
     os: &SupportedOs,
     quota_filesystem: Option<&str>,
 ) -> CompiledGeneration {
+    compile_desired_generation_for_root(
+        snapshot,
+        os,
+        quota_filesystem,
+        None,
+        resolve_host_bin_dir().as_deref(),
+    )
+}
+
+pub fn compile_desired_generation_for_root(
+    snapshot: &StateSnapshot,
+    os: &SupportedOs,
+    quota_filesystem: Option<&str>,
+    state_root: Option<&Path>,
+    bin_dir: Option<&Path>,
+) -> CompiledGeneration {
     let mut files = Vec::new();
     let mut tests = Vec::new();
     let mut pre_actions = Vec::new();
     let mut post_actions = Vec::new();
+    let mut needs_daemon_reload = false;
 
     // Symlink protection sysctl (99-xpanel-symlink.conf)
     files.push(RenderedConfigFile {
@@ -701,23 +720,24 @@ pub fn compile_desired_generation(
             });
             let _ = format_limit_value(res.memory_mb, 1024 * 1024);
 
-            if let Some(fs_mount) = quota_filesystem {
-                if let Limit::Bounded(disk_mb) = res.disk_mb {
-                    let kb = disk_mb.saturating_mul(1024);
-                    pre_actions.push(HostAction::SetQuota {
-                        user: acc.username.clone(),
-                        filesystem: fs_mount.to_string(),
-                        block_soft_kb: kb,
-                        block_hard_kb: kb,
-                    });
-                }
+            if let Some(fs_mount) = quota_filesystem
+                && let Limit::Bounded(disk_mb) = res.disk_mb
+            {
+                let kb = disk_mb.saturating_mul(1024);
+                pre_actions.push(HostAction::SetQuota {
+                    user: acc.username.clone(),
+                    filesystem: fs_mount.to_string(),
+                    block_soft_kb: kb,
+                    block_hard_kb: kb,
+                });
             }
         }
     }
 
     // PowerDNS zone catalog when zones exist
     if !snapshot.zones.is_empty() {
-        let mut catalog_lines = vec!["// Managed by xPanel: PowerDNS BIND zone catalog".to_string()];
+        let mut catalog_lines =
+            vec!["// Managed by xPanel: PowerDNS BIND zone catalog".to_string()];
         for z in &snapshot.zones {
             let zone_path = format!("/var/lib/powerdns/zones/{}.zone", z.name);
             catalog_lines.push(format!(
@@ -755,11 +775,1040 @@ pub fn compile_desired_generation(
         });
     }
 
+    // Account cron units rendered into systemd with account isolation
+    let accounts_by_id: BTreeMap<&str, &crate::ports::AccountRecord> = snapshot
+        .accounts
+        .iter()
+        .filter(|a| a.account.status != AccountStatus::Terminating)
+        .map(|a| (a.account.id.as_str(), a))
+        .collect();
+    for cron in &snapshot.cron_jobs {
+        let Some(acc_rec) = accounts_by_id.get(cron.account_id.as_str()) else {
+            continue;
+        };
+        let active_cron = cron.enabled && acc_rec.account.status == AccountStatus::Active;
+        let input = CronJobInput {
+            id: cron.id.clone(),
+            schedule: cron.schedule.clone(),
+            command: cron.command.clone(),
+            enabled: active_cron,
+            description: None,
+        };
+        if let (Ok(rendered), Ok(names)) = (
+            render_cron_units(&acc_rec.account, &input, None),
+            cron_unit_names(&acc_rec.account.username, &cron.id),
+        ) {
+            for rf in rendered {
+                files.push(RenderedConfigFile {
+                    path: rf.path,
+                    content: rf.content,
+                    mode: rf.mode,
+                    owner: "root".to_string(),
+                    group: "root".to_string(),
+                });
+            }
+            needs_daemon_reload = true;
+            if active_cron {
+                post_actions.push(HostAction::Systemd {
+                    verb: "enable".to_string(),
+                    unit: names.timer.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "start".to_string(),
+                    unit: names.timer,
+                });
+            } else {
+                post_actions.push(HostAction::Systemd {
+                    verb: "stop".to_string(),
+                    unit: names.timer.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "disable".to_string(),
+                    unit: names.timer,
+                });
+            }
+        }
+    }
+
+    // Install compiled Rust host binaries (`xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`)
+    if let Some(src_bin_dir) = bin_dir {
+        append_host_binary_install_actions(src_bin_dir, &mut pre_actions);
+    }
+
+    // Render BoxTrapper, ListGate, and HostTask specs/units from extended desired state
+    if let Some(root) = state_root {
+        append_boxtrapper_generation(
+            root,
+            snapshot,
+            &mut files,
+            &mut pre_actions,
+            &mut post_actions,
+        );
+        append_list_gate_generation(
+            root,
+            snapshot,
+            &mut files,
+            &mut pre_actions,
+            &mut post_actions,
+        );
+        if append_host_tasks_generation(
+            root,
+            snapshot,
+            os,
+            &mut files,
+            &mut pre_actions,
+            &mut post_actions,
+        ) {
+            needs_daemon_reload = true;
+        }
+    }
+
+    if needs_daemon_reload {
+        post_actions.insert(0, HostAction::SystemdDaemonReload);
+    }
+
     CompiledGeneration {
         files,
         tests,
         pre_actions,
         post_actions,
+    }
+}
+
+pub const HOST_TASK_DIR: &str = "/etc/xpanel/tasks";
+pub const HOST_TASK_PROGRAM: &str = "/usr/local/sbin/xpanel-host-task";
+pub const HOST_TASK_BACKUP_DIR: &str = "/var/lib/xpanel/task-backups";
+
+pub fn resolve_host_bin_dir() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("XPANEL_HOST_BIN_DIR") {
+        let p = PathBuf::from(raw.trim());
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && (dir.join("xpanel-boxtrapper").is_file()
+            || dir.join("xpanel-list-gate").is_file()
+            || dir.join("xpanel-host-task").is_file())
+    {
+        return Some(dir.to_path_buf());
+    }
+    for candidate in ["/opt/xpanel/current/rust/bin", "/opt/xpanel/bin"] {
+        let p = PathBuf::from(candidate);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn append_host_binary_install_actions(src_bin_dir: &Path, pre_actions: &mut Vec<HostAction>) {
+    let binaries = [
+        (
+            "xpanel-boxtrapper",
+            "/usr/local/sbin/xpanel-sieve-execute",
+            crate::mail_ops::BOXTRAPPER_PROGRAM,
+        ),
+        (
+            "xpanel-list-gate",
+            "/usr/local/sbin/xpanel-sieve-execute",
+            crate::mail_ops::LIST_GATE_PROGRAM,
+        ),
+        ("xpanel-host-task", "/usr/local/sbin", HOST_TASK_PROGRAM),
+    ];
+    let mut ensured_dirs = BTreeSet::new();
+    for (name, dst_dir, dst_path) in binaries {
+        let src_path = src_bin_dir.join(name);
+        if !src_path.is_file() {
+            continue;
+        }
+        if ensured_dirs.insert("/usr/local/sbin") {
+            pre_actions.push(HostAction::EnsureDir {
+                path: "/usr/local/sbin".to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+        }
+        if ensured_dirs.insert(dst_dir) {
+            pre_actions.push(HostAction::EnsureDir {
+                path: dst_dir.to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+        }
+        pre_actions.push(HostAction::CopyFile {
+            src: src_path.to_string_lossy().to_string(),
+            path: dst_path.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+    }
+}
+
+fn sieve_quote_str(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn append_boxtrapper_generation(
+    state_root: &Path,
+    snapshot: &StateSnapshot,
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+) {
+    let dir = state_root
+        .join("extended")
+        .join("webmail")
+        .join("boxtrapper");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    entries.sort();
+    if entries.is_empty() {
+        return;
+    }
+
+    let sievec_ready = Path::new("/usr/bin/sievec").is_file()
+        && (Path::new("/usr/lib/dovecot/modules/sieve/lib90_sieve_extprograms_plugin.so")
+            .is_file()
+            || Path::new("/usr/lib64/dovecot/sieve/lib90_sieve_extprograms_plugin.so").is_file());
+    let mut domain_groups: BTreeMap<String, String> = BTreeMap::new();
+    let mut added_any = false;
+
+    for path in entries {
+        let Ok(Some(doc)) = read_json_if_exists::<serde_json::Value>(&path) else {
+            continue;
+        };
+        if doc.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        let Some(mailbox) = doc.get("mailbox").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some((local_part, domain)) = mailbox.split_once('@') else {
+            continue;
+        };
+        let Some(su) = snapshot
+            .service_users
+            .iter()
+            .find(|u| u.services.email && u.login.eq_ignore_ascii_case(mailbox))
+        else {
+            continue;
+        };
+        let Some(acc) = snapshot.accounts.iter().find(|a| {
+            a.account.id == su.account_id && a.account.status != AccountStatus::Terminating
+        }) else {
+            continue;
+        };
+        if !added_any {
+            pre_actions.push(HostAction::EnsureDir {
+                path: crate::mail_ops::MAILX_SIEVE_DIR.to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            added_any = true;
+        }
+        domain_groups
+            .entry(domain.to_string())
+            .or_insert_with(|| acc.account.username.clone());
+
+        let rules_path = format!(
+            "{}/{}/{}.boxtrapper.json",
+            crate::mail_ops::MAILX_SIEVE_DIR,
+            domain,
+            local_part
+        );
+        let script_path = crate::mail_ops::boxtrapper_script_path(domain, local_part);
+        let svbin_path = format!(
+            "{}/{}/{}.boxtrapper.svbin",
+            crate::mail_ops::MAILX_SIEVE_DIR,
+            domain,
+            local_part
+        );
+        let store_path =
+            crate::mail_ops::boxtrapper_store_path(&acc.account.home, domain, local_part);
+        let forward: Vec<String> = doc
+            .get("forward")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .take(8)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let extra_addresses = doc
+            .get("extraAddresses")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let display_name = doc
+            .get("displayName")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::String(String::new()));
+        let retention_days = doc
+            .get("retentionDays")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Number(15.into()));
+        let spam_bypass = doc
+            .get("spamBypass")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let auto_allow_sent = doc
+            .get("autoAllowSent")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let allow_by_association = doc
+            .get("allowByAssociation")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let templates = doc
+            .get("templates")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
+        let rules_json = serde_json::json!({
+            "mailbox": mailbox,
+            "store": store_path,
+            "extraAddresses": extra_addresses,
+            "displayName": display_name,
+            "retentionDays": retention_days,
+            "spamBypass": spam_bypass,
+            "autoAllowSent": auto_allow_sent,
+            "allowByAssociation": allow_by_association,
+            "dailyNotices": 100,
+            "templates": templates,
+        });
+        let mut req_exts = vec![
+            sieve_quote_str("vnd.dovecot.execute"),
+            sieve_quote_str("variables"),
+        ];
+        if !forward.is_empty() {
+            req_exts.push(sieve_quote_str("copy"));
+        }
+        let mut script_lines = vec![
+            "# managed by xPanel: BoxTrapper, after the mailbox spam policy and before the mailbox's own filters".to_string(),
+            format!("require [{}];", req_exts.join(", ")),
+            format!(
+                "if execute :pipe :output \"boxtrapper\" \"xpanel-boxtrapper\" [\"filter\", {}] {{",
+                sieve_quote_str(&rules_path)
+            ),
+            "  if string :is \"${boxtrapper}\" \"hold\" {".to_string(),
+            "    discard;".to_string(),
+            "    stop;".to_string(),
+            "  }".to_string(),
+        ];
+        if !forward.is_empty() {
+            script_lines.push("  if string :is \"${boxtrapper}\" \"allow\" {".to_string());
+            for addr in &forward {
+                script_lines.push(format!("    redirect :copy {};", sieve_quote_str(addr)));
+            }
+            script_lines.push("  }".to_string());
+        }
+        script_lines.push("}".to_string());
+
+        files.push(RenderedConfigFile {
+            path: rules_path,
+            content: rules_json.to_string(),
+            mode: 0o640,
+            owner: "root".to_string(),
+            group: acc.account.username.clone(),
+        });
+        files.push(RenderedConfigFile {
+            path: script_path.clone(),
+            content: format!("{}\n", script_lines.join("\n")),
+            mode: 0o640,
+            owner: "root".to_string(),
+            group: acc.account.username.clone(),
+        });
+        if sievec_ready {
+            post_actions.push(HostAction::Exec {
+                argv: vec![
+                    "/usr/bin/sievec".to_string(),
+                    "-P".to_string(),
+                    "sieve_extprograms".to_string(),
+                    "-x".to_string(),
+                    "+vnd.dovecot.execute".to_string(),
+                    script_path,
+                ],
+                run_as_user: None,
+            });
+            post_actions.push(HostAction::Exec {
+                argv: vec![
+                    "/usr/bin/chown".to_string(),
+                    format!("root:{}", acc.account.username),
+                    svbin_path.clone(),
+                ],
+                run_as_user: None,
+            });
+            post_actions.push(HostAction::Exec {
+                argv: vec!["/usr/bin/chmod".to_string(), "0640".to_string(), svbin_path],
+                run_as_user: None,
+            });
+        }
+    }
+    for (domain, group) in domain_groups {
+        pre_actions.push(HostAction::EnsureDir {
+            path: format!("{}/{}", crate::mail_ops::MAILX_SIEVE_DIR, domain),
+            mode: 0o750,
+            owner: "root".to_string(),
+            group,
+        });
+    }
+}
+
+fn append_list_gate_generation(
+    state_root: &Path,
+    snapshot: &StateSnapshot,
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+) {
+    let path = state_root
+        .join("extended")
+        .join("mail")
+        .join("mailing-lists.json");
+    let Ok(Some(serde_json::Value::Array(lists))) = read_json_if_exists::<serde_json::Value>(&path)
+    else {
+        return;
+    };
+    if lists.is_empty() {
+        return;
+    }
+    let sievec_ready = Path::new("/usr/bin/sievec").is_file()
+        && (Path::new("/usr/lib/dovecot/modules/sieve/lib90_sieve_extprograms_plugin.so")
+            .is_file()
+            || Path::new("/usr/lib64/dovecot/sieve/lib90_sieve_extprograms_plugin.so").is_file());
+    let mut gate_domains: BTreeMap<String, String> = BTreeMap::new();
+    let mut ensured_root = false;
+
+    for list in lists {
+        let moderation = list
+            .get("moderation")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none");
+        if moderation == "none" {
+            continue;
+        }
+        let Some(account_id) = list.get("accountId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(address) = list.get("address").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(acc) = snapshot
+            .accounts
+            .iter()
+            .find(|a| a.account.id == account_id && a.account.status != AccountStatus::Terminating)
+        else {
+            continue;
+        };
+        let Some((local_part, domain)) = address.split_once('@') else {
+            continue;
+        };
+        let gate = crate::mail_ops::list_gate_address(account_id, address);
+        let Some((gate_local, gate_domain)) = gate.split_once('@') else {
+            continue;
+        };
+        let Some(rules_path) = crate::mail_ops::list_gate_rules_path(&gate) else {
+            continue;
+        };
+        if !ensured_root {
+            pre_actions.push(HostAction::EnsureDir {
+                path: crate::mail_ops::MAILX_SIEVE_DIR.to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            ensured_root = true;
+        }
+        gate_domains
+            .entry(gate_domain.to_string())
+            .or_insert_with(|| acc.account.username.clone());
+        let script_path = format!(
+            "{}/{}/{}.sieve",
+            crate::mail_ops::MAILX_SIEVE_DIR,
+            gate_domain,
+            gate_local
+        );
+        let svbin_path = format!(
+            "{}/{}/{}.svbin",
+            crate::mail_ops::MAILX_SIEVE_DIR,
+            gate_domain,
+            gate_local
+        );
+        let store_path =
+            crate::mail_ops::list_gate_store_path(&acc.account.home, domain, local_part);
+        let policy = list.get("policy").and_then(|v| v.as_object());
+        let members = list
+            .get("members")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let moderators = policy
+            .and_then(|p| p.get("moderators"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let moderated_members = policy
+            .and_then(|p| p.get("moderatedMembers"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let non_member_action = policy
+            .and_then(|p| p.get("nonMemberAction"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::String("hold".to_string()));
+        let member_action = policy
+            .and_then(|p| p.get("memberAction"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::String("hold".to_string()));
+        let accept_senders = policy
+            .and_then(|p| p.get("acceptSenders"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let hold_senders = policy
+            .and_then(|p| p.get("holdSenders"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let reject_senders = policy
+            .and_then(|p| p.get("rejectSenders"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let discard_senders = policy
+            .and_then(|p| p.get("discardSenders"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let max_message_kb = policy
+            .and_then(|p| p.get("maxMessageKb"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let notify_moderators = policy
+            .and_then(|p| p.get("notifyModerators"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let notify_sender = policy
+            .and_then(|p| p.get("notifySender"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let retention_days = policy
+            .and_then(|p| p.get("retentionDays"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(14);
+        let rules_json = serde_json::json!({
+            "address": address,
+            "store": store_path,
+            "members": members,
+            "moderators": moderators,
+            "moderatedMembers": moderated_members,
+            "posting": moderation,
+            "nonMemberAction": non_member_action,
+            "memberAction": member_action,
+            "acceptSenders": accept_senders,
+            "holdSenders": hold_senders,
+            "rejectSenders": reject_senders,
+            "discardSenders": discard_senders,
+            "maxMessageKb": max_message_kb,
+            "notifyModerators": notify_moderators,
+            "notifySender": notify_sender,
+            "retentionDays": retention_days,
+        });
+        let script_content = format!(
+            "# managed by xPanel: posting check of a mailing list\n\
+             require [\"vnd.dovecot.execute\"];\n\
+             if execute :pipe \"xpanel-list-gate\" [\"filter\", {}] {{\n\
+             \x20 discard;\n\
+             \x20 stop;\n\
+             }}\n",
+            sieve_quote_str(&rules_path)
+        );
+        files.push(RenderedConfigFile {
+            path: rules_path,
+            content: rules_json.to_string(),
+            mode: 0o640,
+            owner: "root".to_string(),
+            group: acc.account.username.clone(),
+        });
+        files.push(RenderedConfigFile {
+            path: script_path.clone(),
+            content: script_content,
+            mode: 0o640,
+            owner: "root".to_string(),
+            group: acc.account.username.clone(),
+        });
+        if sievec_ready {
+            post_actions.push(HostAction::Exec {
+                argv: vec![
+                    "/usr/bin/sievec".to_string(),
+                    "-P".to_string(),
+                    "sieve_extprograms".to_string(),
+                    script_path,
+                ],
+                run_as_user: None,
+            });
+            post_actions.push(HostAction::Exec {
+                argv: vec![
+                    "/usr/bin/chown".to_string(),
+                    format!("root:{}", acc.account.username),
+                    svbin_path.clone(),
+                ],
+                run_as_user: None,
+            });
+            post_actions.push(HostAction::Exec {
+                argv: vec!["/usr/bin/chmod".to_string(), "0640".to_string(), svbin_path],
+                run_as_user: None,
+            });
+        }
+    }
+    for (domain, group) in gate_domains {
+        pre_actions.push(HostAction::EnsureDir {
+            path: format!("{}/{}", crate::mail_ops::MAILX_SIEVE_DIR, domain),
+            mode: 0o750,
+            owner: "root".to_string(),
+            group,
+        });
+    }
+}
+
+fn append_host_tasks_generation(
+    state_root: &Path,
+    snapshot: &StateSnapshot,
+    os: &SupportedOs,
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+) -> bool {
+    let scheduler_path = state_root
+        .join("extended")
+        .join("server")
+        .join("host-scheduler.json");
+    let Ok(Some(scheduler)) = read_json_if_exists::<serde_json::Value>(&scheduler_path) else {
+        return false;
+    };
+    let scripts = scheduler
+        .get("scripts")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let hooks = scheduler
+        .get("hooks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let tasks = scheduler
+        .get("tasks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let triggers = scheduler
+        .get("triggers")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if scripts.is_empty() && hooks.is_empty() && tasks.is_empty() {
+        return false;
+    }
+
+    pre_actions.push(HostAction::EnsureDir {
+        path: HOST_TASK_DIR.to_string(),
+        mode: 0o700,
+        owner: "root".to_string(),
+        group: "root".to_string(),
+    });
+
+    let domains: BTreeMap<&str, &str> = snapshot
+        .domains
+        .iter()
+        .map(|d| (d.name.as_str(), d.doc_root.as_str()))
+        .collect();
+    let mut scripts_by_id: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for s in &scripts {
+        if let Some(id) = s.get("id").and_then(|v| v.as_str()) {
+            scripts_by_id.insert(id.to_string(), s.clone());
+        }
+    }
+
+    let script_argv = |script_id: &str| -> Option<Vec<String>> {
+        let s = scripts_by_id.get(script_id)?;
+        let lang = s.get("language").and_then(|v| v.as_str()).unwrap_or("sh");
+        let bin = match lang {
+            "python" => "/usr/bin/python3",
+            "php" => "/usr/bin/php",
+            "bash" => "/bin/bash",
+            _ => "/bin/sh",
+        };
+        let mut argv = vec![
+            bin.to_string(),
+            format!("{HOST_TASK_DIR}/{script_id}.script"),
+        ];
+        if let Some(args) = s.get("args").and_then(|v| v.as_str()) {
+            for line in args.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                argv.push(line.to_string());
+            }
+        }
+        Some(argv)
+    };
+
+    let push_spec_and_service =
+        |files: &mut Vec<RenderedConfigFile>, id: &str, spec: serde_json::Value| {
+            files.push(RenderedConfigFile {
+                path: format!("{HOST_TASK_DIR}/{id}.json"),
+                content: format!("{spec}\n"),
+                mode: 0o600,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            let unit_content = format!(
+                "# Managed by xPanel — host task {id}\n\
+             [Unit]\n\
+             Description=xPanel host task {id}\n\n\
+             [Service]\n\
+             Type=oneshot\n\
+             ExecStart={HOST_TASK_PROGRAM} {id}\n\
+             StandardInput=null\n\
+             Nice=10\n\
+             CPUWeight=50\n\
+             IOSchedulingClass=best-effort\n\
+             IOSchedulingPriority=7\n\
+             TimeoutStartSec=6h\n"
+            );
+            files.push(RenderedConfigFile {
+                path: format!("/etc/systemd/system/xpanel-task-{id}.service"),
+                content: unit_content,
+                mode: 0o644,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+        };
+
+    for s in &scripts {
+        let Some(id) = s.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+        let raw_content = s.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        let content = if raw_content.ends_with('\n') {
+            raw_content.to_string()
+        } else {
+            format!("{raw_content}\n")
+        };
+        files.push(RenderedConfigFile {
+            path: format!("{HOST_TASK_DIR}/{id}.script"),
+            content,
+            mode: 0o700,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+        let argv = script_argv(id).unwrap_or_default();
+        let spec = serde_json::json!({
+            "id": id,
+            "name": name,
+            "steps": [{ "argv": argv }],
+            "stamped": false,
+            "returns": s.get("returns").cloned().unwrap_or_else(|| serde_json::json!("string")),
+            "alert": false,
+            "retention": serde_json::Value::Null,
+            "triggers": [],
+            "refuse": serde_json::Value::Null,
+        });
+        push_spec_and_service(files, id, spec);
+    }
+
+    for hook in &hooks {
+        let Some(id) = hook.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(script_id) = hook.get("scriptId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(argv) = script_argv(script_id) else {
+            continue;
+        };
+        let name = hook.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+        let returns = scripts_by_id
+            .get(script_id)
+            .and_then(|s| s.get("returns"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!("string"));
+        let spec = serde_json::json!({
+            "id": id,
+            "name": name,
+            "steps": [{ "argv": argv }],
+            "stamped": false,
+            "returns": returns,
+            "alert": false,
+            "retention": serde_json::Value::Null,
+            "triggers": [],
+            "refuse": serde_json::Value::Null,
+        });
+        push_spec_and_service(files, id, spec);
+    }
+
+    for task in &tasks {
+        let Some(id) = task.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let name = task.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+        let task_type = task.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let target = task.get("target").and_then(|v| v.as_str()).unwrap_or("");
+        let exclude: Vec<String> = task
+            .get("exclude")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("--exclude={l}"))
+            .collect();
+        let backup_dir = format!("{HOST_TASK_BACKUP_DIR}/{id}");
+        let is_backup = matches!(
+            task_type,
+            "directory-backup" | "site-backup" | "database-backup"
+        );
+        let (steps, refuse) = match task_type {
+            "command" => {
+                let argv: Vec<String> = task
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                (
+                    serde_json::json!([{ "argv": argv }]),
+                    serde_json::Value::Null,
+                )
+            }
+            "script" => {
+                let sid = task.get("scriptId").and_then(|v| v.as_str()).unwrap_or("");
+                let argv = script_argv(sid).unwrap_or_default();
+                (
+                    serde_json::json!([{ "argv": argv }]),
+                    serde_json::Value::Null,
+                )
+            }
+            "url" => (
+                serde_json::json!([{ "url": target }]),
+                serde_json::Value::Null,
+            ),
+            "log-rotation" => (
+                serde_json::json!([{ "argv": ["/usr/sbin/logrotate", "--force", "/etc/logrotate.d/xpanel"] }]),
+                serde_json::Value::Null,
+            ),
+            "memory-release" => (
+                serde_json::json!([
+                    { "argv": ["/usr/bin/sync"] },
+                    { "argv": ["/usr/sbin/sysctl", "-w", "vm.drop_caches=3"] }
+                ]),
+                serde_json::Value::Null,
+            ),
+            "time-sync" => {
+                let argv = if os.family == OsFamily::Rhel {
+                    serde_json::json!(["/usr/bin/chronyc", "makestep"])
+                } else {
+                    serde_json::json!([
+                        "/usr/bin/systemctl",
+                        "restart",
+                        "systemd-timesyncd.service"
+                    ])
+                };
+                (
+                    serde_json::json!([{ "argv": argv }]),
+                    serde_json::Value::Null,
+                )
+            }
+            "directory-backup" => {
+                let mut argv = vec![
+                    "/usr/bin/tar".to_string(),
+                    "--create".to_string(),
+                    "--zstd".to_string(),
+                    format!("--file={backup_dir}/{{stamp}}.tar.zst"),
+                ];
+                argv.extend(exclude);
+                argv.push(format!("--directory={target}"));
+                argv.push("--".to_string());
+                argv.push(".".to_string());
+                (
+                    serde_json::json!([{ "argv": argv }]),
+                    serde_json::Value::Null,
+                )
+            }
+            "site-backup" => {
+                if let Some(doc_root) = domains.get(target) {
+                    let mut argv = vec![
+                        "/usr/bin/tar".to_string(),
+                        "--create".to_string(),
+                        "--zstd".to_string(),
+                        format!("--file={backup_dir}/{{stamp}}.tar.zst"),
+                    ];
+                    argv.extend(exclude);
+                    argv.push(format!("--directory={doc_root}"));
+                    argv.push("--".to_string());
+                    argv.push(".".to_string());
+                    (
+                        serde_json::json!([{ "argv": argv }]),
+                        serde_json::Value::Null,
+                    )
+                } else {
+                    (serde_json::json!([]), serde_json::json!("site_not_found"))
+                }
+            }
+            "database-backup" => (
+                serde_json::json!([
+                    { "argv": ["/usr/bin/mariadb-dump", "--single-transaction", "--quick", format!("--result-file={backup_dir}/{{stamp}}.sql"), "--databases", target] },
+                    { "argv": ["/usr/bin/zstd", "--rm", "--quiet", format!("{backup_dir}/{{stamp}}.sql")] }
+                ]),
+                serde_json::Value::Null,
+            ),
+            _ => (
+                serde_json::json!([]),
+                serde_json::json!("unsupported_task_type"),
+            ),
+        };
+        let returns = if task_type == "script" {
+            let sid = task.get("scriptId").and_then(|v| v.as_str()).unwrap_or("");
+            scripts_by_id
+                .get(sid)
+                .and_then(|s| s.get("returns"))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!("string"))
+        } else {
+            serde_json::json!("string")
+        };
+        let task_triggers: Vec<serde_json::Value> = triggers
+            .iter()
+            .filter(|tr| tr.get("taskId").and_then(|v| v.as_str()) == Some(id))
+            .filter_map(|tr| {
+                let target_id = tr.get("targetId").and_then(|v| v.as_str())?;
+                Some(serde_json::json!({
+                    "id": tr.get("id"),
+                    "name": tr.get("name"),
+                    "match": tr.get("match"),
+                    "value": tr.get("value"),
+                    "target": format!("xpanel-task-{target_id}.service"),
+                }))
+            })
+            .collect();
+        let keep = task.get("keep").and_then(|v| v.as_u64()).unwrap_or(7);
+        let spec = serde_json::json!({
+            "id": id,
+            "name": name,
+            "steps": steps,
+            "stamped": is_backup,
+            "returns": returns,
+            "alert": task.get("alert").and_then(|v| v.as_bool()).unwrap_or(false),
+            "retention": if is_backup { serde_json::json!({ "dir": backup_dir, "keep": keep }) } else { serde_json::Value::Null },
+            "triggers": task_triggers,
+            "refuse": refuse,
+        });
+        push_spec_and_service(files, id, spec);
+
+        let cycle = task
+            .get("cycle")
+            .and_then(|v| v.as_str())
+            .unwrap_or("manual");
+        if let Some(timer_lines) = render_host_task_timer_lines(cycle, task) {
+            let timer_unit = format!("xpanel-task-{id}.timer");
+            let timer_content = format!(
+                "# Managed by xPanel — host task schedule {id}\n\
+                 [Unit]\n\
+                 Description=xPanel host task schedule {id}\n\n\
+                 [Timer]\n\
+                 {}\n\
+                 AccuracySec=1s\n\
+                 Persistent=false\n\
+                 Unit=xpanel-task-{id}.service\n\n\
+                 [Install]\n\
+                 WantedBy=timers.target\n",
+                timer_lines.join("\n")
+            );
+            files.push(RenderedConfigFile {
+                path: format!("/etc/systemd/system/{timer_unit}"),
+                content: timer_content,
+                mode: 0o644,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            let enabled = task
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if enabled {
+                post_actions.push(HostAction::Systemd {
+                    verb: "enable".to_string(),
+                    unit: timer_unit.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "start".to_string(),
+                    unit: timer_unit,
+                });
+            } else {
+                post_actions.push(HostAction::Systemd {
+                    verb: "stop".to_string(),
+                    unit: timer_unit.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "disable".to_string(),
+                    unit: timer_unit,
+                });
+            }
+        }
+    }
+
+    true
+}
+
+fn render_host_task_timer_lines(cycle: &str, task: &serde_json::Value) -> Option<Vec<String>> {
+    let every = task
+        .get("every")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1);
+    let minute = task
+        .get("minute")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(59);
+    let hour = task
+        .get("hour")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(23);
+    let day = task
+        .get("day")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .clamp(1, 31);
+    let weekday = task.get("weekday").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let clock = format!("{hour:02}:{minute:02}:00 UTC");
+    match cycle {
+        "manual" => None,
+        "seconds" => Some(vec![
+            format!("OnActiveSec={every}s"),
+            format!("OnUnitActiveSec={every}s"),
+        ]),
+        "minutes" => Some(vec![format!("OnCalendar=*-*-* *:00/{every}:00 UTC")]),
+        "hourly" => Some(vec![format!("OnCalendar=*-*-* *:{minute:02}:00 UTC")]),
+        "hours" => Some(vec![format!(
+            "OnCalendar=*-*-* 00/{every}:{minute:02}:00 UTC"
+        )]),
+        "daily" => Some(vec![format!("OnCalendar=*-*-* {clock}")]),
+        "days" => Some(vec![format!("OnCalendar=*-*-01/{every} {clock}")]),
+        "weekly" => {
+            let wd = DAYS.get(weekday).copied().unwrap_or("Sun");
+            Some(vec![format!("OnCalendar={wd} *-*-* {clock}")])
+        }
+        "monthly" => Some(vec![format!("OnCalendar=*-*-{day:02} {clock}")]),
+        _ => None,
     }
 }
 
@@ -862,10 +1911,12 @@ impl HostReconciler {
             None => None,
         };
 
-        let compiled = compile_desired_generation(
+        let compiled = compile_desired_generation_for_root(
             &snapshot,
             &self.os,
             self.quota_filesystem.as_deref(),
+            Some(self.store.root_dir()),
+            resolve_host_bin_dir().as_deref(),
         );
         let files_checksum = compute_files_checksum(&compiled.files);
         let all_actions: Vec<&HostAction> = compiled
@@ -873,35 +1924,36 @@ impl HostReconciler {
             .iter()
             .chain(compiled.post_actions.iter())
             .collect();
-        let effects_checksum =
-            sha256_hex(serde_json::to_string(&all_actions).unwrap_or_default().as_bytes());
+        let effects_checksum = sha256_hex(
+            serde_json::to_string(&all_actions)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
 
         let mut repaired_drift_count = 0usize;
-        if !force {
-            if let (Some(cur), Some(prev_m)) = (&current_gen, &previous_manifest) {
-                if cur.checksum == files_checksum
-                    && prev_m.effects_checksum.as_deref() == Some(effects_checksum.as_str())
-                {
-                    let drift = detect_host_drift(&self.executor, Some(prev_m)).await?;
-                    if !drift.has_drift && !drift.manifest_missing {
-                        return Ok(ReconcileOutcome {
-                            status: "noop".to_string(),
-                            generation: Some(cur.clone()),
-                            state_checksum: Some(snapshot.checksum),
-                            files_count: None,
-                            duration_ms: None,
-                            removed_files_count: None,
-                            repaired_drift_count: None,
-                            rolled_back: None,
-                            restored_generation_id: None,
-                            failed_test: None,
-                            error: None,
-                            verification_required: None,
-                        });
-                    }
-                    repaired_drift_count = drift.items.len();
-                }
+        if !force
+            && let (Some(cur), Some(prev_m)) = (&current_gen, &previous_manifest)
+            && cur.checksum == files_checksum
+            && prev_m.effects_checksum.as_deref() == Some(effects_checksum.as_str())
+        {
+            let drift = detect_host_drift(&self.executor, Some(prev_m)).await?;
+            if !drift.has_drift && !drift.manifest_missing {
+                return Ok(ReconcileOutcome {
+                    status: "noop".to_string(),
+                    generation: Some(cur.clone()),
+                    state_checksum: Some(snapshot.checksum),
+                    files_count: None,
+                    duration_ms: None,
+                    removed_files_count: None,
+                    repaired_drift_count: None,
+                    rolled_back: None,
+                    restored_generation_id: None,
+                    failed_test: None,
+                    error: None,
+                    verification_required: None,
+                });
             }
+            repaired_drift_count = drift.items.len();
         }
 
         let pending_gen = self.db.create_generation(&files_checksum, actor).await?;
@@ -912,7 +1964,8 @@ impl HostReconciler {
             &scope,
             Some(&format!("Rendering {} files", compiled.files.len())),
         );
-        self.store.save_generation_snapshot(pending_gen.id, &snapshot)?;
+        self.store
+            .save_generation_snapshot(pending_gen.id, &snapshot)?;
 
         let mut candidate_manifest = build_generation_manifest(
             pending_gen.id,
@@ -1000,14 +2053,16 @@ impl HostReconciler {
 
         for test in &compiled.tests {
             let res = self.executor.run_test(test).await?;
-            candidate_manifest.test_results.push(RecordedConfigTestResult {
-                name: test.name.clone(),
-                argv: test.argv.clone(),
-                ok: res.ok,
-                code: res.code,
-                tested_config_checksum: files_checksum.clone(),
-                at: now_iso_utc(),
-            });
+            candidate_manifest
+                .test_results
+                .push(RecordedConfigTestResult {
+                    name: test.name.clone(),
+                    argv: test.argv.clone(),
+                    ok: res.ok,
+                    code: res.code,
+                    tested_config_checksum: files_checksum.clone(),
+                    at: now_iso_utc(),
+                });
             if !res.ok {
                 let err_msg = format!(
                     "{} failed (exit {}): {}",
@@ -1093,8 +2148,8 @@ impl HostReconciler {
             let mut rb_ok = true;
             for backup in &journal_record.previous_files_backup {
                 if backup.existed {
-                    if let Some(ref content) = backup.content {
-                        if self
+                    if let Some(ref content) = backup.content
+                        && self
                             .executor
                             .write_file(
                                 &backup.path,
@@ -1105,9 +2160,8 @@ impl HostReconciler {
                             )
                             .await
                             .is_err()
-                        {
-                            rb_ok = false;
-                        }
+                    {
+                        rb_ok = false;
                     }
                 } else if self.executor.remove_path(&backup.path).await.is_err() {
                     rb_ok = false;
@@ -1149,10 +2203,7 @@ impl HostReconciler {
         let duration_ms = started.elapsed().as_millis() as u64;
         let mut detail = BTreeMap::new();
         detail.insert("stateChecksum".into(), serde_json::json!(snapshot.checksum));
-        detail.insert(
-            "filesCount".into(),
-            serde_json::json!(compiled.files.len()),
-        );
+        detail.insert("filesCount".into(), serde_json::json!(compiled.files.len()));
         detail.insert(
             "removedFilesCount".into(),
             serde_json::json!(diff.removed.len()),
@@ -1250,18 +2301,14 @@ impl HostReconciler {
         let mut eligible = Vec::new();
         if let Some(ref act) = active {
             for candidate_id in (1..act.id).rev().take(10) {
-                if let Ok(Some(gen_rec)) = self.db.get_generation(candidate_id).await {
-                    if self
-                        .store
-                        .read_generation_snapshot(candidate_id)?
-                        .is_some()
-                    {
-                        eligible.push(serde_json::json!({
-                            "generationId": gen_rec.id,
-                            "checksum": gen_rec.checksum,
-                            "createdAt": gen_rec.created_at,
-                        }));
-                    }
+                if let Ok(Some(gen_rec)) = self.db.get_generation(candidate_id).await
+                    && self.store.read_generation_snapshot(candidate_id)?.is_some()
+                {
+                    eligible.push(serde_json::json!({
+                        "generationId": gen_rec.id,
+                        "checksum": gen_rec.checksum,
+                        "createdAt": gen_rec.created_at,
+                    }));
                 }
             }
         }
@@ -1346,7 +2393,106 @@ impl Reconciler for HostReconciler {
                 })?;
             rt.block_on(fut)?
         };
-        serde_json::to_value(outcome)
-            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, format!("serialize error: {e}")))
+        serde_json::to_value(outcome).map_err(|e| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!("serialize error: {e}"),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOST_TASK_PROGRAM, compile_desired_generation_for_root};
+    use crate::executor::HostAction;
+    use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
+    use std::fs;
+    use xpanel_core::{Account, AccountStatus, OsFamily, ShellAccess};
+    use xpanel_os::{SupportedOs, SupportedOsId};
+
+    fn test_os() -> SupportedOs {
+        SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Ubuntu,
+            version_id: "24.04".to_string(),
+            major: 24,
+            codename: "noble".to_string(),
+        }
+    }
+
+    #[test]
+    fn compile_generation_renders_cron_and_copies_rust_host_binaries() {
+        let dir = std::env::temp_dir().join(format!("xpanel-rec-test-{}", uuid::Uuid::new_v4()));
+        let bin_dir = dir.join("bin");
+        let state_root = dir.join("state");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&state_root).unwrap();
+        fs::write(bin_dir.join("xpanel-boxtrapper"), b"\x7fELF").unwrap();
+        fs::write(bin_dir.join("xpanel-list-gate"), b"\x7fELF").unwrap();
+        fs::write(bin_dir.join("xpanel-host-task"), b"\x7fELF").unwrap();
+
+        let snap = StateSnapshot {
+            accounts: vec![AccountRecord {
+                account: Account {
+                    id: "11111111-1111-4111-8111-111111111111".to_string(),
+                    username: "alice".to_string(),
+                    uid: 1001,
+                    gid: 1001,
+                    home: "/home/alice".to_string(),
+                    primary_domain: "alice.example.test".to_string(),
+                    plan_id: "p1".to_string(),
+                    owner_id: None,
+                    status: AccountStatus::Active,
+                    suspend_reason: None,
+                    contact_email: "alice@example.test".to_string(),
+                    ipv4: "192.0.2.10".to_string(),
+                    ipv6: None,
+                    shell: ShellAccess::None,
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+                extra: ExtendedAccountFields::default(),
+            }],
+            cron_jobs: vec![CronJobRecord {
+                id: "22222222-2222-4222-8222-222222222222".to_string(),
+                account_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                schedule: "0 * * * *".to_string(),
+                command: "/usr/bin/true".to_string(),
+                comment: String::new(),
+                enabled: true,
+                max_runtime_sec: None,
+            }],
+            ..Default::default()
+        };
+
+        let compiled = compile_desired_generation_for_root(
+            &snap,
+            &test_os(),
+            None,
+            Some(&state_root),
+            Some(&bin_dir),
+        );
+        assert!(compiled.files.iter().any(|f| {
+            f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.service"
+        }));
+        assert!(compiled.files.iter().any(|f| {
+            f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.timer"
+        }));
+        assert!(compiled.pre_actions.iter().any(|a| matches!(
+            a,
+            HostAction::CopyFile { path, mode, owner, group, .. }
+            if path == HOST_TASK_PROGRAM && *mode == 0o755 && owner == "root" && group == "root"
+        )));
+        assert!(compiled.pre_actions.iter().any(|a| matches!(
+            a,
+            HostAction::CopyFile { path, mode, .. }
+            if path == crate::mail_ops::BOXTRAPPER_PROGRAM && *mode == 0o755
+        )));
+        assert!(compiled.pre_actions.iter().any(|a| matches!(
+            a,
+            HostAction::CopyFile { path, mode, .. }
+            if path == crate::mail_ops::LIST_GATE_PROGRAM && *mode == 0o755
+        )));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

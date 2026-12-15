@@ -61,7 +61,7 @@ export function PageHeader({
           </nav>
         )}
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col items-start gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
           <h1 className="ds-page-head__title">{title}</h1>
           {statusPill}
         </div>

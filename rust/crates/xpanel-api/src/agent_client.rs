@@ -1,4 +1,4 @@
-//! Bounded local IPC client (`AgentClient` / `AgentRpcClient`) communicating with
+//! Bounded local IPC client (`AgentClient`) communicating with
 //! `xpanel-agent` over AF_UNIX `/run/xpanel/agent.sock` (`apps/api/src/agent-client.ts`).
 
 use axum::body::Body;
@@ -17,17 +17,21 @@ use tokio::sync::watch;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 pub const MAX_AGENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_AGENT_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_EVENT_LINE_BYTES: usize = 128 * 1024;
 pub const MAX_EVENT_PENDING_BYTES: usize = 256 * 1024;
 pub const DEFAULT_AGENT_TIMEOUT_MS: u64 = 30_000;
 
-pub trait AgentRpcClient: Send + Sync {
-    fn forward_json(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Value>;
+pub fn is_download_path(path_and_query: &str) -> bool {
+    let clean = path_and_query.split('?').next().unwrap_or(path_and_query);
+    clean.ends_with("/download")
+        || clean.contains("/logs/archives/")
+        || clean.starts_with("/host/logs/raw/")
+        || clean.starts_with("/host/panel-backups/")
+        || clean.starts_with("/files/share/")
+        || clean.ends_with("/dump")
+        || clean == "/host/support/bundle"
+        || (clean.starts_with("/accounts/") && clean.ends_with("/files"))
 }
 
 #[derive(Debug, Clone)]
@@ -126,10 +130,12 @@ impl AgentClient {
             .await?;
         let status = resp.status();
         let headers = resp.headers().clone();
-        let bytes = axum::body::to_bytes(
-            axum::body::Body::new(resp.into_body()),
-            MAX_AGENT_MESSAGE_BYTES,
-        )
+        let limit = if is_download_path(path_and_query) {
+            MAX_AGENT_DOWNLOAD_BYTES
+        } else {
+            MAX_AGENT_MESSAGE_BYTES
+        };
+        let bytes = axum::body::to_bytes(axum::body::Body::new(resp.into_body()), limit)
             .await
             .map_err(|_| {
                 XpanelError::new(
@@ -154,9 +160,8 @@ impl AgentClient {
         timeout_override: Option<Duration>,
     ) -> Result<hyper::Response<hyper::body::Incoming>> {
         self.assert_socket_path().map_err(|_| unavailable())?;
-        let wait_timeout = timeout_override.unwrap_or_else(|| {
-            route_timeout(path_and_query).unwrap_or(self.timeout)
-        });
+        let wait_timeout = timeout_override
+            .unwrap_or_else(|| route_timeout(path_and_query).unwrap_or(self.timeout));
 
         let stream = tokio::time::timeout(wait_timeout, UnixStream::connect(&self.socket_path))
             .await
@@ -380,25 +385,6 @@ impl AgentClient {
                 }
             }
         }
-    }
-}
-
-impl AgentRpcClient for AgentClient {
-    fn forward_json(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-        let method = Method::from_bytes(method.as_bytes()).map_err(|_| {
-            XpanelError::new(ErrorCode::Validation, format!("invalid HTTP method: {method}"))
-        })?;
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                "tokio runtime is required for AgentRpcClient::forward_json",
-            )
-        })?;
-        std::thread::scope(|s| {
-            s.spawn(|| handle.block_on(self.call_json(method, path, None, body)))
-                .join()
-                .unwrap_or_else(|_| Err(unavailable()))
-        })
     }
 }
 

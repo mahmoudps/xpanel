@@ -82,17 +82,18 @@ export interface PostgresSavedUser {
 }
 
 export interface PostgresWorkspaceResponse {
-  readonly context: { readonly accountId: string; readonly username: string }
-  readonly observedAt: string
-  readonly state: 'read' | 'not-installed' | 'stopped' | 'unavailable'
-  readonly version: string | null
-  readonly databases: readonly PostgresLiveDatabase[]
-  readonly roles: readonly PostgresLiveRole[]
-  readonly provisioning: 'available' | 'unavailable'
-  readonly saved: {
-    readonly databases: readonly PostgresSavedDatabase[]
-    readonly users: readonly PostgresSavedUser[]
-    readonly limit: { readonly used: number; readonly max: number | null }
+  readonly context?: { readonly accountId: string; readonly username: string }
+  readonly observedAt?: string
+  readonly state?: 'read' | 'not-installed' | 'stopped' | 'unavailable'
+  readonly version?: string | null
+  readonly databases?: readonly (PostgresLiveDatabase | PostgresSavedDatabase)[]
+  readonly roles?: readonly PostgresLiveRole[]
+  readonly users?: readonly PostgresSavedUser[]
+  readonly provisioning?: 'available' | 'unavailable'
+  readonly saved?: {
+    readonly databases?: readonly PostgresSavedDatabase[]
+    readonly users?: readonly PostgresSavedUser[]
+    readonly limit?: { readonly used: number; readonly max: number | null }
   }
 }
 
@@ -169,22 +170,31 @@ export type DbWebClientId = 'phpmyadmin' | 'phppgadmin'
 
 export interface DbWebClientResponse {
   readonly context?: { readonly accountId: string; readonly username: string }
-  readonly client: DbWebClientId
-  readonly installed: boolean | null
-  readonly signon: {
+  readonly accountId?: string
+  readonly client?: DbWebClientId
+  readonly available?: boolean
+  readonly sso?: boolean
+  readonly installed?: boolean | null
+  readonly signon?: {
     readonly state: 'ready' | 'not-installed' | 'no-package' | 'not-configured' | 'unavailable'
-    readonly reason: string | null
+    readonly reason?: string | null
   }
   readonly postgresql?: boolean | null
-  readonly databases: number | null
-  readonly ticketSeconds: number
-  readonly sessionSeconds: number
+  readonly databases?: number | null
+  readonly ticketSeconds?: number
+  readonly sessionSeconds?: number
 }
 
 export interface DbSignonTicketResponse {
-  readonly client: DbWebClientId
-  readonly action: string
-  readonly ticket: string
-  readonly expiresAt: string
-  readonly sessionExpiresAt: string
+  readonly client?: DbWebClientId
+  readonly action?: string
+  readonly ticket?: string
+  readonly expiresAt?: string
+  readonly sessionExpiresAt?: string
+  readonly ok?: boolean
+  readonly op?: string
+  readonly data?: {
+    readonly action?: string
+    readonly ticket?: string
+  }
 }

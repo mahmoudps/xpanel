@@ -46,19 +46,17 @@ pub fn parse_ban_set(stdout: &str) -> Option<Vec<BanEntry>> {
     let elems = set
         .get("elem")
         .and_then(|e| e.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[][..], Vec::as_slice);
     let mut out = Vec::new();
     for raw in elems {
         let (val_str, timeout_sec, expires_sec) = if let Some(s) = raw.as_str() {
             (s.to_string(), None, None)
-        } else if let Some(elem) = raw.get("elem") {
+        } else {
+            let elem = raw.get("elem")?;
             let val = elem.get("val").and_then(|v| v.as_str())?.to_string();
             let timeout = elem.get("timeout").and_then(|v| v.as_u64());
             let expires = elem.get("expires").and_then(|v| v.as_u64());
             (val, timeout, expires)
-        } else {
-            return None;
         };
         let address = canonical_ip_cidr(&val_str)?;
         out.push(BanEntry {
@@ -460,23 +458,24 @@ pub async fn execute_service_manager_action(
                 "unit is required for service action",
             ));
         };
-        if !matches!(action, "enable" | "disable" | "restart") || !SERVICE_RESTART_ALLOWLIST.contains(&u) {
+        if !matches!(action, "enable" | "disable" | "restart")
+            || !SERVICE_RESTART_ALLOWLIST.contains(&u)
+        {
             return Err(xpanel_err_detail(
                 ErrorCode::Forbidden,
                 "this service action is not in the reviewed allowlist",
                 &[("stateChanged", serde_json::json!(false))],
             ));
         }
-        if let Some(row) = observed.units.iter().find(|r| r.unit == u) {
-            if (action == "enable" && row.boot.as_deref() == Some("enabled"))
-                || (action == "disable" && row.boot.as_deref() == Some("disabled"))
-            {
-                return Err(xpanel_err_detail(
-                    ErrorCode::Conflict,
-                    "service already has the requested boot state",
-                    &[("stateChanged", serde_json::json!(false))],
-                ));
-            }
+        if let Some(row) = observed.units.iter().find(|r| r.unit == u)
+            && ((action == "enable" && row.boot.as_deref() == Some("enabled"))
+                || (action == "disable" && row.boot.as_deref() == Some("disabled")))
+        {
+            return Err(xpanel_err_detail(
+                ErrorCode::Conflict,
+                "service already has the requested boot state",
+                &[("stateChanged", serde_json::json!(false))],
+            ));
         }
     }
 
@@ -525,7 +524,11 @@ pub async fn execute_service_manager_action(
 
     let cmd_res = if action == "reboot" {
         executor
-            .run_command(&["/usr/sbin/shutdown".to_string(), "-r".to_string(), "+0".to_string()])
+            .run_command(&[
+                "/usr/sbin/shutdown".to_string(),
+                "-r".to_string(),
+                "+0".to_string(),
+            ])
             .await
     } else {
         executor

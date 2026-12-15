@@ -45,9 +45,7 @@ export function Select({
         className={`ds-input inline-flex items-center justify-between gap-2 text-start cursor-pointer ${className}`.trim()}
       >
         <RadixSelect.Value placeholder={placeholder} />
-        <RadixSelect.Icon className="text-muted shrink-0">
-          <ChevronDown className="size-4" aria-hidden="true" />
-        </RadixSelect.Icon>
+        <ChevronDown className="size-4 shrink-0 text-muted pointer-events-none" aria-hidden="true" />
       </RadixSelect.Trigger>
       <RadixSelect.Portal>
         <RadixSelect.Content

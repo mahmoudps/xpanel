@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -20,10 +20,8 @@ use crate::crypto_util::{base64_decode, constant_time_eq, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::peer_auth::assert_root_owned_agent_path;
-use crate::ports::{
-    now_iso_millis_utc, now_iso_utc, AgentDbPort, DurableJobRecord,
-};
-use crate::state_store::{atomic_write_json, read_json_if_exists, FileDesiredStateStore};
+use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_millis_utc, now_iso_utc};
+use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 use crate::{DEFAULT_LIFECYCLE_OPERATOR_SOCK, DEFAULT_LIFECYCLE_UPGRADE_SOCK};
 
 pub const DEFAULT_LIFECYCLE_PUB_PATH: &str = "/etc/xpanel/lifecycle-launcher.pub";
@@ -190,21 +188,19 @@ impl LifecycleClient {
         if Path::new(DEFAULT_LIFECYCLE_FENCE_PATH).exists() {
             return true;
         }
-        if let Some(lock) = read_json_if_exists::<LifecycleLockState>(Path::new(DEFAULT_LIFECYCLE_LOCK_PATH))
+        if let Some(lock) =
+            read_json_if_exists::<LifecycleLockState>(Path::new(DEFAULT_LIFECYCLE_LOCK_PATH))
+                .ok()
+                .flatten()
+            && lock.locked
+            && let Some(maint) = read_json_if_exists::<serde_json::Value>(Path::new(
+                DEFAULT_LIFECYCLE_MAINTENANCE_PATH,
+            ))
             .ok()
             .flatten()
+            && maint.get("fenced").and_then(|v| v.as_bool()) == Some(true)
         {
-            if lock.locked {
-                if let Some(maint) =
-                    read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
-                        .ok()
-                        .flatten()
-                {
-                    if maint.get("fenced").and_then(|v| v.as_bool()) == Some(true) {
-                        return true;
-                    }
-                }
-            }
+            return true;
         }
         false
     }
@@ -218,13 +214,15 @@ impl LifecycleClient {
             .await
             .unwrap_or(xpanel_db::OPERATIONAL_SCHEMA_VERSION);
         let free_path = Path::new("/var/lib/xpanel");
-        let free_bytes = read_fs_free_bytes(free_path).or_else(|| read_fs_free_bytes(Path::new("/")));
+        let free_bytes =
+            read_fs_free_bytes(free_path).or_else(|| read_fs_free_bytes(Path::new("/")));
         let active_transfers = self.count_active_transfers().await;
         let lock = read_lock_state();
-        let maintenance = read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| serde_json::json!({ "active": false }));
+        let maintenance =
+            read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| serde_json::json!({ "active": false }));
         let retirement_pending = Path::new(DEFAULT_LIFECYCLE_RETIREMENT_PATH).exists();
         let upgrades = self.db.list_upgrades(20).await?;
         let last_upgrade = upgrades.first().cloned();
@@ -269,16 +267,18 @@ impl LifecycleClient {
         let observed_at = now_iso_millis_utc();
         let revision = self.current_revision_tag()?;
         let lock = read_lock_state();
-        let maintenance = read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| serde_json::json!({ "active": false }));
+        let maintenance =
+            read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_MAINTENANCE_PATH))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| serde_json::json!({ "active": false }));
         let retirement_pending = Path::new(DEFAULT_LIFECYCLE_RETIREMENT_PATH).exists();
         let history = self.db.list_upgrades(25).await?;
         let latest = history.first().cloned();
-        let progress = read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_PROGRESS_PATH))
-            .ok()
-            .flatten();
+        let progress =
+            read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_PROGRESS_PATH))
+                .ok()
+                .flatten();
         let rewind = history.iter().find(|u| u.status == "completed").map(|u| {
             serde_json::json!({
                 "available": true,
@@ -314,7 +314,11 @@ impl LifecycleClient {
         }))
     }
 
-    pub async fn preflight(&self, target_version: &str, expected_revision: Option<&str>) -> Result<serde_json::Value> {
+    pub async fn preflight(
+        &self,
+        target_version: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<serde_json::Value> {
         let target_version = target_version.trim();
         validate_semver(target_version)?;
 
@@ -423,8 +427,8 @@ impl LifecycleClient {
                     }));
                     false
                 } else {
-                    qualification_json =
-                        serde_json::to_value(&resp.qualification).unwrap_or(serde_json::Value::Null);
+                    qualification_json = serde_json::to_value(&resp.qualification)
+                        .unwrap_or(serde_json::Value::Null);
                     true
                 }
             }
@@ -511,10 +515,9 @@ impl LifecycleClient {
         let job_id = Uuid::new_v4().to_string();
         let handoff_id = Uuid::new_v4().to_string();
         let fencing_token_num: u64 =
-            u64::from_be_bytes(Uuid::new_v4().as_bytes()[..8].try_into().unwrap_or([0; 8]))
-                .max(1);
+            u64::from_be_bytes(Uuid::new_v4().as_bytes()[..8].try_into().unwrap_or([0; 8])).max(1);
         let fencing_token = fencing_token_num.to_string();
-        let reference_code = format!("UPG-{}", &handoff_id[..8].to_ascii_uppercase());
+        let reference_code = format!("UPG-{}", handoff_id[..8].to_ascii_uppercase());
         let request_fingerprint = sha256_hex(
             format!(
                 "{}:{}:{}:{}",
@@ -538,7 +541,10 @@ impl LifecycleClient {
             max_attempts: 1,
             idempotency_key: Some(request_fingerprint.clone()),
             request_fingerprint: Some(request_fingerprint.clone()),
-            summary: Some(format!("Upgrade {} -> {}", self.current_version, target_version)),
+            summary: Some(format!(
+                "Upgrade {} -> {}",
+                self.current_version, target_version
+            )),
             detail: serde_json::json!({
                 "upgradeId": upgrade_id,
                 "handoffId": handoff_id,
@@ -597,8 +603,14 @@ impl LifecycleClient {
         audit_detail.insert("upgradeId".to_string(), serde_json::json!(upgrade_id));
         audit_detail.insert("handoffId".to_string(), serde_json::json!(handoff_id));
         audit_detail.insert("jobId".to_string(), serde_json::json!(job_id));
-        audit_detail.insert("referenceCode".to_string(), serde_json::json!(reference_code));
-        audit_detail.insert("fromVersion".to_string(), serde_json::json!(self.current_version));
+        audit_detail.insert(
+            "referenceCode".to_string(),
+            serde_json::json!(reference_code),
+        );
+        audit_detail.insert(
+            "fromVersion".to_string(),
+            serde_json::json!(self.current_version),
+        );
         audit_detail.insert("toVersion".to_string(), serde_json::json!(target_version));
         let _ = self
             .db
@@ -725,7 +737,12 @@ impl LifecycleClient {
             writer_half.write_all(payload_line.as_bytes()),
         )
         .await
-        .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "Lifecycle IPC write timed out"))?
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "Lifecycle IPC write timed out",
+            )
+        })?
         .map_err(|e| {
             xpanel_err(
                 ErrorCode::ServiceUnavailable,
@@ -733,24 +750,13 @@ impl LifecycleClient {
             )
         })?;
 
-        let mut reader = BufReader::new(reader_half);
-        let mut line = String::new();
-        let n = timeout(Duration::from_millis(IPC_TIMEOUT_MS), reader.read_line(&mut line))
-            .await
-            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "Lifecycle IPC read timed out"))?
-            .map_err(|e| {
-                xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    format!("Lifecycle IPC read failed: {e}"),
-                )
-            })?;
-
-        if n == 0 || line.len() > MAX_IPC_LINE_BYTES {
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "Invalid or empty response from lifecycle worker",
-            ));
-        }
+        let line = read_bounded_ipc_line(
+            reader_half,
+            IPC_TIMEOUT_MS,
+            "Lifecycle IPC read timed out",
+            "Lifecycle IPC read failed",
+        )
+        .await?;
 
         let raw_val: serde_json::Value = serde_json::from_str(line.trim_end()).map_err(|e| {
             xpanel_err(
@@ -785,7 +791,11 @@ impl LifecycleClient {
         Ok(resp)
     }
 
-    fn verify_ipc_signature(&self, raw_payload: &serde_json::Value, sig_b64: Option<&str>) -> Result<()> {
+    fn verify_ipc_signature(
+        &self,
+        raw_payload: &serde_json::Value,
+        sig_b64: Option<&str>,
+    ) -> Result<()> {
         let sig_b64 = sig_b64.ok_or_else(|| {
             xpanel_err(
                 ErrorCode::Forbidden,
@@ -825,7 +835,12 @@ impl LifecycleClient {
             UnixStream::connect(&self.operator_sock),
         )
         .await
-        .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "Operator socket connect timed out"))?
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "Operator socket connect timed out",
+            )
+        })?
         .map_err(|e| {
             xpanel_err(
                 ErrorCode::ServiceUnavailable,
@@ -837,32 +852,40 @@ impl LifecycleClient {
         let nonce = Uuid::new_v4().to_string();
         let req = format!("{{\"kind\":\"status\",\"nonce\":\"{nonce}\"}}\n");
         let (reader_half, mut writer_half) = stream.into_split();
-        timeout(Duration::from_millis(2_500), writer_half.write_all(req.as_bytes()))
-            .await
-            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "Operator socket write timed out"))?
-            .map_err(|e| {
-                xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    format!("Operator socket write failed: {e}"),
-                )
-            })?;
-        let mut reader = BufReader::new(reader_half);
-        let mut line = String::new();
-        let n = timeout(Duration::from_millis(2_500), reader.read_line(&mut line))
-            .await
-            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "Operator socket read timed out"))?
-            .map_err(|e| {
-                xpanel_err(
-                    ErrorCode::ServiceUnavailable,
-                    format!("Operator socket read failed: {e}"),
-                )
-            })?;
-        if n == 0 || line.len() > MAX_IPC_LINE_BYTES {
-            return Err(xpanel_err(
+        timeout(
+            Duration::from_millis(2_500),
+            writer_half.write_all(req.as_bytes()),
+        )
+        .await
+        .map_err(|_| {
+            xpanel_err(
                 ErrorCode::ServiceUnavailable,
-                "Empty operator status response",
-            ));
-        }
+                "Operator socket write timed out",
+            )
+        })?
+        .map_err(|e| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!("Operator socket write failed: {e}"),
+            )
+        })?;
+        let line = read_bounded_ipc_line(
+            reader_half,
+            2_500,
+            "Operator socket read timed out",
+            "Operator socket read failed",
+        )
+        .await
+        .map_err(|e| {
+            if e.code == ErrorCode::PreconditionFailed {
+                xpanel_err(
+                    ErrorCode::ServiceUnavailable,
+                    "Invalid or empty operator status response",
+                )
+            } else {
+                e
+            }
+        })?;
         serde_json::from_str(line.trim_end()).map_err(|e| {
             xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -896,7 +919,11 @@ impl LifecycleClient {
             .view()
             .await
             .ok()
-            .and_then(|v| v.get("activeRuns").and_then(|a| a.as_array()).map(|a| a.len()))
+            .and_then(|v| {
+                v.get("activeRuns")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.len())
+            })
             .unwrap_or(0)
     }
 
@@ -979,7 +1006,10 @@ fn verify_lifecycle_socket_dir(sock_path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(parent).map_err(|e| {
         xpanel_err(
             ErrorCode::ServiceUnavailable,
-            format!("Lifecycle socket directory {} unavailable: {e}", parent.display()),
+            format!(
+                "Lifecycle socket directory {} unavailable: {e}",
+                parent.display()
+            ),
         )
     })?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -1010,16 +1040,16 @@ fn verify_lifecycle_socket_dir(sock_path: &Path) -> Result<()> {
             ),
         ));
     }
-    if let Ok(sock_meta) = fs::symlink_metadata(sock_path) {
-        if sock_meta.uid() != 0 || sock_meta.gid() != 0 {
-            return Err(xpanel_err(
-                ErrorCode::Forbidden,
-                format!(
-                    "Lifecycle socket {} must be owned by root:root",
-                    sock_path.display()
-                ),
-            ));
-        }
+    if let Ok(sock_meta) = fs::symlink_metadata(sock_path)
+        && (sock_meta.uid() != 0 || sock_meta.gid() != 0)
+    {
+        return Err(xpanel_err(
+            ErrorCode::Forbidden,
+            format!(
+                "Lifecycle socket {} must be owned by root:root",
+                sock_path.display()
+            ),
+        ));
     }
     Ok(())
 }
@@ -1163,7 +1193,7 @@ pub fn validate_semver(version: &str) -> Result<()> {
     if parts.next().is_some()
         || [major, minor, patch]
             .into_iter()
-            .any(|p| p.map_or(true, |s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit())))
+            .any(|p| p.is_none_or(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit())))
     {
         return Err(xpanel_err(
             ErrorCode::Validation,
@@ -1197,10 +1227,10 @@ fn read_current_panel_version() -> Option<String> {
         if let Ok(text) = fs::read_to_string(candidate) {
             let trimmed = text.trim();
             if candidate.ends_with(".json") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    if let Some(ver) = val.get("version").and_then(|v| v.as_str()) {
-                        return Some(ver.to_string());
-                    }
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+                    && let Some(ver) = val.get("version").and_then(|v| v.as_str())
+                {
+                    return Some(ver.to_string());
                 }
             } else if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -1245,4 +1275,53 @@ fn read_fs_free_bytes(path: &Path) -> Option<u64> {
         stat.f_bsize as u64
     };
     Some((stat.f_bavail as u64).saturating_mul(frsize))
+}
+
+async fn read_bounded_ipc_line<R: AsyncRead + Unpin>(
+    reader_half: R,
+    timeout_ms: u64,
+    timeout_msg: &str,
+    read_err_prefix: &str,
+) -> Result<String> {
+    let mut reader = BufReader::new(reader_half.take((MAX_IPC_LINE_BYTES + 1) as u64));
+    let mut line = String::new();
+    let n = timeout(
+        Duration::from_millis(timeout_ms),
+        reader.read_line(&mut line),
+    )
+    .await
+    .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, timeout_msg))?
+    .map_err(|e| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!("{read_err_prefix}: {e}"),
+        )
+    })?;
+    if n == 0 || line.len() > MAX_IPC_LINE_BYTES || !line.ends_with('\n') {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "Invalid or empty response from lifecycle worker",
+        ));
+    }
+    Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_IPC_LINE_BYTES, read_bounded_ipc_line};
+
+    #[tokio::test]
+    async fn read_bounded_ipc_line_rejects_oversized_frame() {
+        let oversized = vec![b'x'; MAX_IPC_LINE_BYTES + 1024];
+        let err = read_bounded_ipc_line(std::io::Cursor::new(oversized), 500, "timeout", "read")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, xpanel_core::ErrorCode::PreconditionFailed);
+
+        let valid = b"{\"kind\":\"ok\"}\n".to_vec();
+        let ok = read_bounded_ipc_line(std::io::Cursor::new(valid), 500, "timeout", "read")
+            .await
+            .unwrap();
+        assert_eq!(ok, "{\"kind\":\"ok\"}\n");
+    }
 }

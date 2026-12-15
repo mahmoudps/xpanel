@@ -49,9 +49,8 @@ pub fn derive_csrf_token(
             "serverSecret is required to derive CSRF token",
         ));
     }
-    let mut mac = HmacSha256::new_from_slice(server_secret.as_bytes()).map_err(|_| {
-        XpanelError::new(ErrorCode::Validation, "invalid serverSecret for HMAC")
-    })?;
+    let mut mac = HmacSha256::new_from_slice(server_secret.as_bytes())
+        .map_err(|_| XpanelError::new(ErrorCode::Validation, "invalid serverSecret for HMAC"))?;
     match entry_point {
         Some(ep) => {
             let payload = format!("csrf:v1:{}\0{session_token}", entry_point_name(ep));
@@ -168,10 +167,7 @@ pub fn is_trusted_proxy_source(
         return Ok(false);
     };
     let norm = normalize_ip(ip);
-    if !trusted_proxies.contains(&norm) || is_local_proxy_address(ip) {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(!(!trusted_proxies.contains(&norm) || is_local_proxy_address(ip)))
 }
 
 pub fn extract_client_ip(
@@ -211,16 +207,16 @@ pub fn extract_client_ip(
                 "invalid forwarded client identity",
             ));
         }
-        if let Some(first) = parts.first() {
-            if !first.is_empty() {
-                let ip: IpAddr = first.parse().map_err(|_| {
-                    XpanelError::new(
-                        ErrorCode::Unauthenticated,
-                        "invalid forwarded client identity",
-                    )
-                })?;
-                return Ok(Some(normalize_ip(ip)));
-            }
+        if let Some(first) = parts.first()
+            && !first.is_empty()
+        {
+            let ip: IpAddr = first.parse().map_err(|_| {
+                XpanelError::new(
+                    ErrorCode::Unauthenticated,
+                    "invalid forwarded client identity",
+                )
+            })?;
+            return Ok(Some(normalize_ip(ip)));
         }
     }
     let real_ip = headers

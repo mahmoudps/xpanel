@@ -276,7 +276,11 @@ html[data-density="compact"] {
   }
 }
 
-html,
+html {
+  background-color: var(--bg);
+  scroll-padding-block-start: calc(var(--ds-topbar-h) + var(--ds-space-16));
+}
+
 body {
   background-color: var(--bg);
   color: var(--text);
@@ -284,7 +288,6 @@ body {
   font-size: var(--ds-text-14);
   line-height: var(--ds-lh-14);
   -webkit-font-smoothing: antialiased;
-  scroll-padding-block-start: calc(var(--ds-topbar-h) + var(--ds-space-16));
 }
 
 ::placeholder {

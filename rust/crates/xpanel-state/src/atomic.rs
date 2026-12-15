@@ -22,10 +22,9 @@ use xpanel_core::{ErrorCode, Result, XpanelError};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const ISO_MS_FORMAT: &[time::format_description::FormatItem<'static>] =
-    time::macros::format_description!(
-        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-    );
+const ISO_MS_FORMAT: &[time::format_description::FormatItem<'static>] = time::macros::format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+);
 
 /// Returns the current UTC timestamp in ISO-8601 millisecond precision (`YYYY-MM-DDTHH:MM:SS.sssZ`).
 pub fn now_iso_utc() -> String {
@@ -46,7 +45,9 @@ pub fn format_iso_utc(dt: OffsetDateTime) -> String {
 
 /// Parses an ISO-8601 / RFC-3339 date or timestamp and returns canonical UTC `YYYY-MM-DDTHH:MM:SS.sssZ`.
 pub fn parse_iso_utc(raw: &str, field: &str) -> Result<String> {
-    if raw.len() == 10 && raw.as_bytes().get(4) == Some(&b'-') && raw.as_bytes().get(7) == Some(&b'-')
+    if raw.len() == 10
+        && raw.as_bytes().get(4) == Some(&b'-')
+        && raw.as_bytes().get(7) == Some(&b'-')
     {
         let full = format!("{raw}T00:00:00.000Z");
         let parsed = OffsetDateTime::parse(&full, &Rfc3339).map_err(|_| {
@@ -163,7 +164,10 @@ pub fn ensure_state_dir(dir: &Path, state_gid: Option<u32>) -> Result<()> {
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     return Err(XpanelError::new(
                         ErrorCode::Conflict,
-                        format!("state directory path {} is not a real directory", cursor.display()),
+                        format!(
+                            "state directory path {} is not a real directory",
+                            cursor.display()
+                        ),
                     ));
                 }
                 break;
@@ -211,7 +215,10 @@ pub fn ensure_state_dir(dir: &Path, state_gid: Option<u32>) -> Result<()> {
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     return Err(XpanelError::new(
                         ErrorCode::Conflict,
-                        format!("state directory path {} is not a real directory", level.display()),
+                        format!(
+                            "state directory path {} is not a real directory",
+                            level.display()
+                        ),
                     ));
                 }
             }
@@ -236,13 +243,19 @@ pub fn fsync_dir(dir: &Path) -> Result<()> {
         .map_err(|e| {
             XpanelError::new(
                 ErrorCode::ServiceUnavailable,
-                format!("state directory durability open failed for {}: {e}", dir.display()),
+                format!(
+                    "state directory durability open failed for {}: {e}",
+                    dir.display()
+                ),
             )
         })?;
     fh.sync_all().map_err(|e| {
         XpanelError::new(
             ErrorCode::ServiceUnavailable,
-            format!("state directory durability sync failed for {}: {e}", dir.display()),
+            format!(
+                "state directory durability sync failed for {}: {e}",
+                dir.display()
+            ),
         )
     })
 }
@@ -289,7 +302,10 @@ pub fn atomic_write_bytes(
     let dir = file_path.parent().ok_or_else(|| {
         XpanelError::new(
             ErrorCode::Validation,
-            format!("target path {} has no parent directory", file_path.display()),
+            format!(
+                "target path {} has no parent directory",
+                file_path.display()
+            ),
         )
     })?;
     let base_name = file_path
@@ -331,12 +347,13 @@ pub fn atomic_write_bytes(
     let ino = meta.ino();
 
     let write_res = (|| -> Result<()> {
-        file.set_permissions(fs::Permissions::from_mode(mode)).map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!("failed to chmod temp file {}: {e}", tmp_path.display()),
-            )
-        })?;
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|e| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    format!("failed to chmod temp file {}: {e}", tmp_path.display()),
+                )
+            })?;
         file.write_all(bytes).map_err(|e| {
             XpanelError::new(
                 ErrorCode::ServiceUnavailable,
@@ -397,7 +414,10 @@ pub fn atomic_write_json<T: Serialize + ?Sized>(
     let mut payload = serde_json::to_string_pretty(value).map_err(|e| {
         XpanelError::new(
             ErrorCode::Validation,
-            format!("failed to serialize state JSON for {}: {e}", file_path.display()),
+            format!(
+                "failed to serialize state JSON for {}: {e}",
+                file_path.display()
+            ),
         )
     })?;
     payload.push('\n');
@@ -419,7 +439,10 @@ where
     let mut payload = serde_json::to_string_pretty(value).map_err(|e| {
         XpanelError::new(
             ErrorCode::Validation,
-            format!("failed to serialize state JSON for {}: {e}", file_path.display()),
+            format!(
+                "failed to serialize state JSON for {}: {e}",
+                file_path.display()
+            ),
         )
     })?;
     payload.push('\n');
@@ -654,9 +677,7 @@ pub fn confined_state_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
         cur.push(part);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if meta.file_type().is_symlink()
-                    || (idx + 1 < parts.len() && !meta.is_dir())
-                {
+                if meta.file_type().is_symlink() || (idx + 1 < parts.len() && !meta.is_dir()) {
                     return Err(XpanelError::new(
                         ErrorCode::Validation,
                         "state path crosses a symbolic link or non-directory",

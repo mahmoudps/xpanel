@@ -1,26 +1,29 @@
 //! WebSocket terminal bridge (`/api/terminal/ws`), single-use `TerminalTickets`,
 //! and `TerminalRegistry` (`apps/api/src/{terminal-bridge,terminal-sessions}.ts`).
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::{engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD}, Engine as _};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use xpanel_core::AuditOutcome;
 use xpanel_db::NewAuditEntry;
 
+use crate::AppState;
 use crate::config::entry_point_admits_principal;
 use crate::csrf::is_origin_permitted;
 use crate::session::{AuthCheckOptions, RequestMeta};
-use crate::AppState;
 
 pub const TERMINAL_WS_PATH: &str = "/api/terminal/ws";
 pub const TERMINAL_TICKET_TTL_MS: u64 = 60_000;
@@ -201,10 +204,10 @@ impl TerminalRegistry {
 
     pub fn release(&self, principal_id: &str, token: u64) {
         let mut guard = self.live.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = guard.get(principal_id) {
-            if entry.token == token {
-                guard.remove(principal_id);
-            }
+        if let Some(entry) = guard.get(principal_id)
+            && entry.token == token
+        {
+            guard.remove(principal_id);
         }
     }
 
@@ -219,9 +222,7 @@ impl TerminalRegistry {
     }
 
     pub fn revoke(&self, rev: &TerminalRevocation) -> usize {
-        if rev.principal_id.is_none()
-            && rev.panel_session_id.is_none()
-            && rev.account_id.is_none()
+        if rev.principal_id.is_none() && rev.panel_session_id.is_none() && rev.account_id.is_none()
         {
             return 0;
         }
@@ -262,9 +263,18 @@ impl TerminalRegistry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalClientMessage {
-    Open { ticket: String, cols: u16, rows: u16 },
-    Input { data: String },
-    Resize { cols: u16, rows: u16 },
+    Open {
+        ticket: String,
+        cols: u16,
+        rows: u16,
+    },
+    Input {
+        data: String,
+    },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     Close,
 }
 
@@ -503,10 +513,10 @@ async fn authenticate_terminal_identity(
     {
         return None;
     }
-    if let Some(ep) = state.entry_point {
-        if !entry_point_admits_principal(ep, caller.kind_str(), caller.username()) {
-            return None;
-        }
+    if let Some(ep) = state.entry_point
+        && !entry_point_admits_principal(ep, caller.kind_str(), caller.username())
+    {
+        return None;
     }
     Some(TerminalIdentity {
         principal_id: caller.principal_id().to_string(),
@@ -529,34 +539,32 @@ async fn run_terminal_ws(
     let open_deadline = tokio::time::sleep(Duration::from_millis(TERMINAL_OPEN_DEADLINE_MS));
     tokio::pin!(open_deadline);
 
-    let (ticket, cols, rows) = loop {
-        tokio::select! {
-            _ = &mut open_deadline => {
-                let _ = ws_tx.send(Message::Text(serde_json::json!({"type":"end","reason":"denied"}).to_string().into())).await;
-                let _ = ws_tx.close().await;
-                return;
-            }
-            msg = ws_rx.next() => {
-                match msg {
-                    Some(Ok(Message::Text(txt))) => {
-                        match parse_terminal_client_message(&txt) {
-                            Some(TerminalClientMessage::Open { ticket, cols, rows }) => break (ticket, cols, rows),
-                            Some(TerminalClientMessage::Close) => {
-                                let _ = ws_tx.send(Message::Text(serde_json::json!({"type":"end","reason":"closed"}).to_string().into())).await;
-                                let _ = ws_tx.close().await;
-                                return;
-                            }
-                            _ => {
-                                let _ = ws_tx.send(Message::Text(serde_json::json!({"type":"end","reason":"protocol"}).to_string().into())).await;
-                                let _ = ws_tx.close().await;
-                                return;
-                            }
+    let (ticket, cols, rows) = tokio::select! {
+        _ = &mut open_deadline => {
+            let _ = ws_tx.send(Message::Text(serde_json::json!({"type":"end","reason":"denied"}).to_string().into())).await;
+            let _ = ws_tx.close().await;
+            return;
+        }
+        msg = ws_rx.next() => {
+            match msg {
+                Some(Ok(Message::Text(txt))) => {
+                    match parse_terminal_client_message(&txt) {
+                        Some(TerminalClientMessage::Open { ticket, cols, rows }) => (ticket, cols, rows),
+                        Some(TerminalClientMessage::Close) => {
+                            let _ = ws_tx.send(Message::Text(serde_json::json!({"type":"end","reason":"closed"}).to_string().into())).await;
+                            let _ = ws_tx.close().await;
+                            return;
+                        }
+                        _ => {
+                            let _ = ws_tx.send(Message::Text(serde_json::json!({"type":"end","reason":"protocol"}).to_string().into())).await;
+                            let _ = ws_tx.close().await;
+                            return;
                         }
                     }
-                    _ => {
-                        let _ = ws_tx.close().await;
-                        return;
-                    }
+                }
+                _ => {
+                    let _ = ws_tx.close().await;
+                    return;
                 }
             }
         }
@@ -624,7 +632,10 @@ async fn run_terminal_ws(
 
     let mut open_detail = BTreeMap::new();
     open_detail.insert("sessionId".to_string(), serde_json::json!(session_uuid));
-    open_detail.insert("clientIp".to_string(), serde_json::json!(identity.client_ip));
+    open_detail.insert(
+        "clientIp".to_string(),
+        serde_json::json!(identity.client_ip),
+    );
     open_detail.insert(
         "account".to_string(),
         serde_json::json!(grant.account_username),
@@ -645,7 +656,9 @@ async fn run_terminal_ws(
         .await
         .is_err()
     {
-        state.terminal_registry.release(&grant.principal_id, claim_token);
+        state
+            .terminal_registry
+            .release(&grant.principal_id, claim_token);
         let _ = ws_tx
             .send(Message::Text(
                 serde_json::json!({"type":"end","reason":"audit_failed"})
@@ -999,7 +1012,9 @@ async fn finish_terminal(
             .await;
     }
 
-    state.terminal_registry.release(&grant.principal_id, claim_token);
+    state
+        .terminal_registry
+        .release(&grant.principal_id, claim_token);
 
     let duration_secs = if started_ms > 0 {
         (now_ms().saturating_sub(started_ms) + 500) / 1000
@@ -1008,7 +1023,10 @@ async fn finish_terminal(
     };
     let mut detail = BTreeMap::new();
     detail.insert("sessionId".to_string(), serde_json::json!(session_uuid));
-    detail.insert("clientIp".to_string(), serde_json::json!(identity.client_ip));
+    detail.insert(
+        "clientIp".to_string(),
+        serde_json::json!(identity.client_ip),
+    );
     detail.insert(
         "account".to_string(),
         serde_json::json!(grant.account_username),
@@ -1056,9 +1074,7 @@ fn decode_utf8_prefix(buf: &mut Vec<u8>) -> String {
 }
 
 fn is_valid_reason(r: &str) -> bool {
-    !r.is_empty()
-        && r.len() <= 32
-        && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    !r.is_empty() && r.len() <= 32 && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -1080,6 +1096,9 @@ fn iso_from_ms(ms: u64) -> String {
     time::OffsetDateTime::from_unix_timestamp(secs)
         .ok()
         .and_then(|dt| dt.replace_nanosecond(nanos as u32).ok())
-        .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+        .and_then(|dt| {
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }

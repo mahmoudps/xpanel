@@ -18,31 +18,24 @@
     "node": ">=26.12.1 <27"
   },
   "scripts": {
-    "start": "node apps/api/src/main.ts",
-    "dev": "node scripts/dev.mjs",
-    "start:agent": "node apps/agent/src/main.ts",
-    "cli": "node apps/api/src/main.ts xpanel",
-    "test": "node scripts/test-suite.mjs portable",
-    "test:unit": "node scripts/test-suite.mjs unit",
-    "test:http": "node scripts/test-suite.mjs http",
-    "test:linux": "node scripts/test-suite.mjs linux",
-    "test:browser": "node scripts/test-suite.mjs browser",
-    "test:all": "node scripts/test-suite.mjs all",
-    "typecheck": "pnpm -r --parallel typecheck",
-    "test:fast": "node scripts/test-lane.mjs fast",
-    "test:full": "node scripts/test-lane.mjs full",
-    "test:release": "node scripts/test-lane.mjs release",
-    "test:census": "node scripts/test-lane.mjs census"
+    "build:ui": "pnpm --filter @xpanel/ui build",
+    "typecheck": "pnpm --filter @xpanel/ui typecheck",
+    "test:ui": "pnpm --filter @xpanel/ui test",
+    "test:scripts": "node --test scripts/test-*.test.mjs",
+    "test:rust": "cargo test --workspace",
+    "test:browser": "node scripts/test-browser.mjs",
+    "test:spa-smoke": "node tests/ui/playwright-spa-smoke.mjs --surface=xpanel --dist=apps/ui/dist && node tests/ui/playwright-spa-smoke.mjs --surface=xwhm --dist=apps/ui/dist && node tests/ui/playwright-spa-smoke.mjs --surface=xmail --dist=apps/ui/dist",
+    "test:static": "node scripts/design-qa-gates.mjs --static",
+    "test:fast": "pnpm check:public-outputs && pnpm check:i18n && pnpm test:static && pnpm typecheck && pnpm test:ui && pnpm test:scripts && pnpm test:rust",
+    "check:bundle": "pnpm --filter @xpanel/ui check:bundle",
+    "check:i18n": "node scripts/i18n-catalog.mjs check",
+    "check:public-outputs": "node scripts/check-public-outputs.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
     "@types/node": "catalog:",
-    "@types/ws": "8.18.2",
     "axe-core": "4.14.0",
-    "es-module-lexer": "3.0.4",
     "pixelmatch": "8.0.0",
-    "pngjs": "7.0.0",
-    "typescript": "7.0.2",
-    "vitest": "5.0.5"
+    "pngjs": "7.0.0"
   }
 }

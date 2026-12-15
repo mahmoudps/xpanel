@@ -3,7 +3,9 @@
 
 use crate::crypto_util::{constant_time_eq, is_hex_64};
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::ports::{AccountRecord, AgentDbPort, PrincipalRecord, is_active_account_status, is_valid_uuid};
+use crate::ports::{
+    AccountRecord, AgentDbPort, PrincipalRecord, is_active_account_status, is_valid_uuid,
+};
 use crate::state_store::FileDesiredStateStore;
 use axum::http::HeaderMap;
 use std::collections::BTreeSet;
@@ -129,7 +131,10 @@ pub fn load_agent_credential_file(path: &Path) -> Result<String> {
         ));
     }
     let parent = path.parent().ok_or_else(|| {
-        xpanel_err(ErrorCode::PreconditionFailed, "credential path lacks parent")
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "credential path lacks parent",
+        )
     })?;
     assert_root_owned_agent_path(parent)?;
     let mut file = open_nofollow_readonly(path)?;
@@ -173,10 +178,11 @@ pub fn resolve_group_gid_by_name(name: &str) -> Option<u32> {
     let text = fs::read_to_string("/etc/group").ok()?;
     for line in text.lines() {
         let parts: Vec<&str> = line.split(':').collect();
-        if parts.len() >= 3 && parts[0] == name {
-            if let Ok(gid) = parts[2].parse::<u32>() {
-                return Some(gid);
-            }
+        if parts.len() >= 3
+            && parts[0] == name
+            && let Ok(gid) = parts[2].parse::<u32>()
+        {
+            return Some(gid);
         }
     }
     None
@@ -399,7 +405,10 @@ pub async fn assert_account_caller(
     let mut detail = std::collections::BTreeMap::new();
     detail.insert("op".into(), serde_json::json!(op_name));
     detail.insert("callerRole".into(), serde_json::json!(caller.role.as_str()));
-    detail.insert("callerAccountId".into(), serde_json::json!(caller.account_id));
+    detail.insert(
+        "callerAccountId".into(),
+        serde_json::json!(caller.account_id),
+    );
     detail.insert(
         "callerResellerId".into(),
         serde_json::json!(caller.reseller_id),

@@ -87,9 +87,7 @@ pub fn lookup_locale(range: &str) -> Option<Locale> {
             "ar" => return Some(Locale::Ar),
             _ => {}
         }
-        let Some(cut) = candidate.rfind('-') else {
-            return None;
-        };
+        let cut = candidate.rfind('-')?;
         candidate.truncate(cut);
         // A trailing singleton (such as "x" or "u") never stands alone.
         let bytes = candidate.as_bytes();
@@ -309,7 +307,10 @@ pub fn parse_po(text: &str) -> Result<PoCatalog, String> {
         Ok(())
     };
 
-    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     for (idx, raw) in lines.iter().enumerate() {
         let number = idx + 1;
         let line = raw.trim();
@@ -563,7 +564,10 @@ impl<'a> MessageParser<'a> {
     }
 
     fn err(&self, reason: &str) -> String {
-        format!("Invalid message at {}: {reason} in \"{}\"", self.index, self.source)
+        format!(
+            "Invalid message at {}: {reason} in \"{}\"",
+            self.index, self.source
+        )
     }
 
     fn peek(&self) -> Option<char> {
@@ -827,11 +831,12 @@ fn render_nodes(
                     out.push_str(&render_nodes(branch, locale, values, count));
                     continue;
                 };
-                let exact_key = if raw.fract() == 0.0 && raw >= i64::MIN as f64 && raw <= i64::MAX as f64 {
-                    format!("={}", raw as i64)
-                } else {
-                    format!("={raw}")
-                };
+                let exact_key =
+                    if raw.fract() == 0.0 && raw >= i64::MIN as f64 && raw <= i64::MAX as f64 {
+                        format!("={}", raw as i64)
+                    } else {
+                        format!("={raw}")
+                    };
                 let adjusted = raw - (*offset as f64);
                 let cat = cldr_plural_category(locale, adjusted);
                 let branch = options
@@ -954,8 +959,8 @@ impl<'a> Translator<'a> {
     pub fn t_with(&self, message: &str, values: &BTreeMap<String, MessageValue>) -> String {
         let translation = self.lookup(message);
         let source = translation.unwrap_or_else(|| source_message(message));
-        let rendered = format_message(source, self.locale, values)
-            .unwrap_or_else(|_| source.to_string());
+        let rendered =
+            format_message(source, self.locale, values).unwrap_or_else(|_| source.to_string());
         normalize_ascii_digits(&rendered)
     }
 }
@@ -991,22 +996,32 @@ fn has_non_ascii_digits(s: &str) -> bool {
         let code = ch as u32;
         (0x0660..=0x0669).contains(&code)
             || (0x06f0..=0x06f9).contains(&code)
-            || (!ch.is_ascii_digit() && ch.is_numeric() && ch.is_alphanumeric() && matches!(
-                code,
-                0x07c0..=0x07c9 | 0x0966..=0x096f | 0x09e6..=0x09ef | 0x0a66..=0x0a6f
-            ))
+            || (!ch.is_ascii_digit()
+                && ch.is_numeric()
+                && ch.is_alphanumeric()
+                && matches!(
+                    code,
+                    0x07c0..=0x07c9 | 0x0966..=0x096f | 0x09e6..=0x09ef | 0x0a66..=0x0a6f
+                ))
     })
 }
 
 fn entry_lines(text: &str, expected_count: usize) -> Option<Vec<usize>> {
-    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     let mut out = Vec::new();
     for (idx, raw) in lines.iter().enumerate() {
         let line = raw.trim();
         if !line.starts_with("msgid ") && !line.starts_with("msgid\t") {
             continue;
         }
-        let previous = idx.checked_sub(1).and_then(|i| lines.get(i)).map(|s| s.trim()).unwrap_or("");
+        let previous = idx
+            .checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .map(|s| s.trim())
+            .unwrap_or("");
         let next = lines.get(idx + 1).map(|s| s.trim()).unwrap_or("");
         if line == "msgid \"\""
             && (next.starts_with("msgstr ") || next.starts_with("msgstr\t"))
@@ -1024,7 +1039,11 @@ fn entry_lines(text: &str, expected_count: usize) -> Option<Vec<usize>> {
     }
 }
 
-pub fn validate_locale_catalog(locale: Locale, text: &str, shipped: &PoCatalog) -> CatalogValidation {
+pub fn validate_locale_catalog(
+    locale: Locale,
+    text: &str,
+    shipped: &PoCatalog,
+) -> CatalogValidation {
     let refuse = |field: &str, code: &str, line: Option<usize>| CatalogValidation {
         entries: Vec::new(),
         problems: vec![CatalogProblem {
@@ -1094,7 +1113,10 @@ pub fn validate_locale_catalog(locale: Locale, text: &str, shipped: &PoCatalog) 
                     code: code.to_string(),
                     line: lines.as_ref().and_then(|ls| ls.get(idx).copied()),
                     msgid: Some(entry.id.chars().take(200).collect()),
-                    msgctxt: entry.context.as_ref().map(|c| c.chars().take(200).collect()),
+                    msgctxt: entry
+                        .context
+                        .as_ref()
+                        .map(|c| c.chars().take(200).collect()),
                 });
             }
         };
@@ -1107,7 +1129,10 @@ pub fn validate_locale_catalog(locale: Locale, text: &str, shipped: &PoCatalog) 
         if entry.translation.is_empty() {
             continue;
         }
-        match (message_arguments(&entry.id), message_arguments(&entry.translation)) {
+        match (
+            message_arguments(&entry.id),
+            message_arguments(&entry.translation),
+        ) {
             (Ok(src), Ok(dst)) => {
                 if src != dst {
                     push_problem("placeholder_mismatch");
@@ -1162,7 +1187,11 @@ pub fn isolate_client_values(
                             || (0xfb1d..=0xfdff).contains(&code)
                             || (0xfe70..=0xfeff).contains(&code)
                     });
-                    if !starts_isolate && !has_rtl_script && tech_re.is_match(s) && !num_re.is_match(s) {
+                    if !starts_isolate
+                        && !has_rtl_script
+                        && tech_re.is_match(s)
+                        && !num_re.is_match(s)
+                    {
                         MessageValue::Str(format!("\u{2066}{s}\u{2069}"))
                     } else {
                         MessageValue::Str(s.clone())

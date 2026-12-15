@@ -2,8 +2,8 @@ use crate::client::Db;
 use crate::errors::{SqliteResultExt, fail_conflict, fail_validation};
 use crate::repos::util::must_exist;
 use crate::validation::{
-    assert_id, assert_ip, assert_iso_date, assert_line, assert_sha256_hex, format_iso_ms,
-    is_uuid, normalize_cidr_or_host, now_iso, parse_iso_ms,
+    assert_id, assert_ip, assert_iso_date, assert_line, assert_sha256_hex, format_iso_ms, is_uuid,
+    normalize_cidr_or_host, now_iso, parse_iso_ms,
 };
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};

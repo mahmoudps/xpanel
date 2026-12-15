@@ -29,8 +29,10 @@ static SEMVER_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static REDACT_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)pass|pwd|secret|token|key|auth|cookie|credential|otp|jwt|salt|signature|private")
-        .unwrap()
+    Regex::new(
+        r"(?i)pass|pwd|secret|token|key|auth|cookie|credential|otp|jwt|salt|signature|private",
+    )
+    .unwrap()
 });
 static URL_USERINFO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^\s/?#]*@").unwrap());
@@ -40,9 +42,8 @@ static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static AUTH_SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{16,}").unwrap()
-});
+static AUTH_SCHEME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{16,}").unwrap());
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)([A-Za-z0-9_.-]{0,40}(?:pass|pwd|secret|token|apikey|api_key|api-key|access_key|private_key)[A-Za-z0-9_.-]{0,40}["']?\s{0,8}[=:]\s{0,8})("[^"]{0,1024}"|'[^']{0,1024}'|[^\s"'&;,)}\]]{1,1024})"#,
@@ -153,7 +154,9 @@ pub fn has_unsafe_text_chars(s: &str) -> bool {
 
 pub fn assert_line(s: &str, max: usize, what: &str, allow_empty: bool) -> Result<String> {
     if !allow_empty && s.is_empty() {
-        return Err(fail_validation(format!("invalid {what}: must not be empty")));
+        return Err(fail_validation(format!(
+            "invalid {what}: must not be empty"
+        )));
     }
     if s.chars().count() > max {
         return Err(fail_validation(format!(
@@ -205,7 +208,9 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 /// Validates and canonicalizes an IPv4 or IPv6 address (mapping `::ffff:a.b.c.d` to IPv4).
 pub fn assert_ip(s: &str, what: &str) -> Result<String> {
     if s.is_empty() || s.len() > 45 {
-        return Err(fail_validation(format!("invalid {what}: not an IP address")));
+        return Err(fail_validation(format!(
+            "invalid {what}: not an IP address"
+        )));
     }
     let ip: IpAddr = s
         .parse()
@@ -245,11 +250,7 @@ pub fn assert_cidr(s: &str, what: &str) -> Result<String> {
                 return Err(fail_validation(format!("invalid {what}: prefix > 32")));
             }
             let val = u32::from(v4);
-            let host_mask = if prefix == 32 {
-                0
-            } else {
-                u32::MAX >> prefix
-            };
+            let host_mask = if prefix == 32 { 0 } else { u32::MAX >> prefix };
             if (val & host_mask) != 0 {
                 return Err(fail_validation(format!(
                     "invalid {what}: CIDR has non-zero host bits"
@@ -421,9 +422,7 @@ fn redact_value(
             }
             let entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
             let redacted = redact_entries(&entries, depth + 1, budget, bytes)?;
-            Ok(serde_json::Value::Object(
-                redacted.into_iter().collect(),
-            ))
+            Ok(serde_json::Value::Object(redacted.into_iter().collect()))
         }
     }
 }
@@ -437,13 +436,8 @@ fn redact_entries(
     let mut out = BTreeMap::new();
     for &(key, v) in entries.iter().take(budget.items) {
         let k = spend(bytes, clean_string(key, 128.min(budget.string)))?;
-        let principal_identity =
-            key == "rootPrincipalId" && v.as_str().is_some_and(is_uuid);
-        if REDACT_KEY_RE.is_match(key)
-            && !v.is_null()
-            && !v.is_boolean()
-            && !principal_identity
-        {
+        let principal_identity = key == "rootPrincipalId" && v.as_str().is_some_and(is_uuid);
+        if REDACT_KEY_RE.is_match(key) && !v.is_null() && !v.is_boolean() && !principal_identity {
             out.insert(k, serde_json::Value::String(REDACTED.to_string()));
             continue;
         }

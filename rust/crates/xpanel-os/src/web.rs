@@ -9,6 +9,7 @@ use xpanel_core::{
     Account, AccountStatus, DomainKind, ErrorCode, Limit, OsFamily, Result, SiteType, XpanelError,
 };
 
+use crate::RenderedFile;
 use crate::crypto::sha256_hex;
 use crate::time_util::{now_epoch_millis, parse_iso_millis};
 use crate::types::{
@@ -18,15 +19,14 @@ use crate::types::{
     WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
 };
 use crate::validate::{
-    assert_account, assert_backend_port, assert_domain_belongs, assert_domain_name, assert_id,
-    assert_include_glob, assert_proxy_options, assert_redirect_url, assert_regex,
-    assert_safe_abs_path, assert_site_options, assert_system_user, assert_web_directives,
-    cidr_contains, classify_ip, format_cidr, include_lines, invalid, is_domain_name,
-    normalize_hostname, nginx_quote, nginx_regex_quote, parse_cidr_strict, parse_ip,
-    parse_upstream, Upstream, UpstreamAddressClass, UpstreamHostKind, MANAGEMENT_BACKEND_PORTS,
-    MANAGEMENT_PUBLIC_PORTS,
+    MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, Upstream, UpstreamAddressClass,
+    UpstreamHostKind, assert_account, assert_backend_port, assert_domain_belongs,
+    assert_domain_name, assert_id, assert_include_glob, assert_proxy_options, assert_redirect_url,
+    assert_regex, assert_safe_abs_path, assert_site_options, assert_system_user,
+    assert_web_directives, cidr_contains, classify_ip, format_cidr, include_lines, invalid,
+    is_domain_name, nginx_quote, nginx_regex_quote, normalize_hostname, parse_cidr_strict,
+    parse_ip, parse_upstream,
 };
-use crate::RenderedFile;
 
 pub const XP_ACME_DIR: &str = "/var/lib/xpanel/acme";
 pub const XP_NGINX_CACHE_DIR: &str = "/var/cache/xpanel/nginx";
@@ -132,11 +132,7 @@ fn www_of(name: &str) -> Option<String> {
         return None;
     }
     let w = format!("www.{name}");
-    if is_domain_name(&w) {
-        Some(w)
-    } else {
-        None
-    }
+    if is_domain_name(&w) { Some(w) } else { None }
 }
 
 fn names_for(d: &Domain, declared: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
@@ -205,7 +201,13 @@ pub fn group_sites(account: &Account, domains: &[Domain]) -> Result<Vec<SiteGrou
             Some(pid) => by_id.get(pid).copied(),
             None => primary,
         }
-        .ok_or_else(|| invalid("alias domain", &d.name, "has no parent domain in this account"))?;
+        .ok_or_else(|| {
+            invalid(
+                "alias domain",
+                &d.name,
+                "has no parent domain in this account",
+            )
+        })?;
         let g = groups.get_mut(&parent.id).ok_or_else(|| {
             invalid(
                 "alias domain",
@@ -250,10 +252,7 @@ pub fn is_site_suspended(account: &Account, d: &Domain, now_ms: Option<i64>) -> 
     }
     if let Some(exp) = &d.expires_at {
         let now = now_ms.unwrap_or_else(now_epoch_millis);
-        match parse_iso_millis(exp) {
-            Some(at) if at > now => false,
-            _ => true,
-        }
+        !matches!(parse_iso_millis(exp), Some(at) if at > now)
     } else {
         false
     }
@@ -296,7 +295,11 @@ pub fn site_upstream(
         })?;
     let u = parse_upstream(raw, "upstream")?;
     if u.address_class == UpstreamAddressClass::Forbidden {
-        return Err(invalid("upstream", raw, "targets a forbidden address range"));
+        return Err(invalid(
+            "upstream",
+            raw,
+            "targets a forbidden address range",
+        ));
     }
     if d.site_type != SiteType::Proxy && u.address_class != UpstreamAddressClass::Loopback {
         return Err(invalid(
@@ -357,23 +360,21 @@ pub fn cert_for_name<'a>(
     certs: &'a [Certificate],
 ) -> Option<&'a Certificate> {
     for id_opt in [&owner.certificate_id, &main.certificate_id] {
-        if let Some(id) = id_opt {
-            if let Some(c) = certs.iter().find(|x| &x.id == id) {
-                if cert_covers(c, host) {
-                    return Some(c);
-                }
-            }
+        if let Some(id) = id_opt
+            && let Some(c) = certs.iter().find(|x| &x.id == id)
+            && cert_covers(c, host)
+        {
+            return Some(c);
         }
     }
     certs.iter().find(|c| cert_covers(c, host))
 }
 
-pub fn resolve_domain_effective_ips(domain: &Domain, account: &Account) -> (String, Option<String>) {
-    let v4 = domain
-        .ipv4
-        .as_deref()
-        .unwrap_or(&account.ipv4)
-        .to_string();
+pub fn resolve_domain_effective_ips(
+    domain: &Domain,
+    account: &Account,
+) -> (String, Option<String>) {
+    let v4 = domain.ipv4.as_deref().unwrap_or(&account.ipv4).to_string();
     let v6 = domain.ipv6.clone().or_else(|| account.ipv6.clone());
     (v4, v6)
 }
@@ -554,7 +555,7 @@ pub fn modsec_rule_ids(text: &str) -> Vec<u32> {
         .collect()
 }
 
-fn safe_rule_file<'a>(name: &'a str) -> Result<&'a str> {
+fn safe_rule_file(name: &str) -> Result<&str> {
     static RE: OnceLock<Regex> = OnceLock::new();
     if RE
         .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").unwrap())
@@ -562,13 +563,21 @@ fn safe_rule_file<'a>(name: &'a str) -> Result<&'a str> {
     {
         Ok(name)
     } else {
-        Err(invalid("ModSecurity rule file", name, "must be one file name"))
+        Err(invalid(
+            "ModSecurity rule file",
+            name,
+            "must be one file name",
+        ))
     }
 }
 
 fn unique_cidrs(what: &str, v: &[String]) -> Result<Vec<String>> {
     if v.len() > 5000 {
-        return Err(invalid(what, &v.len().to_string(), "more than 5000 entries"));
+        return Err(invalid(
+            what,
+            &v.len().to_string(),
+            "more than 5000 entries",
+        ));
     }
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -583,7 +592,11 @@ fn unique_cidrs(what: &str, v: &[String]) -> Result<Vec<String>> {
 
 fn unique_regexes(what: &str, v: &[String]) -> Result<Vec<String>> {
     if v.len() > 5000 {
-        return Err(invalid(what, &v.len().to_string(), "more than 5000 entries"));
+        return Err(invalid(
+            what,
+            &v.len().to_string(),
+            "more than 5000 entries",
+        ));
     }
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -617,7 +630,10 @@ pub fn render_waf_http(
     lines.extend(nginx_block("geo $xpanel_waf_trusted", &trusted_body));
     lines.extend(nginx_block(
         "map $xpanel_waf_trusted $xpanel_waf_key",
-        &["1 \"\";".to_string(), "default $binary_remote_addr;".to_string()],
+        &[
+            "1 \"\";".to_string(),
+            "default $binary_remote_addr;".to_string(),
+        ],
     ));
     let mut deny_ip_body = vec!["default 0;".to_string()];
     deny_ip_body.extend(ips.iter().map(|ip| format!("{ip} 1;")));
@@ -642,7 +658,10 @@ pub fn render_waf_http(
             nginx_regex_quote(&format!("~{r}"), "nginx pattern")?
         ));
     }
-    lines.extend(nginx_block("map $uri $xpanel_waf_deny_path", &deny_path_body));
+    lines.extend(nginx_block(
+        "map $uri $xpanel_waf_deny_path",
+        &deny_path_body,
+    ));
 
     if let Some(m) = modsec {
         assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
@@ -821,7 +840,7 @@ pub fn render_waf_site(
             ));
         }
         if let Some(conn) = p.conn_limit {
-            if conn < 1 || conn > 100_000 {
+            if !(1..=100_000).contains(&conn) {
                 return Err(invalid(
                     "connection limit",
                     &conn.to_string(),
@@ -989,7 +1008,9 @@ pub fn render_site_edge(domain: &Domain, serving: bool) -> Result<SiteEdgeRender
                 server.push(format!("limit_conn xps_s_{id} {sc};"));
             }
             if let Some(ic) = limits.ip_connections {
-                http.push(format!("limit_conn_zone $xpanel_waf_key zone=xps_i_{id}:1m;"));
+                http.push(format!(
+                    "limit_conn_zone $xpanel_waf_key zone=xps_i_{id}:1m;"
+                ));
                 server.push(format!("limit_conn xps_i_{id} {ic};"));
             }
             if let Some(rate) = limits.rate_kb_per_connection {
@@ -1026,7 +1047,10 @@ pub fn account_probe_nginx_location(account: &Account) -> Result<Vec<String>> {
         "    fastcgi_keep_conn off;".to_string(),
         "    fastcgi_pass_request_headers off;".to_string(),
         "    fastcgi_connect_timeout 2s;".to_string(),
-        format!("    fastcgi_read_timeout {}s;", ACCOUNT_PROBE_HOLD_SECONDS + 5),
+        format!(
+            "    fastcgi_read_timeout {}s;",
+            ACCOUNT_PROBE_HOLD_SECONDS + 5
+        ),
         "    fastcgi_send_timeout 5s;".to_string(),
         "    fastcgi_param REQUEST_METHOD $request_method;".to_string(),
         "    fastcgi_param SCRIPT_NAME $uri;".to_string(),
@@ -1034,7 +1058,8 @@ pub fn account_probe_nginx_location(account: &Account) -> Result<Vec<String>> {
         "    fastcgi_param SERVER_NAME $server_name;".to_string(),
         "    fastcgi_param HTTP_HOST $host;".to_string(),
         "    fastcgi_param CONTENT_LENGTH $content_length;".to_string(),
-        "    fastcgi_param HTTP_X_XPANEL_PROBE_ADMISSION $http_x_xpanel_probe_admission;".to_string(),
+        "    fastcgi_param HTTP_X_XPANEL_PROBE_ADMISSION $http_x_xpanel_probe_admission;"
+            .to_string(),
         format!("    fastcgi_pass unix:{runtime}/ingress.sock;"),
         "}".to_string(),
     ])
@@ -1056,7 +1081,10 @@ pub fn render_autoconfig_xml(option: &MailAutoconfigOption) -> Result<String> {
     for d in &option.domains {
         domains.push(normalize_hostname(d, "mail domain")?);
     }
-    let dom_xml: String = domains.iter().map(|n| format!("<domain>{n}</domain>")).collect();
+    let dom_xml: String = domains
+        .iter()
+        .map(|n| format!("<domain>{n}</domain>"))
+        .collect();
     let incoming = [
         ("993", "SSL"),
         ("143", "STARTTLS"),
@@ -1152,14 +1180,15 @@ pub fn render_nginx_main(
     settings: &ServerSettings,
     os: &XpanelOsProfile,
     trusted_proxy_policy: Option<&TrustedProxyPolicy>,
+    edge: Option<&EdgeExtras>,
 ) -> Result<RenderedFile> {
     let n = crate::validate::validate_nginx_workers(&settings.nginx)?;
     let w = assert_web_directives(settings)?;
-    let e = settings.edge.as_ref().cloned().unwrap_or_default();
+    let e = edge.cloned().unwrap_or_default();
     if e.trusted_proxies.is_some() || e.real_ip_header.is_some() {
         return Err(invalid(
             "real IP authority",
-            "legacy edge extras",
+            "unsupported top-level edge extras",
             "use the guarded canonical trusted proxy policy",
         ));
     }
@@ -1447,6 +1476,7 @@ pub struct NginxSiteOptions {
     pub compression: Option<SiteCompression>,
     pub panel_redirects: Vec<PanelRedirect>,
     pub page_scope: Option<String>,
+    pub edge: Option<EdgeExtras>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1458,7 +1488,8 @@ struct BindSpec {
 }
 
 fn listen_lines(port: u16, e: &EdgeExtras, extra: &str, bind: Option<&BindSpec>) -> Vec<String> {
-    let h2 = if port == 443 && e.http2.unwrap_or(NginxHttp2Style::Listen) == NginxHttp2Style::Listen {
+    let h2 = if port == 443 && e.http2.unwrap_or(NginxHttp2Style::Listen) == NginxHttp2Style::Listen
+    {
         " http2"
     } else {
         ""
@@ -1520,7 +1551,10 @@ fn bandwidth_limit_locations() -> Result<Vec<String>> {
             "default_type text/html;".to_string(),
             "add_header Cache-Control \"no-store\" always;".to_string(),
             "add_header Retry-After 3600 always;".to_string(),
-            format!("return 503 {};", nginx_quote(BANDWIDTH_LIMIT_PAGE, "nginx value")?),
+            format!(
+                "return 503 {};",
+                nginx_quote(BANDWIDTH_LIMIT_PAGE, "nginx value")?
+            ),
         ],
     ))
 }
@@ -1539,7 +1573,11 @@ fn proxy_location(t: &ProxyTarget, cache: bool, at: &str) -> Result<Vec<String>>
     body.push(format!("proxy_pass {};", t.url));
     if let Some(h) = &t.host {
         body.push(format!("proxy_set_header Host {h};"));
-    } else if t.options.as_ref().is_some_and(|o| o.host_header == HostHeaderMode::Upstream) {
+    } else if t
+        .options
+        .as_ref()
+        .is_some_and(|o| o.host_header == HostHeaderMode::Upstream)
+    {
         body.push("proxy_set_header Host $proxy_host;".to_string());
     } else {
         body.push("proxy_set_header Host $host;".to_string());
@@ -1599,8 +1637,7 @@ fn app_locations(routes: &[AppRoute]) -> Result<(Vec<String>, Option<Vec<String>
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
     static SOCK_RE: OnceLock<Regex> = OnceLock::new();
     let pre = PATH_RE.get_or_init(|| {
-        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$")
-            .unwrap()
+        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
     });
     let sre = SOCK_RE.get_or_init(|| {
         Regex::new(r"^/run/xpanel-app-proxy/[a-z][a-z0-9]{0,15}-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.sock$").unwrap()
@@ -1757,7 +1794,11 @@ fn page_text_escape(text: &str) -> String {
 }
 
 fn site_stopped_locations(account: &Account, domain: &Domain) -> Result<Option<Vec<String>>> {
-    let Some(msg) = domain.site.as_ref().and_then(|s| s.stopped_message.as_deref()) else {
+    let Some(msg) = domain
+        .site
+        .as_ref()
+        .and_then(|s| s.stopped_message.as_deref())
+    else {
         return Ok(None);
     };
     if account.status != AccountStatus::Active {
@@ -1791,7 +1832,8 @@ fn dav_well_known_locations(served: &[String], names: &[String]) -> Vec<String> 
 
 fn panel_redirect_locations(redirects: &[PanelRedirect]) -> Result<Vec<String>> {
     static ORIGIN_RE: OnceLock<Regex> = OnceLock::new();
-    let ore = ORIGIN_RE.get_or_init(|| Regex::new(r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$").unwrap());
+    let ore = ORIGIN_RE
+        .get_or_init(|| Regex::new(r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$").unwrap());
     let mut out = Vec::new();
     for r in redirects {
         if !ore.is_match(&r.origin) {
@@ -1830,7 +1872,11 @@ fn site_body(
     body.extend(dav_well_known_locations(&opts.cal_dav_names, &all_names));
 
     if mode == SiteMode::Suspended {
-        if let Some(moved_to) = opts.account_edge.as_ref().and_then(|ae| ae.moved_to.as_deref()) {
+        if let Some(moved_to) = opts
+            .account_edge
+            .as_ref()
+            .and_then(|ae| ae.moved_to.as_deref())
+        {
             let parsed = parse_cidr_strict(moved_to, "moved account address")?;
             if parsed.version != crate::validate::IpVersion::V4 || parsed.prefix != 32 {
                 return Err(invalid(
@@ -1871,18 +1917,18 @@ fn site_body(
         body.extend(account_probe_nginx_location(&account.account)?);
     }
 
-    if mode == SiteMode::Redirect {
-        if let Some(redir) = &g.main.redirect {
-            body.extend(nginx_block(
-                "location /",
-                &[format!(
-                    "return {} {};",
-                    redir.code,
-                    nginx_quote(&redir.to, "nginx value")?
-                )],
-            ));
-            return Ok(body);
-        }
+    if mode == SiteMode::Redirect
+        && let Some(redir) = &g.main.redirect
+    {
+        body.extend(nginx_block(
+            "location /",
+            &[format!(
+                "return {} {};",
+                redir.code,
+                nginx_quote(&redir.to, "nginx value")?
+            )],
+        ));
+        return Ok(body);
     }
 
     body.extend(panel_redirect_locations(&opts.panel_redirects)?);
@@ -1978,8 +2024,7 @@ fn proxy_rule_target(
 ) -> Result<ProxyTarget> {
     static RULE_PATH_RE: OnceLock<Regex> = OnceLock::new();
     let rpre = RULE_PATH_RE.get_or_init(|| {
-        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$")
-            .unwrap()
+        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
     });
     if !rpre.is_match(&rule.path) {
         return Err(invalid("proxy rule path", &rule.path, "invalid"));
@@ -2002,7 +2047,8 @@ fn proxy_rule_target(
     if upstream.address_class == UpstreamAddressClass::Loopback {
         static APP_SOCK_RE: OnceLock<Regex> = OnceLock::new();
         let sre = APP_SOCK_RE.get_or_init(|| {
-            Regex::new(r"^/run/xpanel-app-proxy/[a-z][a-z0-9]{0,15}-[a-z0-9][a-z0-9-]{0,31}\.sock$").unwrap()
+            Regex::new(r"^/run/xpanel-app-proxy/[a-z][a-z0-9]{0,15}-[a-z0-9][a-z0-9-]{0,31}\.sock$")
+                .unwrap()
         });
         if upstream.scheme != "http" {
             return Err(invalid("proxy rule target", &rule.target, "loopback"));
@@ -2046,7 +2092,10 @@ fn proxy_rule_target(
         } else {
             format!("{}:{}", upstream.host, upstream.port)
         };
-        let host = if options.as_ref().is_some_and(|o| o.host_header == HostHeaderMode::Upstream) {
+        let host = if options
+            .as_ref()
+            .is_some_and(|o| o.host_header == HostHeaderMode::Upstream)
+        {
             Some(upstream_host)
         } else {
             None
@@ -2132,7 +2181,13 @@ pub fn render_nginx_site(
         )
     };
     let mut sorted_indices: Vec<usize> = (0..groups.len()).collect();
-    sorted_indices.sort_by_key(|&i| if groups[i].main.kind == DomainKind::Primary { 0 } else { 1 });
+    sorted_indices.sort_by_key(|&i| {
+        if groups[i].main.kind == DomainKind::Primary {
+            0
+        } else {
+            1
+        }
+    });
 
     let mut addr_owner: BTreeMap<String, usize> = BTreeMap::new();
     for idx in sorted_indices {
@@ -2166,7 +2221,7 @@ pub fn render_nginx_site(
         }
     };
 
-    let e = settings.edge.as_ref().cloned().unwrap_or_default();
+    let e = opts.edge.as_ref().cloned().unwrap_or_default();
     let backend = format!("http://127.0.0.1:{}", assert_backend_port(settings)?);
     let certs: Vec<Certificate> = certs_input
         .iter()
@@ -2244,12 +2299,8 @@ pub fn render_nginx_site(
                 out.extend(nginx_block("server", &srv));
             }
         } else {
-            let all_names: Vec<String> = g
-                .names
-                .iter()
-                .chain(g.wildcards.iter())
-                .cloned()
-                .collect();
+            let all_names: Vec<String> =
+                g.names.iter().chain(g.wildcards.iter()).cloned().collect();
             let b80 = make_bind(idx, 80);
             let mut srv = listen_lines(80, &e, "", Some(&b80));
             srv.extend(head(&all_names));
@@ -2270,13 +2321,13 @@ pub fn render_nginx_site(
         }
 
         for d in std::iter::once(&g.main).chain(g.aliases.iter()) {
-            if let Some(cid) = &d.certificate_id {
-                if !certs.iter().any(|c| &c.id == cid) {
-                    out.push(format!(
+            if let Some(cid) = &d.certificate_id
+                && !certs.iter().any(|c| &c.id == cid)
+            {
+                out.push(format!(
                         "# tls: certificate {cid} of {} was not supplied; names without a covering certificate fall to the default site on 443",
                         d.name
                     ));
-                }
             }
         }
         parts.push(out.join("\n"));
@@ -2398,10 +2449,9 @@ pub fn render_default_site(
     settings: Option<&ServerSettings>,
     cert: Option<&Certificate>,
     excluded_names: &[String],
+    edge: Option<&EdgeExtras>,
 ) -> Result<String> {
-    let e = settings
-        .and_then(|s| s.edge.clone())
-        .unwrap_or_default();
+    let e = edge.cloned().unwrap_or_default();
     let policy = match settings.and_then(|s| s.default_site.as_ref()) {
         Some(p) => {
             validate_default_site_policy(p)?;
@@ -2413,11 +2463,7 @@ pub fn render_default_site(
         Some(s) => Some(assert_domain_name(&s.hostname, "hostname")?),
         None => None,
     };
-    let hostname = named.filter(|n| {
-        !excluded_names
-            .iter()
-            .any(|ex| ex.eq_ignore_ascii_case(n))
-    });
+    let hostname = named.filter(|n| !excluded_names.iter().any(|ex| ex.eq_ignore_ascii_case(n)));
     let refuse_https = policy
         .map(|p| p.refuse_https)
         .unwrap_or_else(|| e.ssl_reject_handshake.unwrap_or(false));
@@ -2490,11 +2536,12 @@ pub fn default_site_file(
     settings: Option<&ServerSettings>,
     cert: Option<&Certificate>,
     excluded_names: &[String],
+    edge: Option<&EdgeExtras>,
 ) -> Result<RenderedFile> {
     let dir = assert_safe_abs_path(&os.paths.nginx_vhost_dir, "nginx vhost dir")?;
     Ok(RenderedFile {
         path: format!("{dir}/000-xpanel-default.conf"),
-        content: render_default_site(settings, cert, excluded_names)?,
+        content: render_default_site(settings, cert, excluded_names, edge)?,
         mode: 0o644,
     })
 }
@@ -2525,7 +2572,10 @@ pub fn assert_nginx_zero_home_access(nginx_config: &str, home_bases: &[&str]) ->
     static SCOPED_RE: OnceLock<Regex> = OnceLock::new();
     let rre = ROOT_RE.get_or_init(|| Regex::new(r"\b(root|alias)\s+([^;\s]+)\s*;").unwrap());
     let sre = SCOPED_RE.get_or_init(|| {
-        Regex::new(r"^(?:/usr/share/xpanel/suspended|/usr/share/xpanel/default)/[a-z0-9][a-z0-9-]{0,99}$").unwrap()
+        Regex::new(
+            r"^(?:/usr/share/xpanel/suspended|/usr/share/xpanel/default)/[a-z0-9][a-z0-9-]{0,99}$",
+        )
+        .unwrap()
     });
     for caps in rre.captures_iter(nginx_config) {
         let directive = &caps[1];

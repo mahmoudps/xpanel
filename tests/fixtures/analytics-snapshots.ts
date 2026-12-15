@@ -1,5 +1,90 @@
 // Explicit diagnostic fixtures only. Never import this module from a production entry point.
-import type { IoAnalyticsSnapshot, WebsiteAnalyticsSnapshot } from '../../packages/core/src/types.ts'
+export interface WebsiteAnalyticsTotals {
+  readonly requests: number
+  readonly bytes: number
+  readonly uniqueVisitors: number
+  readonly cacheHitRatioPercent: number
+  readonly errorRatePercent: number
+  readonly avgRequestTimeMs: number
+  readonly p95RequestTimeMs: number
+  readonly avgUpstreamTimeMs: number
+  readonly status2xx: number
+  readonly status3xx: number
+  readonly status4xx: number
+  readonly status5xx: number
+}
+
+export interface WebsiteAnalyticsPoint {
+  readonly at: string
+  readonly requests: number
+  readonly bytes: number
+  readonly status2xx: number
+  readonly status3xx: number
+  readonly status4xx: number
+  readonly status5xx: number
+  readonly cacheHit: number
+  readonly cacheMiss: number
+  readonly cacheBypass: number
+  readonly avgRequestTimeMs: number
+  readonly p95RequestTimeMs: number
+  readonly avgUpstreamTimeMs: number
+}
+
+export interface WebsiteAnalyticsBreakdownEntry {
+  readonly key: string
+  readonly requests: number
+  readonly bytes: number
+  readonly errors5xx: number
+}
+
+export interface WebsiteAnalyticsSnapshot {
+  readonly domain: string
+  readonly accountId: string
+  readonly at: string
+  readonly totals: WebsiteAnalyticsTotals
+  readonly series: readonly WebsiteAnalyticsPoint[]
+  readonly topPaths: readonly WebsiteAnalyticsBreakdownEntry[]
+  readonly topReferrers: readonly WebsiteAnalyticsBreakdownEntry[]
+  readonly topClientIps: readonly WebsiteAnalyticsBreakdownEntry[]
+}
+
+export interface IoSamplePoint {
+  readonly at: string
+  readonly readBytesPerSec: number
+  readonly writeBytesPerSec: number
+  readonly readIops: number
+  readonly writeIops: number
+  readonly awaitMs: number
+  readonly psiSomeAvg10: number
+  readonly psiFullAvg10: number
+  readonly cpuPercent: number
+  readonly memoryUsedBytes: number
+  readonly memoryTotalBytes: number
+  readonly loadAvg1m: number
+}
+
+export interface IoAccountUsage {
+  readonly accountId: string
+  readonly username: string
+  readonly uid: number
+  readonly readBytesPerSec: number
+  readonly writeBytesPerSec: number
+  readonly readIops: number
+  readonly writeIops: number
+  readonly memoryCurrentBytes: number
+  readonly memoryLimitMb: number
+  readonly pidsCurrent: number
+  readonly pidsLimit: number
+  readonly cpuPercent: number
+  readonly statusLevel: 'ok' | 'warn' | 'bad'
+}
+
+export interface IoAnalyticsSnapshot {
+  readonly at: string
+  readonly current: IoSamplePoint
+  readonly history: readonly IoSamplePoint[]
+  readonly accounts: readonly IoAccountUsage[]
+}
 
 export const SYNTHETIC_WEBSITE_ANALYTICS: WebsiteAnalyticsSnapshot = {
   domain: 'alice-shop.com',

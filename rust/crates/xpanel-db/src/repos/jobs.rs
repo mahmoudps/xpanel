@@ -332,9 +332,13 @@ fn query_durable_job_tx(conn: &Connection, id: &str) -> Result<Option<DurableJob
     if !is_uuid(id) {
         return Ok(None);
     }
-    conn.query_row(DURABLE_SELECT_SQL, params![id.to_ascii_lowercase()], durable_from_row)
-        .optional()
-        .map_db()
+    conn.query_row(
+        DURABLE_SELECT_SQL,
+        params![id.to_ascii_lowercase()],
+        durable_from_row,
+    )
+    .optional()
+    .map_db()
 }
 
 fn ensure_lease_row_for_legacy_job_tx(conn: &Connection, job_id: &str) -> Result<()> {
@@ -361,10 +365,7 @@ fn ensure_lease_row_for_legacy_job_tx(conn: &Connection, job_id: &str) -> Result
     Ok(())
 }
 
-pub fn enqueue_durable_job(
-    db: &Db,
-    input: &EnqueueDurableJobInput,
-) -> Result<EnqueueJobResult> {
+pub fn enqueue_durable_job(db: &Db, input: &EnqueueDurableJobInput) -> Result<EnqueueJobResult> {
     assert_generic_job(&input.kind)?;
     let id = match input.id.as_deref() {
         Some(raw) => assert_id(raw, "id")?,
@@ -602,9 +603,7 @@ pub fn finish_job(
         status,
         JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
     ) {
-        return Err(fail_validation(
-            "status must be succeeded|failed|cancelled",
-        ));
+        return Err(fail_validation("status must be succeeded|failed|cancelled"));
     }
     if status == JobStatus::Failed && error.is_none_or(str::is_empty) {
         return Err(fail_validation("failed job needs an error message"));
@@ -719,7 +718,10 @@ pub fn host_operation_in_flight(db: &Db) -> Result<bool> {
     for job in running {
         if let Some(held) = get_durable_job(db, &job.id)?
             && (held.kind == "account.provision" || held.target_revision.is_some())
-            && held.lease_expires_at.as_deref().is_some_and(|exp| exp > now.as_str())
+            && held
+                .lease_expires_at
+                .as_deref()
+                .is_some_and(|exp| exp > now.as_str())
         {
             return Ok(true);
         }
@@ -959,10 +961,7 @@ pub fn renew_job_lease(db: &Db, input: &RenewJobLeaseInput) -> Result<DurableJob
     })
 }
 
-pub fn save_job_checkpoint(
-    db: &Db,
-    input: &SaveJobCheckpointInput,
-) -> Result<DurableJobRecord> {
+pub fn save_job_checkpoint(db: &Db, input: &SaveJobCheckpointInput) -> Result<DurableJobRecord> {
     require_operational_identity(db)?;
     let job_id = assert_id(&input.job_id, "jobId")?;
     let worker_id = assert_line(&input.worker_id, 128, "workerId", false)?;
@@ -1072,11 +1071,7 @@ pub fn request_job_cancellation(
     })
 }
 
-pub fn reopen_attention_job(
-    db: &Db,
-    job_id: &str,
-    now: Option<&str>,
-) -> Result<DurableJobRecord> {
+pub fn reopen_attention_job(db: &Db, job_id: &str, now: Option<&str>) -> Result<DurableJobRecord> {
     require_operational_identity(db)?;
     let jid = assert_id(job_id, "jobId")?;
     db.transaction(|tx| {
@@ -1125,9 +1120,7 @@ pub fn complete_job_with_lease(
         input.status,
         JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
     ) {
-        return Err(fail_validation(
-            "status must be succeeded|failed|cancelled",
-        ));
+        return Err(fail_validation("status must be succeeded|failed|cancelled"));
     }
     if input.status == JobStatus::Failed && input.error.as_deref().is_none_or(str::is_empty) {
         return Err(fail_validation("failed job needs an error message"));

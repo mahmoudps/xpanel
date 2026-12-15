@@ -1,0 +1,21 @@
+# Managed by xPanel management TLS lifecycle v1.
+[Unit]
+Description=xPanel management TLS renewal and served-certificate verification
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+Environment=XPANEL_ENV=production
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/opt/xpanel/current/rust/bin/xpanel-ctl tls renew
+SuccessExitStatus=75
+TimeoutStartSec=720
+TimeoutStopSec=10
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
+use crate::RenderedFile;
 use crate::crypto::{base64url_encode_nopad, sha256};
 use crate::time_util::{
     format_compact_utc_stamp, now_epoch_millis, parse_iso_millis, utc_ymd_from_epoch_secs,
@@ -19,8 +20,7 @@ use crate::validate::{
     has_ascii_control, invalid, is_dns_label, is_domain_name, normalize_dns_name,
     normalize_hostname, preview_str, validation_err,
 };
-use crate::web::{cert_covers, cert_paths, XP_ACME_DIR};
-use crate::RenderedFile;
+use crate::web::{XP_ACME_DIR, cert_covers, cert_paths};
 
 pub const DEFAULT_TTL: u32 = 3600;
 pub const MAX_TTL: u32 = 604_800;
@@ -289,10 +289,7 @@ pub fn normalize_owner(name: &str, zone: &str) -> Result<String> {
         return Ok("@".to_string());
     }
     let suffix = format!(".{apex}");
-    Ok(fqdn
-        .strip_suffix(&suffix)
-        .unwrap_or(&fqdn)
-        .to_string())
+    Ok(fqdn.strip_suffix(&suffix).unwrap_or(&fqdn).to_string())
 }
 
 pub fn soa_rname(email: &str) -> Result<String> {
@@ -469,10 +466,19 @@ fn validate_caa(content: &str) -> Result<String> {
 pub fn validate_record(input: &RecordInput) -> Result<ZoneRecord> {
     let zone = normalize_zone(&input.zone)?;
     let name = normalize_owner(&input.name, &zone)?;
-    let record_type = ZoneRecordType::parse(&input.record_type)
-        .ok_or_else(|| invalid("DNS record type", &input.record_type, "unsupported record type"))?;
+    let record_type = ZoneRecordType::parse(&input.record_type).ok_or_else(|| {
+        invalid(
+            "DNS record type",
+            &input.record_type,
+            "unsupported record type",
+        )
+    })?;
     let ttl = validate_ttl(input.ttl)?;
-    assert_no_control("DNS record content", &input.content, MAX_TXT_WIRE_BYTES + 64)?;
+    assert_no_control(
+        "DNS record content",
+        &input.content,
+        MAX_TXT_WIRE_BYTES + 64,
+    )?;
 
     let (content, priority) = match record_type {
         ZoneRecordType::Soa => {
@@ -499,13 +505,6 @@ pub fn validate_record(input: &RecordInput) -> Result<ZoneRecord> {
                 let prio = input
                     .priority
                     .ok_or_else(|| invalid("MX priority", "", "MX record requires priority"))?;
-                if prio > MAX_MX_PRIORITY {
-                    return Err(invalid(
-                        "MX priority",
-                        &prio.to_string(),
-                        &format!("must be <= {MAX_MX_PRIORITY}"),
-                    ));
-                }
                 (target, Some(prio))
             } else {
                 (target, None)
@@ -515,8 +514,7 @@ pub fn validate_record(input: &RecordInput) -> Result<ZoneRecord> {
             let parsed = if input.content.trim().starts_with('"') {
                 parse_txt_presentation(&input.content, "TXT")?
             } else {
-                assert_str_max("TXT", &input.content, MAX_TXT_WIRE_BYTES)?
-                    .to_string()
+                assert_str_max("TXT", &input.content, MAX_TXT_WIRE_BYTES)?.to_string()
             };
             // Verify it quotes cleanly within TXT wire bounds
             let _ = quote_txt(&parsed)?;
@@ -553,20 +551,26 @@ pub fn validate_zone(records: &[RecordInput]) -> Result<Vec<ZoneRecord>> {
         validated.push(vr);
     }
     if zones.len() != 1 {
-        return Err(validation_err("all records in a zone must belong to the same zone"));
+        return Err(validation_err(
+            "all records in a zone must belong to the same zone",
+        ));
     }
     let soas: Vec<&ZoneRecord> = validated
         .iter()
         .filter(|r| r.record_type == ZoneRecordType::Soa)
         .collect();
     if soas.len() != 1 {
-        return Err(validation_err("zone must contain exactly one apex SOA record"));
+        return Err(validation_err(
+            "zone must contain exactly one apex SOA record",
+        ));
     }
     let has_ns = validated
         .iter()
         .any(|r| r.record_type == ZoneRecordType::Ns && r.name == "@");
     if !has_ns {
-        return Err(validation_err("zone must contain at least one apex NS record"));
+        return Err(validation_err(
+            "zone must contain at least one apex NS record",
+        ));
     }
 
     // CNAME exclusivity: an owner with CNAME cannot coexist with any other RRset at that owner.
@@ -574,14 +578,12 @@ pub fn validate_zone(records: &[RecordInput]) -> Result<Vec<ZoneRecord>> {
     let mut owners_count = BTreeMap::<&str, usize>::new();
     for r in &validated {
         *owners_count.entry(r.name.as_str()).or_insert(0) += 1;
-        if r.record_type == ZoneRecordType::Cname {
-            if !owners_with_cname.insert(r.name.as_str()) {
-                return Err(invalid(
-                    "CNAME owner",
-                    &r.name,
-                    "multiple CNAME records at the same owner are invalid",
-                ));
-            }
+        if r.record_type == ZoneRecordType::Cname && !owners_with_cname.insert(r.name.as_str()) {
+            return Err(invalid(
+                "CNAME owner",
+                &r.name,
+                "multiple CNAME records at the same owner are invalid",
+            ));
         }
     }
     for owner in owners_with_cname {
@@ -754,7 +756,12 @@ pub fn default_zone_records(opts: &DefaultZoneOptions) -> Result<Vec<ZoneRecord>
             content: mail_fqdn,
             priority: Some(10),
         });
-        let spf = match opts.spf_extra.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let spf = match opts
+            .spf_extra
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(extra) => format!("v=spf1 mx a {extra} ~all"),
             None => "v=spf1 mx a ~all".to_string(),
         };
@@ -822,7 +829,11 @@ pub struct PdnsRequest {
 
 pub fn pdns_zone_path(zone: &str, server_id: &str) -> Result<String> {
     let z = normalize_zone(zone)?;
-    let sid = if server_id.is_empty() { "localhost" } else { server_id };
+    let sid = if server_id.is_empty() {
+        "localhost"
+    } else {
+        server_id
+    };
     assert_no_control("server_id", sid, 64)?;
     Ok(format!("/api/v1/servers/{sid}/zones/{z}."))
 }
@@ -873,11 +884,7 @@ pub fn pdns_rrsets(zone: &str, records: &[ZoneRecord]) -> Result<Vec<PdnsRrset>>
     Ok(out)
 }
 
-pub fn pdns_delete_rrset(
-    zone: &str,
-    name: &str,
-    record_type: ZoneRecordType,
-) -> Result<PdnsRrset> {
+pub fn pdns_delete_rrset(zone: &str, name: &str, record_type: ZoneRecordType) -> Result<PdnsRrset> {
     let fqdn = to_fqdn(name, zone)?;
     Ok(PdnsRrset {
         name: fqdn,
@@ -888,7 +895,11 @@ pub fn pdns_delete_rrset(
     })
 }
 
-pub fn pdns_diff(zone: &str, before: &[ZoneRecord], after: &[ZoneRecord]) -> Result<Vec<PdnsRrset>> {
+pub fn pdns_diff(
+    zone: &str,
+    before: &[ZoneRecord],
+    after: &[ZoneRecord],
+) -> Result<Vec<PdnsRrset>> {
     let before_sets = pdns_rrsets(zone, before)?;
     let after_sets = pdns_rrsets(zone, after)?;
     let mut before_map = BTreeMap::<(String, ZoneRecordType), PdnsRrset>::new();
@@ -905,7 +916,7 @@ pub fn pdns_diff(zone: &str, before: &[ZoneRecord], after: &[ZoneRecord]) -> Res
             changes.push(rr.clone());
         }
     }
-    for (k, _) in &before_map {
+    for k in before_map.keys() {
         if !after_map.contains_key(k) {
             changes.push(PdnsRrset {
                 name: k.0.clone(),
@@ -934,7 +945,11 @@ pub fn pdns_create_zone(
     server_id: &str,
 ) -> Result<PdnsRequest> {
     let z = normalize_zone(zone)?;
-    let sid = if server_id.is_empty() { "localhost" } else { server_id };
+    let sid = if server_id.is_empty() {
+        "localhost"
+    } else {
+        server_id
+    };
     let rrsets = pdns_rrsets(&z, records)?;
     let body = PdnsZoneBody {
         name: format!("{z}."),
@@ -989,7 +1004,9 @@ pub fn from_pdns_rrsets(zone: &str, rrsets: &[PdnsRrset]) -> Result<Vec<ZoneReco
                         .content
                         .trim()
                         .split_once(char::is_whitespace)
-                        .ok_or_else(|| invalid("PDNS MX", &rec.content, "expected \"prio host\""))?;
+                        .ok_or_else(|| {
+                            invalid("PDNS MX", &rec.content, "expected \"prio host\"")
+                        })?;
                     let prio: u16 = p_s
                         .parse()
                         .map_err(|_| invalid("PDNS MX priority", p_s, "invalid integer"))?;
@@ -1001,7 +1018,11 @@ pub fn from_pdns_rrsets(zone: &str, rrsets: &[PdnsRrset]) -> Result<Vec<ZoneReco
                         .trim()
                         .split_once(char::is_whitespace)
                         .ok_or_else(|| {
-                            invalid("PDNS SRV", &rec.content, "expected \"prio weight port target\"")
+                            invalid(
+                                "PDNS SRV",
+                                &rec.content,
+                                "expected \"prio weight port target\"",
+                            )
                         })?;
                     let prio: u16 = p_s
                         .parse()
@@ -1029,12 +1050,7 @@ pub fn acme_challenge_fqdn(name: &str) -> Result<String> {
     Ok(format!("_acme-challenge.{d}."))
 }
 
-pub fn acme_txt_change(
-    zone: &str,
-    name: &str,
-    tokens: &[String],
-    ttl: u32,
-) -> Result<PdnsRrset> {
+pub fn acme_txt_change(zone: &str, name: &str, tokens: &[String], ttl: u32) -> Result<PdnsRrset> {
     let z = normalize_zone(zone)?;
     let fqdn = acme_challenge_fqdn(name)?;
     let suffix = format!(".{z}.");
@@ -1080,7 +1096,10 @@ pub fn dns01_changes(
     let mut grouped = BTreeMap::<String, Vec<String>>::new();
     for (name, tokens) in entries {
         let fqdn = acme_challenge_fqdn(name)?;
-        grouped.entry(fqdn).or_default().extend(tokens.iter().cloned());
+        grouped
+            .entry(fqdn)
+            .or_default()
+            .extend(tokens.iter().cloned());
     }
     let mut out = Vec::with_capacity(grouped.len());
     for (fqdn, tokens) in grouped {
@@ -1593,10 +1612,7 @@ pub fn certs_for_auto_renew(
 
 pub fn select_certificate(certs: &[Certificate], host: &str) -> Option<Certificate> {
     let h = host.trim().to_ascii_lowercase();
-    let mut matching: Vec<&Certificate> = certs
-        .iter()
-        .filter(|c| cert_covers(c, &h))
-        .collect();
+    let mut matching: Vec<&Certificate> = certs.iter().filter(|c| cert_covers(c, &h)).collect();
     // Exact match first, then wildcard, then latest expiry.
     matching.sort_by(|a, b| {
         let a_exact = a.names.iter().any(|n| n.eq_ignore_ascii_case(&h));
@@ -1676,7 +1692,11 @@ pub fn plan_acme_order(
     })
 }
 
-pub fn http01_file(token: &str, key_authorization: &str, acme_dir: Option<&str>) -> Result<RenderedFile> {
+pub fn http01_file(
+    token: &str,
+    key_authorization: &str,
+    acme_dir: Option<&str>,
+) -> Result<RenderedFile> {
     if token.is_empty()
         || token.len() > 128
         || !token
@@ -1816,7 +1836,7 @@ pub fn render_zone_from_template(opts: &ZoneTemplateOptions) -> Result<Vec<ZoneR
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| zone.as_str());
+                .unwrap_or(zone.as_str());
             let clean_prefix = prefix.replace('.', "-");
             if !is_dns_label(&clean_prefix) {
                 return Err(invalid("tenantMxPrefix", prefix, "invalid DNS label"));
@@ -1898,14 +1918,8 @@ pub fn provision_batch_dkim_spf_dmarc(
             ));
         }
         assert_no_control("DKIM public key", &entry.dkim_public_key_b64, 2048)?;
-        let spf = entry
-            .spf_policy
-            .as_deref()
-            .unwrap_or("v=spf1 mx a ~all");
-        let dmarc = entry
-            .dmarc_policy
-            .as_deref()
-            .unwrap_or("v=DMARC1; p=none");
+        let spf = entry.spf_policy.as_deref().unwrap_or("v=spf1 mx a ~all");
+        let dmarc = entry.dmarc_policy.as_deref().unwrap_or("v=DMARC1; p=none");
 
         let recs = vec![
             validate_record(&RecordInput {

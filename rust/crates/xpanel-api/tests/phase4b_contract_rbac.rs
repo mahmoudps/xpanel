@@ -16,9 +16,7 @@ use xpanel_api::{
     AgentClient, ApiConfig, AppState, ListenerBinding, XMAIL_BACKEND_PORT, XPANEL_BACKEND_PORT,
     XWHM_BACKEND_PORT, build_router,
 };
-use xpanel_core::{
-    EntryPoint, FpmMode, Limit, PhpHandler, PlanCaps, ResourceLimits, ShellAccess,
-};
+use xpanel_core::{EntryPoint, FpmMode, Limit, PhpHandler, PlanCaps, ResourceLimits, ShellAccess};
 use xpanel_db::Db;
 use xpanel_db::repos::principals::{
     complete_totp_enrollment, create_reseller_principal, create_root_principal,
@@ -128,31 +126,33 @@ async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
         .unwrap(),
     );
 
-    let mut cfg = ApiConfig::default();
-    cfg.listeners = vec![
-        ListenerBinding {
-            entry_point: EntryPoint::Xpanel,
-            addr: SocketAddr::from(([127, 0, 0, 1], XPANEL_BACKEND_PORT)),
-            public_origin: Some(ORIGIN_XPANEL.into()),
-        },
-        ListenerBinding {
-            entry_point: EntryPoint::Xwhm,
-            addr: SocketAddr::from(([127, 0, 0, 1], XWHM_BACKEND_PORT)),
-            public_origin: Some(ORIGIN_XWHM.into()),
-        },
-        ListenerBinding {
-            entry_point: EntryPoint::Xmail,
-            addr: SocketAddr::from(([127, 0, 0, 1], XMAIL_BACKEND_PORT)),
-            public_origin: Some(ORIGIN_XMAIL.into()),
-        },
-    ];
-    cfg.mfa_mode = mfa_mode;
-    cfg.require_secure_cookies = false;
-    cfg.secure_cookies = true;
-    cfg.require_origin_header = true;
-    cfg.trusted_local_only = true;
-    cfg.enable_cli_sockets = false;
-    cfg.state_root = sandbox.root.clone();
+    let cfg = ApiConfig {
+        listeners: vec![
+            ListenerBinding {
+                entry_point: EntryPoint::Xpanel,
+                addr: SocketAddr::from(([127, 0, 0, 1], XPANEL_BACKEND_PORT)),
+                public_origin: Some(ORIGIN_XPANEL.into()),
+            },
+            ListenerBinding {
+                entry_point: EntryPoint::Xwhm,
+                addr: SocketAddr::from(([127, 0, 0, 1], XWHM_BACKEND_PORT)),
+                public_origin: Some(ORIGIN_XWHM.into()),
+            },
+            ListenerBinding {
+                entry_point: EntryPoint::Xmail,
+                addr: SocketAddr::from(([127, 0, 0, 1], XMAIL_BACKEND_PORT)),
+                public_origin: Some(ORIGIN_XMAIL.into()),
+            },
+        ],
+        mfa_mode,
+        require_secure_cookies: false,
+        secure_cookies: true,
+        require_origin_header: true,
+        trusted_local_only: true,
+        enable_cli_sockets: false,
+        state_root: sandbox.root.clone(),
+        ..ApiConfig::default()
+    };
 
     let opts = MutationOptions::default();
     store
@@ -562,7 +562,11 @@ async fn auth_login_mfa_enrolled_requires_totp_and_mfa_routes_exist() {
     let (status, set_cookie, _, body) =
         login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
 
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "MFA missing response: {body}");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "MFA missing response: {body}"
+    );
     assert_eq!(body["code"], json!("UNAUTHENTICATED"));
     assert_eq!(body["mfaRequired"], json!(true));
     assert!(
@@ -679,7 +683,10 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
     )
     .await;
     assert!(
-        matches!(put_zone_status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            put_zone_status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "xpanel user must not PUT arbitrary DNS zone, got {put_zone_status}"
     );
 
@@ -694,7 +701,10 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
     )
     .await;
     assert!(
-        matches!(del_zone_status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        matches!(
+            del_zone_status,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
         "xpanel user must not DELETE arbitrary DNS zone, got {del_zone_status}"
     );
 
@@ -711,7 +721,11 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
             path,
             &a_cookie,
             Some(&a_csrf),
-            if method == Method::GET { None } else { Some(json!({})) },
+            if method == Method::GET {
+                None
+            } else {
+                Some(json!({}))
+            },
         )
         .await;
         assert!(
@@ -830,16 +844,20 @@ async fn canonical_account_directory_entry_is_listed_and_readable_via_api() {
         None,
     )
     .await;
-    assert_eq!(list_status, StatusCode::OK, "GET /api/accounts: {list_body}");
+    assert_eq!(
+        list_status,
+        StatusCode::OK,
+        "GET /api/accounts: {list_body}"
+    );
     let accounts = list_body
         .get("accounts")
         .and_then(Value::as_array)
         .expect("accounts array");
     assert!(
-        accounts
-            .iter()
-            .any(|a| a.get("username").and_then(Value::as_str) == Some("xpa1")
-                && a.get("id").and_then(Value::as_str) == Some(xpa1_id.as_str())),
+        accounts.iter().any(
+            |a| a.get("username").and_then(Value::as_str) == Some("xpa1")
+                && a.get("id").and_then(Value::as_str) == Some(xpa1_id.as_str())
+        ),
         "GET /api/accounts must include canonical accounts/xpa1/account.json entry, got: {list_body}"
     );
 

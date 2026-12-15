@@ -127,14 +127,32 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
   const data = overview.data
   const host = data?.hostSample ?? null
-  const cpuSeries = useMemo(
-    () => (data?.performanceHistory?.cpuPercent ?? []).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
-    [data?.performanceHistory?.cpuPercent],
-  )
-  const memorySeries = useMemo(
-    () => (data?.performanceHistory?.memoryMb ?? []).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
-    [data?.performanceHistory?.memoryMb],
-  )
+  const perf = data?.performanceHistory ?? null
+  const orderedSamples = useMemo(() => {
+    const raw = Array.isArray(perf?.samples) ? perf.samples : []
+    if (raw.length >= 2 && raw[0]?.at && raw[raw.length - 1]?.at && raw[0].at! > raw[raw.length - 1]!.at!) {
+      return [...raw].reverse()
+    }
+    return raw
+  }, [perf?.samples])
+  const cpuSeries = useMemo(() => {
+    const direct = Array.isArray(perf?.cpuPercent)
+      ? perf.cpuPercent.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      : []
+    if (direct.length > 0) return direct
+    return orderedSamples
+      .map(sample => sample?.cpuPercent)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  }, [orderedSamples, perf?.cpuPercent])
+  const memorySeries = useMemo(() => {
+    const direct = Array.isArray(perf?.memoryMb)
+      ? perf.memoryMb.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      : []
+    if (direct.length > 0) return direct
+    return orderedSamples
+      .map(sample => sample?.memoryMb)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  }, [orderedSamples, perf?.memoryMb])
 
   const stats = useMemo<StatItem[]>(() => {
     if (!isRoot) {
@@ -272,16 +290,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
       <PageHeader
         title={title}
         breadcrumbs={breadcrumbs}
-        statusPill={
-          data?.hostname ? (
-            <span className="inline-flex items-center gap-2">
-              <LiveReadState state={capabilityState} />
-              <StatusBadge tone="info" label={data.hostname} />
-            </span>
-          ) : (
-            <LiveReadState state={capabilityState} />
-          )
-        }
+        statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={primaryAction}
         secondaryActions={secondaryActions}
       />
@@ -301,16 +310,18 @@ export default function DashboardPage(props: WorkspacePageProps) {
         />
       )}
 
-      {(isRoot ? overview.loading && !data : resellerSummary.loading && !resellerSummary.data) ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-busy="true">
-          <Skeleton heightClass="h-28" />
-          <Skeleton heightClass="h-28" />
-          <Skeleton heightClass="h-28" />
-          <Skeleton heightClass="h-28" />
-        </div>
-      ) : (
-        <StatStrip items={stats} />
-      )}
+      <div data-ds-dashboard="true">
+        {(isRoot ? overview.loading && !data : resellerSummary.loading && !resellerSummary.data) ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-busy="true">
+            <Skeleton heightClass="h-32" />
+            <Skeleton heightClass="h-32" />
+            <Skeleton heightClass="h-32" />
+            <Skeleton heightClass="h-32" />
+          </div>
+        ) : (
+          <StatStrip items={stats} />
+        )}
+      </div>
 
       {!isRoot ? (
         <Card>
@@ -337,7 +348,17 @@ export default function DashboardPage(props: WorkspacePageProps) {
           <Card>
             <CardHeader
               title={pick(locale, 'Services status', 'حالة الخدمات')}
-              subtitle={host?.system ? `${host.system}${host.uptimeSeconds !== undefined ? ` · ${formatDuration(host.uptimeSeconds, locale)}` : ''}` : undefined}
+              subtitle={
+                data.hostname || host?.system ? (
+                  <span className="inline-flex flex-wrap items-center gap-x-2">
+                    {data.hostname && <Bdi className="font-mono">{data.hostname}</Bdi>}
+                    {data.hostname && host?.system && <span aria-hidden="true">·</span>}
+                    {host?.system && (
+                      <span>{`${host.system}${host.uptimeSeconds !== undefined ? ` · ${formatDuration(host.uptimeSeconds, locale)}` : ''}`}</span>
+                    )}
+                  </span>
+                ) : undefined
+              }
               actions={
                 <Button variant="ghost" size="sm" onClick={() => navigate('/whm/services')}>
                   {pick(locale, 'Manage services', 'إدارة الخدمات')}

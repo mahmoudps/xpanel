@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use xpanel_core::{Account, ErrorCode, Limit, Result, ShellAccess};
 use xpanel_db::client::Db;
-use xpanel_db::repos::audit::{append_audit, verify_audit_log_status, AuditWriteOptions};
+use xpanel_db::repos::audit::{AuditWriteOptions, append_audit, verify_audit_log_status};
 use xpanel_db::repos::generations;
 use xpanel_db::repos::jobs;
 use xpanel_db::repos::metrics;
@@ -25,8 +25,8 @@ use xpanel_state::GenerationStatus;
 
 use crate::error::xpanel_err;
 use crate::ports::{
-    now_iso_utc, AgentDbPort, BoxFuture, ConfigGenerationRecord, DurableJobRecord,
-    HostMetricsObservation, PrincipalRecord, StateSnapshot, UpgradeRecord,
+    AgentDbPort, BoxFuture, ConfigGenerationRecord, DurableJobRecord, HostMetricsObservation,
+    PrincipalRecord, StateSnapshot, UpgradeRecord, now_iso_utc,
 };
 
 #[derive(Clone)]
@@ -41,6 +41,7 @@ impl SqliteAgentDb {
     pub fn open(db_path: &Path, _state_root: &Path) -> Result<Self> {
         let sidecar_owner = resolve_existing_or_parent_owner(db_path);
         let db = Db::open_path(db_path)?;
+        apply_sqlite_memory_pragmas(&db)?;
         let _ = db.migrate()?;
         let _ = official_references::initialize_operational_metadata(&db)?;
         sync_sqlite_sidecar_permissions(db_path, sidecar_owner);
@@ -57,6 +58,7 @@ impl SqliteAgentDb {
     }
 
     pub fn from_db(db: Db, audit_log_path: Option<PathBuf>) -> Self {
+        let _ = apply_sqlite_memory_pragmas(&db);
         let db_path = PathBuf::from(db.canonical_path());
         let sidecar_owner = resolve_existing_or_parent_owner(&db_path);
         Self {
@@ -147,18 +149,18 @@ fn sync_sqlite_sidecar_permissions(db_path: &Path, owner: Option<(u32, u32)>) {
         if meta.file_type().is_symlink() || !meta.is_file() {
             continue;
         }
-        if meta.uid() != uid || meta.gid() != gid {
-            if let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) {
-                unsafe {
-                    libc::lchown(cpath.as_ptr(), uid, gid);
-                }
+        if (meta.uid() != uid || meta.gid() != gid)
+            && let Ok(cpath) = CString::new(path.as_os_str().as_bytes())
+        {
+            unsafe {
+                libc::lchown(cpath.as_ptr(), uid, gid);
             }
         }
         // Keep -wal/-shm (and newly root-created db) group-rw 0660 so xpanel:xpanel and root share cleanly.
         let mode = meta.permissions().mode() & 0o777;
-        if idx > 0 && (mode & 0o660) != 0o660 {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
-        } else if idx == 0 && (mode & 0o660) != 0o660 && (mode & 0o640) != 0o640 {
+        let needs_chmod = (idx > 0 && (mode & 0o660) != 0o660)
+            || (idx == 0 && (mode & 0o660) != 0o660 && (mode & 0o640) != 0o640);
+        if needs_chmod {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
         }
     }
@@ -256,9 +258,12 @@ where
     T: Send + 'static,
 {
     Box::pin(async move {
-        tokio::task::spawn_blocking(f)
-            .await
-            .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("db worker panicked: {e}")))?
+        tokio::task::spawn_blocking(f).await.map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("db worker panicked: {e}"),
+            )
+        })?
     })
 }
 
@@ -307,7 +312,13 @@ impl AgentDbPort for SqliteAgentDb {
         let db = self.db.clone();
         let checksum = checksum.to_string();
         let actor = actor.to_string();
-        self.run_write(move || Ok(map_gen(generations::create_generation(&db, &checksum, Some(&actor))?)))
+        self.run_write(move || {
+            Ok(map_gen(generations::create_generation(
+                &db,
+                &checksum,
+                Some(&actor),
+            )?))
+        })
     }
 
     fn mark_tested(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>> {
@@ -459,13 +470,31 @@ impl AgentDbPort for SqliteAgentDb {
             at: Some(at.to_string()),
             scope: metrics::MetricsScope::Account,
             account_id: Some(account_id.to_string()),
-            cpu_percent: sample.get("cpuPercent").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            memory_mb: sample.get("memoryMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            cpu_percent: sample
+                .get("cpuPercent")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            memory_mb: sample
+                .get("memoryMb")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
             disk_mb: sample.get("diskMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            bandwidth_bytes: sample.get("bandwidthBytes").and_then(|v| v.as_i64()).unwrap_or(0),
-            io_read_bps: sample.get("ioReadBps").and_then(|v| v.as_i64()).unwrap_or(0),
-            io_write_bps: sample.get("ioWriteBps").and_then(|v| v.as_i64()).unwrap_or(0),
-            processes: sample.get("processes").and_then(|v| v.as_i64()).unwrap_or(0),
+            bandwidth_bytes: sample
+                .get("bandwidthBytes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            io_read_bps: sample
+                .get("ioReadBps")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            io_write_bps: sample
+                .get("ioWriteBps")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            processes: sample
+                .get("processes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
             load1: sample.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0),
         };
         self.run_write(move || {
@@ -493,10 +522,10 @@ impl AgentDbPort for SqliteAgentDb {
             let mut out = Vec::new();
             let list = jobs::list_jobs(&db, None, None, Some(limit.max(50)))?;
             for j in list {
-                if let Some(ref kp) = kind_prefix {
-                    if !j.kind.starts_with(kp) {
-                        continue;
-                    }
+                if let Some(ref kp) = kind_prefix
+                    && !j.kind.starts_with(kp)
+                {
+                    continue;
                 }
                 if let Some(ref sf) = status_filter {
                     let s = serde_json::to_value(j.status)
@@ -566,9 +595,8 @@ impl AgentDbPort for SqliteAgentDb {
                 job.summary.as_deref(),
                 Some(&detail_map),
             )?;
-            let full = jobs::get_durable_job(&db, &updated.id)?.ok_or_else(|| {
-                xpanel_err(ErrorCode::NotFound, "updated durable job missing")
-            })?;
+            let full = jobs::get_durable_job(&db, &updated.id)?
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "updated durable job missing"))?;
             Ok(map_durable_job(full))
         })
     }
@@ -623,8 +651,7 @@ impl AgentDbPort for SqliteAgentDb {
                 })
                 .collect();
 
-            let accounts: Vec<Account> =
-                snap.accounts.iter().map(|a| a.account.clone()).collect();
+            let accounts: Vec<Account> = snap.accounts.iter().map(|a| a.account.clone()).collect();
 
             let domains = snap
                 .domains
@@ -673,12 +700,7 @@ impl AgentDbPort for SqliteAgentDb {
                         .find(|d| d.account_id == su.account_id)
                         .map(|d| d.id.clone())
                         .unwrap_or_default();
-                    let local_part = su
-                        .login
-                        .split('@')
-                        .next()
-                        .unwrap_or(&su.login)
-                        .to_string();
+                    let local_part = su.login.split('@').next().unwrap_or(&su.login).to_string();
                     ReindexServiceUserInput {
                         id: su.id.clone(),
                         account_id: su.account_id.clone(),
@@ -718,5 +740,49 @@ impl AgentDbPort for SqliteAgentDb {
             let _ = now_iso_utc();
             Ok(())
         })
+    }
+}
+
+fn apply_sqlite_memory_pragmas(db: &Db) -> Result<()> {
+    db.with_conn(|conn| {
+        conn.execute_batch("PRAGMA cache_size = -1024; PRAGMA mmap_size = 0;")
+            .map_err(|e| {
+                xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("failed applying SQLite memory pragmas: {e}"),
+                )
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SqliteAgentDb;
+    use crate::error::xpanel_err;
+    use std::fs;
+    use xpanel_core::ErrorCode;
+
+    #[test]
+    fn sqlite_memory_pragmas_bound_cache_and_disable_mmap() {
+        let dir = std::env::temp_dir().join(format!("xpanel-db-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("control.db");
+        let agent_db = SqliteAgentDb::open(&db_path, &dir).unwrap();
+        let (cache_size, mmap_size): (i64, i64) = agent_db
+            .db()
+            .with_conn(|conn| {
+                let cache: i64 = conn
+                    .query_row("PRAGMA cache_size;", [], |r| r.get(0))
+                    .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("{e}")))?;
+                let mmap: i64 = conn
+                    .query_row("PRAGMA mmap_size;", [], |r| r.get(0))
+                    .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("{e}")))?;
+                Ok((cache, mmap))
+            })
+            .unwrap();
+        assert_eq!(cache_size, -1024);
+        assert_eq!(mmap_size, 0);
+        drop(agent_db);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

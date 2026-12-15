@@ -13,8 +13,7 @@ use xpanel_core::{
 
 use crate::types::{
     ApacheWorkers, Domain, DomainRedirect, FpmSettings, NginxWorkers, ProxyHeader, ProxyOptions,
-    ServerSettings, ServerWebSettings, SiteDenyRule, SiteOptions, TlsProtocol,
-    WorkerProcesses,
+    ServerSettings, ServerWebSettings, SiteDenyRule, SiteOptions, TlsProtocol, WorkerProcesses,
 };
 
 pub const MIN_ACCOUNT_UID: u32 = 1000;
@@ -113,41 +112,245 @@ pub const FORBIDDEN_PHP_DIRECTIVES: &[&str] = &[
 ];
 
 pub const RESERVED_USERNAMES: &[&str] = &[
-    "xpanel", "xwhm", "xmail", "cpanel", "whm", "webmail", "plesk", "aapanel", "bt", "directadmin",
-    "root", "toor", "admin", "administrator", "all", "test", "www", "wwwdata", "web", "webmaster",
-    "hostmaster", "postmaster", "abuse", "noc", "security", "support", "info", "nobody", "nogroup",
-    "nfsnobody", "anonymous", "guest", "default", "public", "system", "virtfs", "shared",
+    "xpanel",
+    "xwhm",
+    "xmail",
+    "cpanel",
+    "whm",
+    "webmail",
+    "plesk",
+    "aapanel",
+    "bt",
+    "directadmin",
+    "root",
+    "toor",
+    "admin",
+    "administrator",
+    "all",
+    "test",
+    "www",
+    "wwwdata",
+    "web",
+    "webmaster",
+    "hostmaster",
+    "postmaster",
+    "abuse",
+    "noc",
+    "security",
+    "support",
+    "info",
+    "nobody",
+    "nogroup",
+    "nfsnobody",
+    "anonymous",
+    "guest",
+    "default",
+    "public",
+    "system",
+    "virtfs",
+    "shared",
     "health",
-    "bin", "daemon", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "backup",
-    "list", "irc", "gnats", "operator", "halt", "shutdown", "adm", "ftp", "ftpuser", "sshd", "ssh",
-    "messagebus", "dbus", "polkitd", "syslog", "uuidd", "tss", "landscape", "pollinate", "usbmux",
-    "dnsmasq", "avahi", "rpc", "rpcuser", "chrony", "ntp", "sssd", "tcpdump", "unbound", "nscd",
-    "saslauth", "lxd", "ubuntu", "centos", "rocky", "alma", "almalinux", "cloud", "ec2user", "vagrant",
-    "dhcpcd", "fwupd", "setroubleshoot", "libstoragemgmt", "clevis", "geoclue", "pipewire", "pesign",
-    "saned", "colord", "rtkit", "gdm", "cups", "gopher", "utempter", "wireshark", "pcap", "sgx",
-    "stapusr", "stapdev", "stapsys",
-    "dnf", "yum", "rpm", "dpkg",
-    "sudo", "wheel", "staff", "users", "shadow", "utmp", "tty", "disk", "kmem", "mem", "dialout", "dip",
-    "fax", "voice", "cdrom", "floppy", "tape", "audio", "video", "plugdev", "netdev", "input", "kvm",
-    "render", "docker", "lxc", "libvirt", "qemu", "lpadmin", "printadmin", "sambashare", "crontab", "cron",
-    "at", "mlocate", "lock", "src", "sasl", "ssl", "certs", "systemd", "journal", "apt", "snap", "snapd",
-    "mysql", "mariadb", "postgres", "postgresql", "redis", "valkey", "memcache", "memcached", "nginx",
-    "apache", "apache2", "httpd", "litespeed", "lsadm", "lsws", "openlitespeed", "postfix", "postdrop",
-    "dovecot", "dovenull", "vmail", "mailnull", "smmsp", "exim", "opendkim", "opendmarc", "rspamd",
-    "spamd", "clamav", "clamupdate", "clamscan", "amavis", "mailman", "named", "bind", "pdns", "powerdns",
-    "proftpd", "pureftpd", "vsftpd", "modsec", "php", "phpfpm", "fpm", "node", "python", "acme",
-    "letsencrypt", "certbot", "squid", "haproxy", "varnish", "ldap", "nslcd", "git", "containerd", "podman",
-    "information", "performance",
+    "bin",
+    "daemon",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "backup",
+    "list",
+    "irc",
+    "gnats",
+    "operator",
+    "halt",
+    "shutdown",
+    "adm",
+    "ftp",
+    "ftpuser",
+    "sshd",
+    "ssh",
+    "messagebus",
+    "dbus",
+    "polkitd",
+    "syslog",
+    "uuidd",
+    "tss",
+    "landscape",
+    "pollinate",
+    "usbmux",
+    "dnsmasq",
+    "avahi",
+    "rpc",
+    "rpcuser",
+    "chrony",
+    "ntp",
+    "sssd",
+    "tcpdump",
+    "unbound",
+    "nscd",
+    "saslauth",
+    "lxd",
+    "ubuntu",
+    "centos",
+    "rocky",
+    "alma",
+    "almalinux",
+    "cloud",
+    "ec2user",
+    "vagrant",
+    "dhcpcd",
+    "fwupd",
+    "setroubleshoot",
+    "libstoragemgmt",
+    "clevis",
+    "geoclue",
+    "pipewire",
+    "pesign",
+    "saned",
+    "colord",
+    "rtkit",
+    "gdm",
+    "cups",
+    "gopher",
+    "utempter",
+    "wireshark",
+    "pcap",
+    "sgx",
+    "stapusr",
+    "stapdev",
+    "stapsys",
+    "dnf",
+    "yum",
+    "rpm",
+    "dpkg",
+    "sudo",
+    "wheel",
+    "staff",
+    "users",
+    "shadow",
+    "utmp",
+    "tty",
+    "disk",
+    "kmem",
+    "mem",
+    "dialout",
+    "dip",
+    "fax",
+    "voice",
+    "cdrom",
+    "floppy",
+    "tape",
+    "audio",
+    "video",
+    "plugdev",
+    "netdev",
+    "input",
+    "kvm",
+    "render",
+    "docker",
+    "lxc",
+    "libvirt",
+    "qemu",
+    "lpadmin",
+    "printadmin",
+    "sambashare",
+    "crontab",
+    "cron",
+    "at",
+    "mlocate",
+    "lock",
+    "src",
+    "sasl",
+    "ssl",
+    "certs",
+    "systemd",
+    "journal",
+    "apt",
+    "snap",
+    "snapd",
+    "mysql",
+    "mariadb",
+    "postgres",
+    "postgresql",
+    "redis",
+    "valkey",
+    "memcache",
+    "memcached",
+    "nginx",
+    "apache",
+    "apache2",
+    "httpd",
+    "litespeed",
+    "lsadm",
+    "lsws",
+    "openlitespeed",
+    "postfix",
+    "postdrop",
+    "dovecot",
+    "dovenull",
+    "vmail",
+    "mailnull",
+    "smmsp",
+    "exim",
+    "opendkim",
+    "opendmarc",
+    "rspamd",
+    "spamd",
+    "clamav",
+    "clamupdate",
+    "clamscan",
+    "amavis",
+    "mailman",
+    "named",
+    "bind",
+    "pdns",
+    "powerdns",
+    "proftpd",
+    "pureftpd",
+    "vsftpd",
+    "modsec",
+    "php",
+    "phpfpm",
+    "fpm",
+    "node",
+    "python",
+    "acme",
+    "letsencrypt",
+    "certbot",
+    "squid",
+    "haproxy",
+    "varnish",
+    "ldap",
+    "nslcd",
+    "git",
+    "containerd",
+    "podman",
+    "information",
+    "performance",
 ];
 
 pub const RESERVED_USERNAME_PREFIXES: &[&str] = &["systemd", "test", "xpanel", "xwhm", "xmail"];
-pub const RESERVED_TLDS: &[&str] = &["localhost", "localdomain", "local", "invalid", "onion", "arpa"];
+pub const RESERVED_TLDS: &[&str] = &[
+    "localhost",
+    "localdomain",
+    "local",
+    "invalid",
+    "onion",
+    "arpa",
+];
 
 pub fn validation_err(message: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, message)
 }
 
-pub fn validation_with(message: impl Into<String>, pairs: Vec<(&str, serde_json::Value)>) -> XpanelError {
+pub fn validation_with(
+    message: impl Into<String>,
+    pairs: Vec<(&str, serde_json::Value)>,
+) -> XpanelError {
     let mut detail = BTreeMap::new();
     for (k, v) in pairs {
         detail.insert(k.to_string(), v);
@@ -212,7 +415,7 @@ pub fn is_safe_arg(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"@+=:./_-".contains(&b))
 }
 
-pub fn assert_absolute_path<'a>(v: &'a str) -> Result<&'a str> {
+pub fn assert_absolute_path(v: &str) -> Result<&str> {
     if v.len() > 4096 || !v.starts_with('/') {
         return Err(validation_with(
             "expected an absolute path",
@@ -259,7 +462,7 @@ pub fn assert_safe_argv(argv: &[String]) -> Result<Vec<String>> {
     Ok(argv.to_vec())
 }
 
-pub fn assert_package_name<'a>(family: OsFamily, name: &'a str) -> Result<&'a str> {
+pub fn assert_package_name(family: OsFamily, name: &str) -> Result<&str> {
     let ok = match family {
         OsFamily::Debian => {
             let b = name.as_bytes();
@@ -290,7 +493,7 @@ pub fn assert_package_name<'a>(family: OsFamily, name: &'a str) -> Result<&'a st
     }
 }
 
-pub fn assert_unit_name<'a>(name: &'a str) -> Result<&'a str> {
+pub fn assert_unit_name(name: &str) -> Result<&str> {
     let b = name.as_bytes();
     let ok = !b.is_empty()
         && b.len() <= 255
@@ -309,7 +512,7 @@ pub fn assert_unit_name<'a>(name: &'a str) -> Result<&'a str> {
     }
 }
 
-pub fn assert_trusted_package_url<'a>(v: &'a str) -> Result<&'a str> {
+pub fn assert_trusted_package_url(v: &str) -> Result<&str> {
     if !is_safe_arg(v) {
         return Err(validation_err("invalid package URL"));
     }
@@ -466,7 +669,9 @@ pub fn validate_username(name: &str) -> Result<String> {
     }
     let b = name.as_bytes();
     if !b[0].is_ascii_lowercase()
-        || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
     {
         return Err(validation_err(
             "username must be lowercase letters and digits and start with a letter",
@@ -486,11 +691,7 @@ pub fn validate_username(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-pub fn assert_username_not_web<'a>(
-    name: &'a str,
-    apache_user: &str,
-    nginx_user: &str,
-) -> Result<String> {
+pub fn assert_username_not_web(name: &str, apache_user: &str, nginx_user: &str) -> Result<String> {
     let clean = validate_username(name)?;
     if clean == apache_user || clean == nginx_user {
         return Err(validation_err(format!(
@@ -616,10 +817,10 @@ fn validate_domain_labels(labels: &[&str]) -> Result<()> {
                 "labels with \"--\" in positions 3-4 are reserved for IDNA",
             ));
         }
-        if let Some(rest) = label.strip_prefix("xn--") {
-            if decode_punycode(rest).is_none() {
-                return Err(validation_err("domain contains an invalid punycode label"));
-            }
+        if let Some(rest) = label.strip_prefix("xn--")
+            && decode_punycode(rest).is_none()
+        {
+            return Err(validation_err("domain contains an invalid punycode label"));
         }
     }
     let tld = labels[labels.len() - 1];
@@ -628,9 +829,7 @@ fn validate_domain_labels(labels: &[&str]) -> Result<()> {
             "IP addresses and numeric top-level labels are not domain names",
         ));
     }
-    let tld_ok = (tld.len() >= 2
-        && tld.len() <= 63
-        && tld.bytes().all(|b| b.is_ascii_lowercase()))
+    let tld_ok = (tld.len() >= 2 && tld.len() <= 63 && tld.bytes().all(|b| b.is_ascii_lowercase()))
         || (tld.starts_with("xn--")
             && tld.len() >= 5
             && tld.len() <= 63
@@ -878,7 +1077,11 @@ pub fn normalize_hosted_email(v: &str, what: &str) -> Result<EmailParts> {
     let d = validate_domain_name(&v[at + 1..]).map_err(|e| invalid(what, v, &e.message))?;
     let address = format!("{l}@{d}");
     if address.len() > EMAIL_MAX {
-        return Err(invalid(what, v, &format!("address exceeds {EMAIL_MAX} characters")));
+        return Err(invalid(
+            what,
+            v,
+            &format!("address exceeds {EMAIL_MAX} characters"),
+        ));
     }
     Ok(EmailParts {
         local: l,
@@ -897,7 +1100,11 @@ pub fn normalize_email(v: &str, what: &str) -> Result<EmailParts> {
     }
     let l_raw = &v[..at];
     if !l_raw.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-        return Err(invalid(what, l_raw, "local part must be ASCII without spaces"));
+        return Err(invalid(
+            what,
+            l_raw,
+            "local part must be ASCII without spaces",
+        ));
     }
     let local = l_raw.to_ascii_lowercase();
     static REMOTE_LOCAL_RE: OnceLock<Regex> = OnceLock::new();
@@ -921,7 +1128,8 @@ pub fn normalize_email(v: &str, what: &str) -> Result<EmailParts> {
 
 // ---- DB naming ----------------------------------------------------------------------------------
 
-const MARIADB_SYSTEM_SCHEMAS: &[&str] = &["mysql", "information_schema", "performance_schema", "sys"];
+const MARIADB_SYSTEM_SCHEMAS: &[&str] =
+    &["mysql", "information_schema", "performance_schema", "sys"];
 
 pub fn grant_pattern_length(name: &str) -> usize {
     name.len() + name.bytes().filter(|&b| b == b'_').count()
@@ -1050,8 +1258,25 @@ pub fn validate_home(home: &str, username: Option<&str>) -> Result<String> {
 pub fn assert_home_base(base: &str) -> Result<String> {
     let b = assert_abs_path("home base", base)?;
     const PROTECTED_TOP: &[&str] = &[
-        "bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "lost+found", "opt",
-        "proc", "root", "run", "sbin", "snap", "sys", "tmp", "usr", "var",
+        "bin",
+        "boot",
+        "dev",
+        "etc",
+        "lib",
+        "lib32",
+        "lib64",
+        "libx32",
+        "lost+found",
+        "opt",
+        "proc",
+        "root",
+        "run",
+        "sbin",
+        "snap",
+        "sys",
+        "tmp",
+        "usr",
+        "var",
     ];
     let top = b[1..].split('/').next().unwrap_or("");
     if PROTECTED_TOP.contains(&top) {
@@ -1271,17 +1496,17 @@ fn parse_ipv6_u128(s: &str) -> Option<u128> {
 
     let mut v4: Option<u128> = None;
     if halves.len() == 2 {
-        if let Some(last) = tail.last().copied() {
-            if last.contains('.') {
-                tail.pop();
-                v4 = Some(parse_ipv4_u128(last)?);
-            }
-        }
-    } else if let Some(last) = head.last().copied() {
-        if last.contains('.') {
-            head.pop();
+        if let Some(last) = tail.last().copied()
+            && last.contains('.')
+        {
+            tail.pop();
             v4 = Some(parse_ipv4_u128(last)?);
         }
+    } else if let Some(last) = head.last().copied()
+        && last.contains('.')
+    {
+        head.pop();
+        v4 = Some(parse_ipv4_u128(last)?);
     }
 
     let groups_len = head.len() + tail.len();
@@ -1437,11 +1662,7 @@ pub fn format_ip(ip: IpAddrVal) -> String {
                 hex.join(":")
             } else {
                 let b = best as usize;
-                format!(
-                    "{}::{}",
-                    hex[..b].join(":"),
-                    hex[b + best_len..].join(":")
-                )
+                format!("{}::{}", hex[..b].join(":"), hex[b + best_len..].join(":"))
             }
         }
     }
@@ -1586,7 +1807,11 @@ pub fn parse_port_spec(input: &str) -> Option<(u16, u16)> {
         return None;
     }
     let parse_p = |s: &str| -> Option<u16> {
-        if s.is_empty() || s.len() > 5 || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        if s.is_empty()
+            || s.len() > 5
+            || s.starts_with('0')
+            || !s.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         let n: u32 = s.parse().ok()?;
@@ -1675,7 +1900,10 @@ pub fn parse_upstream(v: &str, what: &str) -> Result<Upstream> {
     assert_str_max(what, v, 512)?;
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"^(https?)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(/[A-Za-z0-9._~/-]*)?$").unwrap()
+        Regex::new(
+            r"^(https?)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(/[A-Za-z0-9._~/-]*)?$",
+        )
+        .unwrap()
     });
     let caps = re.captures(v).ok_or_else(|| {
         invalid(
@@ -1880,10 +2108,10 @@ pub fn assert_regex<'a>(v: &'a str, what: &str) -> Result<&'a str> {
     let vb = v.as_bytes();
     for i in 0..vb.len() {
         if vb[i] == b'(' && i + 1 < vb.len() && vb[i + 1] == b'?' {
-            let valid_ext = match vb.get(i + 2).copied() {
-                Some(b':') | Some(b'=') | Some(b'!') | Some(b'<') | Some(b'i') => true,
-                _ => false,
-            };
+            let valid_ext = matches!(
+                vb.get(i + 2).copied(),
+                Some(b':' | b'=' | b'!' | b'<' | b'i')
+            );
             if !valid_ext {
                 return Err(invalid(
                     what,
@@ -2064,7 +2292,10 @@ pub fn refuse_prefork() -> XpanelError {
         "value".to_string(),
         serde_json::Value::String("prefork".to_string()),
     );
-    detail.insert("fix".to_string(), serde_json::Value::String("itk".to_string()));
+    detail.insert(
+        "fix".to_string(),
+        serde_json::Value::String("itk".to_string()),
+    );
     detail.insert(
         "reason".to_string(),
         serde_json::Value::String("prefork_refused".to_string()),
@@ -2122,7 +2353,9 @@ pub fn disabled_functions(exceptions: &[String]) -> Result<Vec<&'static str>> {
             return Err(validation_err(format!("invalid function name: {f}")));
         }
         if !DANGEROUS_FUNCTIONS.contains(&f.as_str()) {
-            return Err(validation_err(format!("\"{f}\" is not a disabled function")));
+            return Err(validation_err(format!(
+                "\"{f}\" is not a disabled function"
+            )));
         }
     }
     Ok(DANGEROUS_FUNCTIONS
@@ -2333,7 +2566,7 @@ pub fn sanitize_php_ini(
             "memory_limit" => {
                 let bytes = parse_ini_size(trimmed);
                 match bytes {
-                    Some(b) if b >= 16 * 1024 * 1024 && b <= 64 * GIB => {
+                    Some(b) if (16 * 1024 * 1024..=64 * GIB).contains(&b) => {
                         let within_cap = match max_memory_mb {
                             Some(Limit::Bounded(mb)) => b <= mb.saturating_mul(1024 * 1024),
                             _ => true,
@@ -2380,9 +2613,8 @@ pub fn sanitize_php_ini(
                     None
                 }
             }
-            "output_buffering" => {
-                normalize_ini_bool(trimmed).or_else(|| normalize_ini_int(trimmed, 0, 16 * 1024 * 1024))
-            }
+            "output_buffering" => normalize_ini_bool(trimmed)
+                .or_else(|| normalize_ini_int(trimmed, 0, 16 * 1024 * 1024)),
             "default_charset" => {
                 static CS_RE: OnceLock<Regex> = OnceLock::new();
                 if CS_RE
@@ -2412,12 +2644,12 @@ pub fn sanitize_php_ini(
         }
     }
     if let (Some(u), Some(p)) = (
-        out.get("upload_max_filesize").and_then(|v| parse_ini_size(v)),
+        out.get("upload_max_filesize")
+            .and_then(|v| parse_ini_size(v)),
         out.get("post_max_size").and_then(|v| parse_ini_size(v)),
-    ) {
-        if u > p {
-            errors.push("upload_max_filesize must not exceed post_max_size".to_string());
-        }
+    ) && u > p
+    {
+        errors.push("upload_max_filesize must not exceed post_max_size".to_string());
     }
     if !errors.is_empty() {
         return Err(validation_err(format!(
@@ -2484,16 +2716,16 @@ pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSett
             errors.join("; ")
         )));
     }
-    if let Limit::Bounded(cap) = php_workers_cap {
-        if (fpm.max_children as u64) > cap {
-            return Err(XpanelError::new(
-                ErrorCode::LimitExceeded,
-                format!(
-                    "maxChildren {} exceeds the plan's PHP worker cap of {cap}",
-                    fpm.max_children
-                ),
-            ));
-        }
+    if let Limit::Bounded(cap) = php_workers_cap
+        && (fpm.max_children as u64) > cap
+    {
+        return Err(XpanelError::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "maxChildren {} exceeds the plan's PHP worker cap of {cap}",
+                fpm.max_children
+            ),
+        ));
     }
     Ok(fpm.clone())
 }
@@ -2539,10 +2771,30 @@ pub fn validate_apache_workers(a: &ApacheWorkers) -> Result<ApacheWorkers> {
     let mut errors = Vec::new();
     for (name, val, min, max) in [
         ("startServers", a.start_servers, 1, APACHE_SERVER_LIMIT_MAX),
-        ("minSpareServers", a.min_spare_servers, 1, APACHE_SERVER_LIMIT_MAX),
-        ("maxSpareServers", a.max_spare_servers, 1, APACHE_SERVER_LIMIT_MAX),
-        ("maxRequestWorkers", a.max_request_workers, 1, APACHE_SERVER_LIMIT_MAX),
-        ("maxConnectionsPerChild", a.max_connections_per_child, 0, 100_000_000),
+        (
+            "minSpareServers",
+            a.min_spare_servers,
+            1,
+            APACHE_SERVER_LIMIT_MAX,
+        ),
+        (
+            "maxSpareServers",
+            a.max_spare_servers,
+            1,
+            APACHE_SERVER_LIMIT_MAX,
+        ),
+        (
+            "maxRequestWorkers",
+            a.max_request_workers,
+            1,
+            APACHE_SERVER_LIMIT_MAX,
+        ),
+        (
+            "maxConnectionsPerChild",
+            a.max_connections_per_child,
+            0,
+            100_000_000,
+        ),
         ("serverLimit", a.server_limit, 1, APACHE_SERVER_LIMIT_MAX),
     ] {
         if val < min || val > max {
@@ -2554,7 +2806,9 @@ pub fn validate_apache_workers(a: &ApacheWorkers) -> Result<ApacheWorkers> {
             errors.push("minSpareServers must be below maxSpareServers".to_string());
         }
         if a.start_servers < a.min_spare_servers || a.start_servers > a.max_spare_servers {
-            errors.push("startServers must be between minSpareServers and maxSpareServers".to_string());
+            errors.push(
+                "startServers must be between minSpareServers and maxSpareServers".to_string(),
+            );
         }
         if a.max_spare_servers > a.max_request_workers {
             errors.push("maxSpareServers must not exceed maxRequestWorkers".to_string());
@@ -2590,7 +2844,7 @@ pub fn validate_domain_index_files(raw: &[String]) -> Result<Vec<String>> {
             && b.iter()
                 .all(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'_' || *c == b'-')
             && !name.contains("..")
-            && name.to_ascii_lowercase() != "disabled";
+            && !name.eq_ignore_ascii_case("disabled");
         if !ok || !seen.insert(name.clone()) {
             return Err(validation_err(
                 "index files must be 1 through 16 unique safe basenames, each at most 64 ASCII characters",
@@ -2602,7 +2856,9 @@ pub fn validate_domain_index_files(raw: &[String]) -> Result<Vec<String>> {
 
 pub fn validate_server_web_settings(w: &ServerWebSettings) -> Result<ServerWebSettings> {
     if !(1..=3600).contains(&w.timeout_sec) {
-        return Err(validation_err("timeoutSec must be an integer from 1 to 3600"));
+        return Err(validation_err(
+            "timeoutSec must be an integer from 1 to 3600",
+        ));
     }
     if !(1..=10240).contains(&w.client_max_body_mb) {
         return Err(validation_err(
@@ -2633,19 +2889,19 @@ pub fn validate_server_web_settings(w: &ServerWebSettings) -> Result<ServerWebSe
         return Err(validation_err("gzip.level must be an integer from 1 to 9"));
     }
     let directory_index = validate_domain_index_files(&w.directory_index)?;
-    if let Some(m) = w.rlimit_mem_mb {
-        if !(1..=1_048_576).contains(&m) {
-            return Err(validation_err(
-                "rlimitMemMb must be an integer from 1 to 1048576",
-            ));
-        }
+    if let Some(m) = w.rlimit_mem_mb
+        && !(1..=1_048_576).contains(&m)
+    {
+        return Err(validation_err(
+            "rlimitMemMb must be an integer from 1 to 1048576",
+        ));
     }
-    if let Some(c) = w.rlimit_cpu_sec {
-        if !(1..=86_400).contains(&c) {
-            return Err(validation_err(
-                "rlimitCpuSec must be an integer from 1 to 86400",
-            ));
-        }
+    if let Some(c) = w.rlimit_cpu_sec
+        && !(1..=86_400).contains(&c)
+    {
+        return Err(validation_err(
+            "rlimitCpuSec must be an integer from 1 to 86400",
+        ));
     }
     for text in [
         &w.includes.apache_pre_main,
@@ -2694,7 +2950,11 @@ pub fn include_lines(label: &str, text: &str) -> Vec<String> {
 pub fn assert_backend_port(s: &ServerSettings) -> Result<u16> {
     let p = s.backend_port;
     if p < 1024 {
-        return Err(invalid("backendPort", &p.to_string(), "must be within 1024..65535"));
+        return Err(invalid(
+            "backendPort",
+            &p.to_string(),
+            "must be within 1024..65535",
+        ));
     }
     if p == s.panel_port
         || p == s.ssh_port
@@ -2733,7 +2993,10 @@ pub fn assert_proxy_options(opts: &ProxyOptions) -> Result<ProxyOptions> {
     let mut clean_headers = Vec::with_capacity(opts.headers.len());
     for h in &opts.headers {
         if !hre.is_match(&h.name) {
-            return Err(validation_err(format!("invalid proxy header name: {}", h.name)));
+            return Err(validation_err(format!(
+                "invalid proxy header name: {}",
+                h.name
+            )));
         }
         if FORBIDDEN_PROXY_HEADERS.contains(&h.name.to_ascii_lowercase().as_str()) {
             return Err(validation_err(format!(
@@ -2764,8 +3027,7 @@ pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
     static EXT_RE: OnceLock<Regex> = OnceLock::new();
     let name_re = NAME_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_-]{1,32}$").unwrap());
     let run_re = RUN_DIR_RE.get_or_init(|| {
-        Regex::new(r"^[A-Za-z0-9_-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$")
-            .unwrap()
+        Regex::new(r"^[A-Za-z0-9_-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$").unwrap()
     });
     let deny_re = DENY_DIR_RE.get_or_init(|| {
         Regex::new(r"^/(?:[A-Za-z0-9_-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*)?$")
@@ -2773,10 +3035,12 @@ pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
     });
     let ext_re = EXT_RE.get_or_init(|| Regex::new(r"^[a-z0-9]{1,16}$").unwrap());
 
-    if let Some(rd) = &site.run_directory {
-        if rd.len() > 128 || !run_re.is_match(rd) {
-            return Err(validation_err("the run directory is a subfolder of the document root"));
-        }
+    if let Some(rd) = &site.run_directory
+        && (rd.len() > 128 || !run_re.is_match(rd))
+    {
+        return Err(validation_err(
+            "the run directory is a subfolder of the document root",
+        ));
     }
     let clean_rules = if let Some(rules) = &site.deny_rules {
         if rules.is_empty() || rules.len() > SITE_DENY_RULES_MAX {
@@ -2791,7 +3055,9 @@ pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
                 return Err(validation_err("each deny rule needs its own valid name"));
             }
             if r.directory.len() > 256 || !deny_re.is_match(&r.directory) {
-                return Err(validation_err("a directory is a site path such as /uploads"));
+                return Err(validation_err(
+                    "a directory is a site path such as /uploads",
+                ));
             }
             if r.extensions.is_empty() || r.extensions.len() > 16 {
                 return Err(validation_err("a rule lists 1 to 16 extensions"));
@@ -2817,31 +3083,28 @@ pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
     } else {
         None
     };
-    if let Some(msg) = &site.stopped_message {
-        if msg.trim().is_empty()
-            || msg.len() > SITE_STOPPED_MESSAGE_MAX
-            || has_ascii_control(msg)
-        {
-            return Err(validation_err(format!(
-                "the stopped page message is one line of up to {SITE_STOPPED_MESSAGE_MAX} characters"
-            )));
-        }
+    if let Some(msg) = &site.stopped_message
+        && (msg.trim().is_empty() || msg.len() > SITE_STOPPED_MESSAGE_MAX || has_ascii_control(msg))
+    {
+        return Err(validation_err(format!(
+            "the stopped page message is one line of up to {SITE_STOPPED_MESSAGE_MAX} characters"
+        )));
     }
     if let Some(t) = &site.traffic {
-        if let Some(sc) = t.site_connections {
-            if !(1..=1_000_000).contains(&sc) {
-                return Err(validation_err("siteConnections out of range"));
-            }
+        if let Some(sc) = t.site_connections
+            && !(1..=1_000_000).contains(&sc)
+        {
+            return Err(validation_err("siteConnections out of range"));
         }
-        if let Some(ic) = t.ip_connections {
-            if !(1..=100_000).contains(&ic) {
-                return Err(validation_err("ipConnections out of range"));
-            }
+        if let Some(ic) = t.ip_connections
+            && !(1..=100_000).contains(&ic)
+        {
+            return Err(validation_err("ipConnections out of range"));
         }
-        if let Some(rb) = t.rate_kb_per_connection {
-            if !(1..=10_485_760).contains(&rb) {
-                return Err(validation_err("rateKbPerConnection out of range"));
-            }
+        if let Some(rb) = t.rate_kb_per_connection
+            && !(1..=10_485_760).contains(&rb)
+        {
+            return Err(validation_err("rateKbPerConnection out of range"));
         }
         if t.site_connections.is_none()
             && t.ip_connections.is_none()
@@ -2928,5 +3191,7 @@ pub fn to_systemd_io_device(d: &str) -> Result<String> {
             return Ok(d.to_string());
         }
     }
-    Err(validation_err("io device must be a /dev path or major:minor"))
+    Err(validation_err(
+        "io device must be a /dev path or major:minor",
+    ))
 }

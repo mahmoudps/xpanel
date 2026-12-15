@@ -9,7 +9,6 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
-import { Field } from '../../../components/Field.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -473,10 +472,29 @@ interface LogArchivesView {
   readonly observedAt: string
 }
 
+interface LogSettingsFields {
+  readonly archive?: boolean
+  readonly removePrevious?: boolean
+  readonly removePreviousMonthArchive?: boolean
+  readonly retentionDays?: number | null
+}
+
 interface LogSettingsView {
-  readonly settings: { readonly archive?: boolean; readonly removePrevious?: boolean }
-  readonly source: 'account' | 'server'
-  readonly serverDefaults: { readonly archive?: boolean; readonly removePrevious?: boolean }
+  readonly settings?: LogSettingsFields | null
+  readonly logs?: LogSettingsFields | null
+  readonly source?: 'account' | 'server'
+  readonly serverDefaults?: LogSettingsFields | null
+}
+
+function extractLogSettings(res: LogSettingsView | null | undefined): {
+  readonly archive: boolean
+  readonly removePrevious: boolean
+} {
+  const raw = res?.settings ?? res?.logs ?? res?.serverDefaults ?? null
+  return {
+    archive: Boolean(raw?.archive),
+    removePrevious: Boolean(raw?.removePrevious ?? raw?.removePreviousMonthArchive),
+  }
 }
 
 export function LogsPage({ surface, section, page }: WorkspacePageProps) {
@@ -517,9 +535,10 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
         setArchives(res)
       } else {
         const res = await apiGet<LogSettingsView>('/api/account/logs/settings')
+        const parsed = extractLogSettings(res)
         setLogSettings(res)
-        setArchiveEnabled(Boolean(res.settings.archive))
-        setRemovePrev(Boolean(res.settings.removePrevious))
+        setArchiveEnabled(parsed.archive)
+        setRemovePrev(parsed.removePrevious)
       }
     } catch (err) {
       setError(formatApiError(err, t('states.errorDefaultBody')))
@@ -792,7 +811,10 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                           const res = await apiPut<LogSettingsView>('/api/account/logs/settings', {
                             settings: { archive: archiveEnabled, removePrevious: removePrev },
                           })
+                          const parsed = extractLogSettings(res)
                           setLogSettings(res)
+                          setArchiveEnabled(parsed.archive)
+                          setRemovePrev(parsed.removePrevious)
                           pushToast({ title: tr(locale, 'Log settings saved', 'تم حفظ إعدادات السجلات'), tone: 'ok' })
                         } catch (err) {
                           pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -810,9 +832,10 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                         setSavingSettings(true)
                         try {
                           const res = await apiPut<LogSettingsView>('/api/account/logs/settings', { settings: null })
+                          const parsed = extractLogSettings(res)
                           setLogSettings(res)
-                          setArchiveEnabled(Boolean(res.settings.archive))
-                          setRemovePrev(Boolean(res.settings.removePrevious))
+                          setArchiveEnabled(parsed.archive)
+                          setRemovePrev(parsed.removePrevious)
                           pushToast({ title: tr(locale, 'Reset to server defaults', 'تمت الاستعادة للإعدادات الافتراضية'), tone: 'ok' })
                         } catch (err) {
                           pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })

@@ -5,7 +5,9 @@ use crate::account_files::read_installed_helper_digest;
 use crate::crypto_util::{base64_encode, constant_time_eq, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::peer_auth::open_nofollow_readonly;
-use crate::ports::{AccountRecord, AgentDbPort, is_active_account_status, is_valid_uuid, now_iso_utc};
+use crate::ports::{
+    AccountRecord, AgentDbPort, is_active_account_status, is_valid_uuid, now_iso_utc,
+};
 use crate::state_store::FileDesiredStateStore;
 use bytes::Bytes;
 use futures::Stream;
@@ -39,6 +41,7 @@ pub const TERMINAL_MAX_ROWS: u16 = 200;
 pub const TERMINAL_EXIT_GRACE_MS: u64 = 3000;
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum TerminalTarget {
     Root,
     Account { account: AccountRecord },
@@ -146,7 +149,10 @@ impl TerminalSessionManager {
         }
 
         let mut map = self.sessions.lock().await;
-        if map.values().any(|s| s.principal_id == principal_id && !s.ending) {
+        if map
+            .values()
+            .any(|s| s.principal_id == principal_id && !s.ending)
+        {
             return Err(xpanel_err_detail(
                 ErrorCode::Conflict,
                 "a terminal session is already open for this user",
@@ -213,7 +219,8 @@ impl TerminalSessionManager {
         &self,
         id: &str,
         principal_id: &str,
-    ) -> Result<Pin<Box<dyn Stream<Item = std::result::Result<Bytes, std::io::Error>> + Send>>> {
+    ) -> Result<Pin<Box<dyn Stream<Item = std::result::Result<Bytes, std::io::Error>> + Send>>>
+    {
         if self.helper_path.is_none() {
             return Err(xpanel_err_detail(
                 ErrorCode::PreconditionFailed,
@@ -348,7 +355,12 @@ impl TerminalSessionManager {
         db: &dyn AgentDbPort,
         store: &FileDesiredStateStore,
     ) -> usize {
-        let live: Vec<(String, String, Option<String>, mpsc::Sender<TerminalCommand>)> = {
+        let live: Vec<(
+            String,
+            String,
+            Option<String>,
+            mpsc::Sender<TerminalCommand>,
+        )> = {
             let map = self.sessions.lock().await;
             map.values()
                 .filter(|s| !s.ending)
@@ -391,7 +403,11 @@ impl TerminalSessionManager {
         revoked
     }
 
-    async fn owned_tx(&self, id: &str, principal_id: &str) -> Result<mpsc::Sender<TerminalCommand>> {
+    async fn owned_tx(
+        &self,
+        id: &str,
+        principal_id: &str,
+    ) -> Result<mpsc::Sender<TerminalCommand>> {
         if !is_valid_uuid(id) {
             return Err(xpanel_err_detail(
                 ErrorCode::NotFound,
@@ -571,9 +587,7 @@ async fn run_pty_session_task(
         Ok(c) => c,
         Err(_) => {
             let end = serde_json::json!({ "end": { "reason": "error", "code": null } });
-            let _ = out_tx
-                .send(Bytes::from(format!("{end}\n")))
-                .await;
+            let _ = out_tx.send(Bytes::from(format!("{end}\n"))).await;
             return;
         }
     };
@@ -582,7 +596,8 @@ async fn run_pty_session_task(
     let mut stdout = child.stdout.take();
 
     let idle_dur = Duration::from_millis(TERMINAL_IDLE_TIMEOUT_MS);
-    let abs_deadline = tokio::time::Instant::now() + Duration::from_millis(TERMINAL_ABSOLUTE_TIMEOUT_MS);
+    let abs_deadline =
+        tokio::time::Instant::now() + Duration::from_millis(TERMINAL_ABSOLUTE_TIMEOUT_MS);
     let mut idle_deadline = tokio::time::Instant::now() + idle_dur;
 
     let mut end_reason: Option<&'static str> = None;

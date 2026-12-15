@@ -151,15 +151,15 @@ impl IntoResponse for AgentProblem {
             HeaderValue::from_static("application/problem+json; charset=utf-8"),
         );
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        if let Some(retry) = self.retry_after {
-            if let Ok(val) = HeaderValue::from_str(retry) {
-                headers.insert(header::RETRY_AFTER, val);
-            }
+        if let Some(retry) = self.retry_after
+            && let Ok(val) = HeaderValue::from_str(retry)
+        {
+            headers.insert(header::RETRY_AFTER, val);
         }
-        if let Some(allow) = self.allow {
-            if let Ok(val) = HeaderValue::from_str(allow) {
-                headers.insert(header::ALLOW, val);
-            }
+        if let Some(allow) = self.allow
+            && let Ok(val) = HeaderValue::from_str(allow)
+        {
+            headers.insert(header::ALLOW, val);
         }
         resp
     }

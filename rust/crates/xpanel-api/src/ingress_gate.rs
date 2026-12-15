@@ -11,17 +11,15 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL};
 use hmac::{Hmac, KeyInit, Mac};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use xpanel_core::{EntryPoint, ErrorCode};
+use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecPanelAccessPolicy};
 
 use crate::auth::{verify_password_argon2id, verify_service_password};
 use crate::csrf::{constant_time_eq, has_valid_ingress_secret};
-use crate::handoff::{
-    consume_panel_handoff_login, handle_temporary_login,
-};
+use crate::handoff::{consume_panel_handoff_login, handle_temporary_login};
 use crate::routes::{ApiError, json_response};
 use crate::session::{parse_cookies, sha256_hex};
 use crate::{AppState, IngressGateOutcome};
@@ -40,52 +38,6 @@ struct BasicFailureEntry {
 #[derive(Debug, Default)]
 pub struct GateRuntimeCache {
     basic_failures: RwLock<HashMap<String, BasicFailureEntry>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GateEntrancePolicy {
-    pub path: String,
-    #[serde(default)]
-    pub listeners: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GateBasicAuthPolicy {
-    pub username: String,
-    pub password_hash: String,
-    #[serde(default)]
-    pub listeners: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GateResponsePolicy {
-    pub kind: String,
-    #[serde(default)]
-    pub url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PanelGatePolicy {
-    #[serde(default)]
-    pub stopped: Vec<String>,
-    #[serde(default)]
-    pub entrance: Option<GateEntrancePolicy>,
-    #[serde(default)]
-    pub basic_auth: Option<GateBasicAuthPolicy>,
-    pub response: GateResponsePolicy,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SecPanelAccessPolicy {
-    #[serde(default)]
-    pub allow_cidrs: Vec<String>,
-    #[serde(default)]
-    pub block_cidrs: Vec<String>,
 }
 
 fn plain_status(status: StatusCode, extra: &[(&str, &str)]) -> Response {
@@ -150,19 +102,19 @@ pub fn issue_gate_cookie(
 ) -> String {
     let now_sec = crate::session::now_ms() / 1000;
     let expires = now_sec + GATE_COOKIE_TTL_SEC;
-    let mut chars: Vec<char> = flags
-        .chars()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
+    let mut chars: Vec<char> = flags.chars().collect::<HashSet<_>>().into_iter().collect();
     chars.sort_unstable();
     let sorted_flags: String = chars.into_iter().collect();
     let sig = sign_gate_cookie(secret, listener, policy, expires, &sorted_flags);
     let name = gate_cookie_name(listener, secure);
     if secure {
-        format!("{name}={expires}.{sorted_flags}.{sig}; HttpOnly; SameSite=Lax; Path=/; Max-Age={GATE_COOKIE_TTL_SEC}; Secure")
+        format!(
+            "{name}={expires}.{sorted_flags}.{sig}; HttpOnly; SameSite=Lax; Path=/; Max-Age={GATE_COOKIE_TTL_SEC}; Secure"
+        )
     } else {
-        format!("{name}={expires}.{sorted_flags}.{sig}; HttpOnly; SameSite=Lax; Path=/; Max-Age={GATE_COOKIE_TTL_SEC}")
+        format!(
+            "{name}={expires}.{sorted_flags}.{sig}; HttpOnly; SameSite=Lax; Path=/; Max-Age={GATE_COOKIE_TTL_SEC}"
+        )
     }
 }
 
@@ -230,7 +182,9 @@ fn has_own_credential(pathname: &str) -> bool {
 }
 
 async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePolicy>, ApiError> {
-    let raw = state.read_state_json("extended/server/sec-panel-gate.json").await?;
+    let raw = state
+        .read_state_json("extended/server/sec-panel-gate.json")
+        .await?;
     let Some(val) = raw else {
         return Ok(None);
     };
@@ -245,17 +199,25 @@ async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePoli
 }
 
 pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<&str>) -> bool {
-    let Ok(Some(val)) = state
+    let val = match state
         .read_state_json("extended/server/sec-panel-access.json")
         .await
-    else {
-        return true;
+    {
+        Ok(Some(v)) => v,
+        Ok(None) => return true,
+        Err(_) => return false,
     };
     let inner = val.get("policy").cloned().unwrap_or(val);
     let Ok(policy) = serde_json::from_value::<SecPanelAccessPolicy>(inner) else {
         return false;
     };
-    if policy.block_cidrs.is_empty() && policy.allow_cidrs.is_empty() {
+    let ep = state.entry_point().unwrap_or(EntryPoint::Xpanel);
+    let entries = match ep {
+        EntryPoint::Xpanel => &policy.listeners.xpanel[..],
+        EntryPoint::Xwhm => &policy.listeners.xwhm[..],
+        EntryPoint::Xmail => &policy.listeners.xmail[..],
+    };
+    if entries.is_empty() {
         return true;
     }
     let Some(ip_str) = client_ip else {
@@ -264,20 +226,9 @@ pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<
     let Ok(ip) = ip_str.parse::<std::net::IpAddr>() else {
         return false;
     };
-    if policy
-        .block_cidrs
+    entries
         .iter()
-        .any(|c| crate::session::cidr_contains(c, ip))
-    {
-        return false;
-    }
-    if !policy.allow_cidrs.is_empty() {
-        return policy
-            .allow_cidrs
-            .iter()
-            .any(|c| crate::session::cidr_contains(c, ip));
-    }
-    true
+        .any(|entry| crate::session::cidr_contains(&entry.cidr, ip))
 }
 
 pub async fn issue_gate_cookie_for_xwhm(state: &AppState, secure: bool) -> Option<String> {
@@ -294,13 +245,16 @@ pub async fn issue_gate_cookie_for_xwhm(state: &AppState, secure: bool) -> Optio
 async fn basic_auth_accepted(
     state: &AppState,
     auth_header: Option<&str>,
-    policy: &GateBasicAuthPolicy,
+    policy: &PanelGateBasicAuth,
     client: &str,
 ) -> bool {
     let Some(raw) = auth_header else {
         return false;
     };
-    let Some(b64_part) = raw.strip_prefix("Basic ").or_else(|| raw.strip_prefix("basic ")) else {
+    let Some(b64_part) = raw
+        .strip_prefix("Basic ")
+        .or_else(|| raw.strip_prefix("basic "))
+    else {
         return false;
     };
     let trimmed = b64_part.trim();
@@ -310,10 +264,11 @@ async fn basic_auth_accepted(
     let now = crate::session::now_ms();
     {
         let map = state.gate_cache.basic_failures.read().await;
-        if let Some(seen) = map.get(client) {
-            if seen.until_ms > now && seen.count >= BASIC_FAILURE_LIMIT {
-                return false;
-            }
+        if let Some(seen) = map.get(client)
+            && seen.until_ms > now
+            && seen.count >= BASIC_FAILURE_LIMIT
+        {
+            return false;
         }
     }
     let Ok(decoded_bytes) = B64.decode(trimmed.as_bytes()) else {
@@ -411,8 +366,9 @@ pub async fn evaluate_ingress_gate_outcome(
         }
     };
 
-    let listener = gate_listener_name(state.entry_point().unwrap_or(EntryPoint::Xpanel));
-    if policy.stopped.iter().any(|l| l == listener) {
+    let ep = state.entry_point().unwrap_or(EntryPoint::Xpanel);
+    let listener = gate_listener_name(ep);
+    if policy.stopped.contains(&ep) {
         return Ok((
             IngressGateOutcome::ProxyToBackend,
             Some(plain_status(
@@ -424,11 +380,11 @@ pub async fn evaluate_ingress_gate_outcome(
     let entrance = policy
         .entrance
         .as_ref()
-        .filter(|e| e.listeners.iter().any(|l| l == listener));
+        .filter(|e| e.listeners.contains(&ep));
     let basic = policy
         .basic_auth
         .as_ref()
-        .filter(|b| b.listeners.iter().any(|l| l == listener));
+        .filter(|b| b.listeners.contains(&ep));
     if entrance.is_none() && basic.is_none() {
         return Ok((IngressGateOutcome::Allow, None));
     }
@@ -457,10 +413,10 @@ pub async fn evaluate_ingress_gate_outcome(
             "x-real-ip",
             "host",
         ] {
-            if let Some(val) = headers.get(name) {
-                if let Ok(hn) = axum::http::HeaderName::from_bytes(name.as_bytes()) {
-                    fake.insert(hn, val.clone());
-                }
+            if let Some(val) = headers.get(name)
+                && let Ok(hn) = axum::http::HeaderName::from_bytes(name.as_bytes())
+            {
+                fake.insert(hn, val.clone());
             }
         }
         state
@@ -490,45 +446,44 @@ pub async fn evaluate_ingress_gate_outcome(
         }
     }
 
-    if let Some(basic_pol) = basic {
-        if !held.contains('b') {
-            let bearer = auth_hdr
-                .map(|a| a.to_ascii_lowercase().starts_with("bearer "))
-                .unwrap_or(false);
-            if bearer && has_valid_session().await {
-                return Ok((IngressGateOutcome::Allow, None));
-            }
-            let client_key = client_ip.unwrap_or_else(|| "127.0.0.1".to_owned());
-            if !basic_auth_accepted(state, auth_hdr, basic_pol, &client_key).await {
-                return Ok((
-                    IngressGateOutcome::BasicAuthChallenge,
-                    Some(plain_status(
-                        StatusCode::UNAUTHORIZED,
-                        &[("www-authenticate", "Basic realm=\"Restricted\", charset=\"UTF-8\"")],
-                    )),
-                ));
-            }
-            if method == "GET" {
-                return Ok((
-                    IngressGateOutcome::ProxyToBackend,
-                    Some(plain_status(
-                        StatusCode::FORBIDDEN,
-                        &[("x-xpanel-gate-action", "proxy")],
-                    )),
-                ));
-            }
+    if let Some(basic_pol) = basic
+        && !held.contains('b')
+    {
+        let bearer = auth_hdr
+            .map(|a| a.to_ascii_lowercase().starts_with("bearer "))
+            .unwrap_or(false);
+        if bearer && has_valid_session().await {
+            return Ok((IngressGateOutcome::Allow, None));
+        }
+        let client_key = client_ip.unwrap_or_else(|| "127.0.0.1".to_owned());
+        if !basic_auth_accepted(state, auth_hdr, basic_pol, &client_key).await {
+            return Ok((
+                IngressGateOutcome::BasicAuthChallenge,
+                Some(plain_status(
+                    StatusCode::UNAUTHORIZED,
+                    &[(
+                        "www-authenticate",
+                        "Basic realm=\"Restricted\", charset=\"UTF-8\"",
+                    )],
+                )),
+            ));
+        }
+        if method == "GET" {
+            return Ok((
+                IngressGateOutcome::ProxyToBackend,
+                Some(plain_status(
+                    StatusCode::FORBIDDEN,
+                    &[("x-xpanel-gate-action", "proxy")],
+                )),
+            ));
         }
     }
 
     Ok((IngressGateOutcome::Allow, None))
 }
 
-async fn handle_ingress_gate(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<Response, ApiError> {
-    if state.require_ingress_secret()
-        && !has_valid_ingress_secret(headers, state.ingress_secret())
+async fn handle_ingress_gate(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
+    if state.require_ingress_secret() && !has_valid_ingress_secret(headers, state.ingress_secret())
     {
         return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
     }
@@ -545,10 +500,7 @@ async fn handle_ingress_gate(
     Ok(resp.unwrap_or_else(|| plain_status(StatusCode::OK, &[])))
 }
 
-async fn handle_branding_asset(
-    state: &AppState,
-    kind: &str,
-) -> Result<Response, ApiError> {
+async fn handle_branding_asset(state: &AppState, kind: &str) -> Result<Response, ApiError> {
     let missing = || {
         (
             StatusCode::NOT_FOUND,
@@ -642,7 +594,12 @@ pub async fn handle_hook_op(
             let kind = match kind_str {
                 "logo" => xpanel_state::BrandingAssetKind::Logo,
                 "favicon" => xpanel_state::BrandingAssetKind::Favicon,
-                _ => return Err(ApiError::unchanged(ErrorCode::Validation, "invalid branding asset kind")),
+                _ => {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Validation,
+                        "invalid branding asset kind",
+                    ));
+                }
             };
             let declared_ct = headers
                 .get(header::CONTENT_TYPE)
@@ -671,7 +628,9 @@ pub async fn handle_hook_op(
                 store.save_branding_asset(kind, ext, &bytes_vec)
             })
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "branding save failed"))?
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "branding save failed")
+            })?
             .map_err(ApiError::from_xpanel)?;
             Ok(json_response(json!({
                 "ok": true,
@@ -684,7 +643,10 @@ pub async fn handle_hook_op(
         "panel-language-catalog-put" => {
             let tag = path_param.unwrap_or("").trim();
             if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-                return Err(ApiError::unchanged(ErrorCode::Validation, "invalid language tag"));
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "invalid language tag",
+                ));
             }
             let payload: Value = serde_json::from_slice(&body).map_err(|_| {
                 ApiError::unchanged(ErrorCode::Validation, "language catalog must be valid JSON")
@@ -762,9 +724,8 @@ pub async fn handle_hook_op(
                 .await
         }
         "inbound-hook-get" | "inbound-hook-post" => {
-            let id = path_param.ok_or_else(|| {
-                ApiError::unchanged(ErrorCode::Validation, "hook id is required")
-            })?;
+            let id = path_param
+                .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "hook id is required"))?;
             let path = if query.is_empty() {
                 format!("/hook/{id}")
             } else {
@@ -825,7 +786,10 @@ pub async fn handle_hook_op(
             else {
                 return Ok(plain_status(
                     StatusCode::UNAUTHORIZED,
-                    &[("www-authenticate", "Basic realm=\"xPanel DAV\", charset=\"UTF-8\"")],
+                    &[(
+                        "www-authenticate",
+                        "Basic realm=\"xPanel DAV\", charset=\"UTF-8\"",
+                    )],
                 ));
             };
             let Ok(bytes) = B64.decode(b64.trim().as_bytes()) else {
@@ -888,7 +852,12 @@ pub async fn handle_hook_op(
                 ApiError::unchanged(ErrorCode::Validation, "WHMCS payload must be valid JSON")
             })?;
             let res = state
-                .forward_agent_json(None, Method::POST, "/integrations/whmcs/provision", Some(payload))
+                .forward_agent_json(
+                    None,
+                    Method::POST,
+                    "/integrations/whmcs/provision",
+                    Some(payload),
+                )
                 .await?;
             Ok(json_response(res))
         }

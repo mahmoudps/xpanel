@@ -1,6 +1,6 @@
 use nix::errno::Errno;
-use xpanel_core::protocol::HelperErrorPayload;
 use xpanel_core::ErrorCode;
+use xpanel_core::protocol::HelperErrorPayload;
 
 #[derive(Debug, Clone)]
 pub struct HelperError {
@@ -106,12 +106,9 @@ pub const fn errno_to_xpanel_code(err: i32) -> ErrorCode {
         libc::ENOENT | libc::ENOTDIR => ErrorCode::NotFound,
         libc::EEXIST | libc::ENOTEMPTY | libc::EISDIR => ErrorCode::Conflict,
         libc::EDQUOT | libc::ENOSPC | libc::EMLINK => ErrorCode::LimitExceeded,
-        libc::EACCES
-        | libc::EPERM
-        | libc::ELOOP
-        | libc::EXDEV
-        | libc::EAGAIN
-        | libc::EROFS => ErrorCode::Forbidden,
+        libc::EACCES | libc::EPERM | libc::ELOOP | libc::EXDEV | libc::EAGAIN | libc::EROFS => {
+            ErrorCode::Forbidden
+        }
         libc::ENOSYS => ErrorCode::PreconditionFailed,
         libc::EINVAL | libc::ENAMETOOLONG => ErrorCode::Validation,
         _ => ErrorCode::ConfigTestFailed,

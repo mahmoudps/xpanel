@@ -1,19 +1,21 @@
 //! Public hook, ingress-gate, branding, handoff, auth, cluster-peer, and WebSocket routes.
 
 use crate::AppState;
+use crate::config::is_mailbox_principal_username;
 use crate::routes::{
     ApiError, WsKind, ensure_allowed_single_query, ensure_no_query, forbid_mailbox_principal,
     json_response, parse_json_object, require_any_entry_point, require_entry_point,
 };
+use crate::ws::{EventResyncOptions, EventSubscriber};
 use axum::Extension;
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{delete, get, post};
-use axum::Router;
 use serde_json::json;
-use xpanel_core::{EntryPoint, ErrorCode};
+use xpanel_core::{EntryPoint, ErrorCode, Principal};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -23,7 +25,10 @@ pub fn router() -> Router<AppState> {
         .route("/branding/logo", get(branding_logo))
         .route("/branding/favicon", get(branding_favicon))
         // Public hooks and external machine-authenticated endpoints
-        .route("/mail/unsubscribe", get(mail_unsubscribe_get).post(mail_unsubscribe_post))
+        .route(
+            "/mail/unsubscribe",
+            get(mail_unsubscribe_get).post(mail_unsubscribe_post),
+        )
         .route("/nic/update", get(nic_update_get).post(nic_update_post))
         .route("/hook/{id}", get(inbound_hook_get).post(inbound_hook_post))
         .route("/api/account/git/webhook/{webhook_id}", post(git_webhook))
@@ -82,7 +87,10 @@ pub fn router() -> Router<AppState> {
             "/api/auth/oidc/pending",
             get(auth_oidc_pending_get).post(auth_oidc_pending_post),
         )
-        .route("/api/auth/external-identities", get(auth_external_identities_list))
+        .route(
+            "/api/auth/external-identities",
+            get(auth_external_identities_list),
+        )
         .route(
             "/api/auth/external-identities/start",
             post(auth_external_identities_start),
@@ -112,10 +120,12 @@ fn require_public_host_and_https(state: &AppState, headers: &HeaderMap) -> Resul
             .unwrap_or_default();
         let expected_host = url::Url::parse(origin)
             .ok()
-            .and_then(|u| u.host_str().map(|h| match u.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_owned(),
-            }))
+            .and_then(|u| {
+                u.host_str().map(|h| match u.port() {
+                    Some(p) => format!("{h}:{p}"),
+                    None => h.to_owned(),
+                })
+            })
             .unwrap_or_default();
         if expected_host.is_empty() || !host.eq_ignore_ascii_case(&expected_host) {
             return Err(ApiError::unchanged(
@@ -153,7 +163,10 @@ async fn ingress_gate(
         .await
 }
 
-async fn branding_logo(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+async fn branding_logo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     state
         .handle_hook_op("branding-logo", &headers, "", Bytes::new(), None)
         .await
@@ -458,13 +471,7 @@ async fn cluster_dns_zone_put(
         ));
     }
     state
-        .handle_hook_op(
-            "cluster-dns-zone-put",
-            &headers,
-            "",
-            body,
-            Some(&zone_name),
-        )
+        .handle_hook_op("cluster-dns-zone-put", &headers, "", body, Some(&zone_name))
         .await
 }
 
@@ -904,6 +911,13 @@ async fn events_recent(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
+    forbid_mailbox_principal(&caller, "mailbox principals cannot access panel events")?;
+    if caller.kind_str() == "user" && is_mailbox_principal_username(caller.username()) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "mailbox principals cannot access panel events",
+        ));
+    }
     let query = ensure_allowed_single_query(
         q.as_deref(),
         &["limit", "afterSeq", "cursor", "afterId"],
@@ -919,7 +933,7 @@ async fn events_recent(
         .or_else(|| query.get("cursor"))
         .and_then(|s| s.parse::<u64>().ok());
     let after_id = query.get("afterId").cloned();
-    let res = state
+    let mut res = state
         .db_op(
             Some(&caller),
             "events.recent",
@@ -930,6 +944,53 @@ async fn events_recent(
             }),
         )
         .await?;
+    let subscriber = match &caller.principal {
+        Principal::Root { id, username } => EventSubscriber::Root {
+            id: id.clone(),
+            username: username.clone(),
+        },
+        Principal::Reseller { id, username } => {
+            let owned = state
+                .list_reseller_active_account_ids(id)
+                .await
+                .unwrap_or_default();
+            EventSubscriber::Reseller {
+                id: id.clone(),
+                username: username.clone(),
+                owned_account_ids: owned.into_iter().collect(),
+            }
+        }
+        Principal::User {
+            id,
+            username,
+            account_id,
+        } => EventSubscriber::User {
+            id: id.clone(),
+            username: username.clone(),
+            account_id: account_id.clone(),
+            mailbox_login: None,
+        },
+    };
+    let resync = state.hub.resync_for(
+        &subscriber,
+        &EventResyncOptions {
+            limit: Some(limit),
+            after_seq,
+            after_id,
+        },
+    );
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert(
+            "events".to_owned(),
+            serde_json::to_value(resync.events).unwrap_or_else(|_| json!([])),
+        );
+        obj.insert("cursor".to_owned(), json!(resync.cursor));
+        obj.insert(
+            "oldestRetainedSeq".to_owned(),
+            json!(resync.oldest_retained_seq),
+        );
+        obj.insert("resyncRequired".to_owned(), json!(resync.resync_required));
+    }
     Ok(json_response(res))
 }
 

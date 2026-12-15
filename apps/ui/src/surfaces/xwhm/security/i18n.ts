@@ -4,12 +4,7 @@ import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../
 import { useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 
-export interface BilingualText {
-  readonly en: string
-  readonly ar: string
-}
-
-export function interpolateMsg(template: string, vars?: Record<string, string | number>): string {
+function interpolateMsg(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return toAsciiDigits(template)
   const replaced = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key: string) => {
     const val = vars[key]

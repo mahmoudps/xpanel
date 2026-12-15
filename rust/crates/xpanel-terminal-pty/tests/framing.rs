@@ -116,7 +116,10 @@ fn binary_frame_encode_decode_roundtrip_and_streaming() {
             DecodedFrame::Input(b"a".to_vec()),
             DecodedFrame::Resize { cols: 1, rows: 1 },
             DecodedFrame::Input(max_payload),
-            DecodedFrame::Resize { cols: 120, rows: 40 },
+            DecodedFrame::Resize {
+                cols: 120,
+                rows: 40
+            },
             DecodedFrame::Resize {
                 cols: 1000,
                 rows: 1000

@@ -89,6 +89,15 @@ interface CombinedBandwidthRow {
   readonly reliefThrough: string | null
 }
 
+function isValidBandwidthReport(raw: unknown): raw is BandwidthReport {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const rec = raw as Record<string, unknown>
+  return (
+    (rec.state === 'read' || rec.state === 'partial' || rec.state === 'unavailable') &&
+    Array.isArray(rec.accounts)
+  )
+}
+
 export default function BandwidthPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const { principal, canAccessRoles } = useAuth()
@@ -100,6 +109,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [bandwidthError, setBandwidthError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [report, setReport] = useState<BandwidthReport | null>(null)
   const [accounts, setAccounts] = useState<readonly AccountRecord[]>([])
   const [plans, setPlans] = useState<readonly PlanRecord[]>([])
@@ -115,15 +125,37 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
+    setBandwidthError(null)
     try {
-      const [accRes, planRes, bwRes] = await Promise.all([
+      const [accRes, planRes, bwResult] = await Promise.all([
         apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts'),
         apiGet<{ plans: readonly PlanRecord[] }>('/api/plans'),
-        isRoot ? apiGet<BandwidthReport>('/api/server/monitoring/bandwidth').catch(() => null) : Promise.resolve(null),
+        isRoot
+          ? apiGet<unknown>('/api/server/monitoring/bandwidth')
+              .then(data => ({ ok: true as const, data }))
+              .catch(err => ({ ok: false as const, err }))
+          : Promise.resolve(null),
       ])
       setAccounts(accRes.accounts ?? [])
       setPlans(planRes.plans ?? [])
-      setReport(bwRes)
+      if (!bwResult) {
+        setReport(null)
+      } else if (!bwResult.ok) {
+        setReport(null)
+        setBandwidthError(extractErrorMessage(bwResult.err, locale))
+      } else if (isValidBandwidthReport(bwResult.data)) {
+        setReport(bwResult.data)
+      } else {
+        setReport(null)
+        setBandwidthError({
+          message: bi(
+            locale,
+            'Live bandwidth metering data is unavailable from the host agent.',
+            'بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.',
+          ),
+          unknownOutcome: false,
+        })
+      }
     } catch (err) {
       setError(extractErrorMessage(err, locale))
     } finally {
@@ -154,9 +186,9 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         status: acc.status,
         planName: plan?.name ?? '—',
         totalBytes: measured?.totalBytes ?? null,
-        webBytes: sumSource(measured?.month.web),
-        mailBytes: sumSource(measured?.month.mail),
-        ftpBytes: sumSource(measured?.month.ftp),
+        webBytes: sumSource(measured?.month?.web),
+        mailBytes: sumSource(measured?.month?.mail),
+        ftpBytes: sumSource(measured?.month?.ftp),
         limitMb,
         usedPercent: measured?.usedPercent ?? null,
         limitState: measured?.limitState ?? fallbackLimitState,
@@ -360,12 +392,29 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           <LiveReadState
-            state={isRoot && report?.state === 'unavailable' ? 'host-gated' : (page.disposition ?? 'verified')}
+            state={isRoot && (bandwidthError !== null || report?.state === 'unavailable') ? 'host-gated' : (page.disposition ?? 'verified')}
           />
         }
       />
 
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void load()} />}
+      {!error && bandwidthError && (
+        <ErrorState
+          message={bandwidthError.message}
+          unknownOutcome={bandwidthError.unknownOutcome}
+          onRetry={() => void load()}
+        />
+      )}
+      {!error && !bandwidthError && isRoot && report?.state === 'unavailable' && (
+        <ErrorState
+          message={bi(
+            locale,
+            'Bandwidth telemetry is currently unavailable from the host metering ledger.',
+            'قياسات النطاق الترددي غير متاحة حاليًا من سجل القياس على الخادم.',
+          )}
+          onRetry={() => void load()}
+        />
+      )}
 
       {loading ? (
         <TableSkeleton rows={6} columns={5} />

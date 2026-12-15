@@ -1,7 +1,5 @@
 use crate::errors::{SqliteResultExt, fail_precondition, fail_validation};
-use crate::migrate::{
-    Migration, current_schema_version_conn, embedded_migrations, migrate_conn,
-};
+use crate::migrate::{Migration, current_schema_version_conn, embedded_migrations, migrate_conn};
 use crate::repos::official_references::initialize_operational_metadata_tx;
 use crate::{DbConfig, DurabilityMode, MigrateResult, MigrationRunner, OperationalMigrationMode};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -168,11 +166,7 @@ pub fn verify_strict_connection(
     let file_ok = main_file
         .as_deref()
         .is_some_and(|f| !f.is_empty() && f == expected.file);
-    if !file_ok
-        || !journal.eq_ignore_ascii_case("wal")
-        || synchronous != 2
-        || foreign_keys != 1
-    {
+    if !file_ok || !journal.eq_ignore_ascii_case("wal") || synchronous != 2 || foreign_keys != 1 {
         return Err(fail_precondition(
             "strict durability requires a file database with WAL, synchronous FULL and foreign keys enabled",
         ));
@@ -207,7 +201,7 @@ impl Db {
         };
 
         conn.execute_batch(&format!(
-            "PRAGMA foreign_keys = ON;\nPRAGMA busy_timeout = {};\nPRAGMA cache_size = -1024;",
+            "PRAGMA foreign_keys = ON;\nPRAGMA busy_timeout = {};\nPRAGMA cache_size = -1024;\nPRAGMA mmap_size = 0;",
             config.busy_timeout_ms
         ))
         .map_db()?;
@@ -222,8 +216,7 @@ impl Db {
             ))
             .map_db()?;
         } else if !is_memory && config.durability == DurabilityMode::Strict {
-            conn.execute_batch("PRAGMA synchronous = FULL;")
-                .map_db()?;
+            conn.execute_batch("PRAGMA synchronous = FULL;").map_db()?;
         }
 
         let file_identity = if is_memory {

@@ -143,10 +143,10 @@ pub struct NewMetricsSample {
 const METRICS_COLS: &str = "id, at, scope, account_id, cpu_percent, memory_mb, disk_mb, bandwidth_bytes, io_read_bps, io_write_bps, processes, load1, host_observation_json";
 
 fn check_non_neg_f64(v: Option<f64>, max: Option<f64>, what: &str) -> Result<()> {
-    if let Some(n) = v {
-        if !n.is_finite() || n < 0.0 || max.is_some_and(|m| n > m) {
-            return Err(fail_validation(format!("invalid host {what}")));
-        }
+    if let Some(n) = v
+        && (!n.is_finite() || n < 0.0 || max.is_some_and(|m| n > m))
+    {
+        return Err(fail_validation(format!("invalid host {what}")));
     }
     Ok(())
 }
@@ -167,10 +167,10 @@ fn validate_host_observation(obs: &HostMetricsObservation) -> Result<HostMetrics
     ];
     for &(total, parts) in checks {
         for &part in parts {
-            if let Some(p) = part {
-                if total.is_none_or(|t| p > t) {
-                    return Err(fail_validation("invalid host measurement bounds"));
-                }
+            if let Some(p) = part
+                && total.is_none_or(|t| p > t)
+            {
+                return Err(fail_validation("invalid host measurement bounds"));
             }
         }
     }
@@ -265,9 +265,7 @@ pub fn record_metrics_sample(db: &Db, input: &NewMetricsSample) -> Result<Metric
         ));
     }
     if input.scope == MetricsScope::Account && account_id.is_none() {
-        return Err(fail_validation(
-            "account metrics sample requires accountId",
-        ));
+        return Err(fail_validation("account metrics sample requires accountId"));
     }
     let at = match input.at.as_deref() {
         Some(s) => assert_iso_date(s, "at")?,
@@ -670,10 +668,10 @@ impl MonotonicMetricsTracker {
         let raw_cpu = (cpu_delta_usec / (elapsed_sec * 1_000_000.0 * cores)) * (cores * 100.0);
         let cpu_percent = (raw_cpu.clamp(0.0, max_cpu) * 10.0).round() / 10.0;
 
-        let io_read_bps = (((curr.io_read_bytes - prev.io_read_bytes) as f64) / elapsed_sec)
-            .round() as i64;
-        let io_write_bps = (((curr.io_write_bytes - prev.io_write_bytes) as f64) / elapsed_sec)
-            .round() as i64;
+        let io_read_bps =
+            (((curr.io_read_bytes - prev.io_read_bytes) as f64) / elapsed_sec).round() as i64;
+        let io_write_bps =
+            (((curr.io_write_bytes - prev.io_write_bytes) as f64) / elapsed_sec).round() as i64;
         let read_iops = curr
             .io_read_ops
             .zip(prev.io_read_ops)

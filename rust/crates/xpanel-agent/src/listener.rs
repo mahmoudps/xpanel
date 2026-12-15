@@ -2,26 +2,26 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fs;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::Router;
+use axum::body::Body;
+use hyper::Request;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::Request;
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixListener;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{Semaphore, watch};
 use tower::ServiceExt;
 use xpanel_core::{ErrorCode, Result};
 
 use crate::error::xpanel_err;
 use crate::peer_auth::{
-    assert_root_owned_agent_path, chmod_path, chown_root_group, resolve_group_gid_by_name,
-    strip_forged_peer_headers, verify_socket_metadata, VerifiedRequestPeer,
+    VerifiedRequestPeer, assert_root_owned_agent_path, chmod_path, chown_root_group,
+    resolve_group_gid_by_name, strip_forged_peer_headers, verify_socket_metadata,
 };
 
 pub const MAX_AGENT_SOCKET_CONNECTIONS: usize = 64;
@@ -44,9 +44,9 @@ pub async fn serve_unix_listener(
         )
     })?;
 
-    chown_root_group(socket_path, socket_gid)?;
-    chmod_path(socket_path, DEFAULT_SOCKET_MODE)?;
-    verify_socket_metadata(socket_path, socket_gid, DEFAULT_SOCKET_MODE)?;
+    let euid = unsafe { libc::geteuid() };
+    let allow_dev_os = std::env::var("XPANEL_ALLOW_DEV_OS").as_deref() == Ok("1");
+    apply_and_verify_socket_security(socket_path, socket_gid, euid, allow_dev_os)?;
 
     let conn_semaphore = Arc::new(Semaphore::new(MAX_AGENT_SOCKET_CONNECTIONS));
     tracing::info!(
@@ -151,13 +151,19 @@ fn prepare_socket_parent(socket_path: &Path, socket_gid: u32) -> Result<()> {
     let meta = fs::symlink_metadata(parent).map_err(|e| {
         xpanel_err(
             ErrorCode::PreconditionFailed,
-            format!("Cannot stat socket parent directory {}: {e}", parent.display()),
+            format!(
+                "Cannot stat socket parent directory {}: {e}",
+                parent.display()
+            ),
         )
     })?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
-            format!("Socket parent {} must be a real directory", parent.display()),
+            format!(
+                "Socket parent {} must be a real directory",
+                parent.display()
+            ),
         ));
     }
     if unsafe { libc::geteuid() } == 0 {
@@ -181,7 +187,10 @@ fn remove_existing_socket(socket_path: &Path) -> Result<()> {
             fs::remove_file(socket_path).map_err(|e| {
                 xpanel_err(
                     ErrorCode::PreconditionFailed,
-                    format!("Failed removing stale socket {}: {e}", socket_path.display()),
+                    format!(
+                        "Failed removing stale socket {}: {e}",
+                        socket_path.display()
+                    ),
                 )
             })
         }
@@ -198,21 +207,25 @@ pub(crate) fn resolve_socket_gid(group_name: &str) -> Result<u32> {
         if let Ok(raw) = std::env::var(var) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                let gid = trimmed.parse::<u32>().ok().filter(|&v| v > 0).ok_or_else(|| {
-                    xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("{var} must be a positive dedicated group ID"),
-                    )
-                })?;
+                let gid = trimmed
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&v| v > 0)
+                    .ok_or_else(|| {
+                        xpanel_err(
+                            ErrorCode::PreconditionFailed,
+                            format!("{var} must be a positive dedicated group ID"),
+                        )
+                    })?;
                 return Ok(gid);
             }
         }
     }
     for candidate in [group_name, "xpanel-agent", "xpanel"] {
-        if let Some(gid) = resolve_group_gid_by_name(candidate) {
-            if gid > 0 {
-                return Ok(gid);
-            }
+        if let Some(gid) = resolve_group_gid_by_name(candidate)
+            && gid > 0
+        {
+            return Ok(gid);
         }
     }
     let euid = unsafe { libc::geteuid() };
@@ -228,4 +241,67 @@ fn _default_socket_dir(path: &Path) -> PathBuf {
     path.parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("/run/xpanel"))
+}
+
+fn apply_and_verify_socket_security(
+    socket_path: &Path,
+    socket_gid: u32,
+    euid: u32,
+    allow_dev_os: bool,
+) -> Result<()> {
+    if euid == 0 {
+        chown_root_group(socket_path, socket_gid)?;
+        chmod_path(socket_path, DEFAULT_SOCKET_MODE)?;
+        verify_socket_metadata(socket_path, socket_gid, DEFAULT_SOCKET_MODE)?;
+        return Ok(());
+    }
+    if !allow_dev_os {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "xpanel-agent must run as root to set socket ownership",
+        ));
+    }
+    chmod_path(socket_path, DEFAULT_SOCKET_MODE)?;
+    let meta = fs::symlink_metadata(socket_path).map_err(|_| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "agent socket metadata unreadable",
+        )
+    })?;
+    if !meta.file_type().is_socket()
+        || meta.uid() != euid
+        || meta.gid() != socket_gid
+        || (meta.mode() & 0o7777) != DEFAULT_SOCKET_MODE
+    {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "agent socket permissions were not applied",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_and_verify_socket_security;
+    use std::fs;
+    use std::os::unix::net::UnixListener;
+    use xpanel_core::ErrorCode;
+
+    #[test]
+    fn unprivileged_socket_security_fails_closed_unless_dev_os_enabled() {
+        let dir = std::env::temp_dir().join(format!("xpanel-sock-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join("agent.sock");
+        let _listener = UnixListener::bind(&sock_path).unwrap();
+        let euid = unsafe { libc::geteuid() };
+        let egid = unsafe { libc::getegid() };
+        if euid != 0 {
+            let err = apply_and_verify_socket_security(&sock_path, egid, euid, false).unwrap_err();
+            assert_eq!(err.code, ErrorCode::PreconditionFailed);
+
+            apply_and_verify_socket_security(&sock_path, egid, euid, true).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

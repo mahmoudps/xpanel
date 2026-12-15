@@ -17,7 +17,9 @@ use xpanel_core::{
 };
 
 use crate::cli_socket::CliPeer;
-use crate::config::{entry_point_admits_principal, entry_point_name, is_mailbox_principal_username};
+use crate::config::{
+    entry_point_admits_principal, entry_point_name, is_mailbox_principal_username,
+};
 use crate::csrf::{read_csrf_header, verify_csrf_token};
 use crate::routes::{ApiError, CallerContext, ImpersonatorInfo, MailboxContext};
 
@@ -125,11 +127,7 @@ pub fn parse_cookies(cookie_header: Option<&str>) -> HashMap<String, String> {
             continue;
         };
         let name = part[..eq].trim();
-        if name.is_empty()
-            || name == "__proto__"
-            || name == "constructor"
-            || name == "prototype"
-        {
+        if name.is_empty() || name == "__proto__" || name == "constructor" || name == "prototype" {
             continue;
         }
         let mut raw = part[eq + 1..].trim();
@@ -182,7 +180,9 @@ pub fn format_session_cookie(
     let name = session_cookie_name(entry_point, secure);
     let encoded = urlencoding_encode(token);
     if secure {
-        format!("{name}={encoded}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age_sec}; Secure")
+        format!(
+            "{name}={encoded}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age_sec}; Secure"
+        )
     } else {
         format!("{name}={encoded}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age_sec}")
     }
@@ -415,7 +415,11 @@ pub fn session_address_admitted(
             (u32::from(a) & mask) == (u32::from(b) & mask)
         }
         (IpAddr::V6(a), IpAddr::V6(b)) => {
-            let prefix = if mode == CookieIpMode::Strict { 128 } else { 64 };
+            let prefix = if mode == CookieIpMode::Strict {
+                128
+            } else {
+                64
+            };
             let mask = u128::MAX << (128 - prefix);
             (u128::from(a) & mask) == (u128::from(b) & mask)
         }
@@ -440,10 +444,7 @@ pub fn session_expired(
 }
 
 pub fn caller_has_scope(caller: &CallerContext, scope: &str) -> bool {
-    let resource = scope
-        .rsplit_once(':')
-        .map(|(r, _)| r)
-        .unwrap_or(scope);
+    let resource = scope.rsplit_once(':').map(|(r, _)| r).unwrap_or(scope);
     let resource_wildcard = format!("{resource}:*");
     if caller
         .scopes
@@ -453,10 +454,7 @@ pub fn caller_has_scope(caller: &CallerContext, scope: &str) -> bool {
         return true;
     }
     if caller.is_mailbox {
-        let non_mailbox = caller
-            .scopes
-            .iter()
-            .any(|s| !s.starts_with("mailbox:"));
+        let non_mailbox = caller.scopes.iter().any(|s| !s.starts_with("mailbox:"));
         if !non_mailbox && matches!(resource, "webmail" | "mail" | "auth") {
             return true;
         }
@@ -539,8 +537,7 @@ pub fn team_roles_allow_tool(roles: &[TeamRole], tool_id: &str, group_id: Option
     if OWNER_ONLY_TOOLS.contains(&tool_id) || group_id == Some("preferences") {
         return false;
     }
-    if roles.contains(&TeamRole::Administrator)
-        && !ADMINISTRATOR_EXCLUDED_TOOLS.contains(&tool_id)
+    if roles.contains(&TeamRole::Administrator) && !ADMINISTRATOR_EXCLUDED_TOOLS.contains(&tool_id)
     {
         return true;
     }
@@ -745,10 +742,7 @@ pub fn build_mailbox_context(
     })
 }
 
-pub fn entry_point_permits_caller(
-    entry_point: Option<EntryPoint>,
-    caller: &CallerContext,
-) -> bool {
+pub fn entry_point_permits_caller(entry_point: Option<EntryPoint>, caller: &CallerContext) -> bool {
     let Some(ep) = entry_point else {
         return true;
     };
@@ -764,10 +758,7 @@ pub fn entry_point_permits_caller(
     }
 }
 
-pub fn build_impersonator_info(
-    login: String,
-    target: Option<String>,
-) -> ImpersonatorInfo {
+pub fn build_impersonator_info(login: String, target: Option<String>) -> ImpersonatorInfo {
     ImpersonatorInfo { login, target }
 }
 

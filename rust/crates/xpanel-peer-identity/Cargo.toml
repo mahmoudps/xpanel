@@ -7,15 +7,6 @@ authors.workspace = true
 repository.workspace = true
 description = "Linux AF_UNIX socket ownership, SO_PEERCRED, and NETLINK_SOCK_DIAG peer verification for xPanel."
 
-[lib]
-crate-type = ["rlib", "cdylib"]
-
-[features]
-default = []
-napi = ["dep:napi", "dep:napi-derive"]
-
 [dependencies]
 libc.workspace = true
 xpanel-core.workspace = true
-napi = { workspace = true, optional = true }
-napi-derive = { workspace = true, optional = true }

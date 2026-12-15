@@ -49,12 +49,12 @@ fn scan_double_quoted(src: &str, from: usize) -> Option<(String, usize)> {
         }
         if ch == '\\' {
             let next_idx = i + 1;
-            if let Some(n) = src[next_idx..].chars().next() {
-                if matches!(n, '"' | '\\' | '$' | '`') {
-                    text.push(n);
-                    i = next_idx + n.len_utf8();
-                    continue;
-                }
+            if let Some(n) = src[next_idx..].chars().next()
+                && matches!(n, '"' | '\\' | '$' | '`')
+            {
+                text.push(n);
+                i = next_idx + n.len_utf8();
+                continue;
             }
         }
         text.push(ch);

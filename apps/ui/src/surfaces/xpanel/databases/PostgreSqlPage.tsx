@@ -35,11 +35,18 @@ import {
 } from './api.ts'
 import { useDbI18n } from './i18n.ts'
 import type {
+  PostgresLiveDatabase,
   PostgresSavedDatabase,
   PostgresSavedUser,
   PostgresWorkspaceResponse,
   WorkspacePageProps,
 } from './types.ts'
+
+function isLivePostgresDatabase(
+  db: PostgresLiveDatabase | PostgresSavedDatabase,
+): db is PostgresLiveDatabase {
+  return 'sizeBytes' in db && typeof db.sizeBytes === 'number' && !('id' in db)
+}
 
 interface PostgresDbTableRow {
   readonly key: string
@@ -107,8 +114,9 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     try {
       const data = await fetchPostgresWorkspace()
       setWorkspace(data)
-      if (data.saved.users[0] && !dbOwner) {
-        setDbOwner(data.saved.users[0].name)
+      const usersList = data.saved?.users ?? data.users ?? []
+      if (usersList[0] && !dbOwner) {
+        setDbOwner(usersList[0].name)
       }
     } catch (err) {
       setLoadError({
@@ -125,44 +133,56 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     void loadWorkspace(true)
   }, [loadWorkspace])
 
-  const canManage = workspace?.provisioning === 'available'
+  const canManage = workspace?.provisioning
+    ? workspace.provisioning === 'available'
+    : Boolean(workspace && (workspace.state === undefined || workspace.state === 'read'))
 
   const capabilityState: CapabilityState = useMemo(() => {
     if (!workspace) return loadError ? 'unavailable' : (page.disposition ?? 'verified')
-    if (workspace.state === 'read') return 'verified'
+    if (workspace.state === 'read' || workspace.state === undefined) return 'verified'
     if (workspace.state === 'not-installed' || workspace.state === 'stopped') return 'host-gated'
     return 'unavailable'
   }, [workspace, loadError, page.disposition])
 
   const serverStateLabel = useMemo(() => {
     if (!workspace) return td('pg.serverUnavailable')
-    if (workspace.state === 'read') return td('pg.serverRunning')
+    if (workspace.state === 'read' || workspace.state === undefined) return td('pg.serverRunning')
     if (workspace.state === 'stopped') return td('pg.serverStopped')
     if (workspace.state === 'not-installed') return td('pg.serverNotInstalled')
     return td('pg.serverUnavailable')
   }, [workspace, td])
 
+  const savedUsers = useMemo<readonly PostgresSavedUser[]>(
+    () => workspace?.saved?.users ?? workspace?.users ?? [],
+    [workspace],
+  )
+
   const dbRows = useMemo<PostgresDbTableRow[]>(() => {
     if (!workspace) return []
-    const liveByName = new Map(workspace.databases.map(d => [d.name, d]))
-    const rows: PostgresDbTableRow[] = workspace.saved.databases.map((saved) => {
+    const rawDatabases = workspace.databases ?? []
+    const liveDatabases = workspace.saved ? rawDatabases.filter(isLivePostgresDatabase) : []
+    const savedDatabases = workspace.saved?.databases
+      ?? rawDatabases.filter((d): d is PostgresSavedDatabase => 'id' in d && typeof d.id === 'string')
+
+    const liveByName = new Map(liveDatabases.map(d => [d.name, d]))
+    const rows: PostgresDbTableRow[] = savedDatabases.map((saved) => {
       const live = liveByName.get(saved.name)
       const statusKind = saved.trashedAt
         ? 'trashed'
-        : live
+        : live || !workspace.saved
           ? 'active'
           : 'pending'
       return {
         key: saved.id,
         saved,
         name: saved.name,
-        owner: saved.owner,
+        owner: saved.owner ?? '—',
         sizeBytes: live ? live.sizeBytes : null,
         statusKind,
       }
     })
-    for (const live of workspace.databases) {
-      if (!workspace.saved.databases.some(s => s.name === live.name)) {
+    for (const live of liveDatabases) {
+      if (!savedDatabases.some(s => s.name === live.name)) {
         rows.push({
           key: `live:${live.name}`,
           saved: null,
@@ -178,10 +198,16 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
   const roleRows = useMemo<PostgresRoleTableRow[]>(() => {
     if (!workspace) return []
-    const liveByName = new Map(workspace.roles.map(r => [r.name, r]))
-    const rows: PostgresRoleTableRow[] = workspace.saved.users.map((saved) => {
+    const rawDatabases = workspace.databases ?? []
+    const liveDatabases = workspace.saved ? rawDatabases.filter(isLivePostgresDatabase) : []
+    const savedDatabases = workspace.saved?.databases
+      ?? rawDatabases.filter((d): d is PostgresSavedDatabase => 'id' in d && typeof d.id === 'string')
+    const liveRoles = workspace.roles ?? []
+
+    const liveByName = new Map(liveRoles.map(r => [r.name, r]))
+    const rows: PostgresRoleTableRow[] = savedUsers.map((saved) => {
       const live = liveByName.get(saved.name)
-      const ownedCount = workspace.saved.databases.filter(d => d.owner === saved.name).length
+      const ownedCount = savedDatabases.filter(d => d.owner === saved.name).length
       return {
         key: saved.id,
         saved,
@@ -191,23 +217,22 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         serverOnly: false,
       }
     })
-    for (const live of workspace.roles) {
-      if (!workspace.saved.users.some(u => u.name === live.name)) {
+    for (const live of liveRoles) {
+      if (!savedUsers.some(u => u.name === live.name)) {
         rows.push({
           key: `live:${live.name}`,
           saved: null,
           name: live.name,
           login: live.login,
-          ownedCount: workspace.databases.filter(d => d.owner === live.name).length,
+          ownedCount: liveDatabases.filter(d => d.owner === live.name).length,
           serverOnly: true,
         })
       }
     }
     return rows
-  }, [workspace])
+  }, [workspace, savedUsers])
 
-  const savedUsers = workspace?.saved.users ?? []
-  const resolvedUsername = workspace?.context.username ?? username
+  const resolvedUsername = workspace?.context?.username ?? username
 
   const handleCreateDatabase = async (e: FormEvent) => {
     e.preventDefault()
@@ -472,10 +497,14 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
   const quotaDisplay = useMemo(() => {
     if (!workspace) return '—'
-    const { used, max } = workspace.saved.limit
-    if (max === null) return td('common.unlimited', { used: formatNumber(used, locale) })
-    return td('common.quotaUsed', { used: formatNumber(used, locale), max: formatNumber(max, locale) })
-  }, [workspace, locale, td])
+    const limit = workspace.saved?.limit
+    if (!limit) {
+      const activeCount = dbRows.filter(r => r.statusKind !== 'trashed').length
+      return formatNumber(activeCount, locale)
+    }
+    if (limit.max === null) return td('common.unlimited', { used: formatNumber(limit.used, locale) })
+    return td('common.quotaUsed', { used: formatNumber(limit.used, locale), max: formatNumber(limit.max, locale) })
+  }, [workspace, dbRows, locale, td])
 
   const tabItems: TabItem[] = [
     {
@@ -533,7 +562,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                   <div className="text-[13px] text-muted">{td('common.status')}</div>
                   <div className="mt-1">
                     <StatusBadge
-                      tone={workspace?.state === 'read' ? 'ok' : workspace?.state === 'unavailable' ? 'neutral' : 'warn'}
+                      tone={workspace?.state === 'read' || workspace?.state === undefined ? 'ok' : workspace?.state === 'unavailable' ? 'neutral' : 'warn'}
                       label={serverStateLabel}
                     />
                   </div>

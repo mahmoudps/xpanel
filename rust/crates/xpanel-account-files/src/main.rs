@@ -3,10 +3,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use xpanel_account_files::error::HelperError;
-use xpanel_core::protocol::{
-    HelperResponseEnvelope, ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, MAX_HELPER_STDOUT_BYTES,
-};
 use xpanel_core::ErrorCode;
+use xpanel_core::protocol::{
+    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, HelperResponseEnvelope, MAX_HELPER_STDOUT_BYTES,
+};
 
 fn main() -> ExitCode {
     let (envelope, hold_open_ms) = xpanel_account_files::run_stdio_session();

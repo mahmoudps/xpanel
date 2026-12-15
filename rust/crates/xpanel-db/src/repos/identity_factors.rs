@@ -12,7 +12,8 @@ pub const MAX_SECURITY_QUESTIONS: usize = 5;
 pub const MAX_VERIFIED_IPS: usize = 64;
 pub const MAX_EXTERNAL_IDENTITIES: usize = 16;
 
-static PROVIDER_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9-]{1,32}$").unwrap());
+static PROVIDER_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z0-9-]{1,32}$").unwrap());
 static VERIFIED_IP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]|\*)$|^[0-9a-f:]{3,45}$").unwrap()
 });

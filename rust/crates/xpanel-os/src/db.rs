@@ -81,8 +81,7 @@ pub fn quote_string(val: &str) -> Result<String> {
 
 pub fn assert_database_name(name: &str) -> Result<String> {
     let trimmed = name.trim();
-    if trimmed.starts_with(DB_TRASH_PREFIX) {
-        let rest = &trimmed[DB_TRASH_PREFIX.len()..];
+    if let Some(rest) = trimmed.strip_prefix(DB_TRASH_PREFIX) {
         if rest.is_empty()
             || trimmed.len() > 64
             || !trimmed
@@ -133,9 +132,7 @@ pub fn assert_db_host(host: &str) -> Result<String> {
     if h.ends_with(".%") {
         let prefix = h.trim_end_matches(".%");
         let octs: Vec<&str> = prefix.split('.').collect();
-        if (1..=3).contains(&octs.len())
-            && octs.iter().all(|o| o.parse::<u8>().is_ok())
-        {
+        if (1..=3).contains(&octs.len()) && octs.iter().all(|o| o.parse::<u8>().is_ok()) {
             return Ok(h.to_string());
         }
     }
@@ -178,7 +175,11 @@ pub fn mysql_native_password_hash(password: &str) -> Result<String> {
     Ok(format!("*{}", hex_upper(&stage2)))
 }
 
-pub fn create_database(name: &str, charset: Option<&str>, collation: Option<&str>) -> Result<Vec<String>> {
+pub fn create_database(
+    name: &str,
+    charset: Option<&str>,
+    collation: Option<&str>,
+) -> Result<Vec<String>> {
     let db = assert_database_name(name)?;
     let cs = charset.unwrap_or("utf8mb4");
     let col = collation.unwrap_or("utf8mb4_unicode_ci");
@@ -390,8 +391,13 @@ pub fn trash_database(
         ));
     }
     let user = validate_username(account_username)?;
-    parse_strict_utc_instant_millis(deleted_at_iso)
-        .ok_or_else(|| invalid("deletedAt", deleted_at_iso, "must be strict UTC ISO instant"))?;
+    parse_strict_utc_instant_millis(deleted_at_iso).ok_or_else(|| {
+        invalid(
+            "deletedAt",
+            deleted_at_iso,
+            "must be strict UTC ISO instant",
+        )
+    })?;
     parse_strict_utc_instant_millis(purge_at_iso)
         .ok_or_else(|| invalid("purgeAt", purge_at_iso, "must be strict UTC ISO instant"))?;
     let comment = format!(
@@ -420,7 +426,11 @@ pub fn restore_database(trash_name: &str, target_name: &str) -> Result<Vec<Strin
     }
     let dst = assert_database_name(target_name)?;
     if dst.starts_with(DB_TRASH_PREFIX) {
-        return Err(invalid("target_name", target_name, "target cannot be trash"));
+        return Err(invalid(
+            "target_name",
+            target_name,
+            "target cannot be trash",
+        ));
     }
     Ok(vec![
         format!("CREATE DATABASE {};", quote_ident(&dst)?),
@@ -435,7 +445,10 @@ pub fn restore_database(trash_name: &str, target_name: &str) -> Result<Vec<Strin
 
 pub fn drop_database(name: &str) -> Result<Vec<String>> {
     let db = assert_database_name(name)?;
-    Ok(vec![format!("DROP DATABASE IF EXISTS {};", quote_ident(&db)?)])
+    Ok(vec![format!(
+        "DROP DATABASE IF EXISTS {};",
+        quote_ident(&db)?
+    )])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -560,11 +573,21 @@ pub fn render_postgres_provision_sql(input: &PostgresProvisionInput) -> Result<V
     let q_role = quote_pg_ident(&role)?;
     let q_db = quote_pg_ident(&db)?;
     if !matches!(input.encoding.as_str(), "UTF8" | "SQL_ASCII" | "LATIN1") {
-        return Err(invalid("encoding", &input.encoding, "unsupported PostgreSQL encoding"));
+        return Err(invalid(
+            "encoding",
+            &input.encoding,
+            "unsupported PostgreSQL encoding",
+        ));
     }
     Ok(vec![
-        format!("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {}) THEN CREATE ROLE {q_role} LOGIN; END IF; END $$;", quote_string(&role)?),
-        format!("CREATE DATABASE {q_db} OWNER {q_role} ENCODING {};", quote_string(&input.encoding)?),
+        format!(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {}) THEN CREATE ROLE {q_role} LOGIN; END IF; END $$;",
+            quote_string(&role)?
+        ),
+        format!(
+            "CREATE DATABASE {q_db} OWNER {q_role} ENCODING {};",
+            quote_string(&input.encoding)?
+        ),
         format!("REVOKE ALL ON DATABASE {q_db} FROM PUBLIC;"),
         format!("GRANT ALL PRIVILEGES ON DATABASE {q_db} TO {q_role};"),
     ])
@@ -602,7 +625,11 @@ pub fn render_postgres_hba_entries(entries: &[PostgresHbaEntry]) -> Result<Strin
         };
         let cidr = parse_cidr_strict(&e.address, "pg_hba address")?;
         if !matches!(e.method.as_str(), "scram-sha-256" | "md5" | "reject") {
-            return Err(invalid("pg_hba auth method", &e.method, "unsupported method"));
+            return Err(invalid(
+                "pg_hba auth method",
+                &e.method,
+                "unsupported method",
+            ));
         }
         lines.push(format!(
             "host    {db:<16}{user:<16}{:<24}{}",
@@ -625,11 +652,7 @@ pub struct MongoProvisionInput {
 pub fn render_mongo_provision_json(input: &MongoProvisionInput) -> Result<String> {
     let db = assert_database_name(&input.db)?;
     let user = assert_db_user(&input.user)?;
-    let role = if input.read_only {
-        "read"
-    } else {
-        "readWrite"
-    };
+    let role = if input.read_only { "read" } else { "readWrite" };
     let doc = serde_json::json!({
         "createUser": user,
         "pwd": "__XPANEL_SEALED_SECRET__",

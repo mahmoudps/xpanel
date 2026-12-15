@@ -24,11 +24,11 @@ pub mod terminal;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{Semaphore, watch};
 use xpanel_core::{ErrorCode, OsFamily, Result, XpanelError};
 use xpanel_os::{DefaultOsDetector, OsDetector, SupportedOs, SupportedOsId};
 use xpanel_state::lifecycle_admission::{
@@ -38,13 +38,13 @@ use xpanel_state::lifecycle_admission::{
 use crate::account_files::{
     AccountFileRunner, DEFAULT_FILE_HELPER_BINARY, DEFAULT_FILE_WORKER_INCIDENT_DIR,
 };
-use crate::backups::{default_backup_root, BackupRunController};
+use crate::backups::{BackupRunController, default_backup_root};
 use crate::db_adapter::SqliteAgentDb;
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::host_info::{BandwidthMeterService, HostMetricsService};
 use crate::lifecycle_client::{
-    LifecycleClient, DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR,
+    DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR, LifecycleClient,
 };
 use crate::listener::{resolve_socket_gid, serve_unix_listener};
 use crate::peer_auth::{
@@ -53,10 +53,10 @@ use crate::peer_auth::{
 use crate::ports::AgentDbPort;
 use crate::reconciler::HostReconciler;
 use crate::routes::{
-    build_router, AgentAppState, DEFAULT_ROUTE_TIMEOUT_MS, MAX_AGENT_INFLIGHT_REQUESTS,
+    AgentAppState, DEFAULT_ROUTE_TIMEOUT_MS, MAX_AGENT_INFLIGHT_REQUESTS, build_router,
 };
 use crate::state_store::FileDesiredStateStore;
-use crate::terminal::{TerminalSessionManager, DEFAULT_TERMINAL_PTY_HELPER};
+use crate::terminal::{DEFAULT_TERMINAL_PTY_HELPER, TerminalSessionManager};
 
 pub use crate::routes::AgentAppState as AgentState;
 
@@ -105,15 +105,18 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let socket_gid = resolve_socket_gid(&socket_group)?;
     let allowed_peer_uids = resolve_allowed_uids(&config.allowed_peer_uids, socket_gid)?;
 
-    if let Some(parent) = config.db_path.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("Failed creating database directory {}: {e}", parent.display()),
-                )
-            })?;
-        }
+    if let Some(parent) = config.db_path.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!(
+                    "Failed creating database directory {}: {e}",
+                    parent.display()
+                ),
+            )
+        })?;
     }
 
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
@@ -121,8 +124,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));
     let executor = Arc::new(LinuxHostExecutor::default());
 
-    let quota_fs = first_env_str(&["XPANEL_QUOTA_FS", "XPANEL_QUOTA_FILESYSTEM"])
-        .filter(|s| s != "none");
+    let quota_fs =
+        first_env_str(&["XPANEL_QUOTA_FS", "XPANEL_QUOTA_FILESYSTEM"]).filter(|s| s != "none");
     let reconciler = Arc::new(HostReconciler::new(
         store.clone(),
         db.clone(),
@@ -138,7 +141,10 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         DEFAULT_FILE_HELPER_BINARY,
     );
     let incident_dir = first_env_path(
-        &["XPANEL_FILE_WORKER_INCIDENT_DIR", "XPANEL_FILE_INCIDENT_DIR"],
+        &[
+            "XPANEL_FILE_WORKER_INCIDENT_DIR",
+            "XPANEL_FILE_INCIDENT_DIR",
+        ],
         DEFAULT_FILE_WORKER_INCIDENT_DIR,
     );
     let file_runner = match AccountFileRunner::initialize(&helper_bin, &incident_dir) {
@@ -174,8 +180,14 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         backup_root.clone(),
     ));
 
-    let upgrade_sock = env_path("XPANEL_LIFECYCLE_UPGRADE_SOCK", DEFAULT_LIFECYCLE_UPGRADE_SOCK);
-    let operator_sock = env_path("XPANEL_LIFECYCLE_OPERATOR_SOCK", DEFAULT_LIFECYCLE_OPERATOR_SOCK);
+    let upgrade_sock = env_path(
+        "XPANEL_LIFECYCLE_UPGRADE_SOCK",
+        DEFAULT_LIFECYCLE_UPGRADE_SOCK,
+    );
+    let operator_sock = env_path(
+        "XPANEL_LIFECYCLE_OPERATOR_SOCK",
+        DEFAULT_LIFECYCLE_OPERATOR_SOCK,
+    );
     let launcher_pub = env_path("XPANEL_LIFECYCLE_PUB_PATH", DEFAULT_LIFECYCLE_PUB_PATH);
     let trusted_releases = env_path("XPANEL_TRUSTED_RELEASES_DIR", DEFAULT_TRUSTED_RELEASES_DIR);
     let lifecycle = Arc::new(LifecycleClient::new(
@@ -402,10 +414,10 @@ fn load_service_token() -> Result<String> {
             return load_agent_credential_file(Path::new(trimmed));
         }
     }
-    if let Ok(token) = std::env::var("XPANEL_AGENT_TOKEN") {
-        if !token.trim().is_empty() {
-            return assert_agent_credential(token.trim());
-        }
+    if let Ok(token) = std::env::var("XPANEL_AGENT_TOKEN")
+        && !token.trim().is_empty()
+    {
+        return assert_agent_credential(token.trim());
     }
     let default_path = Path::new(DEFAULT_AGENT_TOKEN_PATH);
     if default_path.exists() {

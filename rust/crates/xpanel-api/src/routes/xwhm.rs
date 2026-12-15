@@ -2,20 +2,20 @@
 //! transfer, upgrade, branding, panel, audit, and job routes.
 
 use crate::AppState;
-use crate::session::RequestMeta;
 use crate::routes::{
     ApiError, CallerContext, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
     normalize_domain_name, parse_json_object, reject_unknown_keys, require_any_entry_point,
     require_entry_point,
 };
+use crate::session::RequestMeta;
 use axum::Extension;
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
-use axum::Router;
 use serde_json::{Map, Value, json};
 use xpanel_core::{Account, EntryPoint, ErrorCode};
 
@@ -50,7 +50,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/search", get(search_get))
         .route("/api/metrics", get(metrics_export_read))
         // Setup Wizard, Server Settings, Info, Drift, Services, Generations, Reconcile, Audit & Jobs
-        .route("/api/setup/wizard", get(setup_wizard_get).post(setup_wizard_post))
+        .route(
+            "/api/setup/wizard",
+            get(setup_wizard_get).post(setup_wizard_post),
+        )
         .route("/api/setup/wizard/complete", post(setup_wizard_complete))
         .route(
             "/api/server/settings",
@@ -68,10 +71,7 @@ pub fn router() -> Router<AppState> {
             get(server_services_sub_get).post(server_services_sub_post),
         )
         .route("/api/generations", get(generations_list))
-        .route(
-            "/api/generations/{id}/rollback",
-            post(generations_rollback),
-        )
+        .route("/api/generations/{id}/rollback", post(generations_rollback))
         .route("/api/reconcile", post(reconcile_post))
         .route("/api/server/reconcile", post(reconcile_post))
         .route("/api/audit", get(audit_list))
@@ -83,7 +83,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/accounts", get(accounts_list).post(accounts_create))
         .route("/api/accounts/preflight", get(accounts_preflight))
         .route("/api/accounts/health", get(accounts_health))
-        .route("/api/accounts/repair/preview", post(accounts_repair_preview))
+        .route(
+            "/api/accounts/repair/preview",
+            post(accounts_repair_preview),
+        )
         .route("/api/accounts/repair/run", post(accounts_repair_run))
         .route("/api/accounts/admin", get(accounts_admin_get))
         .route(
@@ -111,10 +114,7 @@ pub fn router() -> Router<AppState> {
             "/api/accounts/bulk-actions/{action}",
             post(accounts_bulk_action),
         )
-        .route(
-            "/api/accounts/operations/{id}",
-            get(accounts_operation_get),
-        )
+        .route("/api/accounts/operations/{id}", get(accounts_operation_get))
         .route("/api/accounts/skeleton", get(accounts_skeleton_get))
         .route(
             "/api/accounts/skeleton/file",
@@ -139,11 +139,17 @@ pub fn router() -> Router<AppState> {
                 .delete(accounts_delete),
         )
         .route("/api/accounts/{account}/suspend", post(accounts_suspend))
-        .route("/api/accounts/{account}/unsuspend", post(accounts_unsuspend))
+        .route(
+            "/api/accounts/{account}/unsuspend",
+            post(accounts_unsuspend),
+        )
         .route("/api/accounts/{account}/password", post(accounts_password))
         .route("/api/accounts/{account}/ip", post(accounts_ip_change))
         .route("/api/accounts/{account}/ipv6", post(accounts_ipv6_assign))
-        .route("/api/accounts/{account}/limits", patch(accounts_limits_patch))
+        .route(
+            "/api/accounts/{account}/limits",
+            patch(accounts_limits_patch),
+        )
         .route(
             "/api/accounts/{account}/rearrange",
             post(accounts_rearrange).delete(accounts_rearrange_recover),
@@ -279,10 +285,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/server/ssh/service", post(server_ssh_service_post))
         // Mail Server, Outbound IPs, Queues, Reports, Logs, Marketing & Mailx Admin
-        .route(
-            "/api/mail/ips",
-            get(mail_ips_get).put(mail_ips_put),
-        )
+        .route("/api/mail/ips", get(mail_ips_get).put(mail_ips_put))
         .route("/api/server/mail-queue", get(server_mail_queue_get))
         .route(
             "/api/server/mail-queue/action",
@@ -292,10 +295,7 @@ pub fn router() -> Router<AppState> {
             "/api/server/mail-log/delivery",
             get(server_mail_log_delivery),
         )
-        .route(
-            "/api/server/mail-log/monitor",
-            get(server_mail_log_monitor),
-        )
+        .route("/api/server/mail-log/monitor", get(server_mail_log_monitor))
         .route("/api/server/mail-quality", get(server_mail_quality_get))
         .route(
             "/api/server/mail-quality/check",
@@ -462,7 +462,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/transfers/ssh-key", get(transfers_ssh_key))
         .route("/api/lifecycle/transfer", post(lifecycle_transfer))
-        .route("/api/lifecycle/cpanel-import", post(lifecycle_cpanel_import))
+        .route(
+            "/api/lifecycle/cpanel-import",
+            post(lifecycle_cpanel_import),
+        )
         .route("/api/server/upgrade", get(server_upgrade_get))
         .route("/api/server/upgrade/status", get(server_upgrade_status))
         .route("/api/server/upgrade/packages", get(server_upgrade_packages))
@@ -541,7 +544,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/server/panel/whmcs/token", post(panel_whmcs_token))
         .route("/api/server/panel/whmcs/module", get(panel_whmcs_module))
-        .route("/api/server/panel/whmcs/activity", get(panel_whmcs_activity))
+        .route(
+            "/api/server/panel/whmcs/activity",
+            get(panel_whmcs_activity),
+        )
         .route(
             "/api/server/panel/developer",
             get(panel_developer_get).post(panel_developer_post),
@@ -574,10 +580,7 @@ pub fn router() -> Router<AppState> {
             "/api/server/panel-access",
             get(panel_access_get).put(panel_access_put),
         )
-        .route(
-            "/api/server/panel-access/gate",
-            put(panel_access_gate_put),
-        )
+        .route("/api/server/panel-access/gate", put(panel_access_gate_put))
         .route(
             "/api/server/panel-access/entrance",
             post(panel_access_entrance_post),
@@ -731,10 +734,7 @@ pub fn router() -> Router<AppState> {
             "/api/server/service-manager/action",
             post(server_service_manager_action),
         )
-        .route(
-            "/api/server/web-stack",
-            get(server_web_stack_get),
-        )
+        .route("/api/server/web-stack", get(server_web_stack_get))
         .route(
             "/api/server/web-stack/{action}",
             post(server_web_stack_action),
@@ -938,14 +938,20 @@ pub fn router() -> Router<AppState> {
             "/api/server/plugins/{name}/package",
             get(server_plugins_package),
         )
-        .route("/api/server/plugin-generator", post(server_plugin_generator))
+        .route(
+            "/api/server/plugin-generator",
+            post(server_plugin_generator),
+        )
         .route(
             "/api/server/themes",
             get(server_themes_list).post(server_themes_install),
         )
         .route("/api/server/themes/{id}", delete(server_themes_delete))
         .route("/api/server/themes/{id}/clone", post(server_themes_clone))
-        .route("/api/server/themes/{id}/package", get(server_themes_package))
+        .route(
+            "/api/server/themes/{id}/package",
+            get(server_themes_package),
+        )
         .route(
             "/api/server/hooks",
             get(server_hooks_list).post(server_hooks_create),
@@ -1052,16 +1058,14 @@ async fn reseller_owned_account_ids(
     state: &AppState,
     caller: &CallerContext,
 ) -> Result<Vec<String>, ApiError> {
-    let raw = state
-        .store_read("accounts.list_scoped", json!({}))
-        .await?;
+    let raw = state.store_read("accounts.list_scoped", json!({})).await?;
     let mut ids = Vec::new();
     if let Some(arr) = raw.get("accounts").and_then(Value::as_array) {
         for item in arr {
-            if item.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id()) {
-                if let Some(id) = item.get("id").and_then(Value::as_str) {
-                    ids.push(id.to_owned());
-                }
+            if item.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id())
+                && let Some(id) = item.get("id").and_then(Value::as_str)
+            {
+                ids.push(id.to_owned());
             }
         }
     }
@@ -1089,14 +1093,14 @@ async fn filter_dns_zones_for_caller(
     } else {
         Vec::new()
     };
-    if let Some(obj) = res.as_object_mut() {
-        if let Some(Value::Array(zones)) = obj.get_mut("zones") {
-            zones.retain(|z| {
-                z.get("accountId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|aid| allowed_ids.iter().any(|x| x == aid))
-            });
-        }
+    if let Some(obj) = res.as_object_mut()
+        && let Some(Value::Array(zones)) = obj.get_mut("zones")
+    {
+        zones.retain(|z| {
+            z.get("accountId")
+                .and_then(Value::as_str)
+                .is_some_and(|aid| allowed_ids.iter().any(|x| x == aid))
+        });
     }
     Ok(res)
 }
@@ -1138,21 +1142,22 @@ async fn authorize_dns_zone_access(
         let Some(existing_aid) = z.get("accountId").and_then(Value::as_str) else {
             return Err(ApiError::unchanged(ErrorCode::NotFound, "zone not found"));
         };
-        if forbid_ownership_change {
-            if let Some(req_aid) = requested_account_id {
-                if req_aid != existing_aid {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Forbidden,
-                        "zone ownership cannot be changed",
-                    ));
-                }
-            }
+        if forbid_ownership_change
+            && let Some(req_aid) = requested_account_id
+            && req_aid != existing_aid
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "zone ownership cannot be changed",
+            ));
         }
         let acct = state
             .assert_can_access_account(caller, existing_aid, action, true)
             .await?;
         if caller.is_user() {
-            state.assert_account_features(caller, &acct, tool_ids).await?;
+            state
+                .assert_account_features(caller, &acct, tool_ids)
+                .await?;
         }
         return Ok(Some(acct));
     }
@@ -1168,13 +1173,13 @@ async fn authorize_dns_zone_access(
         let own_aid = caller.account_id().ok_or_else(|| {
             ApiError::unchanged(ErrorCode::Forbidden, "account ownership required")
         })?;
-        if let Some(req_aid) = requested_account_id {
-            if req_aid != own_aid {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "zone ownership cannot be changed",
-                ));
-            }
+        if let Some(req_aid) = requested_account_id
+            && req_aid != own_aid
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "zone ownership cannot be changed",
+            ));
         }
         own_aid.to_owned()
     } else if let Some(req_aid) = requested_account_id.filter(|s| !s.is_empty()) {
@@ -1208,27 +1213,25 @@ async fn authorize_dns_zone_access(
         .assert_can_access_account(caller, &target_aid, action, true)
         .await?;
     if caller.is_user() {
-        state.assert_account_features(caller, &acct, tool_ids).await?;
+        state
+            .assert_account_features(caller, &acct, tool_ids)
+            .await?;
     }
     Ok(Some(acct))
 }
 
-fn filter_owner_scoped_catalog(
-    mut res: Value,
-    list_key: &str,
-    caller: &CallerContext,
-) -> Value {
+fn filter_owner_scoped_catalog(mut res: Value, list_key: &str, caller: &CallerContext) -> Value {
     if caller.is_root() {
         return res;
     }
-    if let Some(obj) = res.as_object_mut() {
-        if let Some(Value::Array(items)) = obj.get_mut(list_key) {
-            items.retain(|item| match item.get("ownerId") {
-                None | Some(Value::Null) => true,
-                Some(Value::String(owner)) => owner == caller.principal_id(),
-                _ => false,
-            });
-        }
+    if let Some(obj) = res.as_object_mut()
+        && let Some(Value::Array(items)) = obj.get_mut(list_key)
+    {
+        items.retain(|item| match item.get("ownerId") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(owner)) => owner == caller.principal_id(),
+            _ => false,
+        });
     }
     res
 }
@@ -1245,11 +1248,10 @@ async fn enforce_owner_scoped_catalog_mutation(
         return Ok(());
     }
     let res = state.store_read(store_op, json!({})).await?;
-    let Some(item) = res
-        .get(list_key)
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.iter().find(|x| x.get("id").and_then(Value::as_str) == Some(id)))
-    else {
+    let Some(item) = res.get(list_key).and_then(Value::as_array).and_then(|arr| {
+        arr.iter()
+            .find(|x| x.get("id").and_then(Value::as_str) == Some(id))
+    }) else {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             format!("{what} not found"),
@@ -1311,14 +1313,25 @@ async fn server_overview(
     ensure_no_query(q.as_deref(), "this endpoint accepts no query selectors")?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/overview",
         "server.overview.read",
     )
     .await?;
 
-    let (snap, active_gen, rollback_gen, host_info, host_services, host_drift, audit_res, auto_ssl, perf_res) = tokio::join!(
+    let (
+        snap,
+        active_gen,
+        rollback_gen,
+        host_info,
+        host_services,
+        host_drift,
+        audit_res,
+        auto_ssl,
+        perf_res,
+    ) = tokio::join!(
         state.store_read("snapshot.overview", json!({})),
         state.db_op(Some(&caller), "generations.latest_active", json!({})),
         state.db_op(Some(&caller), "generations.previous", json!({})),
@@ -1327,7 +1340,11 @@ async fn server_overview(
         state.forward_agent_json(Some(&caller), Method::GET, "/host/drift", None),
         state.db_op(Some(&caller), "audit.list", json!({ "limit": 8 })),
         state.store_read("autossl.scheduler", json!({})),
-        state.db_op(Some(&caller), "metrics.host_performance", json!({ "window": "24h" })),
+        state.db_op(
+            Some(&caller),
+            "metrics.host_performance",
+            json!({ "window": "24h" })
+        ),
     );
 
     let snap_val = snap.unwrap_or_else(|_| json!({}));
@@ -1399,7 +1416,10 @@ async fn server_overview(
         .cloned()
         .unwrap_or(Value::Null);
 
-    let server_settings = snap_val.get("serverSettings").cloned().unwrap_or(Value::Null);
+    let server_settings = snap_val
+        .get("serverSettings")
+        .cloned()
+        .unwrap_or(Value::Null);
     let hostname = host_sample
         .as_ref()
         .and_then(|h| h.get("hostname"))
@@ -1444,7 +1464,8 @@ async fn resellers_usage(
     ensure_no_query(q.as_deref(), "this endpoint accepts no query selectors")?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/resellers/usage",
         "resellers.usage.read",
@@ -1465,13 +1486,16 @@ async fn server_security_access_summary(
     ensure_no_query(q.as_deref(), "this endpoint accepts no query selectors")?;
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/security/access-summary",
         "server.security.access_summary",
     )
     .await?;
-    let res = state.store_read("server.security.access_summary", json!({})).await?;
+    let res = state
+        .store_read("server.security.access_summary", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -1484,13 +1508,16 @@ async fn server_php_fpm_summary(
     ensure_no_query(q.as_deref(), "this endpoint accepts no query selectors")?;
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/php/fpm-summary",
         "server.php.read",
     )
     .await?;
-    let res = state.store_read("server.php.fpm_summary", json!({})).await?;
+    let res = state
+        .store_read("server.php.fpm_summary", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -1503,7 +1530,8 @@ async fn server_ips_overview(
     ensure_no_query(q.as_deref(), "this endpoint accepts no query selectors")?;
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/ips/overview",
         "server.ips.overview",
@@ -1530,7 +1558,7 @@ async fn server_plan_features_plugins(
 async fn admin_preferences_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -1556,9 +1584,17 @@ async fn admin_preferences_put(
 async fn admin_favorites_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/admin/favorites", "admin.favorites.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/admin/favorites",
+        "admin.favorites.read",
+    )
+    .await?;
     let res = state
         .store_read("admin_favorites.get", json!({ "caller": caller }))
         .await?;
@@ -1571,7 +1607,15 @@ async fn admin_favorites_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::PUT, "/api/admin/favorites", "admin.favorites.update").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        "/api/admin/favorites",
+        "admin.favorites.update",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(&caller, "admin_favorites.put", Value::Object(parsed))
@@ -1582,9 +1626,17 @@ async fn admin_favorites_put(
 async fn admin_notifications_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/admin/notifications", "admin.notifications.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/admin/notifications",
+        "admin.notifications.read",
+    )
+    .await?;
     let res = state
         .store_read("admin_notifications.list", json!({ "caller": caller }))
         .await?;
@@ -1597,7 +1649,15 @@ async fn admin_notifications_read(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, "/api/admin/notifications/read", "admin.notifications.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/admin/notifications/read",
+        "admin.notifications.read",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(&caller, "admin_notifications.read", Value::Object(parsed))
@@ -1621,12 +1681,9 @@ async fn search_get(
     if term.is_empty() {
         return Ok(json_response(json!({ "hits": [] })));
     }
-    let kind = query.get("kind").filter(|k| {
-        matches!(
-            k.as_str(),
-            "account" | "domain" | "reseller" | "plan"
-        )
-    });
+    let kind = query
+        .get("kind")
+        .filter(|k| matches!(k.as_str(), "account" | "domain" | "reseller" | "plan"));
     let res = state
         .db_op(
             Some(&caller),
@@ -1640,10 +1697,17 @@ async fn search_get(
 async fn metrics_export_read(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/metrics", "metrics.read")
-        .await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/metrics",
+        "metrics.read",
+    )
+    .await?;
     let res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/monitoring/metrics", None)
         .await?;
@@ -1653,11 +1717,12 @@ async fn metrics_export_read(
 async fn setup_wizard_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/setup/wizard",
         "setup.wizard",
@@ -1677,7 +1742,8 @@ async fn setup_wizard_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/setup/wizard",
         "setup.wizard",
@@ -1693,11 +1759,12 @@ async fn setup_wizard_post(
 async fn setup_wizard_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/setup/wizard/complete",
         "setup.wizard",
@@ -1712,11 +1779,12 @@ async fn setup_wizard_complete(
 async fn server_settings_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/settings",
         "server.settings.read",
@@ -1734,7 +1802,8 @@ async fn server_settings_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/settings",
         "server.settings.update",
@@ -1750,11 +1819,12 @@ async fn server_settings_put(
 async fn server_settings_index(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/settings-index",
         "server.settings.read",
@@ -1772,7 +1842,8 @@ async fn server_hostname_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/hostname",
         "server.hostname_change",
@@ -1798,7 +1869,8 @@ async fn server_quotas_init(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/quotas/init",
         "server.quota_init",
@@ -1819,10 +1891,17 @@ async fn server_quotas_init(
 async fn server_info_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/server/info", "server.info")
-        .await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/info",
+        "server.info",
+    )
+    .await?;
     let res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/info", None)
         .await?;
@@ -1832,11 +1911,12 @@ async fn server_info_get(
 async fn server_drift_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/drift",
         "server.drift",
@@ -1851,11 +1931,12 @@ async fn server_drift_get(
 async fn server_services_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/services",
         "server.services",
@@ -1876,7 +1957,8 @@ async fn server_services_sub_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/services/{rest}"),
         "server.services",
@@ -1903,7 +1985,8 @@ async fn server_services_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/services/{rest}"),
         "server.services.manage",
@@ -1930,14 +2013,19 @@ async fn generations_list(
     ensure_no_query(q.as_deref(), "generation history does not accept selectors")?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/generations",
         "generations.list",
     )
     .await?;
     let res = state
-        .db_op(Some(&caller), "generations.workspace", json!({ "caller": caller }))
+        .db_op(
+            Some(&caller),
+            "generations.workspace",
+            json!({ "caller": caller }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -1966,7 +2054,8 @@ async fn generations_rollback(
         })?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/generations/{gen_id}/rollback"),
         "generations.rollback",
@@ -1990,8 +2079,15 @@ async fn reconcile_post(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, "/api/reconcile", "reconcile")
-        .await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/reconcile",
+        "reconcile",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let force = parsed
         .get("force")
@@ -2024,8 +2120,15 @@ async fn jobs_list(
     meta: Option<Extension<RequestMeta>>,
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller =
-        require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/jobs", "jobs.list").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/jobs",
+        "jobs.list",
+    )
+    .await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -2040,11 +2143,12 @@ async fn jobs_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/jobs/{id}"),
         "jobs.read",
@@ -2060,11 +2164,12 @@ async fn jobs_log(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/jobs/{id}/log"),
         "jobs.read",
@@ -2080,11 +2185,12 @@ async fn jobs_cancel(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/jobs/{id}/cancel"),
         "jobs.cancel",
@@ -2150,13 +2256,13 @@ async fn accounts_create(
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let mut parsed = parse_json_object(&body)?;
     if caller.is_reseller() {
-        if let Some(req_owner) = parsed.get("ownerId").and_then(Value::as_str) {
-            if req_owner != caller.principal_id() {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "resellers can only create accounts under their own ownership",
-                ));
-            }
+        if let Some(req_owner) = parsed.get("ownerId").and_then(Value::as_str)
+            && req_owner != caller.principal_id()
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "resellers can only create accounts under their own ownership",
+            ));
         }
         parsed.insert(
             "ownerId".to_owned(),
@@ -2201,9 +2307,17 @@ async fn accounts_preflight(
 async fn accounts_health(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/accounts/health", "accounts.health").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/accounts/health",
+        "accounts.health",
+    )
+    .await?;
     let res = state
         .store_read("accounts.health", json!({ "caller": caller }))
         .await?;
@@ -2218,7 +2332,8 @@ async fn accounts_repair_preview(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/accounts/repair/preview",
         "accounts.repair.preview",
@@ -2244,7 +2359,8 @@ async fn accounts_repair_run(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/accounts/repair/run",
         "accounts.repair.run",
@@ -2265,9 +2381,17 @@ async fn accounts_repair_run(
 async fn accounts_admin_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/accounts/admin", "accounts.admin.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/accounts/admin",
+        "accounts.admin.read",
+    )
+    .await?;
     let res = state
         .store_read("accounts.admin.get", json!({ "caller": caller }))
         .await?;
@@ -2280,7 +2404,15 @@ async fn accounts_admin_password_change(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::PUT, "/api/accounts/admin/password-change", "accounts.admin.password_change").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        "/api/accounts/admin/password-change",
+        "accounts.admin.password_change",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2295,18 +2427,17 @@ async fn accounts_admin_password_change(
 async fn accounts_disk_quotas(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let mut res = state
         .store_read("accounts.disk_quotas", json!({ "caller": caller }))
         .await?;
-    if caller.is_reseller() {
-        if let Some(obj) = res.as_object_mut() {
-            if let Some(Value::Array(accts)) = obj.get_mut("accounts") {
-                accts.retain(|a| a.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id()));
-            }
-        }
+    if caller.is_reseller()
+        && let Some(obj) = res.as_object_mut()
+        && let Some(Value::Array(accts)) = obj.get_mut("accounts")
+    {
+        accts.retain(|a| a.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id()));
     }
     Ok(json_response(res))
 }
@@ -2314,11 +2445,12 @@ async fn accounts_disk_quotas(
 async fn accounts_bandwidth_custom(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/accounts/bandwidth/custom",
         "accounts.bandwidth",
@@ -2338,7 +2470,8 @@ async fn accounts_bandwidth_relief(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/accounts/bandwidth/relief",
         "accounts.bandwidth",
@@ -2363,7 +2496,8 @@ async fn accounts_bandwidth_reset(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/accounts/bandwidth/reset",
         "accounts.bandwidth",
@@ -2432,7 +2566,7 @@ async fn accounts_operation_get(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -2448,7 +2582,7 @@ async fn accounts_operation_get(
 async fn accounts_skeleton_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -2496,7 +2630,7 @@ async fn accounts_skeleton_file_delete(
 async fn accounts_web_templates_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -2528,7 +2662,7 @@ async fn accounts_web_templates_delete(
     State(state): State<AppState>,
     Path(kind): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -2544,7 +2678,7 @@ async fn accounts_web_templates_delete(
 async fn accounts_enhancements_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -2557,7 +2691,7 @@ async fn accounts_get(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -2814,7 +2948,7 @@ async fn accounts_rearrange_recover(
     State(state): State<AppState>,
     Path(account): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xwhm)?;
     let caller = state
@@ -2862,13 +2996,17 @@ async fn accounts_enhancements_set(
 async fn feature_lists_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
         .store_read("feature_lists.list", json!({ "caller": caller }))
         .await?;
-    Ok(json_response(filter_owner_scoped_catalog(res, "featureLists", &caller)))
+    Ok(json_response(filter_owner_scoped_catalog(
+        res,
+        "featureLists",
+        &caller,
+    )))
 }
 
 async fn feature_lists_create(
@@ -2880,15 +3018,18 @@ async fn feature_lists_create(
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let mut parsed = parse_json_object(&body)?;
     if caller.is_reseller() {
-        if let Some(req_owner) = parsed.get("ownerId").and_then(Value::as_str) {
-            if req_owner != caller.principal_id() {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "resellers can only create feature lists for themselves",
-                ));
-            }
+        if let Some(req_owner) = parsed.get("ownerId").and_then(Value::as_str)
+            && req_owner != caller.principal_id()
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "resellers can only create feature lists for themselves",
+            ));
         }
-        parsed.insert("ownerId".to_owned(), Value::String(caller.principal_id().to_owned()));
+        parsed.insert(
+            "ownerId".to_owned(),
+            Value::String(caller.principal_id().to_owned()),
+        );
     }
     let res = state
         .store_mutate(
@@ -2914,7 +3055,15 @@ async fn feature_lists_update(
         ));
     }
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    enforce_owner_scoped_catalog_mutation(&state, &caller, "feature_lists.list", "featureLists", &id, "feature list").await?;
+    enforce_owner_scoped_catalog_mutation(
+        &state,
+        &caller,
+        "feature_lists.list",
+        "featureLists",
+        &id,
+        "feature list",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -2930,7 +3079,7 @@ async fn feature_lists_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -2939,7 +3088,15 @@ async fn feature_lists_delete(
         ));
     }
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    enforce_owner_scoped_catalog_mutation(&state, &caller, "feature_lists.list", "featureLists", &id, "feature list").await?;
+    enforce_owner_scoped_catalog_mutation(
+        &state,
+        &caller,
+        "feature_lists.list",
+        "featureLists",
+        &id,
+        "feature list",
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -2953,13 +3110,15 @@ async fn feature_lists_delete(
 async fn plans_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
         .store_read("plans.list", json!({ "caller": caller }))
         .await?;
-    Ok(json_response(filter_owner_scoped_catalog(res, "plans", &caller)))
+    Ok(json_response(filter_owner_scoped_catalog(
+        res, "plans", &caller,
+    )))
 }
 
 async fn plans_create(
@@ -2971,15 +3130,18 @@ async fn plans_create(
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let mut parsed = parse_json_object(&body)?;
     if caller.is_reseller() {
-        if let Some(req_owner) = parsed.get("ownerId").and_then(Value::as_str) {
-            if req_owner != caller.principal_id() {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "resellers can only create plans for themselves",
-                ));
-            }
+        if let Some(req_owner) = parsed.get("ownerId").and_then(Value::as_str)
+            && req_owner != caller.principal_id()
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "resellers can only create plans for themselves",
+            ));
         }
-        parsed.insert("ownerId".to_owned(), Value::String(caller.principal_id().to_owned()));
+        parsed.insert(
+            "ownerId".to_owned(),
+            Value::String(caller.principal_id().to_owned()),
+        );
     }
     let res = state
         .store_mutate(
@@ -3002,7 +3164,8 @@ async fn plans_update(
         return Err(ApiError::unchanged(ErrorCode::NotFound, "plan not found"));
     }
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    enforce_owner_scoped_catalog_mutation(&state, &caller, "plans.list", "plans", &id, "plan").await?;
+    enforce_owner_scoped_catalog_mutation(&state, &caller, "plans.list", "plans", &id, "plan")
+        .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -3018,13 +3181,14 @@ async fn plans_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(ErrorCode::NotFound, "plan not found"));
     }
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    enforce_owner_scoped_catalog_mutation(&state, &caller, "plans.list", "plans", &id, "plan").await?;
+    enforce_owner_scoped_catalog_mutation(&state, &caller, "plans.list", "plans", &id, "plan")
+        .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -3038,7 +3202,7 @@ async fn plans_delete(
 async fn resellers_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     if !caller.is_reseller() {
@@ -3047,12 +3211,11 @@ async fn resellers_list(
     let mut res = state
         .store_read("resellers.list", json!({ "caller": caller }))
         .await?;
-    if caller.is_reseller() {
-        if let Some(obj) = res.as_object_mut() {
-            if let Some(Value::Array(items)) = obj.get_mut("resellers") {
-                items.retain(|r| r.get("id").and_then(Value::as_str) == Some(caller.principal_id()));
-            }
-        }
+    if caller.is_reseller()
+        && let Some(obj) = res.as_object_mut()
+        && let Some(Value::Array(items)) = obj.get_mut("resellers")
+    {
+        items.retain(|r| r.get("id").and_then(Value::as_str) == Some(caller.principal_id()));
     }
     Ok(json_response(res))
 }
@@ -3065,7 +3228,8 @@ async fn resellers_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/resellers",
         "resellers.create",
@@ -3085,17 +3249,20 @@ async fn resellers_create(
 async fn resellers_acl_lists_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/resellers/acl-lists",
         "resellers.acl.read",
     )
     .await?;
-    let res = state.store_read("resellers.acl_lists.get", json!({})).await?;
+    let res = state
+        .store_read("resellers.acl_lists.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -3108,7 +3275,8 @@ async fn resellers_acl_lists_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/resellers/acl-lists/{name}"),
         "resellers.acl.write",
@@ -3129,18 +3297,23 @@ async fn resellers_acl_lists_delete(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/resellers/acl-lists/{name}"),
         "resellers.acl.delete",
     )
     .await?;
     let res = state
-        .store_mutate(&caller, "resellers.acl_lists.delete", json!({ "name": name }))
+        .store_mutate(
+            &caller,
+            "resellers.acl_lists.delete",
+            json!({ "name": name }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -3154,7 +3327,8 @@ async fn resellers_acl_lists_apply(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/resellers/acl-lists/{name}/apply"),
         "resellers.acl.apply",
@@ -3179,7 +3353,8 @@ async fn resellers_email(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/resellers/email",
         "resellers.email",
@@ -3195,9 +3370,15 @@ async fn resellers_email(
 async fn resellers_web_stats_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_reseller_only(&state, &headers, meta.as_deref(), "a reseller locks statistics engines for its own accounts").await?;
+    let caller = require_reseller_only(
+        &state,
+        &headers,
+        meta.as_deref(),
+        "a reseller locks statistics engines for its own accounts",
+    )
+    .await?;
     let res = state
         .store_read("resellers.web_stats.get", json!({ "caller": caller }))
         .await?;
@@ -3210,7 +3391,13 @@ async fn resellers_web_stats_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_reseller_only(&state, &headers, meta.as_deref(), "a reseller locks statistics engines for its own accounts").await?;
+    let caller = require_reseller_only(
+        &state,
+        &headers,
+        meta.as_deref(),
+        "a reseller locks statistics engines for its own accounts",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -3237,7 +3424,8 @@ async fn resellers_update(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/resellers/{id}"),
         "resellers.modify",
@@ -3258,7 +3446,7 @@ async fn resellers_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -3268,7 +3456,8 @@ async fn resellers_delete(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/resellers/{id}"),
         "resellers.modify",
@@ -3295,7 +3484,8 @@ async fn resellers_suspend(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/resellers/{id}/suspend"),
         "resellers.suspend",
@@ -3327,7 +3517,8 @@ async fn resellers_unsuspend(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/resellers/{id}/unsuspend"),
         "resellers.unsuspend",
@@ -3356,15 +3547,14 @@ async fn ips_list(
         &["view", "planId", "ownerId"],
         "ips listing accepts only view, planId, and ownerId",
     )?;
-    if caller.is_reseller() {
-        if let Some(req_owner) = query_map.get("ownerId") {
-            if req_owner != caller.principal_id() {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "resellers cannot inspect another owner's IP allocation",
-                ));
-            }
-        }
+    if caller.is_reseller()
+        && let Some(req_owner) = query_map.get("ownerId")
+        && req_owner != caller.principal_id()
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "resellers cannot inspect another owner's IP allocation",
+        ));
     }
     let res = state
         .store_read(
@@ -3381,8 +3571,15 @@ async fn ips_save(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller =
-        require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, "/api/ips", "ips.save").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/ips",
+        "ips.save",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     if parsed.get("address").and_then(Value::as_str).is_none() {
         return Err(ApiError::unchanged(
@@ -3399,11 +3596,12 @@ async fn ips_save(
 async fn ips_ranges_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/ips/ranges",
         "ips.read",
@@ -3421,7 +3619,8 @@ async fn ips_ranges_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/ips/ranges",
         "ips.write",
@@ -3437,10 +3636,17 @@ async fn ips_ranges_put(
 async fn ips_usage_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller =
-        require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/ips/usage", "ips.read").await?;
+    let _caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/ips/usage",
+        "ips.read",
+    )
+    .await?;
     let res = state.store_read("ips.usage", json!({})).await?;
     Ok(json_response(res))
 }
@@ -3453,7 +3659,8 @@ async fn ips_change_many(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/ips/change-many",
         "ips.write",
@@ -3474,7 +3681,8 @@ async fn ips_migrate(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/ips/migrate",
         "ips.write",
@@ -3490,11 +3698,12 @@ async fn ips_migrate(
 async fn ips_rebuild(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/ips/rebuild",
         "ips.write",
@@ -3521,7 +3730,8 @@ async fn ips_update(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/ips/{id}"),
         "ips.write",
@@ -3538,7 +3748,7 @@ async fn ips_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -3548,7 +3758,8 @@ async fn ips_delete(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/ips/{id}"),
         "ips.delete",
@@ -3568,7 +3779,8 @@ async fn domains_bulk_actions(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/domains/bulk-actions",
         "domains.bulk",
@@ -3584,7 +3796,7 @@ async fn domains_bulk_actions(
 async fn dns_zones_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -3611,7 +3823,10 @@ async fn dns_zones_put(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     let mut parsed = parse_json_object(&body)?;
-    let req_aid = parsed.get("accountId").and_then(Value::as_str).map(str::to_owned);
+    let req_aid = parsed
+        .get("accountId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     if let Some(acct) = authorize_dns_zone_access(
         &state,
         &caller,
@@ -3622,10 +3837,9 @@ async fn dns_zones_put(
         true,
     )
     .await?
+        && caller.is_user()
     {
-        if caller.is_user() {
-            parsed.insert("accountId".to_owned(), Value::String(acct.id));
-        }
+        parsed.insert("accountId".to_owned(), Value::String(acct.id));
     }
     let res = state
         .store_mutate(
@@ -3679,7 +3893,7 @@ async fn dns_dnssec_get(
     State(state): State<AppState>,
     Path(zone_name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let zone = normalize_domain_name(&zone_name)?;
@@ -3739,7 +3953,7 @@ async fn dns_zone_file_get(
     State(state): State<AppState>,
     Path(zone_name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let zone = normalize_domain_name(&zone_name)?;
@@ -3757,7 +3971,10 @@ async fn dns_zone_file_get(
     )
     .await?;
     let res = state
-        .store_read("dns.zone_file.get", json!({ "caller": caller, "zone": zone }))
+        .store_read(
+            "dns.zone_file.get",
+            json!({ "caller": caller, "zone": zone }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -3798,7 +4015,7 @@ async fn dns_zone_file_preview(
 async fn dns_templates_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -3880,7 +4097,15 @@ async fn dns_email_auth_batch(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, "/api/dns/email-auth/batch", "dns.email_auth.batch").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/dns/email-auth/batch",
+        "dns.email_auth.batch",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -3913,11 +4138,17 @@ async fn dns_cleanup(
 async fn firewall_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller =
-        require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/firewall", "firewall.read")
-            .await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/firewall",
+        "firewall.read",
+    )
+    .await?;
     let res = state
         .store_read("firewall.get", json!({ "caller": caller }))
         .await?;
@@ -3932,7 +4163,8 @@ async fn firewall_policy_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/firewall/policy",
         "firewall.write",
@@ -3953,7 +4185,8 @@ async fn firewall_rules_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/firewall/rules",
         "firewall.write",
@@ -3975,7 +4208,8 @@ async fn firewall_rules_update(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/firewall/rules/{id}"),
         "firewall.write",
@@ -3996,11 +4230,12 @@ async fn firewall_rules_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/firewall/rules/{id}"),
         "firewall.write",
@@ -4015,11 +4250,12 @@ async fn firewall_rules_delete(
 async fn firewall_bans_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/firewall/bans",
         "firewall.read",
@@ -4039,7 +4275,8 @@ async fn firewall_bans_unban(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/firewall/bans/unban",
         "firewall.write",
@@ -4060,11 +4297,12 @@ async fn firewall_bans_unban(
 async fn firewall_confirm(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/firewall/confirm",
         "firewall.write",
@@ -4079,11 +4317,12 @@ async fn firewall_confirm(
 async fn firewall_export(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/firewall/export",
         "firewall.read",
@@ -4101,7 +4340,8 @@ async fn firewall_import(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/firewall/import",
         "firewall.write",
@@ -4117,11 +4357,12 @@ async fn firewall_import(
 async fn firewall_staged_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/firewall/staged",
         "firewall.read",
@@ -4139,7 +4380,8 @@ async fn firewall_staged_apply(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/firewall/staged/apply",
         "firewall.write",
@@ -4246,11 +4488,12 @@ async fn firewall_prefix_list_delete(
 async fn security_workspace_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/security/workspace",
         "security.workspace",
@@ -4268,7 +4511,8 @@ async fn security_ssh_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/security/ssh",
         "security.workspace",
@@ -4294,11 +4538,12 @@ async fn security_ssh_get(
 async fn security_ssh_keys_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/security/ssh/keys",
         "security.workspace",
@@ -4318,7 +4563,8 @@ async fn security_ssh_keys_add(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/security/ssh/keys",
         "security.workspace",
@@ -4339,7 +4585,8 @@ async fn security_ssh_keys_delete(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         "/api/security/ssh/keys",
         "security.workspace",
@@ -4355,7 +4602,7 @@ async fn security_ssh_keys_delete(
 async fn certificate_workspace_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -4370,7 +4617,15 @@ async fn certificate_workspace_post(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/certificate-workspace",
+        "server.ssl.write",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4386,7 +4641,7 @@ async fn certificate_workspace_sub_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -4405,7 +4660,15 @@ async fn certificate_workspace_sub_post(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/certificate-workspace/{rest}"),
+        "server.ssl.write",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -4423,7 +4686,15 @@ async fn certificate_workspace_sub_delete(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/certificate-workspace/{rest}"),
+        "server.ssl.write",
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -4437,11 +4708,12 @@ async fn certificate_workspace_sub_delete(
 async fn server_ssl_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/ssl",
         "server.ssl.read",
@@ -4461,7 +4733,8 @@ async fn server_autossl_run(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/ssl/autossl/run",
         "server.ssl.autossl",
@@ -4488,7 +4761,8 @@ async fn server_ssl_cert_install(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/ssl/certificates/{id}/install"),
         "server.ssl.install",
@@ -4521,7 +4795,8 @@ async fn server_ssl_create(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/ssl/{kind}"),
         "server.ssl.create",
@@ -4543,7 +4818,7 @@ async fn server_ssl_get(
     State(state): State<AppState>,
     Path((kind, id)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !matches!(kind.as_str(), "keys" | "csrs" | "certificates") {
         return Err(ApiError::unchanged(
@@ -4553,7 +4828,8 @@ async fn server_ssl_get(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/ssl/{kind}/{id}"),
         "server.ssl.read",
@@ -4585,7 +4861,8 @@ async fn server_ssl_rename(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/server/ssl/{kind}/{id}"),
         "server.ssl.update",
@@ -4607,7 +4884,7 @@ async fn server_ssl_delete(
     State(state): State<AppState>,
     Path((kind, id)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !matches!(kind.as_str(), "keys" | "csrs" | "certificates") {
         return Err(ApiError::unchanged(
@@ -4617,7 +4894,8 @@ async fn server_ssl_delete(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/ssl/{kind}/{id}"),
         "server.ssl.delete",
@@ -4637,18 +4915,23 @@ async fn server_ssl_delete(
 async fn server_terminal_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/terminal",
         "server.terminal.read",
     )
     .await?;
     let res = state
-        .db_op(Some(&caller), "terminal.server_status", json!({ "caller": caller }))
+        .db_op(
+            Some(&caller),
+            "terminal.server_status",
+            json!({ "caller": caller }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -4661,7 +4944,8 @@ async fn server_terminal_ticket(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/terminal",
         "server.terminal.open",
@@ -4686,7 +4970,8 @@ async fn server_terminal_revoke(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         "/api/server/terminal",
         "server.terminal.revoke",
@@ -4706,11 +4991,12 @@ async fn server_terminal_revoke(
 async fn server_ssh_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/ssh",
         "server.ssh.read",
@@ -4730,7 +5016,8 @@ async fn server_ssh_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/ssh",
         "server.ssh.write",
@@ -4751,7 +5038,8 @@ async fn server_ssh_login_alarm_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/ssh/login-alarm",
         "server.ssh.write",
@@ -4772,7 +5060,8 @@ async fn server_ssh_service_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/ssh/service",
         "server.ssh.service",
@@ -4793,11 +5082,12 @@ async fn server_ssh_service_post(
 async fn mail_ips_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/mail/ips",
         "mail.ips.read",
@@ -4815,7 +5105,8 @@ async fn mail_ips_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/mail/ips",
         "mail.ips.update",
@@ -4831,11 +5122,12 @@ async fn mail_ips_put(
 async fn server_mail_queue_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-queue",
         "mail.queue.read",
@@ -4855,7 +5147,8 @@ async fn server_mail_queue_action(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/mail-queue/action",
         "mail.queue.action",
@@ -4897,7 +5190,8 @@ async fn server_mail_log_monitor(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-log/monitor",
         "mail.log.monitor",
@@ -4918,11 +5212,12 @@ async fn server_mail_log_monitor(
 async fn server_mail_quality_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-quality",
         "mail.quality.read",
@@ -4942,7 +5237,8 @@ async fn server_mail_quality_check(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/mail-quality/check",
         "mail.quality.check",
@@ -4961,11 +5257,12 @@ async fn server_mail_quality_check(
 async fn server_mail_maintenance_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-maintenance",
         "mail.maintenance.read",
@@ -4980,11 +5277,12 @@ async fn server_mail_maintenance_get(
 async fn server_mail_maintenance_jobs(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-maintenance/jobs",
         "mail.maintenance.read",
@@ -5035,7 +5333,8 @@ async fn server_mail_maintenance_repair(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/mail-maintenance/repair",
         "mail.maintenance.repair",
@@ -5056,18 +5355,24 @@ async fn server_mail_maintenance_repair(
 async fn server_mail_reports_relayers(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-reports/relayers",
         "mail.reports.read",
     )
     .await?;
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, "/host/mail/reports/relayers", None)
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            "/host/mail/reports/relayers",
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -5075,11 +5380,12 @@ async fn server_mail_reports_relayers(
 async fn server_mail_reports_sent_summary(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-reports/sent-summary",
         "mail.reports.read",
@@ -5099,11 +5405,12 @@ async fn server_mail_reports_sent_summary(
 async fn server_mail_reports_send_limits_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mail-reports/send-limits",
         "mail.reports.read",
@@ -5123,7 +5430,8 @@ async fn server_mail_reports_send_limits_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/mail-reports/send-limits",
         "mail.reports.write",
@@ -5148,7 +5456,8 @@ async fn server_mail_trace(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/mail-trace",
         "mail.trace",
@@ -5170,11 +5479,12 @@ async fn server_mail_server_page(
     State(state): State<AppState>,
     Path(page): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/mail-server/{page}"),
         "mail.server.read",
@@ -5197,7 +5507,8 @@ async fn server_mailx_apply(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/mailx/apply",
         "mailx.apply",
@@ -5214,11 +5525,12 @@ async fn server_mailx_get(
     State(state): State<AppState>,
     Path(section): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/mailx/{section}"),
         "mailx.read",
@@ -5242,7 +5554,8 @@ async fn server_mailx_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/mailx/{section}"),
         "mailx.write",
@@ -5268,7 +5581,8 @@ async fn server_mailx_preview(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/mailx/{section}/preview"),
         "mailx.read",
@@ -5288,11 +5602,12 @@ async fn server_mailx_config_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/mailx-config/{rest}"),
         "mailx.config.read",
@@ -5318,7 +5633,8 @@ async fn server_mailx_config_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/mailx-config/{rest}"),
         "mailx.config.write",
@@ -5339,28 +5655,32 @@ async fn server_mailx_config_post(
 async fn server_mailing_lists_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/mailing-lists",
         "mail.mailing_lists.read",
     )
     .await?;
-    let res = state.store_read("server.mailing_lists.list", json!({})).await?;
+    let res = state
+        .store_read("server.mailing_lists.list", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
 async fn server_mailing_lists_restart(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/mailing-lists/restart",
         "mail.mailing_lists.restart",
@@ -5392,7 +5712,8 @@ async fn server_mailing_lists_password(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/mailing-lists/{id}/password"),
         "mail.mailing_lists.password",
@@ -5418,7 +5739,8 @@ async fn server_mail_sub_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/mail/{rest}"),
         "mail.server.read",
@@ -5442,7 +5764,8 @@ async fn server_mail_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/mail/{rest}"),
         "mail.server.write",
@@ -5462,9 +5785,17 @@ async fn server_mail_sub_post(
 async fn backups_destinations_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/backups/destinations", "backups.destinations.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/backups/destinations",
+        "backups.destinations.read",
+    )
+    .await?;
     let res = state
         .store_read("backups.destinations.list", json!({ "caller": caller }))
         .await?;
@@ -5477,7 +5808,15 @@ async fn backups_destinations_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, "/api/backups/destinations", "backups.destinations.create").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/backups/destinations",
+        "backups.destinations.create",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5493,9 +5832,17 @@ async fn backups_destinations_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::DELETE, "/api/backups/destinations/{id}", "backups.destinations.delete").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        "/api/backups/destinations/{id}",
+        "backups.destinations.delete",
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5509,9 +5856,17 @@ async fn backups_destinations_delete(
 async fn backups_schedule_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/backups/schedule", "backups.schedule.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/backups/schedule",
+        "backups.schedule.read",
+    )
+    .await?;
     let res = state
         .store_read("backups.schedule.get", json!({ "caller": caller }))
         .await?;
@@ -5524,7 +5879,15 @@ async fn backups_schedule_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::PUT, "/api/backups/schedule", "backups.schedule.update").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        "/api/backups/schedule",
+        "backups.schedule.update",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5560,7 +5923,10 @@ async fn backups_snapshots_list(
             .await?;
         Some(vec![acct.id])
     } else {
-        return Err(ApiError::unchanged(ErrorCode::Forbidden, "account scope required"));
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "account scope required",
+        ));
     };
     let mut res = state
         .store_read(
@@ -5568,16 +5934,15 @@ async fn backups_snapshots_list(
             json!({ "caller": caller, "query": q.unwrap_or_default() }),
         )
         .await?;
-    if let Some(ids) = allowed_ids {
-        if let Some(obj) = res.as_object_mut() {
-            if let Some(Value::Array(items)) = obj.get_mut("snapshots") {
-                items.retain(|s| {
-                    s.get("accountId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|aid| ids.iter().any(|x| x == aid))
-                });
-            }
-        }
+    if let Some(ids) = allowed_ids
+        && let Some(obj) = res.as_object_mut()
+        && let Some(Value::Array(items)) = obj.get_mut("snapshots")
+    {
+        items.retain(|s| {
+            s.get("accountId")
+                .and_then(Value::as_str)
+                .is_some_and(|aid| ids.iter().any(|x| x == aid))
+        });
     }
     Ok(json_response(res))
 }
@@ -5606,7 +5971,9 @@ async fn backups_snapshots_create(
         .assert_can_access_account(&caller, &target_ref, "backup.snapshot.create", true)
         .await?;
     if caller.is_user() {
-        state.assert_account_features(&caller, &acct, &["backup"]).await?;
+        state
+            .assert_account_features(&caller, &acct, &["backup"])
+            .await?;
     }
     parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let res = state
@@ -5623,7 +5990,7 @@ async fn backups_snapshots_restore_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
@@ -5631,11 +5998,16 @@ async fn backups_snapshots_restore_file(
         .await?;
     forbid_mailbox_principal(&caller, "mailbox accounts cannot restore backup snapshots")?;
     if !caller.is_root() {
-        let snap_list = state.store_read("backups.snapshots.list", json!({})).await?;
+        let snap_list = state
+            .store_read("backups.snapshots.list", json!({ "caller": caller }))
+            .await?;
         let snap_aid = snap_list
             .get("snapshots")
             .and_then(Value::as_array)
-            .and_then(|arr| arr.iter().find(|x| x.get("id").and_then(Value::as_str) == Some(id.as_str())))
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|x| x.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            })
             .and_then(|x| x.get("accountId").and_then(Value::as_str))
             .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "backup snapshot not found"))?
             .to_owned();
@@ -5661,9 +6033,17 @@ async fn backups_snapshots_restore_file(
 async fn backups_workspace_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/backups/workspace", "backups.workspace.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/backups/workspace",
+        "backups.workspace.read",
+    )
+    .await?;
     let res = state
         .store_read("backups.workspace.get", json!({ "caller": caller }))
         .await?;
@@ -5677,7 +6057,15 @@ async fn backups_workspace_sub_get(
     meta: Option<Extension<RequestMeta>>,
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::GET, "/api/backups/workspace/{rest}", "backups.workspace.read").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/backups/workspace/{rest}",
+        "backups.workspace.read",
+    )
+    .await?;
     let res = state
         .store_read(
             "backups.workspace.dispatch",
@@ -5694,7 +6082,15 @@ async fn backups_workspace_sub_post(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, "/api/backups/workspace/{rest}", "backups.workspace.write").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/backups/workspace/{rest}",
+        "backups.workspace.write",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5713,7 +6109,15 @@ async fn backups_workspace_sub_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::PUT, "/api/backups/workspace/{rest}", "backups.workspace.write").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        "/api/backups/workspace/{rest}",
+        "backups.workspace.write",
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -5756,9 +6160,17 @@ async fn backups_workspace_sub_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(&state, &headers, meta.as_deref(), &Method::DELETE, "/api/backups/workspace/{rest}", "backups.workspace.write").await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        "/api/backups/workspace/{rest}",
+        "backups.workspace.write",
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -5772,7 +6184,7 @@ async fn backups_workspace_sub_delete(
 async fn backups_files_root(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
@@ -5788,7 +6200,10 @@ async fn backups_files_user_get(
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "account not found",
+        ));
     }
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let account = state
@@ -5807,11 +6222,14 @@ async fn backups_files_action_get(
     State(state): State<AppState>,
     Path((username, action)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xwhm)?;
     if !is_valid_username(&username) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "account not found",
+        ));
     }
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
@@ -5901,14 +6319,18 @@ async fn backups_account_get(
     State(state): State<AppState>,
     Path(username): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "account not found",
+        ));
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/backups/accounts/{username}"),
         "backup.account",
@@ -5933,11 +6355,15 @@ async fn backups_account_post(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "account not found",
+        ));
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/backups/accounts/{username}"),
         "backup.account",
@@ -5958,11 +6384,12 @@ async fn backups_account_post(
 async fn transfers_credentials_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/transfers/credentials",
         "transfers.credentials.list",
@@ -5982,7 +6409,8 @@ async fn transfers_credentials_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/transfers/credentials",
         "transfers.credentials.create",
@@ -5990,7 +6418,11 @@ async fn transfers_credentials_create(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "transfers.credentials.create", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "transfers.credentials.create",
+            Value::Object(parsed),
+        )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
@@ -5999,22 +6431,19 @@ async fn transfers_credentials_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/transfers/credentials/{id}"),
         "transfers.credentials.delete",
     )
     .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "transfers.credentials.delete",
-            json!({ "id": id }),
-        )
+        .store_mutate(&caller, "transfers.credentials.delete", json!({ "id": id }))
         .await?;
     Ok(json_response(res))
 }
@@ -6022,11 +6451,12 @@ async fn transfers_credentials_delete(
 async fn transfers_source_inventory(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/transfers/source/inventory",
         "transfers.source.inventory",
@@ -6046,11 +6476,15 @@ async fn transfers_source_package_create(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "account not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "account not found",
+        ));
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/transfers/source/accounts/{username}/package"),
         "transfers.source.package",
@@ -6072,7 +6506,7 @@ async fn transfers_source_package_get(
     State(state): State<AppState>,
     Path((username, id)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) || !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -6082,7 +6516,8 @@ async fn transfers_source_package_get(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/transfers/source/accounts/{username}/package/{id}"),
         "transfers.source.package",
@@ -6103,7 +6538,7 @@ async fn transfers_source_package_delete(
     State(state): State<AppState>,
     Path((username, id)): Path<(String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) || !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -6113,7 +6548,8 @@ async fn transfers_source_package_delete(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/transfers/source/accounts/{username}/package/{id}"),
         "transfers.source.package",
@@ -6134,7 +6570,7 @@ async fn transfers_source_package_artifact(
     State(state): State<AppState>,
     Path((username, id, artifact)): Path<(String, String, String)>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_valid_username(&username) || !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -6144,7 +6580,8 @@ async fn transfers_source_package_artifact(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/transfers/source/accounts/{username}/package/{id}/{artifact}"),
         "transfers.source.package",
@@ -6164,17 +6601,20 @@ async fn transfers_source_package_artifact(
 async fn transfers_convert_addon_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/transfers/convert-addon",
         "transfers.convert_addon",
     )
     .await?;
-    let res = state.store_read("transfers.convert_addon.get", json!({})).await?;
+    let res = state
+        .store_read("transfers.convert_addon.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -6190,7 +6630,8 @@ async fn transfers_convert_addon_action(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/transfers/convert-addon/{action}"),
         "transfers.convert_addon",
@@ -6210,17 +6651,20 @@ async fn transfers_convert_addon_action(
 async fn transfers_sessions_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/transfers/sessions",
         "transfers.sessions.list",
     )
     .await?;
-    let res = state.store_read("transfers.sessions.list", json!({})).await?;
+    let res = state
+        .store_read("transfers.sessions.list", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -6232,7 +6676,8 @@ async fn transfers_sessions_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/transfers/sessions",
         "transfers.sessions.create",
@@ -6260,7 +6705,8 @@ async fn transfers_sessions_update(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/transfers/sessions/{id}"),
         "transfers.sessions.update",
@@ -6281,7 +6727,7 @@ async fn transfers_sessions_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -6291,7 +6737,8 @@ async fn transfers_sessions_delete(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/transfers/sessions/{id}"),
         "transfers.sessions.delete",
@@ -6311,7 +6758,8 @@ async fn transfers_cpanel_imports_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/transfers/cpanel-imports",
         "transfers.cpanel_import",
@@ -6336,7 +6784,8 @@ async fn transfers_cpanel_imports_ssh(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/transfers/cpanel-imports/ssh",
         "transfers.cpanel_import",
@@ -6368,7 +6817,8 @@ async fn transfers_cpanel_imports_put(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/transfers/cpanel-imports/{id}"),
         "transfers.cpanel_import",
@@ -6400,7 +6850,8 @@ async fn transfers_cpanel_imports_patch(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/transfers/cpanel-imports/{id}"),
         "transfers.cpanel_import",
@@ -6420,11 +6871,12 @@ async fn transfers_cpanel_imports_patch(
 async fn transfers_ssh_key(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/transfers/ssh-key",
         "transfers.ssh_key",
@@ -6439,11 +6891,12 @@ async fn transfers_ssh_key(
 async fn lifecycle_transfer(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/lifecycle/transfer",
         "lifecycle.transfer",
@@ -6462,11 +6915,12 @@ async fn lifecycle_transfer(
 async fn lifecycle_cpanel_import(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/lifecycle/cpanel-import",
         "lifecycle.cpanel_import",
@@ -6485,11 +6939,12 @@ async fn lifecycle_cpanel_import(
 async fn server_upgrade_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/upgrade",
         "server.upgrade.read",
@@ -6504,11 +6959,12 @@ async fn server_upgrade_get(
 async fn server_upgrade_status(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/upgrade/status",
         "server.upgrade.read",
@@ -6523,11 +6979,12 @@ async fn server_upgrade_status(
 async fn server_upgrade_packages(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/upgrade/packages",
         "server.upgrade.read",
@@ -6547,7 +7004,8 @@ async fn server_upgrade_packages_retry(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/upgrade/packages/retry",
         "server.upgrade.packages",
@@ -6573,7 +7031,8 @@ async fn server_upgrade_preflight(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/upgrade/preflight",
         "server.upgrade.preflight",
@@ -6599,7 +7058,8 @@ async fn server_upgrade_start(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/upgrade/start",
         "server.upgrade.start",
@@ -6625,7 +7085,10 @@ async fn server_updates_action_get(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     if action != "plan" {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "update action not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "update action not found",
+        ));
     }
     let caller = require_root_admin(
         &state,
@@ -6665,11 +7128,15 @@ async fn server_updates_action(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !matches!(action.as_str(), "plan" | "refresh" | "apply") {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "update action not found"));
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "update action not found",
+        ));
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/updates/{action}"),
         "server.updates",
@@ -6696,7 +7163,8 @@ async fn panel_compat_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/panel/{rest}"),
         "panel.read",
@@ -6720,7 +7188,8 @@ async fn panel_compat_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/panel/{rest}"),
         "panel.write",
@@ -6746,7 +7215,8 @@ async fn panel_compat_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/panel/{rest}"),
         "panel.write",
@@ -6767,11 +7237,12 @@ async fn panel_compat_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/panel/{rest}"),
         "panel.write",
@@ -6790,11 +7261,12 @@ async fn panel_compat_delete(
 async fn panel_settings_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/settings",
         "panel.settings.read",
@@ -6812,7 +7284,8 @@ async fn panel_settings_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel/settings",
         "panel.settings.write",
@@ -6828,11 +7301,12 @@ async fn panel_settings_put(
 async fn panel_branding_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/branding",
         "panel.branding.read",
@@ -6850,7 +7324,8 @@ async fn panel_branding_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel/branding",
         "panel.branding.write",
@@ -6897,7 +7372,7 @@ async fn panel_branding_asset_get(
     State(state): State<AppState>,
     Path(asset): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !matches!(asset.as_str(), "logo" | "favicon") {
         return Err(ApiError::unchanged(
@@ -6907,14 +7382,21 @@ async fn panel_branding_asset_get(
     }
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/panel/branding/{asset}"),
         "panel.branding.read",
     )
     .await?;
     state
-        .handle_hook_op(&format!("branding-{asset}"), &headers, "", Bytes::new(), None)
+        .handle_hook_op(
+            &format!("branding-{asset}"),
+            &headers,
+            "",
+            Bytes::new(),
+            None,
+        )
         .await
 }
 
@@ -6933,7 +7415,8 @@ async fn panel_branding_asset_put(
     }
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/panel/branding/{asset}"),
         "panel.branding.write",
@@ -6984,11 +7467,12 @@ async fn panel_branding_asset_delete(
 async fn panel_languages_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/languages",
         "panel.languages.read",
@@ -7029,7 +7513,8 @@ async fn panel_languages_catalog_put(
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/panel/languages/{tag}/catalog"),
         "panel.languages.write",
@@ -7056,7 +7541,11 @@ async fn panel_languages_catalog_delete(
     )
     .await?;
     let res = state
-        .store_mutate(&caller, "panel.languages.catalog_delete", json!({ "tag": tag }))
+        .store_mutate(
+            &caller,
+            "panel.languages.catalog_delete",
+            json!({ "tag": tag }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -7069,7 +7558,8 @@ async fn panel_languages_copy_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel/languages/copies",
         "panel.languages.write",
@@ -7077,7 +7567,11 @@ async fn panel_languages_copy_create(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "panel.languages.copy_create", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "panel.languages.copy_create",
+            Value::Object(parsed),
+        )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
@@ -7086,18 +7580,23 @@ async fn panel_languages_copy_delete(
     State(state): State<AppState>,
     Path(tag): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/panel/languages/copies/{tag}"),
         "panel.languages.write",
     )
     .await?;
     let res = state
-        .store_mutate(&caller, "panel.languages.copy_delete", json!({ "tag": tag }))
+        .store_mutate(
+            &caller,
+            "panel.languages.copy_delete",
+            json!({ "tag": tag }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -7105,18 +7604,23 @@ async fn panel_languages_copy_delete(
 async fn panel_api_tokens_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/api-tokens",
         "panel.api_tokens.list",
     )
     .await?;
     let res = state
-        .db_op(Some(&caller), "panel_api_tokens.list", json!({ "caller": caller }))
+        .db_op(
+            Some(&caller),
+            "panel_api_tokens.list",
+            json!({ "caller": caller }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -7129,7 +7633,8 @@ async fn panel_api_tokens_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel/api-tokens",
         "panel.api_tokens.create",
@@ -7150,7 +7655,7 @@ async fn panel_api_tokens_revoke(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -7160,7 +7665,8 @@ async fn panel_api_tokens_revoke(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/panel/api-tokens/{id}/revoke"),
         "panel.api_tokens.revoke",
@@ -7179,11 +7685,12 @@ async fn panel_api_tokens_revoke(
 async fn panel_whmcs_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/whmcs",
         "panel.whmcs.read",
@@ -7201,7 +7708,8 @@ async fn panel_whmcs_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel/whmcs",
         "panel.whmcs.write",
@@ -7222,7 +7730,8 @@ async fn panel_whmcs_token(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel/whmcs/token",
         "panel.whmcs.token",
@@ -7238,11 +7747,12 @@ async fn panel_whmcs_token(
 async fn panel_whmcs_module(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/whmcs/module",
         "panel.whmcs.read",
@@ -7256,11 +7766,12 @@ async fn panel_whmcs_module(
 async fn panel_whmcs_activity(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/whmcs/activity",
         "panel.whmcs.read",
@@ -7273,11 +7784,12 @@ async fn panel_whmcs_activity(
 async fn panel_developer_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/developer",
         "panel.developer.read",
@@ -7295,7 +7807,8 @@ async fn panel_developer_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel/developer",
         "panel.developer.write",
@@ -7311,11 +7824,12 @@ async fn panel_developer_post(
 async fn panel_developer_functions(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/developer/functions",
         "panel.developer.read",
@@ -7330,11 +7844,12 @@ async fn panel_developer_functions(
 async fn panel_developer_openapi(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/developer/openapi",
         "panel.developer.read",
@@ -7354,7 +7869,8 @@ async fn panel_developer_call(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel/developer/call",
         "panel.developer.call",
@@ -7374,17 +7890,20 @@ async fn panel_developer_call(
 async fn panel_integrations_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/integrations",
         "panel.integrations.read",
     )
     .await?;
-    let res = state.store_read("panel.integrations.get", json!({})).await?;
+    let res = state
+        .store_read("panel.integrations.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -7396,7 +7915,8 @@ async fn panel_integrations_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel/integrations",
         "panel.integrations.write",
@@ -7412,17 +7932,20 @@ async fn panel_integrations_post(
 async fn panel_notifications_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel/notifications",
         "panel.notifications.read",
     )
     .await?;
-    let res = state.store_read("panel.notifications.get", json!({})).await?;
+    let res = state
+        .store_read("panel.notifications.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -7434,7 +7957,8 @@ async fn panel_notifications_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel/notifications",
         "panel.notifications.write",
@@ -7456,7 +7980,8 @@ async fn panel_notifications_action(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/panel/notifications/{action}"),
         "panel.notifications.action",
@@ -7476,11 +8001,12 @@ async fn panel_notifications_action(
 async fn panel_access_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel-access",
         "server.panel_access.read",
@@ -7500,7 +8026,8 @@ async fn panel_access_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel-access",
         "server.panel_access.write",
@@ -7521,7 +8048,8 @@ async fn panel_access_gate_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel-access/gate",
         "server.panel_access.write",
@@ -7542,7 +8070,8 @@ async fn panel_access_entrance_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel-access/entrance",
         "server.panel_access.write",
@@ -7563,7 +8092,8 @@ async fn panel_access_binding_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel-access/binding",
         "server.panel_access.write",
@@ -7588,7 +8118,8 @@ async fn panel_access_binding_action(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/panel-access/binding/{action}"),
         "server.panel_access.write",
@@ -7613,7 +8144,8 @@ async fn panel_access_service_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel-access/service",
         "server.panel_access.service",
@@ -7634,7 +8166,8 @@ async fn panel_access_temporary_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel-access/temporary-logins",
         "server.panel_access.temp_login",
@@ -7642,7 +8175,11 @@ async fn panel_access_temporary_create(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "panel_access.temporary.create", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "panel_access.temporary.create",
+            Value::Object(parsed),
+        )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
@@ -7651,18 +8188,23 @@ async fn panel_access_temporary_revoke(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/panel-access/temporary-logins/{id}"),
         "server.panel_access.temp_login",
     )
     .await?;
     let res = state
-        .store_mutate(&caller, "panel_access.temporary.revoke", json!({ "id": id }))
+        .store_mutate(
+            &caller,
+            "panel_access.temporary.revoke",
+            json!({ "id": id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -7671,11 +8213,12 @@ async fn panel_access_temporary_activity(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/panel-access/temporary-logins/{id}/activity"),
         "server.panel_access.read",
@@ -7690,17 +8233,20 @@ async fn panel_access_temporary_activity(
 async fn tweak_settings_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/tweak-settings",
         "server.tweak_settings.read",
     )
     .await?;
-    let res = state.store_read("server.tweak_settings.get", json!({})).await?;
+    let res = state
+        .store_read("server.tweak_settings.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -7712,7 +8258,8 @@ async fn tweak_settings_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/tweak-settings",
         "server.tweak_settings.write",
@@ -7728,17 +8275,20 @@ async fn tweak_settings_put(
 async fn root_password_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/root-password",
         "server.root_password.read",
     )
     .await?;
-    let res = state.store_read("server.root_password.get", json!({})).await?;
+    let res = state
+        .store_read("server.root_password.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -7750,7 +8300,8 @@ async fn root_password_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/root-password",
         "server.root_password.write",
@@ -7772,17 +8323,48 @@ async fn server_sec_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/sec/{rest}"),
         "server.sec.read",
     )
     .await?;
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
+    if matches!(
+        rest.as_str(),
+        "waf" | "waf/sites" | "flood" | "compiler" | "panel-access" | "sign-in-policy"
+    ) {
+        let res = state
+            .store_read(
+                "server.sec.dispatch",
+                json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    if rest == "ssh" || rest == "ssh/keys" {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                &format!("/host/security/{rest}{suffix}"),
+                None,
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let agent_path = if let Some(sub) = rest.strip_prefix("security-tools/") {
+        format!("/host/security-tools/{sub}{suffix}")
+    } else {
+        format!("/host/security-tools/{rest}{suffix}")
+    };
     let res = state
-        .store_read(
-            "server.sec.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
-        )
+        .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
         .await?;
     Ok(json_response(res))
 }
@@ -7796,18 +8378,38 @@ async fn server_sec_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/sec/{rest}"),
         "server.sec.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if matches!(
+        rest.as_str(),
+        "waf" | "waf/sites" | "flood" | "compiler" | "panel-access" | "sign-in-policy"
+    ) {
+        let res = state
+            .store_mutate(
+                &caller,
+                "server.sec.dispatch",
+                json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let agent_path = if let Some(sub) = rest.strip_prefix("security-tools/") {
+        format!("/host/security-tools/{sub}")
+    } else {
+        format!("/host/security-tools/{rest}")
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.sec.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &agent_path,
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -7822,18 +8424,38 @@ async fn server_sec_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/sec/{rest}"),
         "server.sec.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if matches!(
+        rest.as_str(),
+        "waf" | "waf/sites" | "flood" | "compiler" | "panel-access" | "sign-in-policy"
+    ) {
+        let res = state
+            .store_mutate(
+                &caller,
+                "server.sec.dispatch",
+                json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let agent_path = if let Some(sub) = rest.strip_prefix("security-tools/") {
+        format!("/host/security-tools/{sub}")
+    } else {
+        format!("/host/security-tools/{rest}")
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.sec.dispatch",
-            json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &agent_path,
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -7843,11 +8465,12 @@ async fn server_sec_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/sec/{rest}"),
         "server.sec.write",
@@ -7872,16 +8495,36 @@ async fn server_php_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/php/{rest}"),
         "server.php.read",
     )
     .await?;
+    if matches!(
+        rest.as_str(),
+        "fpm-summary" | "settings" | "handlers" | "default-version"
+    ) {
+        let res = state
+            .store_read(
+                "server.php.dispatch",
+                json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
     let res = state
-        .store_read(
-            "server.php.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/php/{rest}{suffix}"),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -7896,18 +8539,30 @@ async fn server_php_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/php/{rest}"),
         "server.php.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if matches!(rest.as_str(), "settings" | "handlers" | "default-version") {
+        let res = state
+            .store_mutate(
+                &caller,
+                "server.php.dispatch",
+                json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
     let res = state
-        .store_mutate(
-            &caller,
-            "server.php.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/php/{rest}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -7922,18 +8577,30 @@ async fn server_php_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/php/{rest}"),
         "server.php.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if matches!(rest.as_str(), "settings" | "handlers" | "default-version") {
+        let res = state
+            .store_mutate(
+                &caller,
+                "server.php.dispatch",
+                json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
     let res = state
-        .store_mutate(
-            &caller,
-            "server.php.dispatch",
-            json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::PUT,
+            &format!("/host/php/{rest}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -7943,21 +8610,23 @@ async fn server_php_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/php/{rest}"),
         "server.php.write",
     )
     .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "server.php.dispatch",
-            json!({ "caller": caller, "method": "DELETE", "path": rest }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::DELETE,
+            &format!("/host/php/{rest}"),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -7972,17 +8641,28 @@ async fn server_databases_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/databases/{rest}"),
         "server.databases.read",
     )
     .await?;
-    let res = state
-        .store_read(
-            "server.databases.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
+    let agent_path = if rest == "profiles" || rest.starts_with("profiles/") {
+        format!(
+            "/host/db-profiles{}{suffix}",
+            rest.strip_prefix("profiles").unwrap_or("")
         )
+    } else {
+        format!("/host/databases/{rest}{suffix}")
+    };
+    let res = state
+        .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
         .await?;
     Ok(json_response(res))
 }
@@ -7996,18 +8676,28 @@ async fn server_databases_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/databases/{rest}"),
         "server.databases.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let agent_path = if rest == "profiles" || rest.starts_with("profiles/") {
+        format!(
+            "/host/db-profiles{}",
+            rest.strip_prefix("profiles").unwrap_or("")
+        )
+    } else {
+        format!("/host/databases/{rest}")
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.databases.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &agent_path,
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -8022,18 +8712,28 @@ async fn server_databases_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/databases/{rest}"),
         "server.databases.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let agent_path = if rest == "profiles" || rest.starts_with("profiles/") {
+        format!(
+            "/host/db-profiles{}",
+            rest.strip_prefix("profiles").unwrap_or("")
+        )
+    } else {
+        format!("/host/databases/{rest}")
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.databases.dispatch",
-            json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::PUT,
+            &agent_path,
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -8048,14 +8748,19 @@ async fn server_software_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/software/{rest}"),
         "server.software.read",
     )
     .await?;
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
     if rest == "containers/log-stream" {
-        let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
         return state
             .forward_agent_raw(
                 Some(&caller),
@@ -8066,11 +8771,31 @@ async fn server_software_get(
             )
             .await;
     }
-    let res = state
-        .store_read(
-            "server.software.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+    let agent_path = if rest == "center" || rest.starts_with("center/") {
+        format!(
+            "/host/software-center{}{suffix}",
+            rest.strip_prefix("center").unwrap_or("")
         )
+    } else if rest == "composer" || rest.starts_with("composer/") {
+        format!(
+            "/host/composer{}{suffix}",
+            rest.strip_prefix("composer").unwrap_or("")
+        )
+    } else if rest == "application-projects" || rest.starts_with("application-projects/") {
+        format!(
+            "/host/application-projects{}{suffix}",
+            rest.strip_prefix("application-projects").unwrap_or("")
+        )
+    } else if rest == "service-manager" || rest.starts_with("service-manager/") {
+        format!(
+            "/host/service-manager{}{suffix}",
+            rest.strip_prefix("service-manager").unwrap_or("")
+        )
+    } else {
+        format!("/host/software/{rest}{suffix}")
+    };
+    let res = state
+        .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
         .await?;
     Ok(json_response(res))
 }
@@ -8084,18 +8809,43 @@ async fn server_software_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/software/{rest}"),
         "server.software.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let agent_path = if rest == "center" || rest.starts_with("center/") {
+        format!(
+            "/host/software-center{}",
+            rest.strip_prefix("center").unwrap_or("")
+        )
+    } else if rest == "composer" || rest.starts_with("composer/") {
+        format!(
+            "/host/composer{}",
+            rest.strip_prefix("composer").unwrap_or("")
+        )
+    } else if rest == "application-projects" || rest.starts_with("application-projects/") {
+        format!(
+            "/host/application-projects{}",
+            rest.strip_prefix("application-projects").unwrap_or("")
+        )
+    } else if rest == "service-manager" || rest.starts_with("service-manager/") {
+        format!(
+            "/host/service-manager{}",
+            rest.strip_prefix("service-manager").unwrap_or("")
+        )
+    } else {
+        format!("/host/software/{rest}")
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.software.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &agent_path,
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -8104,11 +8854,12 @@ async fn server_software_post(
 async fn server_software_center_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/software-center",
         "server.software.read",
@@ -8124,11 +8875,12 @@ async fn server_software_center_sub_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/software-center/{rest}"),
         "server.software.read",
@@ -8154,7 +8906,8 @@ async fn server_software_center_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/software-center/{rest}"),
         "server.software.write",
@@ -8181,16 +8934,24 @@ async fn server_host_tools_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/host-tools/{rest}"),
         "server.host_tools.read",
     )
     .await?;
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
     let res = state
-        .store_read(
-            "server.host_tools.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/{rest}{suffix}"),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -8205,7 +8966,8 @@ async fn server_host_tools_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/host-tools/{rest}"),
         "server.host_tools.write",
@@ -8213,10 +8975,11 @@ async fn server_host_tools_post(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(
-            &caller,
-            "server.host_tools.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/{rest}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -8231,7 +8994,8 @@ async fn server_host_tools_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/host-tools/{rest}"),
         "server.host_tools.write",
@@ -8239,10 +9003,11 @@ async fn server_host_tools_put(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(
-            &caller,
-            "server.host_tools.dispatch",
-            json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::PUT,
+            &format!("/host/{rest}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -8252,21 +9017,23 @@ async fn server_host_tools_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/host-tools/{rest}"),
         "server.host_tools.write",
     )
     .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "server.host_tools.dispatch",
-            json!({ "caller": caller, "method": "DELETE", "path": rest }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::DELETE,
+            &format!("/host/{rest}"),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -8281,16 +9048,34 @@ async fn server_monitoring_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/monitoring/{rest}"),
         "server.monitoring.read",
     )
     .await?;
+    if rest == "performance" {
+        let res = state
+            .db_op(
+                Some(&caller),
+                "metrics.host_performance",
+                json!({ "query": q.unwrap_or_default() }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let suffix = q
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("?{s}"))
+        .unwrap_or_default();
     let res = state
-        .store_read(
-            "server.monitoring.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/monitoring/{rest}{suffix}"),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -8305,7 +9090,8 @@ async fn server_monitoring_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/monitoring/{rest}"),
         "server.monitoring.write",
@@ -8313,10 +9099,11 @@ async fn server_monitoring_post(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(
-            &caller,
-            "server.monitoring.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/monitoring/{rest}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -8325,11 +9112,12 @@ async fn server_monitoring_post(
 async fn server_monitoring_alerts_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/monitoring-alerts",
         "server.monitoring.read",
@@ -8349,7 +9137,8 @@ async fn server_monitoring_alerts_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/monitoring-alerts",
         "server.monitoring.write",
@@ -8370,11 +9159,12 @@ async fn server_monitoring_alerts_sub_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/monitoring-alerts/{rest}"),
         "server.monitoring.read",
@@ -8395,7 +9185,8 @@ async fn server_monitoring_alerts_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/monitoring-alerts/{rest}"),
         "server.monitoring.write",
@@ -8415,11 +9206,12 @@ async fn server_monitoring_alerts_sub_post(
 async fn server_nodes_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/nodes",
         "server.nodes.read",
@@ -8437,7 +9229,8 @@ async fn server_nodes_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/nodes",
         "server.nodes.write",
@@ -8454,18 +9247,22 @@ async fn server_nodes_sub_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/nodes/{rest}"),
         "server.nodes.read",
     )
     .await?;
     let res = state
-        .store_read("server.nodes.dispatch", json!({ "method": "GET", "path": rest }))
+        .store_read(
+            "server.nodes.dispatch",
+            json!({ "method": "GET", "path": rest }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -8479,7 +9276,8 @@ async fn server_nodes_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/nodes/{rest}"),
         "server.nodes.write",
@@ -8505,7 +9303,8 @@ async fn server_nodes_sub_patch(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/server/nodes/{rest}"),
         "server.nodes.write",
@@ -8526,11 +9325,12 @@ async fn server_nodes_sub_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/nodes/{rest}"),
         "server.nodes.write",
@@ -8549,11 +9349,12 @@ async fn server_nodes_sub_delete(
 async fn server_cluster_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/cluster",
         "server.cluster.read",
@@ -8572,7 +9373,8 @@ async fn server_cluster_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/cluster/{rest}"),
         "server.cluster.write",
@@ -8598,7 +9400,8 @@ async fn server_cluster_sub_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/cluster/{rest}"),
         "server.cluster.write",
@@ -8618,17 +9421,20 @@ async fn server_cluster_sub_put(
 async fn server_dns_cluster_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/dns-cluster",
         "server.dns_cluster.read",
     )
     .await?;
-    let res = state.store_read("server.dns_cluster.get", json!({})).await?;
+    let res = state
+        .store_read("server.dns_cluster.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -8640,7 +9446,8 @@ async fn server_dns_cluster_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/dns-cluster",
         "server.dns_cluster.write",
@@ -8662,7 +9469,8 @@ async fn server_dns_cluster_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/dns-cluster/{rest}"),
         "server.dns_cluster.write",
@@ -8688,7 +9496,8 @@ async fn server_dns_cluster_sub_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/dns-cluster/{rest}"),
         "server.dns_cluster.write",
@@ -8709,11 +9518,12 @@ async fn server_dns_cluster_sub_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/dns-cluster/{rest}"),
         "server.dns_cluster.write",
@@ -8732,11 +9542,12 @@ async fn server_dns_cluster_sub_delete(
 async fn server_dns_tools_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/dns-tools",
         "server.dns_tools.read",
@@ -8754,7 +9565,8 @@ async fn server_dns_tools_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/dns-tools",
         "server.dns_tools.write",
@@ -8776,7 +9588,8 @@ async fn server_dns_tools_sub_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/dns-tools/{rest}"),
         "server.dns_tools.read",
@@ -8803,7 +9616,8 @@ async fn server_dns_tools_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/dns-tools/{rest}"),
         "server.dns_tools.write",
@@ -8824,11 +9638,12 @@ async fn server_dns_tools_sub_post(
 async fn server_dns_nameserver_report(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/dns/nameserver-report",
         "server.dns.read",
@@ -8844,11 +9659,12 @@ async fn server_dns_ops_get(
     State(state): State<AppState>,
     Path(action): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/dns-ops/{action}"),
         "server.dns_ops.read",
@@ -8872,7 +9688,8 @@ async fn server_dns_ops_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/dns-ops/{action}"),
         "server.dns_ops.write",
@@ -8898,7 +9715,8 @@ async fn server_security_tools_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/security-tools/{rest}"),
         "server.security_tools.read",
@@ -8925,7 +9743,8 @@ async fn server_security_tools_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/security-tools/{rest}"),
         "server.security_tools.write",
@@ -8952,7 +9771,8 @@ async fn server_security_tools_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/security-tools/{rest}"),
         "server.security_tools.write",
@@ -8978,7 +9798,8 @@ async fn server_logs_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/logs/{rest}"),
         "server.logs.read",
@@ -9010,11 +9831,12 @@ async fn server_logs_get(
 async fn server_notification_templates_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/notification-templates",
         "server.notifications.read",
@@ -9041,7 +9863,8 @@ async fn server_notification_templates_action(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/notification-templates/{action}"),
         "server.notifications.write",
@@ -9061,11 +9884,12 @@ async fn server_notification_templates_action(
 async fn server_service_manager_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/service-manager",
         "server.services",
@@ -9085,7 +9909,8 @@ async fn server_service_manager_action(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/service-manager/action",
         "server.services.manage",
@@ -9120,11 +9945,12 @@ async fn server_service_manager_action(
 async fn server_web_stack_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/web-stack",
         "server.web_stack.read",
@@ -9148,7 +9974,8 @@ async fn server_web_stack_action(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/web-stack/{action}"),
         "server.web_stack.write",
@@ -9168,11 +9995,12 @@ async fn server_web_stack_action(
 async fn server_composer_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/composer",
         "server.composer.read",
@@ -9196,7 +10024,8 @@ async fn server_composer_job_action(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/composer/jobs/{action}"),
         "server.composer.write",
@@ -9217,11 +10046,12 @@ async fn server_composer_job_action(
 async fn server_db_profiles_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/db-profiles",
         "server.db_profiles.read",
@@ -9241,7 +10071,8 @@ async fn server_db_profiles_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/db-profiles",
         "server.db_profiles.write",
@@ -9268,7 +10099,8 @@ async fn server_db_profiles_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/db-profiles/{name}"),
         "server.db_profiles.write",
@@ -9290,11 +10122,12 @@ async fn server_db_profiles_delete(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/db-profiles/{name}"),
         "server.db_profiles.write",
@@ -9323,7 +10156,8 @@ async fn server_db_profiles_action(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/db-profiles/{name}/{action}"),
         "server.db_profiles.write",
@@ -9344,17 +10178,20 @@ async fn server_db_profiles_action(
 async fn server_default_index_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/default-index",
         "server.default_index.workspace",
     )
     .await?;
-    let res = state.store_read("server.default_index.get", json!({})).await?;
+    let res = state
+        .store_read("server.default_index.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -9362,11 +10199,12 @@ async fn server_default_index_sub_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/default-index/{rest}"),
         "server.default_index.workspace",
@@ -9387,7 +10225,8 @@ async fn server_default_index_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/default-index/{rest}"),
         "server.default_index.workspace",
@@ -9413,7 +10252,8 @@ async fn server_default_index_sub_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/default-index/{rest}"),
         "server.default_index.workspace",
@@ -9433,17 +10273,20 @@ async fn server_default_index_sub_put(
 async fn server_default_site_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/default-site",
         "default-site.workspace",
     )
     .await?;
-    let res = state.store_read("server.default_site.get", json!({})).await?;
+    let res = state
+        .store_read("server.default_site.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -9455,7 +10298,8 @@ async fn server_default_site_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/default-site",
         "default-site.workspace",
@@ -9471,18 +10315,24 @@ async fn server_default_site_put(
 async fn server_default_site_requests(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/default-site/requests",
         "default-site.workspace",
     )
     .await?;
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, "/host/default-site/requests", None)
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            "/host/default-site/requests",
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -9490,11 +10340,12 @@ async fn server_default_site_requests(
 async fn server_configuration_health_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/configuration-health",
         "server.config_health.read",
@@ -9519,7 +10370,8 @@ async fn server_configuration_health_repair(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/configuration-health/repair",
         "server.config_health.repair",
@@ -9541,11 +10393,12 @@ async fn server_repair_get(
     State(state): State<AppState>,
     Path(action): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/repair/{action}"),
         "server.repair.read",
@@ -9571,7 +10424,8 @@ async fn server_repair_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/repair/{action}"),
         "server.repair.run",
@@ -9592,11 +10446,12 @@ async fn server_repair_post(
 async fn server_search_index_rebuild(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/search-index/rebuild",
         "server.search_index.rebuild",
@@ -9611,17 +10466,20 @@ async fn server_search_index_rebuild(
 async fn server_trusted_proxies_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/trusted-proxies",
         "server.trusted_proxies.read",
     )
     .await?;
-    let res = state.store_read("server.trusted_proxies.get", json!({})).await?;
+    let res = state
+        .store_read("server.trusted_proxies.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -9633,7 +10491,8 @@ async fn server_trusted_proxies_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/trusted-proxies",
         "server.trusted_proxies.write",
@@ -9650,11 +10509,12 @@ async fn server_trusted_proxies_sub_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/trusted-proxies/{rest}"),
         "server.trusted_proxies.read",
@@ -9678,7 +10538,8 @@ async fn server_trusted_proxies_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/trusted-proxies/{rest}"),
         "server.trusted_proxies.write",
@@ -9698,11 +10559,12 @@ async fn server_trusted_proxies_sub_post(
 async fn server_remote_service_ips_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/remote-service-ips",
         "server.remote_service_ips.read",
@@ -9722,7 +10584,8 @@ async fn server_remote_service_ips_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/remote-service-ips",
         "server.remote_service_ips.write",
@@ -9742,17 +10605,20 @@ async fn server_remote_service_ips_put(
 async fn server_integrations_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/integrations",
         "server.integrations.read",
     )
     .await?;
-    let res = state.store_read("server.integrations.get", json!({})).await?;
+    let res = state
+        .store_read("server.integrations.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -9764,7 +10630,8 @@ async fn server_integrations_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/integrations",
         "server.integrations.write",
@@ -9785,7 +10652,8 @@ async fn server_integrations_test(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/integrations/test",
         "server.integrations.test",
@@ -9801,17 +10669,20 @@ async fn server_integrations_test(
 async fn server_file_sharing_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/file-sharing",
         "server.file_sharing.read",
     )
     .await?;
-    let res = state.store_read("server.file_sharing.get", json!({})).await?;
+    let res = state
+        .store_read("server.file_sharing.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -9823,7 +10694,8 @@ async fn server_file_sharing_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/file-sharing",
         "server.file_sharing.write",
@@ -9844,7 +10716,8 @@ async fn server_file_sharing_apply(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/file-sharing/apply",
         "server.file_sharing.apply",
@@ -9857,21 +10730,70 @@ async fn server_file_sharing_apply(
     Ok(json_response(res))
 }
 
+async fn server_file_sharing_authorize(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: &Method,
+    path: &str,
+    root_action: &str,
+    owner_action: &str,
+) -> Result<(CallerContext, Option<Account>), ApiError> {
+    require_any_entry_point(state, &[EntryPoint::Xwhm, EntryPoint::Xpanel])?;
+    let caller = state.authenticate_request(headers, meta).await?;
+    forbid_mailbox_principal(
+        &caller,
+        "hosting account or administrator access is required",
+    )?;
+    if state.entry_point() == Some(EntryPoint::Xpanel) {
+        let Some(aid) = caller.account_id() else {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account owner access is required",
+            ));
+        };
+        let acct = state
+            .assert_can_access_account(&caller, aid, owner_action, true)
+            .await?;
+        if acct.status != xpanel_core::AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "active hosting account access is required",
+            ));
+        }
+        state
+            .assert_account_features(&caller, &acct, &["file-manager"])
+            .await?;
+        return Ok((caller, Some(acct)));
+    }
+    let _ = (method, path);
+    state.assert_root(&caller, root_action).await?;
+    Ok((caller, None))
+}
+
 async fn server_file_sharing_links_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let (caller, acct) = server_file_sharing_authorize(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/file-sharing/links",
         "server.file_sharing.read",
+        "files.share.read",
     )
     .await?;
     let res = state
-        .store_read("server.file_sharing.links.list", json!({}))
+        .store_read(
+            "server.file_sharing.links.list",
+            json!({
+                "caller": caller,
+                "accountId": acct.as_ref().map(|a| a.id.as_str()),
+            }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -9882,12 +10804,14 @@ async fn server_file_sharing_links_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let (caller, acct) = server_file_sharing_authorize(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/file-sharing/links",
         "server.file_sharing.write",
+        "files.share.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
@@ -9895,7 +10819,13 @@ async fn server_file_sharing_links_create(
         .store_mutate(
             &caller,
             "server.file_sharing.links.create",
-            Value::Object(parsed),
+            json!({
+                "caller": caller,
+                "accountId": acct.as_ref().map(|a| a.id.as_str()),
+                "username": acct.as_ref().map(|a| a.username.as_str()),
+                "home": acct.as_ref().map(|a| a.home.as_str()),
+                "body": parsed,
+            }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -9905,21 +10835,27 @@ async fn server_file_sharing_links_revoke(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let (caller, acct) = server_file_sharing_authorize(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/file-sharing/links/{id}"),
         "server.file_sharing.write",
+        "files.share.write",
     )
     .await?;
     let res = state
         .store_mutate(
             &caller,
             "server.file_sharing.links.revoke",
-            json!({ "id": id }),
+            json!({
+                "caller": caller,
+                "id": id,
+                "accountId": acct.as_ref().map(|a| a.id.as_str()),
+            }),
         )
         .await?;
     Ok(json_response(res))
@@ -9928,17 +10864,20 @@ async fn server_file_sharing_links_revoke(
 async fn server_announcements_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/announcements",
         "announcements.manage",
     )
     .await?;
-    let res = state.store_read("server.announcements.list", json!({})).await?;
+    let res = state
+        .store_read("server.announcements.list", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -9950,7 +10889,8 @@ async fn server_announcements_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/announcements",
         "announcements.manage",
@@ -9958,7 +10898,11 @@ async fn server_announcements_create(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "server.announcements.create", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "server.announcements.create",
+            Value::Object(parsed),
+        )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
@@ -9971,7 +10915,8 @@ async fn server_announcements_email(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/announcements/email",
         "announcements.email",
@@ -9999,7 +10944,8 @@ async fn server_announcements_patch(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/server/announcements/{id}"),
         "announcements.manage",
@@ -10020,7 +10966,7 @@ async fn server_announcements_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -10030,7 +10976,8 @@ async fn server_announcements_delete(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/announcements/{id}"),
         "announcements.manage",
@@ -10079,11 +11026,12 @@ async fn server_announcements_archive(
 async fn server_account_templates_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/account-templates",
         "server.account_templates.read",
@@ -10103,7 +11051,8 @@ async fn server_account_templates_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/account-templates",
         "server.account_templates.write",
@@ -10129,7 +11078,8 @@ async fn server_account_templates_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         &format!("/api/server/account-templates/{id}"),
         "server.account_templates.write",
@@ -10150,18 +11100,23 @@ async fn server_account_templates_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/account-templates/{id}"),
         "server.account_templates.write",
     )
     .await?;
     let res = state
-        .store_mutate(&caller, "server.account_templates.delete", json!({ "id": id }))
+        .store_mutate(
+            &caller,
+            "server.account_templates.delete",
+            json!({ "id": id }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -10169,11 +11124,12 @@ async fn server_account_templates_delete(
 async fn server_account_enhancements_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/account-enhancements",
         "server.account_enhancements.read",
@@ -10193,7 +11149,8 @@ async fn server_account_enhancements_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/account-enhancements",
         "server.account_enhancements.write",
@@ -10213,11 +11170,12 @@ async fn server_account_enhancements_put(
 async fn server_web_stats_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/web-stats",
         "server.web_stats.read",
@@ -10235,7 +11193,8 @@ async fn server_web_stats_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/web-stats",
         "server.web_stats.write",
@@ -10256,7 +11215,8 @@ async fn server_web_stats_process(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/web-stats/process",
         "server.web_stats.process",
@@ -10277,17 +11237,20 @@ async fn server_web_stats_process(
 async fn server_nginx_proxy_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/nginx-proxy",
         "server.nginx_proxy.read",
     )
     .await?;
-    let res = state.store_read("server.nginx_proxy.get", json!({})).await?;
+    let res = state
+        .store_read("server.nginx_proxy.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -10299,7 +11262,8 @@ async fn server_nginx_proxy_cache(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/nginx-proxy/cache",
         "server.nginx_proxy.write",
@@ -10321,12 +11285,13 @@ async fn server_nginx_proxy_domain_get(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let domain = normalize_domain_name(&name)?;
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/nginx-proxy/domains/{domain}"),
         "server.nginx_proxy.read",
@@ -10348,7 +11313,8 @@ async fn server_nginx_proxy_domain_post(
     let domain = normalize_domain_name(&name)?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/nginx-proxy/domains/{domain}"),
         "server.nginx_proxy.write",
@@ -10368,17 +11334,20 @@ async fn server_nginx_proxy_domain_post(
 async fn server_ftp_settings_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/ftp/settings",
         "server.ftp.read",
     )
     .await?;
-    let res = state.store_read("server.ftp.settings.get", json!({})).await?;
+    let res = state
+        .store_read("server.ftp.settings.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -10390,7 +11359,8 @@ async fn server_ftp_settings_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/ftp/settings",
         "server.ftp.write",
@@ -10411,7 +11381,8 @@ async fn server_ftp_log_activity(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/ftp-log/activity",
         "server.ftp_log.read",
@@ -10437,7 +11408,8 @@ async fn server_ftp_log_raw(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/ftp-log/raw",
         "server.ftp_log.read",
@@ -10459,7 +11431,7 @@ async fn server_observation_get(
     State(state): State<AppState>,
     Path(kind): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if !matches!(kind.as_str(), "network" | "role" | "timers") {
         return Err(ApiError::unchanged(
@@ -10469,7 +11441,8 @@ async fn server_observation_get(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/server-observation/{kind}"),
         "server.observation.read",
@@ -10489,11 +11462,12 @@ async fn server_observation_get(
 async fn server_health_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/server-health",
         "server.health.read",
@@ -10508,11 +11482,12 @@ async fn server_health_get(
 async fn server_limits_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/server-limits",
         "server.limits.read",
@@ -10527,11 +11502,12 @@ async fn server_limits_get(
 async fn server_support_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/support",
         "server.support.read",
@@ -10551,7 +11527,8 @@ async fn server_support_bundle(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/support/bundle",
         "server.support.bundle",
@@ -10572,11 +11549,12 @@ async fn server_support_bundle(
 async fn server_metrics_export_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/metrics-export",
         "server.metrics_export.read",
@@ -10596,7 +11574,8 @@ async fn server_metrics_export_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/metrics-export",
         "server.metrics_export.write",
@@ -10612,11 +11591,12 @@ async fn server_metrics_export_put(
 async fn server_error_reporting_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/error-reporting",
         "server.error_reporting.read",
@@ -10636,7 +11616,8 @@ async fn server_error_reporting_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/error-reporting",
         "server.error_reporting.write",
@@ -10652,11 +11633,12 @@ async fn server_error_reporting_put(
 async fn server_error_reporting_test(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/error-reporting/test",
         "server.error_reporting.test",
@@ -10672,14 +11654,15 @@ async fn server_config_as_code_get(
     State(state): State<AppState>,
     Path(action): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     if action != "export" {
         return Err(ApiError::unchanged(ErrorCode::NotFound, "action not found"));
     }
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/config-as-code/export",
         "server.config_as_code.export",
@@ -10703,7 +11686,8 @@ async fn server_config_as_code_post(
     }
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/config-as-code/{action}"),
         "server.config_as_code.apply",
@@ -10723,11 +11707,12 @@ async fn server_config_as_code_post(
 async fn server_panel_backups_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel-backups",
         "server.panel_backups.list",
@@ -10747,7 +11732,8 @@ async fn server_panel_backups_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/panel-backups",
         "server.panel_backups.create",
@@ -10769,11 +11755,12 @@ async fn server_panel_backups_download(
     State(state): State<AppState>,
     Path(file): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/panel-backups/{file}"),
         "server.panel_backups.download",
@@ -10793,11 +11780,12 @@ async fn server_panel_backups_download(
 async fn server_application_projects_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/application-projects",
         "server.application_projects.read",
@@ -10822,7 +11810,8 @@ async fn server_application_projects_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/application-projects",
         "server.application_projects.write",
@@ -10848,7 +11837,8 @@ async fn server_application_projects_log(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/application-projects/log",
         "server.application_projects.read",
@@ -10869,11 +11859,12 @@ async fn server_application_projects_log(
 async fn server_demo_mode_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/demo-mode",
         "server.demo_mode.read",
@@ -10891,7 +11882,8 @@ async fn server_demo_mode_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/demo-mode",
         "server.demo_mode.write",
@@ -10907,11 +11899,12 @@ async fn server_demo_mode_put(
 async fn server_registered_apps(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/registered-apps",
         "server.registered_apps.read",
@@ -10926,17 +11919,20 @@ async fn server_registered_apps(
 async fn server_site_software_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/site-software",
         "server.site_software.read",
     )
     .await?;
-    let res = state.store_read("server.site_software.get", json!({})).await?;
+    let res = state
+        .store_read("server.site_software.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -10948,7 +11944,8 @@ async fn server_site_software_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/site-software",
         "server.site_software.write",
@@ -10970,7 +11967,8 @@ async fn server_site_software_sub_get(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/site-software/{rest}"),
         "server.site_software.read",
@@ -10994,7 +11992,8 @@ async fn server_site_software_sub_post(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/site-software/{rest}"),
         "server.site_software.write",
@@ -11014,11 +12013,12 @@ async fn server_site_software_sub_post(
 async fn server_plugins_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/plugins",
         "server.plugins.read",
@@ -11036,7 +12036,8 @@ async fn server_plugins_install(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/plugins",
         "server.plugins.install",
@@ -11053,11 +12054,12 @@ async fn server_plugins_delete(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/plugins/{name}"),
         "server.plugins.delete",
@@ -11073,18 +12075,25 @@ async fn server_plugins_package(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/plugins/{name}/package"),
         "server.plugins.read",
     )
     .await?;
     state
-        .handle_hook_op("server-plugin-package", &headers, "", Bytes::new(), Some(&name))
+        .handle_hook_op(
+            "server-plugin-package",
+            &headers,
+            "",
+            Bytes::new(),
+            Some(&name),
+        )
         .await
 }
 
@@ -11096,7 +12105,8 @@ async fn server_plugin_generator(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/plugin-generator",
         "server.plugins.generate",
@@ -11112,11 +12122,12 @@ async fn server_plugin_generator(
 async fn server_themes_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/themes",
         "server.themes.read",
@@ -11134,7 +12145,8 @@ async fn server_themes_install(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/themes",
         "server.themes.install",
@@ -11151,11 +12163,12 @@ async fn server_themes_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/themes/{id}"),
         "server.themes.delete",
@@ -11176,7 +12189,8 @@ async fn server_themes_clone(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/themes/{id}/clone"),
         "server.themes.clone",
@@ -11197,29 +12211,37 @@ async fn server_themes_package(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         &format!("/api/server/themes/{id}/package"),
         "server.themes.read",
     )
     .await?;
     state
-        .handle_hook_op("server-theme-package", &headers, "", Bytes::new(), Some(&id))
+        .handle_hook_op(
+            "server-theme-package",
+            &headers,
+            "",
+            Bytes::new(),
+            Some(&id),
+        )
         .await
 }
 
 async fn server_hooks_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/hooks",
         "server.hooks.read",
@@ -11237,7 +12259,8 @@ async fn server_hooks_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/hooks",
         "server.hooks.write",
@@ -11259,7 +12282,8 @@ async fn server_hooks_patch(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PATCH,
         &format!("/api/server/hooks/{id}"),
         "server.hooks.write",
@@ -11280,11 +12304,12 @@ async fn server_hooks_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/hooks/{id}"),
         "server.hooks.write",
@@ -11305,7 +12330,8 @@ async fn server_hooks_move(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/hooks/{id}/move"),
         "server.hooks.write",
@@ -11325,17 +12351,20 @@ async fn server_hooks_move(
 async fn server_op_get_resolvers(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/resolvers",
         "server.operations.read",
     )
     .await?;
-    let res = state.store_read("server.ops.resolvers.get", json!({})).await?;
+    let res = state
+        .store_read("server.ops.resolvers.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -11347,7 +12376,8 @@ async fn server_op_put_resolvers(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/resolvers",
         "server.operations.write",
@@ -11363,11 +12393,12 @@ async fn server_op_put_resolvers(
 async fn server_domain_forwards_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/domain-forwards",
         "server.operations.read",
@@ -11387,7 +12418,8 @@ async fn server_domain_forwards_create(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/domain-forwards",
         "server.operations.write",
@@ -11408,12 +12440,13 @@ async fn server_domain_forwards_delete(
     State(state): State<AppState>,
     Path(domain): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let dom = normalize_domain_name(&domain)?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/domain-forwards/{dom}"),
         "server.operations.write",
@@ -11433,12 +12466,13 @@ async fn server_domain_forwards_cert(
     State(state): State<AppState>,
     Path(domain): Path<String>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let dom = normalize_domain_name(&domain)?;
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         &format!("/api/server/domain-forwards/{dom}/certificate"),
         "server.operations.write",
@@ -11457,11 +12491,12 @@ async fn server_domain_forwards_cert(
 async fn server_role_profile_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/role-profile",
         "server.operations.read",
@@ -11481,7 +12516,8 @@ async fn server_role_profile_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/role-profile",
         "server.operations.write",
@@ -11489,7 +12525,11 @@ async fn server_role_profile_put(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "server.ops.role_profile.put", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "server.ops.role_profile.put",
+            Value::Object(parsed),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -11502,7 +12542,8 @@ async fn server_role_profile_review(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::POST,
         "/api/server/role-profile/review",
         "server.operations.read",
@@ -11521,11 +12562,12 @@ async fn server_role_profile_review(
 async fn server_service_selection_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/service-selection",
         "server.operations.read",
@@ -11545,7 +12587,8 @@ async fn server_service_selection_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/service-selection",
         "server.operations.write",
@@ -11565,11 +12608,12 @@ async fn server_service_selection_put(
 async fn server_system_mail_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/system-mail",
         "server.operations.read",
@@ -11589,7 +12633,8 @@ async fn server_system_mail_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/system-mail",
         "server.operations.write",
@@ -11605,17 +12650,20 @@ async fn server_system_mail_put(
 async fn server_panel_tls_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/panel-tls",
         "server.operations.read",
     )
     .await?;
-    let res = state.store_read("server.ops.panel_tls.get", json!({})).await?;
+    let res = state
+        .store_read("server.ops.panel_tls.get", json!({}))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -11627,7 +12675,8 @@ async fn server_panel_tls_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/panel-tls",
         "server.operations.write",
@@ -11643,11 +12692,12 @@ async fn server_panel_tls_put(
 async fn server_maintenance_schedule_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/maintenance-schedule",
         "server.operations.read",
@@ -11667,7 +12717,8 @@ async fn server_maintenance_schedule_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/maintenance-schedule",
         "server.operations.write",
@@ -11687,11 +12738,12 @@ async fn server_maintenance_schedule_put(
 async fn server_update_preferences_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>
+    meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
     let _caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::GET,
         "/api/server/update-preferences",
         "server.operations.read",
@@ -11711,7 +12763,8 @@ async fn server_update_preferences_put(
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
-        &headers, meta.as_deref(),
+        &headers,
+        meta.as_deref(),
         &Method::PUT,
         "/api/server/update-preferences",
         "server.operations.write",

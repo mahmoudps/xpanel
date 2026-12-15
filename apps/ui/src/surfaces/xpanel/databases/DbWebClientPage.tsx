@@ -109,40 +109,49 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
     void loadStatus(true)
   }, [loadStatus])
 
-  const signonReady = status?.signon.state === 'ready'
+  const signonState = status?.signon?.state ?? (status?.available ? 'ready' : 'unavailable')
+  const signonReason = status?.signon?.reason ?? null
+  const signonReady = signonState === 'ready'
   const needsPgDatabase = client === 'phppgadmin' && status?.databases === 0
   const canLaunch = signonReady && !needsPgDatabase && !launching && !loading
 
   const capabilityState: CapabilityState = useMemo(() => {
     if (!status) return error ? 'unavailable' : (page.disposition ?? 'verified')
-    if (status.signon.state === 'ready' && !needsPgDatabase) return 'verified'
-    if (status.signon.state === 'unavailable') return 'unavailable'
+    if (signonState === 'ready' && !needsPgDatabase) return 'verified'
+    if (signonState === 'unavailable') return 'unavailable'
     return 'host-gated'
-  }, [status, error, page.disposition, needsPgDatabase])
+  }, [status, error, page.disposition, signonState, needsPgDatabase])
 
   const signonLabel = useMemo(() => {
-    const s = status?.signon.state
-    if (s === 'ready') return td('webclient.ready')
-    if (s === 'not-installed') return td('webclient.notInstalled')
-    if (s === 'no-package') return td('webclient.noPackage')
-    if (s === 'not-configured') return td('webclient.notConfigured')
+    if (signonState === 'ready') return td('webclient.ready')
+    if (signonState === 'not-installed') return td('webclient.notInstalled')
+    if (signonState === 'no-package') return td('webclient.noPackage')
+    if (signonState === 'not-configured') return td('webclient.notConfigured')
     return t('common.unavailable')
-  }, [status, t, td])
+  }, [signonState, t, td])
 
   const steps = client === 'phpmyadmin' ? PMA_STEPS : PGADMIN_STEPS
   const failedIndex = useMemo(() => {
     if (!status) return -1
-    if (status.signon.reason === null) return steps.length
-    return steps.findIndex(step => step.reasons.includes(status.signon.reason ?? ''))
-  }, [status, steps])
+    if (signonReason === null) return signonState === 'ready' ? steps.length : -1
+    return steps.findIndex(step => step.reasons.includes(signonReason))
+  }, [status, signonReason, signonState, steps])
 
   const handleLaunch = async () => {
     if (!canLaunch) return
     setLaunching(true)
     setError(null)
     try {
-      const ticket = await requestDbWebClientSignon(client)
-      submitSignonPost(ticket.action, ticket.ticket)
+      const ticketRes = await requestDbWebClientSignon(client)
+      const action = ticketRes.action ?? ticketRes.data?.action
+      const ticket = ticketRes.ticket ?? ticketRes.data?.ticket
+      if (!action || !ticket) {
+        const msg = t('states.errorDefaultBody')
+        setError({ message: msg, unknownOutcome: false })
+        pushToast({ title: pageTitle, description: msg, tone: 'bad' })
+        return
+      }
+      submitSignonPost(action, ticket)
       pushToast({ title: pageTitle, description: td('webclient.launched'), tone: 'ok' })
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
@@ -202,7 +211,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
               subtitle={client === 'phpmyadmin' ? td('webclient.pmaSummary') : td('webclient.pgAdminSummary')}
               actions={
                 <StatusBadge
-                  tone={signonReady && !needsPgDatabase ? 'ok' : status?.signon.state === 'unavailable' ? 'neutral' : 'warn'}
+                  tone={signonReady && !needsPgDatabase ? 'ok' : signonState === 'unavailable' ? 'neutral' : 'warn'}
                   label={signonLabel}
                 />
               }
@@ -219,7 +228,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                 <div>
                   <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.packageStatus')}</dt>
                   <dd className="m-0 mt-1">
-                    {status?.installed === true ? (
+                    {(status?.installed ?? (status?.available ? true : null)) === true ? (
                       <StatusBadge tone="ok" label={t('common.yes')} />
                     ) : status?.installed === false ? (
                       <StatusBadge tone="warn" label={t('common.no')} />

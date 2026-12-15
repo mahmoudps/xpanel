@@ -25,7 +25,9 @@ pub struct DocumentSecurityHeaders {
 /// Computes CSP and Referrer-Policy headers for a rendered HTML document (`content-security-policy.ts`).
 pub fn document_security_headers(html: &str) -> DocumentSecurityHeaders {
     let handoff = html.contains(HANDOFF_MARKER);
-    let db_sign_on = DB_SIGN_ON_MARKERS.iter().any(|marker| html.contains(marker));
+    let db_sign_on = DB_SIGN_ON_MARKERS
+        .iter()
+        .any(|marker| html.contains(marker));
     DocumentSecurityHeaders {
         content_security_policy: if handoff || db_sign_on {
             CROSS_ORIGIN_FORM_CSP

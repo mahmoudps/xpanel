@@ -51,7 +51,10 @@ pub fn router() -> Router<AppState> {
             "/api/webmail/inbox/{uid}/flag",
             post(webmail_inbox_flag).patch(webmail_inbox_flag),
         )
-        .route("/api/webmail/inbox/{uid}/report", post(webmail_inbox_report))
+        .route(
+            "/api/webmail/inbox/{uid}/report",
+            post(webmail_inbox_report),
+        )
         .route(
             "/api/webmail/messages",
             get(webmail_messages_collection).post(webmail_messages_collection),
@@ -205,7 +208,10 @@ pub fn router() -> Router<AppState> {
             "/api/webmail/filters",
             get(webmail_filters).post(webmail_filters),
         )
-        .route("/api/webmail/filters/reorder", post(webmail_filters_reorder))
+        .route(
+            "/api/webmail/filters/reorder",
+            post(webmail_filters_reorder),
+        )
         .route("/api/webmail/filters/test", post(webmail_filters_test))
         .route(
             "/api/webmail/filters/{id}",
@@ -217,7 +223,10 @@ pub fn router() -> Router<AppState> {
             get(webmail_contacts).post(webmail_contacts),
         )
         .route("/api/webmail/contacts/export", get(webmail_contacts_export))
-        .route("/api/webmail/contacts/import", post(webmail_contacts_import))
+        .route(
+            "/api/webmail/contacts/import",
+            post(webmail_contacts_import),
+        )
         .route(
             "/api/webmail/contacts/{id}",
             get(webmail_contact_item)
@@ -356,10 +365,7 @@ fn validate_safe_filename(filename: &str) -> Result<(), ApiError> {
 }
 
 fn validate_resource_id(id: &str, what: &str) -> Result<(), ApiError> {
-    if !is_safe_bounded_text(id, 128)
-        || id.contains('/')
-        || id.contains('\\')
-        || id.contains("..")
+    if !is_safe_bounded_text(id, 128) || id.contains('/') || id.contains('\\') || id.contains("..")
     {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
@@ -439,13 +445,14 @@ async fn webmail_context(
         &["lang"],
         "webmail context accepts only an optional lang query parameter",
     )?;
-    if let Some(lang) = query.get("lang") {
-        if lang != "en" && lang != "ar" {
-            return Err(ApiError::unchanged(
-                ErrorCode::Validation,
-                "lang must be 'en' or 'ar'",
-            ));
-        }
+    if let Some(lang) = query.get("lang")
+        && lang != "en"
+        && lang != "ar"
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "lang must be 'en' or 'ar'",
+        ));
     }
     let result = state
         .mailbox_op(
@@ -496,10 +503,7 @@ async fn webmail_compose_draft(
         ApiError::unchanged(ErrorCode::Validation, "uid must be a positive integer")
     })?;
     let uid = parse_positive_uid(uid_raw)?;
-    let folder = query
-        .get("folder")
-        .map(String::as_str)
-        .unwrap_or("INBOX");
+    let folder = query.get("folder").map(String::as_str).unwrap_or("INBOX");
     validate_safe_folder_name(folder)?;
 
     let result = state
@@ -545,13 +549,13 @@ async fn webmail_inbox_list(
     if let Some(folder) = query.get("folder") {
         validate_safe_folder_name(folder)?;
     }
-    if let Some(offset) = query.get("offset") {
-        if offset.is_empty() || !offset.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(ApiError::unchanged(
-                ErrorCode::Validation,
-                "offset must be a non-negative integer",
-            ));
-        }
+    if let Some(offset) = query.get("offset")
+        && (offset.is_empty() || !offset.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "offset must be a non-negative integer",
+        ));
     }
     if let Some(limit) = query.get("limit") {
         let parsed: usize = limit.parse().map_err(|_| {
@@ -598,12 +602,16 @@ async fn webmail_inbox_read(
     let uid = parse_positive_uid(&uid_raw)?;
     let query = ensure_allowed_single_query(
         uri.query(),
-        &["folder"],
-        "inbox message read accepts only an optional folder parameter",
+        &["folder", "remoteImages"],
+        "inbox message read accepts only optional folder and remoteImages parameters",
     )?;
     if let Some(folder) = query.get("folder") {
         validate_safe_folder_name(folder)?;
     }
+    let remote_images = query
+        .get("remoteImages")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -613,6 +621,7 @@ async fn webmail_inbox_read(
                 "accountId": ctx.account_id,
                 "uid": uid,
                 "folder": query.get("folder"),
+                "remoteImages": remote_images,
             }),
         )
         .await?;
@@ -625,6 +634,7 @@ async fn webmail_inbox_delete(
     meta: Option<Extension<RequestMeta>>,
     Path(uid_raw): Path<String>,
     OriginalUri(uri): OriginalUri,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let path = format!("/api/webmail/inbox/{uid_raw}");
     let (caller, ctx) = require_mailbox(
@@ -637,7 +647,7 @@ async fn webmail_inbox_delete(
     )
     .await?;
     let uid = parse_positive_uid(&uid_raw)?;
-    let query = ensure_allowed_single_query(
+    let mut query = ensure_allowed_single_query(
         uri.query(),
         &["folder", "uidValidity", "confirm"],
         "inbox delete accepts only folder, uidValidity, and confirm",
@@ -645,18 +655,56 @@ async fn webmail_inbox_delete(
     if let Some(folder) = query.get("folder") {
         validate_safe_folder_name(folder)?;
     }
-    let uid_validity = query.get("uidValidity").ok_or_else(|| {
-        ApiError::unchanged(
+    let body_map = if body.is_empty() {
+        serde_json::Map::new()
+    } else {
+        let m = parse_json_object(&body)?;
+        reject_unknown_keys(
+            &m,
+            &["folder", "uidValidity", "confirm"],
+            "webmail inbox delete",
+        )?;
+        m
+    };
+    if let Some(folder) = body_map.get("folder").and_then(Value::as_str) {
+        validate_safe_folder_name(folder)?;
+        query
+            .entry("folder".to_owned())
+            .or_insert_with(|| folder.to_owned());
+    }
+    let uid_validity_str = if let Some(uv) = query.get("uidValidity") {
+        uv.clone()
+    } else if let Some(v) = body_map.get("uidValidity") {
+        if let Some(n) = v.as_u64() {
+            n.to_string()
+        } else if let Some(s) = v.as_str() {
+            s.to_owned()
+        } else {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "uidValidity must be a positive integer",
+            ));
+        }
+    } else {
+        return Err(ApiError::unchanged(
             ErrorCode::Validation,
-            "uidValidity query parameter is required",
-        )
-    })?;
-    let _ = parse_positive_uid(uid_validity).map_err(|_| {
+            "uidValidity is required",
+        ));
+    };
+    let _ = parse_positive_uid(&uid_validity_str).map_err(|_| {
         ApiError::unchanged(
             ErrorCode::Validation,
             "uidValidity must be a positive integer",
         )
     })?;
+    query
+        .entry("uidValidity".to_owned())
+        .or_insert(uid_validity_str);
+    if !query.contains_key("confirm")
+        && let Some(confirm) = body_map.get("confirm").and_then(Value::as_str)
+    {
+        query.insert("confirm".to_owned(), confirm.to_owned());
+    }
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -705,20 +753,44 @@ async fn webmail_inbox_move(
         "inbox move endpoint accepts no query parameters",
     )?;
     let uid = parse_positive_uid(&uid_raw)?;
-    let map = parse_json_object(&body)?;
+    let mut map = parse_json_object(&body)?;
     reject_unknown_keys(
         &map,
-        &["folder", "targetFolder", "uidValidity"],
+        &["from", "folder", "targetFolder", "uidValidity"],
         "webmail inbox move",
     )?;
-    if let Some(folder) = map.get("folder").and_then(Value::as_str) {
-        validate_safe_folder_name(folder)?;
+    let (source_opt, target) = if let Some(tf) = map.get("targetFolder").and_then(Value::as_str) {
+        let src = map
+            .get("folder")
+            .or_else(|| map.get("from"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        (src, tf.to_owned())
+    } else if let Some(from) = map.get("from").and_then(Value::as_str) {
+        let dst = map
+            .get("folder")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, "targetFolder or folder is required")
+            })?
+            .to_owned();
+        (Some(from.to_owned()), dst)
+    } else {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "targetFolder is required",
+        ));
+    };
+    if let Some(ref src) = source_opt {
+        validate_safe_folder_name(src)?;
     }
-    let target = map
-        .get("targetFolder")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "targetFolder is required"))?;
-    validate_safe_folder_name(target)?;
+    validate_safe_folder_name(&target)?;
+    if let Some(src) = source_opt {
+        map.insert("folder".to_owned(), Value::String(src));
+    } else {
+        map.remove("folder");
+    }
+    map.insert("targetFolder".to_owned(), Value::String(target));
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -761,7 +833,14 @@ async fn webmail_inbox_flag(
     let map = parse_json_object(&body)?;
     reject_unknown_keys(
         &map,
-        &["folder", "seen", "flagged", "answered", "flags", "uidValidity"],
+        &[
+            "folder",
+            "seen",
+            "flagged",
+            "answered",
+            "flags",
+            "uidValidity",
+        ],
         "webmail inbox flag",
     )?;
     if let Some(folder) = map.get("folder").and_then(Value::as_str) {
@@ -802,12 +881,34 @@ async fn webmail_inbox_report(
     .await?;
     ensure_no_query(uri.query(), "inbox report accepts no query parameters")?;
     let uid = parse_positive_uid(&uid_raw)?;
-    let map = parse_json_object(&body)?;
+    let mut map = parse_json_object(&body)?;
     reject_unknown_keys(
         &map,
-        &["folder", "classification", "reason", "uidValidity"],
+        &[
+            "from",
+            "folder",
+            "targetFolder",
+            "classification",
+            "reason",
+            "uidValidity",
+        ],
         "webmail inbox report",
     )?;
+    if let Some(from) = map.get("from").and_then(Value::as_str).map(str::to_owned) {
+        validate_safe_folder_name(&from)?;
+        if !map.contains_key("targetFolder")
+            && let Some(dst) = map.get("folder").and_then(Value::as_str).map(str::to_owned)
+        {
+            validate_safe_folder_name(&dst)?;
+            map.insert("targetFolder".to_owned(), Value::String(dst));
+        }
+        map.insert("folder".to_owned(), Value::String(from));
+    } else if let Some(folder) = map.get("folder").and_then(Value::as_str) {
+        validate_safe_folder_name(folder)?;
+    }
+    if let Some(tf) = map.get("targetFolder").and_then(Value::as_str) {
+        validate_safe_folder_name(tf)?;
+    }
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -846,8 +947,15 @@ async fn webmail_messages_collection(
     } else {
         &["email", "email_accounts", "email.send"]
     };
-    let (caller, ctx) =
-        require_mailbox(&state, &headers, meta.as_deref(), &method, "/api/webmail/messages", required).await?;
+    let (caller, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        "/api/webmail/messages",
+        required,
+    )
+    .await?;
     if method == Method::GET {
         let query = query_map_json(uri.query());
         let result = state
@@ -863,7 +971,10 @@ async fn webmail_messages_collection(
             .await?;
         Ok(json_response(result))
     } else {
-        ensure_no_query(uri.query(), "POST /api/webmail/messages accepts no query parameters")?;
+        ensure_no_query(
+            uri.query(),
+            "POST /api/webmail/messages accepts no query parameters",
+        )?;
         let parsed = parse_json_value(&body)?;
         let result = state
             .mailbox_op(
@@ -1262,7 +1373,10 @@ async fn webmail_search_index(
     )
     .await?;
     let op = if method == Method::POST {
-        ensure_no_query(uri.query(), "search-index rebuild accepts no query parameters")?;
+        ensure_no_query(
+            uri.query(),
+            "search-index rebuild accepts no query parameters",
+        )?;
         "webmail.search_index.rebuild"
     } else {
         "webmail.search_index.status"
@@ -1339,7 +1453,10 @@ async fn webmail_folders(
     )
     .await?;
     if method == Method::GET {
-        ensure_no_query(uri.query(), "webmail folders list accepts no query parameters")?;
+        ensure_no_query(
+            uri.query(),
+            "webmail folders list accepts no query parameters",
+        )?;
         let result = state
             .mailbox_op(
                 Some(&caller),
@@ -1352,10 +1469,21 @@ async fn webmail_folders(
             .await?;
         Ok(json_response(result))
     } else {
-        ensure_no_query(uri.query(), "webmail folder create accepts no query parameters")?;
+        ensure_no_query(
+            uri.query(),
+            "webmail folder create accepts no query parameters",
+        )?;
         let map = parse_json_object(&body)?;
-        reject_unknown_keys(&map, &["folder", "name", "parent", "subscribe"], "webmail folder create")?;
-        if let Some(name) = map.get("folder").or_else(|| map.get("name")).and_then(Value::as_str) {
+        reject_unknown_keys(
+            &map,
+            &["folder", "name", "parent", "subscribe"],
+            "webmail folder create",
+        )?;
+        if let Some(name) = map
+            .get("folder")
+            .or_else(|| map.get("name"))
+            .and_then(Value::as_str)
+        {
             validate_safe_folder_name(name)?;
         }
         let result = state
@@ -1391,7 +1519,11 @@ async fn webmail_folders_rename(
     .await?;
     ensure_no_query(uri.query(), "folder rename accepts no query parameters")?;
     let map = parse_json_object(&body)?;
-    reject_unknown_keys(&map, &["from", "to", "folder", "newName"], "webmail folder rename")?;
+    reject_unknown_keys(
+        &map,
+        &["from", "to", "folder", "newName"],
+        "webmail folder rename",
+    )?;
     for key in ["from", "to", "folder", "newName"] {
         if let Some(v) = map.get(key).and_then(Value::as_str) {
             validate_safe_folder_name(v)?;
@@ -1477,9 +1609,16 @@ async fn webmail_folders_subscription(
         &["email", "email_accounts", "email.read"],
     )
     .await?;
-    ensure_no_query(uri.query(), "folder subscription accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "folder subscription accepts no query parameters",
+    )?;
     let map = parse_json_object(&body)?;
-    reject_unknown_keys(&map, &["folder", "subscribed"], "webmail folder subscription")?;
+    reject_unknown_keys(
+        &map,
+        &["folder", "subscribed"],
+        "webmail folder subscription",
+    )?;
     let folder = map
         .get("folder")
         .and_then(Value::as_str)
@@ -1574,7 +1713,10 @@ async fn webmail_disk_usage_preview(
         &["email", "email_accounts", "email.disk_usage"],
     )
     .await?;
-    ensure_no_query(uri.query(), "disk-usage preview accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "disk-usage preview accepts no query parameters",
+    )?;
     let parsed = parse_json_value(&body)?;
     let result = state
         .mailbox_op(
@@ -1606,7 +1748,10 @@ async fn webmail_disk_usage_cleanup(
         &["email", "email_accounts", "email.disk_usage"],
     )
     .await?;
-    ensure_no_query(uri.query(), "disk-usage cleanup accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "disk-usage cleanup accepts no query parameters",
+    )?;
     let parsed = parse_json_value(&body)?;
     let result = state
         .mailbox_op(
@@ -1747,7 +1892,10 @@ async fn webmail_connect_devices_mobileconfig(
         &["email", "email_accounts"],
     )
     .await?;
-    ensure_no_query(uri.query(), "apple.mobileconfig accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "apple.mobileconfig accepts no query parameters",
+    )?;
     let agent_path = format!(
         "/accounts/{}/webmail/{}/connect-devices/apple.mobileconfig",
         ctx.account.username, ctx.mailbox
@@ -1834,7 +1982,10 @@ async fn webmail_dav_mobileconfig(
         &["email", "email_accounts", "email.calendars_contacts"],
     )
     .await?;
-    ensure_no_query(uri.query(), "dav-config mobileconfig accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "dav-config mobileconfig accepts no query parameters",
+    )?;
     let agent_path = format!(
         "/accounts/{}/webmail/{}/dav-config/apple.mobileconfig",
         ctx.account.username, ctx.mailbox
@@ -1865,7 +2016,10 @@ async fn webmail_forwarders(
         &["email", "email_accounts", "email_forwarders"],
     )
     .await?;
-    ensure_no_query(uri.query(), "webmail forwarders accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "webmail forwarders accepts no query parameters",
+    )?;
     if method == Method::GET {
         let result = state
             .mailbox_op(
@@ -2406,7 +2560,10 @@ async fn webmail_preferences(
         &[],
     )
     .await?;
-    ensure_no_query(uri.query(), "webmail preferences accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "webmail preferences accepts no query parameters",
+    )?;
     if method == Method::GET {
         let result = state
             .mailbox_op(
@@ -2512,7 +2669,14 @@ async fn webmail_identities(
         let map = parse_json_object(&body)?;
         reject_unknown_keys(
             &map,
-            &["name", "displayName", "email", "replyTo", "signOff", "isDefault"],
+            &[
+                "name",
+                "displayName",
+                "email",
+                "replyTo",
+                "signOff",
+                "isDefault",
+            ],
             "webmail identity",
         )?;
         let result = state
@@ -2570,7 +2734,14 @@ async fn webmail_identity_item(
         let map = parse_json_object(&body)?;
         reject_unknown_keys(
             &map,
-            &["name", "displayName", "email", "replyTo", "signOff", "isDefault"],
+            &[
+                "name",
+                "displayName",
+                "email",
+                "replyTo",
+                "signOff",
+                "isDefault",
+            ],
             "webmail identity",
         )?;
         let result = state
@@ -2597,7 +2768,16 @@ async fn webmail_vacation(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    webmail_autoresponder_impl(state, headers, meta.as_deref(), method, "/api/webmail/vacation", uri.query(), body).await
+    webmail_autoresponder_impl(
+        state,
+        headers,
+        meta.as_deref(),
+        method,
+        "/api/webmail/vacation",
+        uri.query(),
+        body,
+    )
+    .await
 }
 
 async fn webmail_autoresponder(
@@ -3072,11 +3252,12 @@ async fn webmail_contact_groups(
         &["email", "email_accounts", "email.calendars_contacts"],
     )
     .await?;
-    let parsed = if matches!(method, Method::POST | Method::PUT | Method::DELETE) && !body.is_empty() {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
+    let parsed =
+        if matches!(method, Method::POST | Method::PUT | Method::DELETE) && !body.is_empty() {
+            parse_json_value(&body)?
+        } else {
+            Value::Null
+        };
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -3116,7 +3297,10 @@ async fn webmail_contact_item_groups_put(
     )
     .await?;
     validate_resource_id(&id, "contact")?;
-    ensure_no_query(uri.query(), "contact groups update accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "contact groups update accepts no query parameters",
+    )?;
     let parsed = parse_json_value(&body)?;
     let result = state
         .mailbox_op(
@@ -3153,7 +3337,10 @@ async fn webmail_contact_group_item(
     )
     .await?;
     validate_resource_id(&name, "contact group")?;
-    ensure_no_query(uri.query(), "contact group mutation accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "contact group mutation accepts no query parameters",
+    )?;
     let parsed = if method == Method::PATCH && !body.is_empty() {
         parse_json_value(&body)?
     } else {
@@ -3454,7 +3641,10 @@ async fn webmail_calendar_events(
             .await?;
         Ok(json_response(result))
     } else {
-        ensure_no_query(uri.query(), "calendar event create accepts no query parameters")?;
+        ensure_no_query(
+            uri.query(),
+            "calendar event create accepts no query parameters",
+        )?;
         let parsed = parse_json_value(&body)?;
         let result = state
             .mailbox_op(
@@ -3493,7 +3683,10 @@ async fn webmail_calendar_event_item(
     .await?;
     validate_resource_id(&id, "calendar")?;
     validate_resource_id(&event_id, "calendar event")?;
-    ensure_no_query(uri.query(), "calendar event mutation accepts no query parameters")?;
+    ensure_no_query(
+        uri.query(),
+        "calendar event mutation accepts no query parameters",
+    )?;
     let parsed = if method == Method::DELETE {
         Value::Null
     } else {

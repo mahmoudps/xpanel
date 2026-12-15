@@ -124,7 +124,9 @@ pub fn save_team_password_link(
         None => now_iso(),
     };
     if parse_iso_ms(&exp, "expiresAt")? <= parse_iso_ms(&at, "now")? {
-        return Err(fail_validation("the password link must expire in the future"));
+        return Err(fail_validation(
+            "the password link must expire in the future",
+        ));
     }
     db.transaction(|tx| {
         let updated: Option<String> = tx
@@ -217,7 +219,11 @@ pub fn create_team_session(db: &Db, input: &NewTeamSession) -> Result<Option<Tea
     let login = assert_line(&input.login, 128, "login", false)?.to_ascii_lowercase();
     let token_hash = assert_sha256_hex(&input.token_hash, "tokenHash")?;
     let expected_ph = assert_argon2_hash(&input.expected_password_hash)?;
-    let ip = input.ip.as_deref().map(|s| assert_ip(s, "ip")).transpose()?;
+    let ip = input
+        .ip
+        .as_deref()
+        .map(|s| assert_ip(s, "ip"))
+        .transpose()?;
     let user_agent = input
         .user_agent
         .as_deref()
@@ -319,11 +325,7 @@ pub fn revoke_team_session(db: &Db, id: &str, now: Option<&str>) -> Result<()> {
     })
 }
 
-pub fn revoke_team_member_sessions(
-    db: &Db,
-    member_id: &str,
-    now: Option<&str>,
-) -> Result<usize> {
+pub fn revoke_team_member_sessions(db: &Db, member_id: &str, now: Option<&str>) -> Result<usize> {
     let mid = assert_id(member_id, "memberId")?;
     let at = match now {
         Some(n) => assert_iso_date(n, "now")?,

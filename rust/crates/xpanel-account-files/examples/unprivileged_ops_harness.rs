@@ -12,18 +12,18 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::ExitCode;
 
-use nix::fcntl::{open, OFlag};
-use nix::sys::stat::{umask, Mode};
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::{Mode, umask};
 use nix::unistd::geteuid;
 use serde_json::Value;
 use xpanel_account_files::error::HelperError;
 use xpanel_account_files::execute_dispatched_op;
 use xpanel_account_files::syscall::current_worker_telemetry;
+use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
-    HelperResponseEnvelope, ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, MAX_DIR_MODE,
+    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, HelperResponseEnvelope, MAX_DIR_MODE,
     MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDIN_BYTES, MAX_HELPER_STDOUT_BYTES,
 };
-use xpanel_core::ErrorCode;
 
 fn json_within_depth(v: &Value, depth: usize) -> bool {
     if depth > 8 {
