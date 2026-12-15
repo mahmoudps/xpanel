@@ -8,11 +8,11 @@ use xpanel_core::{
     ResourceLimits, ShellAccess, SiteType,
 };
 use xpanel_state::{
-    ApacheWorkers, CronJobState, DnsRecord, DnsRecordType, DnsZoneState, FpmSettings, IpOwnerKind,
-    IpRole, Ipv6Range, MailIpConfig, MailOutboundMode, MailRoutingState, MutationOptions,
-    NewAccount, NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList,
-    NewPlan, NewServiceUser, NginxWorkers, PhpSettings, ResellerAclList, ServerIpEntry,
-    ServerSettings, ServiceUserServices, StateStore, CertificateSource,
+    AcmeChallenge, ApacheWorkers, CertificateSource, DnsRecord, DnsRecordType, DnsZoneState,
+    FpmSettings, GenerationStatus, IpOwnerKind, IpRole, Ipv6Range, MailIpConfig, MailOutboundMode,
+    MailRoutingState, MutationOptions, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
+    NewDomainCustomConfig, NewFeatureList, NewPlan, NewServiceUser, NginxWorkers, PhpSettings,
+    ResellerAclList, ServerIpEntry, ServerSettings, ServiceUserServices, StateStore,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -667,6 +667,7 @@ fn reads_stage_json_shapes_directly() {
     let root = tmp.path();
     fs::create_dir_all(root.join("feature-lists")).unwrap();
     fs::create_dir_all(root.join("plans")).unwrap();
+    fs::create_dir_all(root.join("certificates")).unwrap();
     fs::create_dir_all(root.join("accounts/stageuser/domains")).unwrap();
 
     fs::write(
@@ -738,11 +739,73 @@ fn reads_stage_json_shapes_directly() {
     )
     .unwrap();
 
+    fs::write(
+        root.join("certificates/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "accountId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "names": ["stage.example.com"],
+            "source": "acme",
+            "challenge": "http-01",
+            "notBefore": null,
+            "notAfter": "2030-01-01T00:00:00.000Z",
+            "autoRenew": true,
+            "certPath": "/etc/ssl/stage.crt",
+            "keyPath": "/etc/ssl/stage.key",
+            "chainPath": null,
+            "fingerprintSha256": null,
+            "lastError": null,
+            "renewedAt": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("certificates/ffffffff-ffff-4fff-8fff-ffffffffffff.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "ffffffff-ffff-4fff-8fff-ffffffffffff",
+            "accountId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "names": ["*.stage.example.com"],
+            "source": "acme",
+            "challenge": "dns-01",
+            "notBefore": null,
+            "notAfter": "2030-01-01T00:00:00.000Z",
+            "autoRenew": true,
+            "certPath": "/etc/ssl/stage-wild.crt",
+            "keyPath": "/etc/ssl/stage-wild.key",
+            "chainPath": null,
+            "fingerprintSha256": null,
+            "lastError": null,
+            "renewedAt": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
     let store = StateStore::from_root(root);
     let snap = store.read_snapshot().expect("read stage snapshot");
     assert_eq!(snap.accounts.len(), 1);
     assert_eq!(snap.accounts[0].username, "stageuser");
     assert_eq!(snap.domains.len(), 1);
+    assert_eq!(snap.certificates.len(), 2);
+    assert_eq!(snap.certificates[0].challenge, Some(AcmeChallenge::Http01));
+    assert_eq!(snap.certificates[1].challenge, Some(AcmeChallenge::Dns01));
+    assert_eq!(
+        serde_json::to_string(&AcmeChallenge::Http01).unwrap(),
+        "\"http-01\""
+    );
+    assert_eq!(
+        serde_json::to_string(&AcmeChallenge::Dns01).unwrap(),
+        "\"dns-01\""
+    );
+    assert_eq!(
+        serde_json::from_str::<GenerationStatus>("\"rolled_back\"").unwrap(),
+        GenerationStatus::RolledBack
+    );
+    assert_eq!(
+        serde_json::to_string(&GenerationStatus::RolledBack).unwrap(),
+        "\"rolled_back\""
+    );
     assert_eq!(snap.ip_pool.as_ref().map(Vec::len), Some(1));
     assert_eq!(snap.uid_allocator.next_uid, 20_001);
 }

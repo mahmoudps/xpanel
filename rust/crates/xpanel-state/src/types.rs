@@ -1110,9 +1110,10 @@ pub enum CertificateSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum AcmeChallenge {
+    #[serde(rename = "http-01")]
     Http01,
+    #[serde(rename = "dns-01")]
     Dns01,
 }
 

@@ -16,6 +16,7 @@ pub enum GenerationStatus {
     Active,
     Superseded,
     Failed,
+    #[serde(rename = "rolled_back")]
     RolledBack,
 }
 

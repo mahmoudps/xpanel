@@ -330,4 +330,26 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn acme_challenge_type_serde_uses_hyphenated_names() {
+        assert_eq!(
+            serde_json::to_string(&AcmeChallengeType::Http01).unwrap(),
+            "\"http-01\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AcmeChallengeType::Dns01).unwrap(),
+            "\"dns-01\""
+        );
+        assert_eq!(
+            serde_json::from_str::<AcmeChallengeType>("\"http-01\"").unwrap(),
+            AcmeChallengeType::Http01
+        );
+        assert_eq!(
+            serde_json::from_str::<AcmeChallengeType>("\"dns-01\"").unwrap(),
+            AcmeChallengeType::Dns01
+        );
+        assert!(serde_json::from_str::<AcmeChallengeType>("\"http01\"").is_err());
+        assert!(serde_json::from_str::<AcmeChallengeType>("\"dns01\"").is_err());
+    }
 }
