@@ -22,7 +22,7 @@ export interface LifecycleCanaryTarget extends AccountIdentity { readonly [targe
 export interface NativeCanarySelection { readonly username: string | null }
 const refused: (reason: string) => never = reason => fail('PRECONDITION_FAILED', 'the scoped lifecycle account observation was not verified', { verificationRequired: true, reason })
 /** The held exchange enforces its own hold deadline; the canary bounds the guards around it and never cuts the exchange short. */
-export const LIFECYCLE_CANARY_DEADLINE_MS = (system.ACCOUNT_PROBE_HOLD_SECONDS + 15) * 1000
+export const LIFECYCLE_CANARY_DEADLINE_MS = (system.ACCOUNT_PROBE_HOLD_SECONDS + 45) * 1000
 const lifetime = (account: Account): string => JSON.stringify({ id: account.id, username: account.username, uid: account.uid, gid: account.gid,
   home: account.home, primaryDomain: account.primaryDomain, ownerId: account.ownerId, planId: account.planId, createdAt: account.createdAt })
 const commit = (meta: StateAuthorityMetadata): string => JSON.stringify({ revision: meta.revision, fence: meta.fencingToken, commit: meta.committedLeaseId ?? null })

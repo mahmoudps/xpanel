@@ -96,6 +96,7 @@ pub trait DesiredStateStore {
 pub mod atomic;
 pub mod extended;
 pub mod generation;
+pub mod lifecycle_admission;
 pub mod lock;
 pub mod store;
 pub mod types;

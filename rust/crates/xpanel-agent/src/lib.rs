@@ -24,12 +24,16 @@ pub mod terminal;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{watch, Semaphore};
 use xpanel_core::{ErrorCode, OsFamily, Result, XpanelError};
 use xpanel_os::{DefaultOsDetector, OsDetector, SupportedOs, SupportedOsId};
+use xpanel_state::lifecycle_admission::{
+    LifecycleAdmissionController, LifecycleAdmissionError, WriterAdmissionGuard,
+};
 
 use crate::account_files::{
     AccountFileRunner, DEFAULT_FILE_HELPER_BINARY, DEFAULT_FILE_WORKER_INCIDENT_DIR,
@@ -53,6 +57,8 @@ use crate::routes::{
 };
 use crate::state_store::FileDesiredStateStore;
 use crate::terminal::{TerminalSessionManager, DEFAULT_TERMINAL_PTY_HELPER};
+
+pub use crate::routes::AgentAppState as AgentState;
 
 pub const DEFAULT_AGENT_SOCKET_PATH: &str = "/run/xpanel/agent.sock";
 pub const DEFAULT_LIFECYCLE_UPGRADE_SOCK: &str = "/run/xpanel-lifecycle/upgrade.sock";
@@ -189,6 +195,31 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         .filter(|&v| v >= 1_000)
         .unwrap_or(DEFAULT_ROUTE_TIMEOUT_MS);
 
+    let admission = Arc::new(LifecycleAdmissionController::new());
+    let fenced = Arc::new(AtomicBool::new(false));
+    let _participant_handle = if should_start_lifecycle_participant(&admission) {
+        let fence_flag = fenced.clone();
+        Some(
+            admission
+                .start_participant(
+                    "agent",
+                    Some(Arc::new(move || {
+                        fence_flag.store(true, Ordering::SeqCst);
+                    })),
+                )
+                .map_err(|err| {
+                    xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!(
+                            "failed starting lifecycle-admission-v1 participant socket: {err:?}"
+                        ),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+
     let state = Arc::new(AgentAppState {
         service_token,
         allowed_peer_uids: allowed_peer_uids.clone(),
@@ -203,7 +234,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         terminal: terminal.clone(),
         backups,
         backup_root,
-        lifecycle,
+        lifecycle: lifecycle.clone(),
+        admission: admission.clone(),
+        fenced: fenced.clone(),
         inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
         route_timeout_ms,
     });
@@ -214,6 +247,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let bg_metrics = metrics;
     let bg_reconciler = reconciler;
     let bg_bandwidth = bandwidth;
+    let bg_admission = admission.clone();
+    let bg_fenced = fenced.clone();
+    let bg_lifecycle = lifecycle.clone();
     let mut metrics_shutdown = shutdown_rx.clone();
     let metrics_task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
@@ -221,6 +257,17 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
+                    if bg_fenced.load(Ordering::SeqCst) || bg_lifecycle.is_fenced() {
+                        tracing::debug!("metrics tick skipped: lifecycle fenced");
+                        continue;
+                    }
+                    let _writer_guard = match try_enter_writer_async(&bg_admission).await {
+                        Ok(guard) => guard,
+                        Err(err) => {
+                            tracing::debug!(error = ?err, "metrics tick skipped: writer admission unavailable");
+                            continue;
+                        }
+                    };
                     if let Err(err) = bg_metrics.collect_once().await {
                         tracing::debug!(error = %err, "host metrics sample skipped");
                     }
@@ -244,6 +291,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let bg_terminal = terminal.clone();
     let bg_db = db;
     let bg_store = store;
+    let bg_term_admission = admission;
+    let bg_term_fenced = fenced;
+    let bg_term_lifecycle = lifecycle;
     let mut term_shutdown = shutdown_rx.clone();
     let term_task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
@@ -251,6 +301,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
+                    if bg_term_fenced.load(Ordering::SeqCst) || bg_term_lifecycle.is_fenced() {
+                        continue;
+                    }
+                    let _writer_guard = match try_enter_writer_async(&bg_term_admission).await {
+                        Ok(guard) => guard,
+                        Err(_) => continue,
+                    };
                     let _ = bg_terminal
                         .revoke_unauthorized(bg_db.as_ref(), &bg_store)
                         .await;
@@ -286,7 +343,33 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     terminal.close_all().await;
     let _ = metrics_task.await;
     let _ = term_task.await;
+    drop(_participant_handle);
     serve_res
+}
+
+fn running_in_agent_systemd_unit() -> bool {
+    let Ok(cgroup) = fs::read_to_string("/proc/self/cgroup") else {
+        return false;
+    };
+    cgroup.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "0::/system.slice/xpanel-agent.service"
+            || trimmed.ends_with("/system.slice/xpanel-agent.service")
+    })
+}
+
+fn should_start_lifecycle_participant(admission: &LifecycleAdmissionController) -> bool {
+    admission.is_managed() && running_in_agent_systemd_unit()
+}
+
+async fn try_enter_writer_async(
+    admission: &Arc<LifecycleAdmissionController>,
+) -> std::result::Result<Option<WriterAdmissionGuard>, LifecycleAdmissionError> {
+    let adm = admission.clone();
+    match tokio::task::spawn_blocking(move || adm.try_enter_writer()).await {
+        Ok(res) => res,
+        Err(_) => Err(LifecycleAdmissionError::Busy),
+    }
 }
 
 fn detect_supported_os() -> Result<SupportedOs> {

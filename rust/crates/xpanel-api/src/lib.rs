@@ -58,6 +58,7 @@ use xpanel_db::repos::{
     },
 };
 use xpanel_db::{Db, NewAuditEntry};
+use xpanel_state::lifecycle_admission::{LifecycleAdmissionController, LifecyclePublicStatus};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
     AccountLimits, AccountPatch, BackupDestination, BackupSchedule, BackupSnapshotRecord,
@@ -139,6 +140,7 @@ pub struct AppState {
     pub store: Arc<StateStore>,
     pub agent: Arc<AgentClient>,
     pub hub: Arc<LiveEventHub>,
+    pub admission: Arc<LifecycleAdmissionController>,
     pub terminal_tickets: Arc<TerminalTickets>,
     pub terminal_registry: Arc<TerminalRegistry>,
     pub auth_cache: Arc<AuthRuntimeCache>,
@@ -211,6 +213,7 @@ impl AppState {
             store,
             agent,
             hub: Arc::new(LiveEventHub::new(ws::WS_MAX_HISTORY_LEN)),
+            admission: Arc::new(LifecycleAdmissionController::new()),
             terminal_tickets: Arc::new(TerminalTickets::default()),
             terminal_registry: Arc::new(TerminalRegistry::default()),
             auth_cache: Arc::new(AuthRuntimeCache::default()),
@@ -226,7 +229,7 @@ impl AppState {
     }
 
     pub fn with_entry_point(&self, entry_point: EntryPoint) -> Self {
-        Self::from_parts(
+        let mut copy = Self::from_parts(
             self.config.clone(),
             Some(entry_point),
             self.db.clone(),
@@ -234,7 +237,18 @@ impl AppState {
             self.agent.clone(),
             self.server_secret_val.as_ref().clone(),
             self.ingress_secret_val.as_ref().clone(),
-        )
+        );
+        copy.admission = self.admission.clone();
+        copy
+    }
+
+    pub fn with_admission(mut self, admission: Arc<LifecycleAdmissionController>) -> Self {
+        self.admission = admission;
+        self
+    }
+
+    pub fn lifecycle_public_status(&self) -> LifecyclePublicStatus {
+        self.admission.public_status()
     }
 
     pub fn server_secret(&self) -> &str {
@@ -1417,6 +1431,18 @@ impl AppState {
     ) -> std::result::Result<Value, ApiError> {
         if op == "catalog.visible" {
             return self.handle_catalog_visible(params).await;
+        }
+        if op == "lifecycle.status" || op == "server.upgrade.public_status" {
+            let adm = self.admission.clone();
+            let status = tokio::task::spawn_blocking(move || adm.public_status())
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(
+                        ErrorCode::ServiceUnavailable,
+                        "lifecycle status read failed",
+                    )
+                })?;
+            return Ok(serde_json::to_value(status).unwrap_or(Value::Null));
         }
         let store = self.store.clone();
         let op_owned = op.to_owned();
@@ -6276,6 +6302,43 @@ fn apply_security_headers(resp: &mut Response) {
     }
 }
 
+fn lifecycle_unavailable_response() -> Response {
+    let mut resp = Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "application/problem+json")
+        .header(header::RETRY_AFTER, "5")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from(
+            r#"{"error":"Lifecycle maintenance requires attention before this request can run."}"#,
+        ))
+        .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    apply_security_headers(&mut resp);
+    resp
+}
+
+async fn quarantined_request_handler(req: Request) -> Response {
+    let is_health_check = req.method() == Method::GET
+        && req.uri().path() == "/api/health"
+        && req.uri().query().is_none_or(|q| q.is_empty());
+    if is_health_check {
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(axum::body::Body::from(
+                r#"{"ok":true,"lifecycle":"quarantined","writable":false}"#,
+            ))
+            .unwrap_or_else(|_| StatusCode::OK.into_response());
+        apply_security_headers(&mut resp);
+        return resp;
+    }
+    lifecycle_unavailable_response()
+}
+
+pub fn build_quarantined_router() -> Router {
+    Router::new().fallback(quarantined_request_handler)
+}
+
 async fn inject_meta_and_security_headers(
     axum::extract::State(state): axum::extract::State<AppState>,
     mut req: Request,
@@ -6287,6 +6350,31 @@ async fn inject_meta_and_security_headers(
         .map(|ci| ci.0.ip());
     let method_str = req.method().as_str().to_owned();
     let path_str = req.uri().path().to_owned();
+    let is_health_check = req.method() == Method::GET
+        && path_str == "/api/health"
+        && req.uri().query().is_none_or(|q| q.is_empty());
+
+    let mut _writer_guard = None;
+    if !is_health_check && state.admission.is_managed() {
+        let adm_check = state.admission.clone();
+        let allowed = tokio::task::spawn_blocking(move || adm_check.assert_writes_allowed())
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false);
+        if !allowed {
+            return lifecycle_unavailable_response();
+        }
+        let adm_enter = state.admission.clone();
+        match tokio::task::spawn_blocking(move || adm_enter.try_enter_writer()).await {
+            Ok(Ok(guard)) => {
+                _writer_guard = guard;
+            }
+            _ => {
+                return lifecycle_unavailable_response();
+            }
+        }
+    }
+
     let is_cli_peer = req
         .extensions()
         .get::<RequestMeta>()
@@ -6387,6 +6475,90 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
+    let admission = Arc::new(LifecycleAdmissionController::new());
+    let is_systemd_api_unit = std::fs::read_to_string("/proc/self/cgroup")
+        .map(|s| s.trim() == "0::/system.slice/xpanel-api.service")
+        .unwrap_or(false);
+    let participant_handle = if admission.is_managed() && is_systemd_api_unit {
+        Some(
+            admission
+                .start_participant("api", None)
+                .map_err(|e| XpanelError::new(ErrorCode::PreconditionFailed, e.to_string()))?,
+        )
+    } else {
+        None
+    };
+
+    let quarantined = if admission.is_managed() {
+        let adm = admission.clone();
+        tokio::task::spawn_blocking(move || adm.assert_writes_allowed().is_err())
+            .await
+            .unwrap_or(true)
+    } else {
+        false
+    };
+
+    if quarantined {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let mut seen_ports = HashSet::new();
+        let mut handles = Vec::new();
+        for binding in &config.listeners {
+            if !seen_ports.insert(binding.addr.port()) {
+                return Err(XpanelError::new(
+                    ErrorCode::PreconditionFailed,
+                    "duplicate listener port in configuration",
+                ));
+            }
+            let listener = tokio::net::TcpListener::bind(binding.addr)
+                .await
+                .map_err(|e| {
+                    XpanelError::new(
+                        ErrorCode::PreconditionFailed,
+                        format!("failed to bind {} ({:?}): {e}", binding.addr, binding.entry_point),
+                    )
+                })?;
+            tracing::warn!(
+                entry_point = ?binding.entry_point,
+                addr = %binding.addr,
+                "xpanel-api quarantined HTTP listener ready"
+            );
+            let router = build_quarantined_router();
+            let mut rx = shutdown_rx.clone();
+            handles.push(tokio::spawn(async move {
+                let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+                let _ = axum::serve(listener, svc)
+                    .with_graceful_shutdown(async move {
+                        let _ = rx.changed().await;
+                    })
+                    .await;
+            }));
+        }
+
+        #[cfg(unix)]
+        {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+
+        let _ = shutdown_tx.send(true);
+        for h in handles {
+            let _ = h.await;
+        }
+        if let Some(participant) = participant_handle {
+            let _ = participant.close();
+        }
+        return Ok(());
+    }
+
     let server_secret = load_secret_from_opt_or_file(
         config.server_secret.as_deref(),
         &config.server_secret_file,
@@ -6427,7 +6599,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         agent.clone(),
         server_secret,
         ingress_secret,
-    );
+    )
+    .with_admission(admission);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     agent
@@ -6505,6 +6678,9 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     let _ = shutdown_tx.send(true);
     for h in handles {
         let _ = h.await;
+    }
+    if let Some(participant) = participant_handle {
+        let _ = participant.close();
     }
     Ok(())
 }

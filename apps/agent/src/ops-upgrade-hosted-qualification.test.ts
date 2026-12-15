@@ -146,7 +146,7 @@ describe('fixed native hosted UID composition', () => {
     const proof = await createNativeClosedRecoveryHostedUidQualification(capability, dispatch, closedScope() as never)
     seams.procCurrent.mockRejectedValueOnce(new Error('worker changed'))
     await expect(assertNativeHostedUidQualificationCurrent(proof, dispatch)).rejects.toThrow('worker changed')
-    const future = performance.now() + 60001; vi.spyOn(performance, 'now').mockReturnValue(future)
+    const future = performance.now() + 120001; vi.spyOn(performance, 'now').mockReturnValue(future)
     await expect(consumeNativeHostedUidQualification(proof, dispatch)).rejects.toThrow()
     await retireNativeHostedUidQualification(proof); expect(seams.procClose).toHaveBeenCalledOnce()
   })

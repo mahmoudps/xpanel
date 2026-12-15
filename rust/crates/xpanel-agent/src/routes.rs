@@ -4,12 +4,14 @@ use std::convert::Infallible;
 use std::fs;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::Router;
@@ -24,6 +26,9 @@ use uuid::Uuid;
 use xpanel_core::{ErrorCode, Limit, XpanelError};
 use xpanel_os::SupportedOs;
 use xpanel_peer_identity::KernelPeerCredentials;
+use xpanel_state::lifecycle_admission::{
+    LifecycleAdmissionController, LifecycleAdmissionError, WriterAdmissionGuard,
+};
 
 use crate::account_files::{parse_file_request, AccountFileRunner, RawFileBody};
 use crate::backups::{
@@ -87,6 +92,8 @@ pub struct AgentAppState {
     pub backups: Arc<BackupRunController>,
     pub backup_root: PathBuf,
     pub lifecycle: Arc<LifecycleClient>,
+    pub admission: Arc<LifecycleAdmissionController>,
+    pub fenced: Arc<AtomicBool>,
     pub inflight_semaphore: Arc<Semaphore>,
     pub route_timeout_ms: u64,
 }
@@ -590,6 +597,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/transfers/source/accounts/{username}/package/{id}/{artifact}",
             get(transfers_source_package_artifact_handler),
         )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            writer_admission_middleware,
+        ))
         .layer(DefaultBodyLimit::max(MAX_AGENT_BODY_BYTES));
 
     let streaming_routes = Router::new()
@@ -718,11 +729,54 @@ async fn require_account_or_mailbox_scope(
 }
 
 fn check_lifecycle_fence(state: &AgentAppState) -> Option<Response> {
-    if state.lifecycle.is_fenced() {
+    if state.fenced.load(Ordering::SeqCst) || state.lifecycle.is_fenced() {
         Some(AgentProblem::lifecycle_fenced())
     } else {
         None
     }
+}
+
+async fn acquire_writer_admission(
+    state: &AgentAppState,
+) -> std::result::Result<Option<WriterAdmissionGuard>, Response> {
+    if let Some(fenced) = check_lifecycle_fence(state) {
+        return Err(fenced);
+    }
+    let admission = state.admission.clone();
+    let entered = tokio::task::spawn_blocking(move || admission.try_enter_writer())
+        .await
+        .map_err(|_| AgentProblem::lifecycle_fenced())?;
+    match entered {
+        Ok(guard) => Ok(guard),
+        Err(LifecycleAdmissionError::Fenced) => Err(AgentProblem::lifecycle_fenced()),
+        Err(LifecycleAdmissionError::Busy) => Err(AgentProblem::lifecycle_busy()),
+        Err(_) => Err(AgentProblem::lifecycle_fenced()),
+    }
+}
+
+fn route_requires_writer_admission(method: &Method, path: &str) -> bool {
+    if path == "/health" || path == "/host/upgrade" || path.starts_with("/host/upgrade/") {
+        return false;
+    }
+    if path == "/metrics/collect" || path == "/nic/update" {
+        return true;
+    }
+    !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+async fn writer_admission_middleware(
+    State(state): State<Arc<AgentAppState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if !route_requires_writer_admission(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    let _writer_guard = match acquire_writer_admission(&state).await {
+        Ok(guard) => guard,
+        Err(resp) => return resp,
+    };
+    next.run(req).await
 }
 
 fn parse_json_body<T: DeserializeOwned>(body: &[u8], uri: &Uri) -> RouteResult<T> {

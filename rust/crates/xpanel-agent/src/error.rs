@@ -122,6 +122,21 @@ impl AgentProblem {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         resp
     }
+
+    pub fn lifecycle_busy() -> Response {
+        let payload = serde_json::json!({
+            "error": "Lifecycle maintenance is temporarily busy; retry shortly."
+        });
+        let mut resp = (StatusCode::SERVICE_UNAVAILABLE, payload.to_string()).into_response();
+        let headers = resp.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        resp
+    }
 }
 
 impl IntoResponse for AgentProblem {

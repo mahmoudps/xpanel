@@ -636,6 +636,19 @@ async fn authenticate_ws_subscriber(
     headers: &HeaderMap,
     meta: &RequestMeta,
 ) -> xpanel_core::Result<Option<EventSubscriber>> {
+    if state.admission.is_managed() {
+        let adm = state.admission.clone();
+        let allowed = tokio::task::spawn_blocking(move || adm.assert_writes_allowed())
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false);
+        if !allowed {
+            return Err(xpanel_core::XpanelError::new(
+                xpanel_core::ErrorCode::ServiceUnavailable,
+                "Lifecycle maintenance requires attention before this request can run.",
+            ));
+        }
+    }
     if state.config.require_secure_cookies
         && !state.is_verified_https_with_meta(headers, meta.is_tls, meta.cli_peer.is_some())
         && (state.entry_point.is_some()

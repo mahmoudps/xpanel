@@ -433,6 +433,25 @@ async fn handle_terminal_ws_upgrade_inner(
             .into_response();
     }
 
+    if state.admission.is_managed() {
+        let adm = state.admission.clone();
+        let allowed = tokio::task::spawn_blocking(move || adm.assert_writes_allowed())
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false);
+        if !allowed {
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header("content-type", "application/problem+json")
+                .header("retry-after", "5")
+                .header("cache-control", "no-store")
+                .body(axum::body::Body::from(
+                    r#"{"error":"Lifecycle maintenance requires attention before this request can run."}"#,
+                ))
+                .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+        }
+    }
+
     PENDING_TERMINAL_UPGRADES.fetch_add(1, Ordering::Relaxed);
     let identity = authenticate_terminal_identity(&state, &headers, &meta).await;
     PENDING_TERMINAL_UPGRADES.fetch_sub(1, Ordering::Relaxed);

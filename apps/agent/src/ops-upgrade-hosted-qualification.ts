@@ -27,7 +27,7 @@ const refuse = (reason: string): never => fail('PRECONDITION_FAILED', 'native ho
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const DATABASE = '/var/lib/xpanel/control.db'
 const STATE = '/var/lib/xpanel/state'
-// A package update restarts nginx or a pool in about a second; the second exchange shares the 60 s observation deadline.
+// A package update restarts nginx or a pool in about a second; the second exchange shares the 120 s observation deadline.
 const TRANSPORT_RETRY_DELAY_MS = 5000
 const STATE_PROPERTIES = ['Id', 'LoadState', 'ActiveState', 'SubState', 'ActiveEnterTimestampMonotonic', 'MemoryCurrent', 'CPUUsageNSec', 'NRestarts']
 const eligibleAccounts = (accounts: readonly Account[], domains: readonly Domain[]): Account[] => accounts.filter(account => {
@@ -111,7 +111,7 @@ async function ordinaryObservation(ownership: CoordinatorOwnershipCapability, re
   await assertNativeLifecyclePrerequisites(ownership)
   return withLifecycleWriterAdmission(() => {
     const admission = currentLifecycleWriterAdmission()
-    return work({ assertCurrent: () => withVisibleLifecycleWriterAdmission(admission, () => assertLifecycleWriterAdmissionHeld()), signal: AbortSignal.timeout(60000) })
+    return work({ assertCurrent: () => withVisibleLifecycleWriterAdmission(admission, () => assertLifecycleWriterAdmissionHeld()), signal: AbortSignal.timeout(120000) })
   })
 }
 
@@ -157,7 +157,7 @@ async function collectHostedObservation(ownership: CoordinatorOwnershipCapabilit
           const domain = source.domains.find(value => value.accountId === account.id && value.kind === 'primary')!
           const currentDomain = currentSnapshot.domains.find(value => value.accountId === account.id && value.kind === 'primary')!
           const domainDeadline = Math.min(...[domain, currentDomain].map(value => value.expiresAt === null ? Infinity : Date.parse(value.expiresAt)))
-          const signal = AbortSignal.any([authority.signal, AbortSignal.timeout(60000)])
+          const signal = AbortSignal.any([authority.signal, AbortSignal.timeout(120000)])
           const manifest = await journal.readManifest(generation.id)
           if (!manifest || manifest.generationId !== generation.id || manifest.filesChecksum !== generation.checksum) return refuse('generation_manifest_mismatch')
           // Desired state saved after the active generation (an unconverged change) is not what the hosted site serves.
@@ -248,7 +248,7 @@ export async function createNativeClosedRecoveryHostedUidQualification(ownership
     if (!result.process) return refuse('recovery_process_unpinned')
     await assertNativeClosedDatabaseRecoveryScopeHeld(scope); await assertNativeRootOperatorDispatchHeld(dispatch)
     const proof = Object.freeze({ ...result.proof }) as NativeHostedUidQualification
-    qualifications.set(proof, { active: true, consumed: false, processClosed: false, dispatch, captured: result, scope, ownership, expiresAt: result.observedMonotonic + 60000 })
+    qualifications.set(proof, { active: true, consumed: false, processClosed: false, dispatch, captured: result, scope, ownership, expiresAt: result.observedMonotonic + 120000 })
     try { await assertNativeHostedUidQualificationCurrent(proof, dispatch); return proof }
     catch (error) { await retireNativeHostedUidQualification(proof); captured = undefined; throw error }
   } catch (error) { await captured?.process?.close(); throw error }
