@@ -76,6 +76,8 @@ use crate::terminal::{TerminalSessionManager, TerminalTarget};
 pub const MAX_AGENT_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_AGENT_INFLIGHT_REQUESTS: usize = 32;
 pub const DEFAULT_ROUTE_TIMEOUT_MS: u64 = 15_000;
+pub const RECONCILE_ROUTE_TIMEOUT_MS: u64 = 180_000;
+pub const MIN_MANAGED_ACCOUNT_UID: u32 = 20_000;
 
 #[derive(Clone)]
 pub struct AgentAppState {
@@ -295,6 +297,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/host/accounts/{username}/rearrange",
             post(host_account_rearrange_handler).delete(host_account_rearrange_handler),
+        )
+        .route(
+            "/host/accounts/{username}/cleanup",
+            post(host_account_cleanup_handler),
         )
         .route(
             "/host/default-site/requests",
@@ -1145,15 +1151,19 @@ async fn reconcile_handler(
         account_id: parsed.account_id,
         reseller_id: parsed.reseller_id,
     });
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let outcome = state
-            .reconciler
-            .reconcile_async(parsed.force, &caller.actor, scope)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        revoke_inactive_terminals(&state).await;
-        Ok(json_response(StatusCode::OK, &outcome))
-    })
+    with_route_timeout(
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
+        uri.path().to_string(),
+        async move {
+            let outcome = state
+                .reconciler
+                .reconcile_async(parsed.force, &caller.actor, scope)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            revoke_inactive_terminals(&state).await;
+            Ok(json_response(StatusCode::OK, &outcome))
+        },
+    )
     .await
 }
 
@@ -1174,15 +1184,19 @@ async fn state_apply_handler(
         account_id: parsed.account_id,
         reseller_id: parsed.reseller_id,
     });
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let outcome = state
-            .reconciler
-            .reconcile_async(true, &caller.actor, scope)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        revoke_inactive_terminals(&state).await;
-        Ok(json_response(StatusCode::OK, &outcome))
-    })
+    with_route_timeout(
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
+        uri.path().to_string(),
+        async move {
+            let outcome = state
+                .reconciler
+                .reconcile_async(true, &caller.actor, scope)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            revoke_inactive_terminals(&state).await;
+            Ok(json_response(StatusCode::OK, &outcome))
+        },
+    )
     .await
 }
 
@@ -3866,6 +3880,220 @@ async fn host_account_rearrange_handler(
     ))
 }
 
+fn validate_cleanup_id(id: u32, kind: &str) -> xpanel_core::Result<()> {
+    if id < MIN_MANAGED_ACCOUNT_UID || id == 65_534 {
+        return Err(xpanel_err(
+            ErrorCode::Forbidden,
+            format!(
+                "refusing host cleanup for non-account Linux {kind} {id} (< {MIN_MANAGED_ACCOUNT_UID})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn host_account_cleanup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    if headers.contains_key("x-xpanel-principal-id") {
+        let _caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    } else {
+        let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    }
+    xpanel_core::validation::validate_username(&username)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if state
+        .store
+        .get_account_by_username(&username)
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .is_some()
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Conflict,
+                "refusing host cleanup while account remains in desired state",
+            ),
+            &uri,
+        ));
+    }
+
+    let parsed = parse_json_value(&body, &uri)?;
+    let requested_uid = parsed
+        .get("uid")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u32;
+    if requested_uid != 0 {
+        validate_cleanup_id(requested_uid, "uid").map_err(|e| RouteError::from_err(e, &uri))?;
+    }
+    let resolved_user = nix::unistd::User::from_name(&username).map_err(|e| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::PreconditionFailed, e.to_string()),
+            &uri,
+        )
+    })?;
+    let resolved_uid = if let Some(ref user) = resolved_user {
+        let raw_uid = user.uid.as_raw();
+        validate_cleanup_id(raw_uid, "uid").map_err(|e| RouteError::from_err(e, &uri))?;
+        Some(raw_uid)
+    } else {
+        None
+    };
+    let resolved_group = nix::unistd::Group::from_name(&username).map_err(|e| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::PreconditionFailed, e.to_string()),
+            &uri,
+        )
+    })?;
+    let resolved_gid = if let Some(ref grp) = resolved_group {
+        let raw_gid = grp.gid.as_raw();
+        validate_cleanup_id(raw_gid, "gid").map_err(|e| RouteError::from_err(e, &uri))?;
+        Some(raw_gid)
+    } else {
+        None
+    };
+    let effective_uid = resolved_uid.unwrap_or(requested_uid);
+
+    let home = parsed
+        .get("home")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !home.is_empty() && !crate::ports::is_account_home(&home, &username) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid account home"),
+            &uri,
+        ));
+    }
+
+    // 1. Stop any account-owned systemd units & slices
+    let mut stop_units: Vec<String> = Vec::new();
+    if effective_uid >= MIN_MANAGED_ACCOUNT_UID {
+        stop_units.push(format!("xpanel-{effective_uid}.slice"));
+        stop_units.push(format!("user-{effective_uid}.slice"));
+    }
+    if let Ok(rd) = std::fs::read_dir("/etc/systemd/system") {
+        let prefixes = [
+            format!("xpanel-php-fpm-{username}-"),
+            format!("xpanel-cron-{username}-"),
+            format!("xpanel-caldav-{username}."),
+            format!("xpanel-webdisk-{username}-"),
+            format!("xpanel-webdiskd-{username}-"),
+        ];
+        for entry in rd.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && prefixes.iter().any(|p| name.starts_with(p))
+            {
+                stop_units.push(name.to_string());
+            }
+        }
+    }
+    for u in &stop_units {
+        let _ = state
+            .executor
+            .run_command(&[
+                "/usr/bin/systemctl".to_string(),
+                "stop".to_string(),
+                "--".to_string(),
+                u.clone(),
+            ])
+            .await;
+        let _ = state
+            .executor
+            .run_command(&[
+                "/usr/bin/systemctl".to_string(),
+                "disable".to_string(),
+                "--".to_string(),
+                u.clone(),
+            ])
+            .await;
+    }
+
+    // 2. Drop account MariaDB databases & users
+    let prefix = format!("{username}_");
+    let mut sql_stmts = Vec::new();
+    if let Some(dbs) = parsed
+        .get("databases")
+        .and_then(serde_json::Value::as_array)
+    {
+        for d in dbs {
+            if let Some(name) = d.as_str()
+                && name.starts_with(&prefix)
+                && let Ok(stmts) = xpanel_os::db::drop_database(name)
+            {
+                sql_stmts.extend(stmts);
+            }
+        }
+    }
+    if let Some(db_users) = parsed.get("dbUsers").and_then(serde_json::Value::as_array) {
+        for u in db_users {
+            if let Some(name) = u.as_str()
+                && name.starts_with(&prefix)
+            {
+                for host in ["localhost", "127.0.0.1", "%"] {
+                    if let Ok(stmts) = xpanel_os::db::drop_user(name, host) {
+                        sql_stmts.extend(stmts);
+                    }
+                }
+            }
+        }
+    }
+    if !sql_stmts.is_empty() {
+        let _ = state
+            .executor
+            .run_action(&crate::executor::HostAction::Sql {
+                engine: "mariadb".to_string(),
+                statements: sql_stmts,
+            })
+            .await;
+    }
+
+    // 3. Clear disk quota, remove Linux user & group, and remove home directory
+    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
+        let _ = state
+            .executor
+            .run_command(&[
+                "/usr/sbin/setquota".to_string(),
+                "-u".to_string(),
+                username.clone(),
+                "0".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+                "/".to_string(),
+            ])
+            .await;
+    }
+    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/userdel").exists() {
+        let _ = state
+            .executor
+            .run_command(&["/usr/sbin/userdel".to_string(), username.clone()])
+            .await;
+    }
+    if resolved_gid.is_some() && std::path::Path::new("/usr/sbin/groupdel").exists() {
+        let _ = state
+            .executor
+            .run_command(&["/usr/sbin/groupdel".to_string(), username.clone()])
+            .await;
+    }
+    if !home.is_empty() && crate::ports::is_account_home(&home, &username) {
+        let _ = state.executor.remove_path(&home).await;
+    }
+
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "cleaned": true, "username": username }),
+    ))
+}
+
 async fn host_default_site_requests_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -4630,14 +4858,18 @@ async fn generation_rollback_handler(
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: GenerationRollbackBody = parse_optional_json_body(&body, &uri)?;
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let outcome = state
-            .reconciler
-            .rollback_to_generation(gen_id, &caller.actor, parsed.expected_revision)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        Ok(json_response(StatusCode::OK, &outcome))
-    })
+    with_route_timeout(
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
+        uri.path().to_string(),
+        async move {
+            let outcome = state
+                .reconciler
+                .rollback_to_generation(gen_id, &caller.actor, parsed.expected_revision)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            Ok(json_response(StatusCode::OK, &outcome))
+        },
+    )
     .await
 }
 
@@ -6861,8 +7093,9 @@ async fn host_task_run_handler(
 mod tests {
     use super::{
         AccountUsageQuery, AgentAppState, MAX_AGENT_INFLIGHT_REQUESTS, database_dump_handler,
-        host_account_usage_handler, host_workspace_account_folders_handler,
-        require_account_or_mailbox_scope,
+        host_account_cleanup_handler, host_account_usage_handler,
+        host_workspace_account_folders_handler, require_account_or_mailbox_scope,
+        validate_cleanup_id,
     };
     use crate::backups::BackupRunController;
     use crate::db_adapter::SqliteAgentDb;
@@ -6876,6 +7109,7 @@ mod tests {
     use crate::terminal::{DEFAULT_TERMINAL_PTY_HELPER, TerminalSessionManager};
     use axum::extract::{Extension, Path, Query, State};
     use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+    use bytes::Bytes;
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -7430,6 +7664,147 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("root allowed on global folders: {}", e.err));
         assert_eq!(root_resp.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn host_account_cleanup_rejects_system_paths_reserved_names_and_low_uids() {
+        let dir = std::env::temp_dir().join(format!(
+            "xpanel-cleanup-guard-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, _raw_db) = test_state(&dir);
+
+        let uid = unsafe { libc::geteuid() };
+        let mut allowed_uids = BTreeSet::new();
+        allowed_uids.insert(uid);
+        let peer = VerifiedRequestPeer {
+            peer: KernelPeerCredentials {
+                pid: 1,
+                uid,
+                gid: unsafe { libc::getegid() },
+            },
+            allowed_uids,
+        };
+
+        let mut svc_headers = HeaderMap::new();
+        svc_headers.insert(
+            "x-xpanel-agent-token",
+            HeaderValue::from_static("test-svc-token"),
+        );
+
+        for reserved in ["root", "bin", "sys", "xpanel"] {
+            let err = host_account_cleanup_handler(
+                State(state.clone()),
+                Some(Extension(peer.clone())),
+                svc_headers.clone(),
+                format!("/host/accounts/{reserved}/cleanup")
+                    .parse()
+                    .unwrap(),
+                Path(reserved.to_string()),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.err.code,
+                ErrorCode::Validation,
+                "reserved username {reserved} must fail validation"
+            );
+        }
+
+        for bad_home in ["/etc", "/root", "/tmp/charlie"] {
+            let payload = serde_json::json!({ "uid": 20050, "home": bad_home }).to_string();
+            let err = host_account_cleanup_handler(
+                State(state.clone()),
+                Some(Extension(peer.clone())),
+                svc_headers.clone(),
+                "/host/accounts/charlie/cleanup".parse().unwrap(),
+                Path("charlie".to_string()),
+                Bytes::from(payload),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.err.code,
+                ErrorCode::Validation,
+                "bad home {bad_home} must fail validation"
+            );
+        }
+
+        // Low UID supplied in payload (< 20000) is forbidden
+        let low_uid_err = host_account_cleanup_handler(
+            State(state.clone()),
+            Some(Extension(peer.clone())),
+            svc_headers.clone(),
+            "/host/accounts/charlie/cleanup".parse().unwrap(),
+            Path("charlie".to_string()),
+            Bytes::from_static(br#"{"uid":1000,"home":"/home/charlie"}"#),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(low_uid_err.err.code, ErrorCode::Forbidden);
+
+        // UID guard rejects all non-account Linux IDs (< 20000 and nobody=65534)
+        assert_eq!(
+            validate_cleanup_id(0, "uid").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            validate_cleanup_id(1000, "uid").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            validate_cleanup_id(65534, "uid").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert!(validate_cleanup_id(20001, "uid").is_ok());
+
+        // Non-root principal header is denied 403 even with valid service token
+        let mut user_headers = svc_headers.clone();
+        user_headers.insert(
+            "x-xpanel-principal-id",
+            HeaderValue::from_static("55555555-5555-4555-8555-555555555555"),
+        );
+        let non_root_err = host_account_cleanup_handler(
+            State(state.clone()),
+            Some(Extension(peer.clone())),
+            user_headers,
+            "/host/accounts/charlie/cleanup".parse().unwrap(),
+            Path("charlie".to_string()),
+            Bytes::from_static(br#"{"uid":20050,"home":"/home/charlie"}"#),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(non_root_err.err.code, ErrorCode::Forbidden);
+
+        // Account still present in desired state (alice) is refused with Conflict
+        let conflict_err = host_account_cleanup_handler(
+            State(state.clone()),
+            Some(Extension(peer.clone())),
+            svc_headers.clone(),
+            "/host/accounts/alice/cleanup".parse().unwrap(),
+            Path("alice".to_string()),
+            Bytes::from_static(br#"{"uid":20050,"home":"/home/alice"}"#),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(conflict_err.err.code, ErrorCode::Conflict);
+
+        // Internal control-plane call (without principal header, valid service token + peer) succeeds cleanly
+        let ok_resp = host_account_cleanup_handler(
+            State(state),
+            Some(Extension(peer)),
+            svc_headers,
+            "/host/accounts/charlie/cleanup".parse().unwrap(),
+            Path("charlie".to_string()),
+            Bytes::from_static(br#"{"uid":20050,"home":"/home/charlie"}"#),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("control-plane cleanup failed: {}", e.err));
+        assert_eq!(ok_resp.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

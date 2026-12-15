@@ -3388,3 +3388,147 @@ async fn personal_preferences_put_returns_full_view_with_choices_and_revision() 
     assert!(put_body["choices"]["locales"].is_array());
     assert!(put_body["choices"]["timeZones"].is_array());
 }
+
+#[tokio::test]
+async fn reseller_account_delete_invokes_host_cleanup_with_control_plane_authority() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let sock_path = fix._sandbox.root.join("cleanup-test-agent.sock");
+    let listener = tokio::net::UnixListener::bind(&sock_path).expect("bind test unix socket");
+
+    let recorded_requests = Arc::new(tokio::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let rec_clone = recorded_requests.clone();
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_clone = fail_next.clone();
+
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let rec = rec_clone.clone();
+            let fail_flag = fail_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let req_line = raw.lines().next().unwrap_or("").to_string();
+                rec.lock().await.push((req_line, raw));
+
+                let (status, body) = if fail_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    (
+                        "500 Internal Server Error",
+                        r#"{"code":"PRECONDITION_FAILED","detail":"cleanup forced failure"}"#,
+                    )
+                } else {
+                    ("200 OK", r#"{"cleaned":true}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let mut cfg = fix.base_state.config.clone();
+    cfg.agent_socket_path = sock_path.clone();
+    let agent = Arc::new(
+        AgentClient::new(sock_path, "phase4b-agent-token-32-bytes-minimum!".into())
+            .unwrap()
+            .with_strict_ownership(false),
+    );
+    let custom_state = AppState::from_parts(
+        cfg,
+        Some(EntryPoint::Xwhm),
+        fix.base_state.db.clone(),
+        fix.base_state.store.clone(),
+        agent,
+        SERVER_SECRET.into(),
+        Some(INGRESS_SECRET.into()),
+    );
+    let xwhm_router = build_router(custom_state);
+
+    let (rb_st, rb_cookie_opt, rb_csrf_opt, _) =
+        login_portal(&xwhm_router, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    assert_eq!(rb_st, StatusCode::OK);
+    let rb_cookie = rb_cookie_opt.unwrap();
+    let rb_csrf = rb_csrf_opt.unwrap();
+
+    // Create two accounts owned by reseller_b
+    for (uname, domain) in [
+        ("rdelacct", "rdelacct.example.test"),
+        ("rdelerr", "rdelerr.example.test"),
+    ] {
+        let (cr_st, cr_body) = authed_request(
+            &xwhm_router,
+            EntryPoint::Xwhm,
+            Method::POST,
+            "/api/accounts",
+            &rb_cookie,
+            Some(&rb_csrf),
+            Some(json!({
+                "username": uname,
+                "primaryDomain": domain,
+                "planId": fix.reseller_b_plan_id,
+                "contactEmail": format!("{uname}@example.test"),
+                "password": TEST_PASSWORD
+            })),
+        )
+        .await;
+        assert_eq!(cr_st, StatusCode::CREATED, "create {uname}: {cr_body}");
+    }
+
+    // Reseller deletes rdelacct -> cleanup must be invoked WITHOUT reseller x-xpanel-principal-id
+    let (del_st, del_body) = authed_request(
+        &xwhm_router,
+        EntryPoint::Xwhm,
+        Method::DELETE,
+        "/api/accounts/rdelacct",
+        &rb_cookie,
+        Some(&rb_csrf),
+        Some(json!({ "confirmUsername": "rdelacct" })),
+    )
+    .await;
+    assert_eq!(del_st, StatusCode::OK, "delete rdelacct: {del_body}");
+
+    let reqs = recorded_requests.lock().await;
+    assert_eq!(reqs.len(), 1, "expected 1 cleanup request, got {reqs:?}");
+    assert!(
+        reqs[0]
+            .0
+            .starts_with("POST /host/accounts/rdelacct/cleanup "),
+        "unexpected request line: {}",
+        reqs[0].0
+    );
+    assert!(
+        !reqs[0]
+            .1
+            .to_ascii_lowercase()
+            .contains("x-xpanel-principal-id:"),
+        "cleanup must NOT forward reseller principal id: {}",
+        reqs[0].1
+    );
+    drop(reqs);
+
+    // When agent cleanup fails, DELETE /api/accounts/{id} must surface the error honestly
+    fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (fail_st, fail_body) = authed_request(
+        &xwhm_router,
+        EntryPoint::Xwhm,
+        Method::DELETE,
+        "/api/accounts/rdelerr",
+        &rb_cookie,
+        Some(&rb_csrf),
+        Some(json!({ "confirmUsername": "rdelerr" })),
+    )
+    .await;
+    assert_eq!(
+        fail_st,
+        StatusCode::PRECONDITION_FAILED,
+        "cleanup failure must be surfaced: {fail_body}"
+    );
+
+    server_task.abort();
+}

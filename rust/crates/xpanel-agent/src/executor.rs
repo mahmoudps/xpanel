@@ -59,6 +59,17 @@ pub enum HostAction {
         unit: String,
     },
     SystemdDaemonReload,
+    EnsureGroup {
+        name: String,
+        gid: u32,
+    },
+    EnsureUser {
+        name: String,
+        uid: u32,
+        gid: u32,
+        home: String,
+        shell: String,
+    },
     EnsureDir {
         path: String,
         mode: u32,
@@ -196,6 +207,13 @@ impl LinuxHostExecutor {
         };
 
         let mut cmd = Command::new(&actual_argv[0]);
+        if matches!(
+            actual_argv[0].as_str(),
+            "/usr/bin/systemctl" | "/bin/systemctl"
+        ) && !actual_argv.iter().any(|arg| arg == "--no-ask-password")
+        {
+            cmd.arg("--no-ask-password");
+        }
         cmd.args(&actual_argv[1..])
             .env_clear()
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -610,6 +628,111 @@ impl LinuxHostExecutor {
                 }
                 Ok(())
             }
+            HostAction::EnsureGroup { name, gid } => {
+                if !is_valid_username(name) || *gid < 1000 {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        "EnsureGroup requires valid account group name and gid >= 1000",
+                    ));
+                }
+                if let Some(existing_gid) = lookup_gid(name) {
+                    if existing_gid != *gid {
+                        return Err(xpanel_err(
+                            ErrorCode::Conflict,
+                            format!(
+                                "group {name} already exists with gid {existing_gid} (expected {gid})"
+                            ),
+                        ));
+                    }
+                    return Ok(());
+                }
+                let res = self
+                    .run_command(&[
+                        "/usr/sbin/groupadd".to_string(),
+                        "-g".to_string(),
+                        gid.to_string(),
+                        name.clone(),
+                    ])
+                    .await?;
+                if !res.ok {
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("groupadd {name} failed: {}", res.stderr.trim()),
+                    ));
+                }
+                Ok(())
+            }
+            HostAction::EnsureUser {
+                name,
+                uid,
+                gid,
+                home,
+                shell,
+            } => {
+                if !is_valid_username(name)
+                    || *uid < 1000
+                    || *gid < 1000
+                    || !crate::ports::is_account_home(home, name)
+                    || !shell.starts_with('/')
+                    || shell.contains("..")
+                {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        "EnsureUser requires valid account identity, home, and shell",
+                    ));
+                }
+                if let Some((existing_uid, existing_gid, existing_shell)) = lookup_passwd_user(name)
+                {
+                    if existing_uid != *uid || existing_gid != *gid {
+                        return Err(xpanel_err(
+                            ErrorCode::Conflict,
+                            format!(
+                                "user {name} exists with {existing_uid}:{existing_gid} (expected {uid}:{gid})"
+                            ),
+                        ));
+                    }
+                    if existing_shell != *shell {
+                        let res = self
+                            .run_command(&[
+                                "/usr/sbin/usermod".to_string(),
+                                "-s".to_string(),
+                                shell.clone(),
+                                name.clone(),
+                            ])
+                            .await?;
+                        if !res.ok {
+                            return Err(xpanel_err(
+                                ErrorCode::PreconditionFailed,
+                                format!("usermod {name} failed: {}", res.stderr.trim()),
+                            ));
+                        }
+                    }
+                    return Ok(());
+                }
+                let res = self
+                    .run_command(&[
+                        "/usr/sbin/useradd".to_string(),
+                        "-u".to_string(),
+                        uid.to_string(),
+                        "-g".to_string(),
+                        gid.to_string(),
+                        "-d".to_string(),
+                        home.clone(),
+                        "-s".to_string(),
+                        shell.clone(),
+                        "-M".to_string(),
+                        "-N".to_string(),
+                        name.clone(),
+                    ])
+                    .await?;
+                if !res.ok {
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("useradd {name} failed: {}", res.stderr.trim()),
+                    ));
+                }
+                Ok(())
+            }
             HostAction::EnsureDir {
                 path,
                 mode,
@@ -691,7 +814,31 @@ impl LinuxHostExecutor {
                 }
                 Ok(())
             }
-            HostAction::Sql { .. } => Ok(()),
+            HostAction::Sql { engine, statements } => {
+                if statements.is_empty() || engine != "mariadb" {
+                    return Ok(());
+                }
+                let bin = ["/usr/bin/mariadb", "/usr/bin/mysql", "/bin/mysql"]
+                    .into_iter()
+                    .find(|p| Path::new(p).exists());
+                let Some(bin) = bin else {
+                    return Ok(());
+                };
+                let mut argv = vec![bin.to_string()];
+                if Path::new("/etc/xpanel/mariadb-admin.cnf").exists() {
+                    argv.push("--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf".to_string());
+                }
+                let sql_batch = statements.join("\n");
+                argv.extend(["--batch".to_string(), "-e".to_string(), sql_batch]);
+                let res = self.run_command(&argv).await?;
+                if !res.ok {
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("mariadb reconcile sql failed: {}", res.stderr.trim()),
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -805,11 +952,18 @@ fn resolve_owner_group(owner: &str, group: &str) -> Result<(u32, u32)> {
 }
 
 fn lookup_uid(name: &str) -> Option<u32> {
+    lookup_passwd_user(name).map(|(uid, _, _)| uid)
+}
+
+fn lookup_passwd_user(name: &str) -> Option<(u32, u32, String)> {
     let content = fs::read_to_string("/etc/passwd").ok()?;
     for line in content.lines() {
         let parts: Vec<&str> = line.split(':').collect();
-        if parts.len() >= 3 && parts[0] == name {
-            return parts[2].parse().ok();
+        if parts.len() >= 7
+            && parts[0] == name
+            && let (Ok(uid), Ok(gid)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>())
+        {
+            return Some((uid, gid, parts[6].to_string()));
         }
     }
     None

@@ -1,0 +1,3081 @@
+//! Full Linux host configuration compiler for `xpanel-agent` reconciliation.
+//! Compiles desired state (`StateSnapshot`) into atomic host config files, config tests,
+//! pre-actions, and post-actions using `xpanel-os` renderers and canonical system templates.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use xpanel_core::{
+    AccountStatus, Engine, Limit, OsFamily, PhpHandler, ResourceLimits, Result, ShellAccess,
+    SiteType,
+};
+use xpanel_os::dns::render_bind_zone;
+use xpanel_os::profiles::profile_for_supported_os;
+use xpanel_os::systemd::{CronJobInput, cron_unit_names, render_cron_units};
+use xpanel_os::types::{
+    AccountRenderExt, Certificate, CertificateSource, Domain, HostAction as OsHostAction,
+    ServerSettings, XpanelOsProfile,
+};
+use xpanel_os::web::{
+    NginxSiteOptions, PanelRedirect, account_probe_paths, default_site_file, nginx_config_test,
+    nginx_edge_dirs, nginx_site_file, render_nginx_main,
+};
+use xpanel_os::web_backend::{
+    ApacheMpmOptions, ApacheVhostOptions, FpmPoolOptions, PhpIsolationOptions, apache_config_test,
+    apache_log_dirs, apache_mpm_file, fpm_config_test, fpm_instance_dirs, fpm_paths,
+    render_apache_base, render_apache_post_vhost_include, render_apache_vhosts, render_fpm_master,
+    render_fpm_pool,
+};
+use xpanel_os::{SupportedOs, ZoneRecord, ZoneRecordType, db as os_db};
+
+use crate::executor::{ConfigTestSpec, HostAction};
+use crate::ports::{
+    AccountRecord, DomainRecord, IpPoolEntry, ServerSettingsRecord, ServiceUserRecord,
+    StateSnapshot,
+};
+use crate::reconciler::{CompiledGeneration, RenderedConfigFile};
+use crate::state_store::read_json_if_exists;
+
+const SYMLINK_SYSCTL_PATH: &str = "/etc/sysctl.d/90-xpanel-symlink-protection.conf";
+const DEFAULT_JAIL_SHELL: &str = "/opt/xpanel/bin/jailshell";
+const ACCOUNT_PROBE_ASSET_DIR: &str = "/etc/xpanel/account-probe";
+const ACCOUNT_PROBE_ASSET: &str = "/etc/xpanel/account-probe/probe.php";
+const ACCOUNT_PROBE_RUNTIME: &str = "/run/xpanel-account-probe";
+const RUNTIME_CONFIG_ROOT: &str = "/etc/xpanel/runtime";
+const DAV_LAUNCHER_PATH: &str = "/etc/xpanel/runtime/dav-radicale.py";
+const WEBDISK_SOCKET_DIR: &str = "/run/xpanel-webdisk";
+const WEBDISK_BACKEND_DIR: &str = "/run/xpanel-webdiskd";
+const CALDAV_SOCKET_DIR: &str = "/run/xpanel-caldav";
+const DAV_ACCESS_LOG: &str = "/var/log/nginx/xpanel-dav.access.log";
+const DAV_INGRESS_INCLUDE: &str = "/etc/nginx/xpanel-management/ingress-secret.conf";
+const WEB_STATUS_TOKEN_PATH: &str = "/var/lib/xpanel/svc/web-status-token";
+const API_ENV_PATH: &str = "/etc/xpanel/api.env";
+const OPENDKIM_SIGNING_PATH: &str = "/etc/opendkim/signing.json";
+const PURE_FTPD_PASSWD_FILE: &str = "/etc/pure-ftpd/pureftpd.passwd";
+const PURE_FTPD_PDB_FILE: &str = "/etc/pure-ftpd/pureftpd.pdb";
+const PURE_FTPD_CONF_DIR: &str = "/etc/pure-ftpd/conf";
+const PURE_FTPD_CONF_FILE: &str = "/etc/pure-ftpd/pure-ftpd.conf";
+const MARIADB_SERVER_BINARY: &str = "/usr/sbin/mariadbd";
+
+const ACCOUNT_PROBE_PHP: &str = r#"<?php
+declare(strict_types=1);
+function unverified(): void { http_response_code(503); echo "unverified\n"; exit; }
+$challenge = $_SERVER['XPANEL_PROBE_CHALLENGE'] ?? '';
+$binding = $_SERVER['XPANEL_PROBE_BINDING'] ?? '';
+if (!is_string($challenge) || !is_string($binding) || !preg_match('/\A[a-f0-9]{64}\z/D', $challenge) || !preg_match('/\A[a-f0-9]{64}\z/D', $binding)) unverified();
+if (($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__ || ($_SERVER['DOCUMENT_ROOT'] ?? '') !== __DIR__) unverified();
+// No tenant prepend/append or per-directory configuration is accepted for this request.
+if ((string)ini_get('auto_prepend_file') !== '' || (string)ini_get('auto_append_file') !== '' || (string)ini_get('user_ini.filename') !== '' || filter_var(ini_get('opcache.enable'), FILTER_VALIDATE_BOOLEAN)) unverified();
+$stream = @stream_socket_client('unix://' . __DIR__ . '/runtime/callback.sock', $errno, $error, 2.0, STREAM_CLIENT_CONNECT);
+if (!is_resource($stream)) unverified();
+try {
+    stream_set_timeout($stream, 45);
+    $line = json_encode(['schemaVersion' => 1, 'challenge' => $challenge, 'binding' => $binding], JSON_UNESCAPED_SLASHES);
+    if (!is_string($line) || strlen($line) > 256) unverified();
+    $line .= "\n"; $offset = 0;
+    while ($offset < strlen($line)) {
+        $written = @fwrite($stream, substr($line, $offset));
+        if (!is_int($written) || $written < 1) unverified();
+        $offset += $written;
+    }
+    $prefix = 'XPANEL-PROBE/1 ' . $challenge . "\n";
+    http_response_code(200);
+    header('Content-Type: text/plain'); header('Cache-Control: no-store');
+    header('X-XPanel-Probe-Challenge: ' . $challenge);
+    header('Content-Length: ' . (string)(strlen($prefix) + 5));
+    echo $prefix; flush();
+    $release = @fgets($stream, 16);
+    if ($release !== "release\n") exit;
+    echo "done\n"; flush();
+} finally { fclose($stream); }
+"#;
+
+const DAV_LAUNCHER_SCRIPT: &str = r#"# Generated by xPanel. Manual edits are overwritten.
+# Radicale on its systemd socket: one process per account that exits when idle; systemd starts it again on demand.
+import os, sys
+
+
+def prune(folder, keep):
+    # Runs as the account, so a planted link reaches nothing the account could not delete itself.
+    import shutil
+    root = os.path.join(folder, 'collection-root')
+    try:
+        names = os.listdir(root)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for name in names:
+        path = os.path.join(root, name)
+        if name in keep or name.startswith('.'):
+            continue
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+
+
+if sys.argv[1] == '--prune':
+    prune(sys.argv[2], set(sys.argv[3:]))
+    sys.exit(0)
+if sys.argv[1] == '--webdisk-dirs':
+    # A path that cannot be made (a file there, a full quota) leaves that one login unavailable, not the reconcile.
+    for path in sys.argv[3:]:
+        try:
+            os.makedirs(os.path.join(sys.argv[2], path), exist_ok=True)
+        except OSError as error:
+            print('web disk directory not created:', path, error, file=sys.stderr)
+    sys.exit(0)
+
+import json, re, socket, socketserver, threading, time
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
+
+config, folder, idle = sys.argv[1], sys.argv[2], int(sys.argv[3])
+os.environ['RADICALE_CONFIG'] = config
+
+PRINCIPAL = re.compile(r'^(?:main|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')
+DEFAULTS = (('calendar', {'tag': 'VCALENDAR', 'D:displayname': 'Calendar', 'C:supported-calendar-component-set': 'VEVENT,VTODO,VJOURNAL'}),
+            ('addressbook', {'tag': 'VADDRESSBOOK', 'D:displayname': 'Contacts'}))
+GRANTEES = '{urn:xpanel:dav}grantees'
+MAX_ITEM = 16 * 1024 * 1024
+MAX_PAGE = 6 * 1024 * 1024
+AFTER = re.compile(r'^after=([0-9a-f]+)$')
+PHOTO = re.compile(r'^(?:[^:\r\n]*\.)?PHOTO[;:].*(?:\r?\n[ \t].*)*\r?\n?', re.I | re.M)
+radicale_application = None
+loading = threading.Lock()
+
+
+def ensure_defaults(principal):
+    # The default calendar and address book exist from the first sign-in, as on cPanel.
+    for name, props in DEFAULTS:
+        path = os.path.join(folder, 'collection-root', principal, name)
+        target = os.path.join(path, '.Radicale.props')
+        if os.path.exists(target):
+            continue
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        temporary = '%s.%d.tmp' % (target, threading.get_ident())
+        with open(temporary, 'w') as handle:
+            json.dump(props, handle)
+        os.replace(temporary, target)
+
+
+def forward(environ, start_response):
+    global radicale_application
+    with loading:
+        if radicale_application is None:
+            import radicale
+            radicale_application = radicale.application
+    return radicale_application(environ, start_response)
+
+
+def read_item(entry):
+    if entry.stat().st_size > MAX_ITEM:
+        return None, 0
+    with open(entry.path, encoding='utf-8', errors='replace', newline='') as handle:
+        text = handle.read()
+    if entry.name.endswith('.vcf'):
+        text = PHOTO.sub('', text)
+    size = len(json.dumps(text, ensure_ascii=False).encode('utf-8', 'replace'))
+    return (text, size) if size <= MAX_PAGE else (None, 0)
+
+
+def cursor(*parts):
+    return '/'.join(parts).encode('utf-8', 'surrogateescape').hex()
+
+
+def store_page(principal, after):
+    root = os.path.join(folder, 'collection-root')
+    collections, omitted, room = [], 0, MAX_PAGE
+    page = lambda following: {'collections': collections, 'omitted': omitted, 'next': following}
+    for owner in sorted(os.listdir(root)):
+        if not PRINCIPAL.match(owner) or owner < after[0]:
+            continue
+        try:
+            names = sorted(os.listdir(os.path.join(root, owner)))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(root, owner, name)
+            if name.startswith('.') or not os.path.isdir(path) or os.path.islink(path) or (owner, name) < (after[0], after[1]):
+                continue
+            try:
+                with open(os.path.join(path, '.Radicale.props'), encoding='utf-8') as handle:
+                    props = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(props, dict) or owner != principal and principal not in str(props.get(GRANTEES, '')).split(','):
+                continue
+            if room <= 0:
+                return page(cursor(owner, name, ''))
+            room -= len(json.dumps(props, ensure_ascii=False).encode('utf-8', 'replace'))
+            done, items = after[2] if (owner, name) == (after[0], after[1]) else '', []
+            collections.append({'owner': owner, 'name': name, 'props': props, 'items': items})
+            with os.scandir(path) as entries:
+                for entry in sorted(entries, key=lambda item: item.name):
+                    if entry.name.startswith('.') or not entry.is_file(follow_symlinks=False) or entry.name <= done:
+                        continue
+                    text, size = read_item(entry)
+                    if text is None:
+                        omitted += 1
+                    elif size > room:
+                        return page(cursor(owner, name, done))
+                    else:
+                        room -= size
+                        done = entry.name
+                        items.append({'href': entry.name, 'text': text})
+    return page(None)
+
+
+def refuse(start_response, status, text):
+    start_response(status, [('Content-Type', 'text/plain; charset=utf-8')])
+    return [text.encode()]
+
+
+def application(environ, start_response):
+    principal = environ.get('HTTP_X_REMOTE_USER', '')
+    if not PRINCIPAL.match(principal):
+        return refuse(start_response, '403 Forbidden', 'Forbidden\n')
+    path = environ.get('PATH_INFO', '/').rstrip('/')
+    if environ.get('REQUEST_METHOD') in ('DELETE', 'MOVE') and path in ('/%s/calendar' % principal, '/%s/addressbook' % principal):
+        return refuse(start_response, '403 Forbidden', 'The default calendar and address book cannot be deleted.\n')
+    ensure_defaults(principal)
+    if environ.get('REQUEST_METHOD') == 'GET' and environ.get('PATH_INFO') == '/.xpanel/store':
+        query = environ.get('QUERY_STRING', '')
+        match = AFTER.match(query)
+        after = bytes.fromhex(match.group(1)).decode('utf-8', 'surrogateescape').split('/', 2) if match else ['', '', '']
+        if query and not match or len(after) != 3:
+            return refuse(start_response, '400 Bad Request', 'Bad page\n')
+        body = json.dumps(store_page(principal, after), ensure_ascii=False).encode('utf-8', 'replace')
+        start_response('200 OK', [('Content-Type', 'application/json'), ('Content-Length', str(len(body)))])
+        return [body]
+    return forward(environ, start_response)
+
+
+class Handler(WSGIRequestHandler):
+    def setup(self):
+        self.client_address = ('127.0.0.1', 0)
+        super().setup()
+
+    def log_message(self, *args):
+        pass
+
+
+class Server(socketserver.ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+    def __init__(self, sock):
+        socketserver.BaseServer.__init__(self, None, Handler)
+        self.socket = sock
+        self.server_name, self.server_port = 'localhost', 80
+        self.setup_environ()
+        self.last = time.monotonic()
+
+    def process_request(self, request, client_address):
+        self.last = time.monotonic()
+        super().process_request(request, client_address)
+
+
+if os.environ.get('LISTEN_PID') != str(os.getpid()) or os.environ.get('LISTEN_FDS') != '1':
+    sys.exit('expected exactly one socket from systemd')
+server = Server(socket.socket(fileno=3))
+server.set_app(application)
+server.timeout = min(30, idle)
+while time.monotonic() - server.last < idle or threading.active_count() > 1:
+    server.handle_request()
+"#;
+
+fn root_file(path: impl Into<String>, content: impl Into<String>, mode: u32) -> RenderedConfigFile {
+    RenderedConfigFile {
+        path: path.into(),
+        content: content.into(),
+        mode,
+        owner: "root".to_string(),
+        group: "root".to_string(),
+    }
+}
+
+fn push_rendered(
+    files: &mut Vec<RenderedConfigFile>,
+    rf: xpanel_os::RenderedFile,
+    owner: &str,
+    group: &str,
+) {
+    files.push(RenderedConfigFile {
+        path: rf.path,
+        content: rf.content,
+        mode: rf.mode,
+        owner: owner.to_string(),
+        group: group.to_string(),
+    });
+}
+
+fn convert_host_action(a: OsHostAction) -> Option<HostAction> {
+    match a {
+        OsHostAction::EnsureDir {
+            path,
+            mode,
+            owner,
+            group,
+        } => Some(HostAction::EnsureDir {
+            path,
+            mode,
+            owner,
+            group,
+        }),
+        OsHostAction::RemovePath { path } => Some(HostAction::RemovePath { path }),
+        OsHostAction::SetQuota {
+            user,
+            block_soft_kb,
+            block_hard_kb,
+            filesystem,
+        } => Some(HostAction::SetQuota {
+            user,
+            filesystem,
+            block_soft_kb,
+            block_hard_kb,
+        }),
+        OsHostAction::SystemdDaemonReload => Some(HostAction::SystemdDaemonReload),
+        OsHostAction::Systemd { verb, unit } => {
+            let v = match verb {
+                xpanel_os::SystemdVerb::Start => "start",
+                xpanel_os::SystemdVerb::Stop => "stop",
+                xpanel_os::SystemdVerb::Restart => "restart",
+                xpanel_os::SystemdVerb::Reload => "reload",
+                xpanel_os::SystemdVerb::Enable => "enable",
+                xpanel_os::SystemdVerb::Disable => "disable",
+            };
+            Some(HostAction::Systemd {
+                verb: v.to_string(),
+                unit,
+            })
+        }
+        OsHostAction::Exec {
+            argv,
+            run_as_user,
+            creates: _,
+        } => Some(HostAction::Exec { argv, run_as_user }),
+        _ => None,
+    }
+}
+
+fn to_os_server_settings(srv: &ServerSettingsRecord) -> ServerSettings {
+    let host = if srv.hostname.trim().is_empty() {
+        "localhost.localdomain".to_string()
+    } else {
+        srv.hostname.clone()
+    };
+    let nameservers = if srv.nameservers.is_empty() {
+        vec![format!("ns1.{host}"), format!("ns2.{host}")]
+    } else {
+        srv.nameservers.clone()
+    };
+    let admin_email = srv
+        .admin_email
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("hostmaster@{host}"));
+    let php_exceptions = srv
+        .php_function_exceptions
+        .iter()
+        .map(|ex| xpanel_os::PhpFunctionException {
+            account: ex.account.clone(),
+            functions: ex.functions.clone(),
+            reason: String::new(),
+            granted_at: String::new(),
+            granted_by: String::new(),
+        })
+        .collect();
+    let ftp: Option<xpanel_os::ServerFtpSettings> = srv
+        .ftp
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let ssh: Option<xpanel_os::ServerSshSettings> = srv
+        .ssh
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    ServerSettings {
+        hostname: host,
+        nameservers,
+        admin_email,
+        engine: srv.engine,
+        apache_mpm: srv.apache_mpm,
+        panel_port: srv.panel_port,
+        ssh_port: srv.ssh_port,
+        nginx: srv.nginx.clone().unwrap_or_default(),
+        apache: srv.apache.clone().unwrap_or_default(),
+        backend_port: srv.backend_port,
+        backend_tls_port: srv.backend_tls_port,
+        default_site: srv.default_site.clone(),
+        default_php_version: srv.default_php_version.clone(),
+        php_function_exceptions: Some(php_exceptions),
+        web: srv.web.clone(),
+        ftp,
+        ssh,
+        default_ttl: srv.default_ttl,
+    }
+}
+
+fn to_os_domain(dom: &DomainRecord) -> Domain {
+    let php = dom
+        .php
+        .as_ref()
+        .map(|p| xpanel_os::PhpSettings {
+            version: p.version.clone(),
+            handler: p.handler,
+            fpm: p.fpm.clone(),
+            ini: p.ini.clone(),
+        })
+        .unwrap_or_else(|| xpanel_os::PhpSettings {
+            version: "8.3".to_string(),
+            handler: xpanel_core::PhpHandler::Fpm,
+            fpm: xpanel_os::FpmSettings::default(),
+            ini: BTreeMap::new(),
+        });
+    Domain {
+        id: dom.id.clone(),
+        account_id: dom.account_id.clone(),
+        name: dom.name.clone(),
+        kind: dom.kind,
+        parent_id: dom.parent_id.clone(),
+        doc_root: dom.doc_root.clone(),
+        site_type: dom.site_type,
+        upstream: dom.upstream.clone(),
+        redirect: dom.redirect.clone(),
+        php,
+        wildcard: dom.wildcard,
+        certificate_id: dom.certificate_id.clone(),
+        suspended: dom.suspended,
+        expires_at: dom.expires_at.clone(),
+        path_quota_mb: dom.path_quota_mb.unwrap_or(Limit::Unlimited),
+        index_files: dom.index_files.clone(),
+        ipv4: dom.ipv4.clone(),
+        ipv6: dom.ipv6.clone(),
+        proxy: dom.proxy.clone(),
+        force_https: dom.force_https,
+        site: dom.site.clone(),
+    }
+}
+
+fn to_os_certificates(certs: &[crate::ports::CertificateRecord]) -> Vec<Certificate> {
+    certs
+        .iter()
+        .map(|c| Certificate {
+            id: c.id.clone(),
+            account_id: c.account_id.clone(),
+            names: c.names.clone(),
+            source: c.source.unwrap_or(CertificateSource::SelfSigned),
+            challenge: c.challenge,
+            not_after: c.not_after.clone(),
+            auto_renew: c.auto_renew.unwrap_or(false),
+        })
+        .collect()
+}
+
+fn parse_api_env_origins() -> (Vec<PanelRedirect>, Vec<String>, Option<String>) {
+    let mut env_map = BTreeMap::new();
+    if let Ok(raw) = fs::read_to_string(API_ENV_PATH) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                env_map.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    for key in [
+        "XPANEL_PANEL_PUBLIC_ORIGIN",
+        "XPANEL_WHM_PUBLIC_ORIGIN",
+        "XPANEL_MAIL_PUBLIC_ORIGIN",
+    ] {
+        if let Ok(val) = std::env::var(key)
+            && !val.trim().is_empty()
+        {
+            env_map.insert(key.to_string(), val.trim().to_string());
+        }
+    }
+
+    let extract_host = |origin: &str| -> Option<String> {
+        let rest = origin.strip_prefix("https://")?;
+        let host = rest.split('/').next()?.trim();
+        if host.is_empty() {
+            None
+        } else {
+            Some(host.to_string())
+        }
+    };
+
+    let mut redirects = Vec::new();
+    let mut excluded_hosts = Vec::new();
+    let mut panel_host = None;
+
+    if let Some(whm) = env_map.get("XPANEL_WHM_PUBLIC_ORIGIN")
+        && let Some(h) = extract_host(whm)
+    {
+        excluded_hosts.push(h.split(':').next().unwrap_or(&h).to_string());
+        redirects.push(PanelRedirect {
+            path: "/whm".to_string(),
+            origin: whm.trim_end_matches('/').to_string(),
+        });
+    }
+    if let Some(panel) = env_map.get("XPANEL_PANEL_PUBLIC_ORIGIN")
+        && let Some(h) = extract_host(panel)
+    {
+        excluded_hosts.push(h.split(':').next().unwrap_or(&h).to_string());
+        panel_host = Some(h);
+        redirects.push(PanelRedirect {
+            path: "/xpanel".to_string(),
+            origin: panel.trim_end_matches('/').to_string(),
+        });
+    }
+    if let Some(mail) = env_map.get("XPANEL_MAIL_PUBLIC_ORIGIN")
+        && let Some(h) = extract_host(mail)
+    {
+        excluded_hosts.push(h.split(':').next().unwrap_or(&h).to_string());
+        redirects.push(PanelRedirect {
+            path: "/webmail".to_string(),
+            origin: mail.trim_end_matches('/').to_string(),
+        });
+    }
+    (redirects, excluded_hosts, panel_host)
+}
+
+fn read_web_status_token() -> Option<String> {
+    let raw = std::env::var("XPANEL_WEB_STATUS_TOKEN")
+        .ok()
+        .or_else(|| fs::read_to_string(WEB_STATUS_TOKEN_PATH).ok())?;
+    let tok = raw.trim().to_string();
+    if (32..=128).contains(&tok.len())
+        && tok.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Some(tok)
+    } else {
+        None
+    }
+}
+
+fn escape_html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_account_pages(admin_email: &str) -> Vec<RenderedConfigFile> {
+    let contact = escape_html_text(admin_email);
+    let default_html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Default web site page</title><style>body{{font-family:system-ui,sans-serif;margin:0;padding:48px 24px;color:#1c2733}}main{{max-width:640px;margin:0 auto}}</style></head><body><main><h1>Default web site page</h1><p>This site has not published any content yet. If you own it, upload your files to public_html.</p><p>Hosting contact: {contact}</p></main></body></html>\n"
+    );
+    let suspended_html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>This account has been suspended</title><style>body{{font-family:system-ui,sans-serif;margin:0;padding:48px 24px;color:#1c2733}}main{{max-width:640px;margin:0 auto}}</style></head><body><main><h1>This account has been suspended</h1><p>Contact your hosting provider for more information.</p><p>Hosting contact: {contact}</p></main></body></html>\n"
+    );
+    vec![
+        root_file("/usr/share/xpanel/default/index.html", default_html, 0o644),
+        root_file(
+            "/usr/share/xpanel/suspended/index.html",
+            suspended_html,
+            0o644,
+        ),
+    ]
+}
+
+fn render_jailshell() -> RenderedConfigFile {
+    let content = "#!/bin/sh\n\
+# Generated by xPanel: isolated jailed shell wrapper for account logins.\n\
+set -eu\n\
+umask 0027\n\
+if [ \"$(id -u)\" -lt 20000 ] || [ \"$(id -u)\" -gt 60000 ]; then\n\
+  echo \"xPanel jailshell: account UID must be in 20000..60000\" >&2\n\
+  exit 1\n\
+fi\n\
+case \"${HOME:-}\" in\n\
+  /home/*|/home[0-9]*/*) ;;\n\
+  *) echo \"xPanel jailshell: invalid HOME\" >&2; exit 1 ;;\n\
+esac\n\
+if [ -L \"$HOME\" ]; then\n\
+  echo \"xPanel jailshell: account root is a symlink; refusing login\" >&2\n\
+  exit 1\n\
+fi\n\
+export TMPDIR=\"$HOME/tmp\"\n\
+export TMP=\"$HOME/tmp\"\n\
+export TEMP=\"$HOME/tmp\"\n\
+export PATH=\"/usr/local/bin:/usr/bin:/bin\"\n\
+cd \"$HOME\"\n\
+exec /bin/bash --norc --noprofile --restricted \"$@\"\n";
+    root_file(DEFAULT_JAIL_SHELL, content, 0o755)
+}
+
+fn render_logrotate_file(engine: Engine, accounts: &[&AccountRecord]) -> RenderedConfigFile {
+    let apache_line = if engine == Engine::Apache {
+        "/var/log/xpanel/apache/*.log {\n\
+  daily\n\
+  rotate 14\n\
+  maxsize 100M\n\
+  missingok\n\
+  notifempty\n\
+  compress\n\
+  delaycompress\n\
+  sharedscripts\n\
+  postrotate\n\
+    /usr/bin/systemctl reload apache2.service >/dev/null 2>&1 || true\n\
+  endscript\n\
+}\n"
+        .to_string()
+    } else {
+        String::new()
+    };
+    let mut fpm_blocks = String::new();
+    for acc in accounts {
+        let u = &acc.account.username;
+        fpm_blocks.push_str(&format!(
+            "/var/log/xpanel/php-fpm/{u}/*.log {{\n\
+  su {u} {u}\n\
+  daily\n\
+  rotate 14\n\
+  maxsize 100M\n\
+  missingok\n\
+  notifempty\n\
+  compress\n\
+  delaycompress\n\
+  copytruncate\n\
+}}\n"
+        ));
+    }
+    let content = format!(
+        "# Managed by xPanel; site access logs are rotated by the xPanel agent after their traffic is counted.\n\
+/var/log/xpanel/nginx/*.error.log {{\n\
+  daily\n\
+  rotate 14\n\
+  maxsize 100M\n\
+  missingok\n\
+  notifempty\n\
+  compress\n\
+  delaycompress\n\
+  sharedscripts\n\
+  postrotate\n\
+    /usr/bin/systemctl kill --kill-whom=main --signal=USR1 nginx.service >/dev/null 2>&1 || true\n\
+  endscript\n\
+}}\n\
+/var/log/xpanel/nginx/modsec_audit.log {{\n\
+  daily\n\
+  rotate 14\n\
+  maxsize 100M\n\
+  missingok\n\
+  notifempty\n\
+  compress\n\
+  delaycompress\n\
+  copytruncate\n\
+}}\n\
+{apache_line}{fpm_blocks}"
+    );
+    root_file("/etc/logrotate.d/xpanel", content, 0o644)
+}
+
+fn render_hosts_content(hostname: &str, ip_pool: &[IpPoolEntry]) -> String {
+    let primary_ipv4 = ip_pool
+        .iter()
+        .find(|e| e.version == 4 && e.is_primary)
+        .map(|e| e.address.as_str())
+        .unwrap_or("127.0.1.1");
+    let short = hostname.split('.').next().unwrap_or(hostname);
+    let desired_line = format!("{primary_ipv4} {hostname} {short}");
+
+    if let Ok(existing) = fs::read_to_string("/etc/hosts") {
+        let has_entry = existing.lines().any(|l| {
+            let t = l.trim();
+            !t.starts_with('#') && t.split_whitespace().any(|tok| tok == hostname)
+        });
+        if has_entry {
+            return existing;
+        }
+        let mut out = existing.trim_end().to_string();
+        out.push('\n');
+        out.push_str(&desired_line);
+        out.push('\n');
+        return out;
+    }
+
+    format!(
+        "# Managed by xPanel\n\
+127.0.0.1 localhost\n\
+::1 localhost ip6-localhost ip6-loopback\n\
+{desired_line}\n"
+    )
+}
+
+fn render_sshd_dropin_file(
+    settings: &ServerSettings,
+    os_prof: &XpanelOsProfile,
+) -> RenderedConfigFile {
+    let (pw_auth, pubkey_auth, root_login) = match &settings.ssh {
+        Some(ssh) => (
+            if ssh.password_auth { "yes" } else { "no" },
+            if ssh.pubkey_auth { "yes" } else { "no" },
+            ssh.root_login.as_str(),
+        ),
+        None => ("no", "yes", "prohibit-password"),
+    };
+    let content = format!(
+        "# Generated by xPanel. Manual edits are overwritten.\n\
+# Named 00-xpanel.conf so it is read before distro drop-ins: sshd keeps the first value per keyword.\n\
+Port {}\n\
+PubkeyAuthentication {pubkey_auth}\n\
+PasswordAuthentication {pw_auth}\n\
+KbdInteractiveAuthentication no\n\
+PermitRootLogin {root_login}\n",
+        settings.ssh_port
+    );
+    root_file(
+        format!("{}/00-xpanel.conf", os_prof.paths.sshd_config_dir),
+        content,
+        0o600,
+    )
+}
+
+fn render_nftables_file(
+    snapshot: &StateSnapshot,
+    settings: &ServerSettings,
+    os_prof: &XpanelOsProfile,
+) -> RenderedConfigFile {
+    let fw_enabled = snapshot
+        .firewall
+        .as_ref()
+        .and_then(|v| v.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let block_ping = snapshot
+        .firewall
+        .as_ref()
+        .and_then(|v| v.get("blockPing"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut db_v4 = BTreeSet::new();
+    let mut db_v6 = BTreeSet::new();
+    for acc in &snapshot.accounts {
+        if acc.account.status != AccountStatus::Active {
+            continue;
+        }
+        if let Some(hosts) = &acc.extra.database_remote_access {
+            for h in hosts {
+                let s = h.host.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if s.contains(':') {
+                    db_v6.insert(s.to_string());
+                } else {
+                    db_v4.insert(s.to_string());
+                }
+            }
+        }
+    }
+
+    let db4_elems = if db_v4.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "    elements = {{ {} }}\n",
+            db_v4.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+    let db6_elems = if db_v6.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "    elements = {{ {} }}\n",
+            db_v6.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+
+    let ftp_enabled = settings.ftp.as_ref().map(|f| f.enabled).unwrap_or(true);
+    let ftp_passive = settings
+        .ftp
+        .as_ref()
+        .map(|f| (f.passive_ports.min, f.passive_ports.max))
+        .unwrap_or((30000, 35000));
+
+    let mut input_lines = vec![
+        "    iif \"lo\" accept".to_string(),
+        "    ct state invalid drop".to_string(),
+        format!(
+            "    ip saddr @xpanel_banned tcp dport {{ {}, 2087, 2083, 2096 }} drop",
+            settings.ssh_port
+        ),
+        format!(
+            "    ip6 saddr @xpanel_banned6 tcp dport {{ {}, 2087, 2083, 2096 }} drop",
+            settings.ssh_port
+        ),
+        "    ct state established,related accept".to_string(),
+        format!(
+            "    tcp dport {{ {}, {}, 12083, 12087, 12096 }} drop comment \"xpanel: backend is loopback-only\"",
+            settings.backend_port, settings.backend_tls_port
+        ),
+        "    icmp type { destination-unreachable, time-exceeded, parameter-problem } accept".to_string(),
+        "    icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept".to_string(),
+        "    icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept".to_string(),
+        "    icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 accept".to_string(),
+        "    ip6 daddr fe80::/64 udp dport 546 accept comment \"xpanel: dhcpv6 client\"".to_string(),
+    ];
+    if block_ping {
+        input_lines
+            .push("    icmp type echo-request drop comment \"xpanel: ping blocked\"".to_string());
+        input_lines
+            .push("    icmpv6 type echo-request drop comment \"xpanel: ping blocked\"".to_string());
+    }
+    if fw_enabled {
+        let mut mgmt_ports = BTreeSet::from([
+            21u16,
+            settings.ssh_port,
+            53,
+            80,
+            443,
+            2078,
+            2080,
+            2083,
+            settings.panel_port,
+            2096,
+            25,
+            465,
+            587,
+            993,
+            995,
+        ]);
+        mgmt_ports.insert(2087);
+        let list: Vec<String> = mgmt_ports.into_iter().map(|p| p.to_string()).collect();
+        input_lines.push(format!(
+            "    tcp dport {{ {} }} accept comment \"xpanel: service ports\"",
+            list.join(", ")
+        ));
+        input_lines.push("    udp dport 53 accept comment \"xpanel: dns\"".to_string());
+    }
+    input_lines.push("    ip saddr @xpanel_dbremote4 tcp dport 3306 accept comment \"xpanel: remote database access\"".to_string());
+    input_lines.push("    ip6 saddr @xpanel_dbremote6 tcp dport 3306 accept comment \"xpanel: remote database access\"".to_string());
+    if !fw_enabled {
+        input_lines
+            .push("    tcp dport 3306 drop comment \"xpanel: remote database access\"".to_string());
+    }
+    if ftp_enabled {
+        input_lines.push(format!(
+            "    tcp dport {}-{} accept comment \"xpanel: ftp passive data\"",
+            ftp_passive.0, ftp_passive.1
+        ));
+    }
+
+    let policy = if fw_enabled { "drop" } else { "accept" };
+    let content = format!(
+        "#!/usr/sbin/nft -f\n\
+# Generated by xPanel. Manual edits are overwritten on the next firewall save.\n\
+# Only table inet xpanel is managed here; tables of other tools are left alone.\n\n\
+table inet xpanel\n\
+delete table inet xpanel\n\n\
+table inet xpanel {{\n\
+  set xpanel_banned {{\n\
+    type ipv4_addr\n\
+    flags timeout\n\
+    timeout 3600s\n\
+    size 65536\n\
+  }}\n\
+  set xpanel_banned6 {{\n\
+    type ipv6_addr\n\
+    flags timeout\n\
+    timeout 3600s\n\
+    size 65536\n\
+  }}\n\
+  set xpanel_dbremote4 {{\n\
+    type ipv4_addr\n\
+    flags interval\n\
+    auto-merge\n\
+{db4_elems}  }}\n\
+  set xpanel_dbremote6 {{\n\
+    type ipv6_addr\n\
+    flags interval\n\
+    auto-merge\n\
+{db6_elems}  }}\n\n\
+  chain input {{\n\
+    type filter hook input priority filter; policy {policy};\n\
+{}\n\
+  }}\n\n\
+  chain forward {{\n\
+    type filter hook forward priority filter; policy drop;\n\
+    ct state established,related accept\n\
+  }}\n\
+}}\n",
+        input_lines.join("\n")
+    );
+    root_file(os_prof.paths.nftables_conf.clone(), content, 0o600)
+}
+
+fn render_mariadb_dropin(os: &SupportedOs, state_root: Option<&Path>) -> RenderedConfigFile {
+    let path = if os.family == OsFamily::Rhel {
+        "/etc/my.cnf.d/90-xpanel.cnf"
+    } else {
+        "/etc/mysql/mariadb.conf.d/90-xpanel.cnf"
+    };
+    let slow_log = if os.family == OsFamily::Rhel {
+        "/var/log/mariadb/mariadb-slow.log"
+    } else {
+        "/var/log/mysql/mariadb-slow.log"
+    };
+
+    let tweaks: Option<serde_json::Value> = state_root.and_then(|r| {
+        read_json_if_exists(&r.join("extended/tweak-settings.json"))
+            .ok()
+            .flatten()
+    });
+    let val_bool = |key: &str, default: bool| -> bool {
+        tweaks
+            .as_ref()
+            .and_then(|t| t.get(key))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(default)
+    };
+
+    let mut lines = vec![
+        "# Managed by xPanel Tweak Settings (SQL). Changes here are replaced on the next generation.".to_string(),
+        "[mysqld]".to_string(),
+    ];
+    if val_bool("sql.autotuneLimits", true) {
+        lines.push("open_files_limit = 16384".to_string());
+        lines.push("max_allowed_packet = 256M".to_string());
+    }
+    if val_bool("sql.innodbBufferPoolByRam", false)
+        && let Ok(meminfo) = fs::read_to_string("/proc/meminfo")
+        && let Some(kb_line) = meminfo.lines().find(|l| l.starts_with("MemTotal:"))
+        && let Some(kb) = kb_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u64>().ok())
+    {
+        let pool_mb = ((kb / 1024) / 4 / 128 * 128).max(128);
+        lines.push(format!("innodb_buffer_pool_size = {pool_mb}M"));
+    }
+    if val_bool("sql.slowQueryLog", false) {
+        let long_time = tweaks
+            .as_ref()
+            .and_then(|t| t.get("sql.longQueryTime"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(2.0);
+        lines.push("slow_query_log = 1".to_string());
+        lines.push(format!("long_query_time = {long_time}"));
+        lines.push(format!("slow_query_log_file = {slow_log}"));
+    }
+    root_file(path, format!("{}\n", lines.join("\n")), 0o644)
+}
+
+fn render_account_slice_file(
+    acc: &AccountRecord,
+    res: &ResourceLimits,
+    io_device: Option<&str>,
+) -> RenderedConfigFile {
+    let uid = acc.account.uid;
+    let user = &acc.account.username;
+    let mut lines = vec![
+        format!(
+            "# Generated by xPanel for account {user} (uid {uid}). Manual edits are overwritten."
+        ),
+        "[Unit]".to_string(),
+        format!("Description=xPanel account {user}"),
+        "Documentation=man:systemd.resource-control(5)".to_string(),
+        "Before=slices.target".to_string(),
+        String::new(),
+        "[Slice]".to_string(),
+        "MemoryAccounting=yes".to_string(),
+    ];
+    if let Limit::Bounded(mem) = res.memory_mb {
+        let high = (mem * 9 / 10).max(1);
+        lines.push(format!("MemoryHigh={high}M"));
+        lines.push(format!("MemoryMax={mem}M"));
+        lines.push("MemorySwapMax=0".to_string());
+    } else {
+        lines.push("MemoryMax=infinity".to_string());
+    }
+    lines.push("TasksAccounting=yes".to_string());
+    match res.max_processes {
+        Limit::Bounded(n) => lines.push(format!("TasksMax={n}")),
+        Limit::Unlimited => lines.push("TasksMax=infinity".to_string()),
+    }
+    lines.push("CPUAccounting=yes".to_string());
+    match res.cpu_percent {
+        Limit::Bounded(p) => lines.push(format!("CPUQuota={p}%")),
+        Limit::Unlimited => lines.push("CPUQuota=infinity".to_string()),
+    }
+    lines.push("IOAccounting=yes".to_string());
+    if let Some(dev) = io_device {
+        if let Limit::Bounded(b) = res.io_read_bps {
+            lines.push(format!("IOReadBandwidthMax={dev} {b}"));
+        }
+        if let Limit::Bounded(b) = res.io_write_bps {
+            lines.push(format!("IOWriteBandwidthMax={dev} {b}"));
+        }
+        if let Limit::Bounded(i) = res.io_read_iops {
+            lines.push(format!("IOReadIOPSMax={dev} {i}"));
+        }
+        if let Limit::Bounded(i) = res.io_write_iops {
+            lines.push(format!("IOWriteIOPSMax={dev} {i}"));
+        }
+    }
+    root_file(
+        format!("/etc/systemd/system/xpanel-{uid}.slice"),
+        format!("{}\n", lines.join("\n")),
+        0o644,
+    )
+}
+
+fn render_login_slice_dropin_file(
+    acc: &AccountRecord,
+    res: &ResourceLimits,
+    io_device: Option<&str>,
+) -> RenderedConfigFile {
+    let uid = acc.account.uid;
+    let user = &acc.account.username;
+    let mut lines = vec![
+        format!("# Generated by xPanel (login sessions of {user}). Manual edits are overwritten."),
+        format!(
+            "# Mirrors the limits of xpanel-{uid}.slice for logind sessions (SSH). Separate budget, same caps."
+        ),
+        "[Slice]".to_string(),
+        "MemoryAccounting=yes".to_string(),
+    ];
+    if let Limit::Bounded(mem) = res.memory_mb {
+        let high = (mem * 9 / 10).max(1);
+        lines.push(format!("MemoryHigh={high}M"));
+        lines.push(format!("MemoryMax={mem}M"));
+        lines.push("MemorySwapMax=0".to_string());
+    } else {
+        lines.push("MemoryMax=infinity".to_string());
+    }
+    lines.push("TasksAccounting=yes".to_string());
+    match res.max_processes {
+        Limit::Bounded(n) => lines.push(format!("TasksMax={n}")),
+        Limit::Unlimited => lines.push("TasksMax=infinity".to_string()),
+    }
+    lines.push("CPUAccounting=yes".to_string());
+    match res.cpu_percent {
+        Limit::Bounded(p) => lines.push(format!("CPUQuota={p}%")),
+        Limit::Unlimited => lines.push("CPUQuota=infinity".to_string()),
+    }
+    lines.push("IOAccounting=yes".to_string());
+    if let Some(dev) = io_device {
+        if let Limit::Bounded(b) = res.io_read_bps {
+            lines.push(format!("IOReadBandwidthMax={dev} {b}"));
+        }
+        if let Limit::Bounded(b) = res.io_write_bps {
+            lines.push(format!("IOWriteBandwidthMax={dev} {b}"));
+        }
+        if let Limit::Bounded(i) = res.io_read_iops {
+            lines.push(format!("IOReadIOPSMax={dev} {i}"));
+        }
+        if let Limit::Bounded(i) = res.io_write_iops {
+            lines.push(format!("IOWriteIOPSMax={dev} {i}"));
+        }
+    }
+    root_file(
+        format!("/etc/systemd/system/user-{uid}.slice.d/50-xpanel.conf"),
+        format!("{}\n", lines.join("\n")),
+        0o644,
+    )
+}
+
+fn render_fpm_service_unit(
+    acc: &AccountRecord,
+    version: &str,
+    os_prof: &XpanelOsProfile,
+    has_probe: bool,
+) -> Option<RenderedConfigFile> {
+    let bin = os_prof.php_fpm_binary(version).ok()?;
+    let paths = fpm_paths(&acc.account.username, version).ok()?;
+    let user = &acc.account.username;
+    let uid = acc.account.uid;
+    let home = &acc.account.home;
+    let probe_binds = if has_probe {
+        let (runtime, target) = account_probe_paths(&acc.account).ok()?;
+        format!(
+            "\nBindReadOnlyPaths={ACCOUNT_PROBE_ASSET_DIR}:{target}\nBindReadOnlyPaths={runtime}:{target}/runtime"
+        )
+    } else {
+        String::new()
+    };
+    let content = format!(
+        "# Generated by xPanel (PHP {version} FPM for {user}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel PHP-FPM {version} for {user}\n\
+After=network.target\n\n\
+[Service]\n\
+Type=notify\n\
+ExecStart={bin} --nodaemonize --fpm-config {}\n\
+ExecReload=/bin/kill -USR2 $MAINPID\n\
+Restart=on-failure\n\
+RestartSec=2s\n\
+RuntimeDirectory=xpanel-fpm/{user}-{version}\n\
+RuntimeDirectoryMode=0750\n\
+LogsDirectory=xpanel/php-fpm/{user}\n\
+LogsDirectoryMode=0750\n\
+LimitNOFILE=65536\n\
+SocketBindAllow=udp\n\
+SocketBindDeny=any\n\
+User={user}\n\
+Group={user}\n\
+Slice=xpanel-{uid}.slice\n\
+UMask=0027\n\
+PrivateTmp=yes\n\
+PrivateDevices=yes\n\
+ProtectSystem=strict\n\
+ProtectHome=tmpfs\n\
+BindPaths={home}\n\
+ReadWritePaths={home} /run/xpanel-fpm/{user}-{version} /var/log/xpanel/php-fpm/{user}\n\
+ProtectProc=invisible\n\
+ProtectKernelTunables=yes\n\
+ProtectKernelModules=yes\n\
+ProtectKernelLogs=yes\n\
+ProtectControlGroups=yes\n\
+ProtectClock=yes\n\
+ProtectHostname=yes\n\
+NoNewPrivileges=yes\n\
+RestrictSUIDSGID=yes\n\
+RestrictNamespaces=yes\n\
+RestrictRealtime=yes\n\
+LockPersonality=yes\n\
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n\
+SystemCallArchitectures=native\n\
+CapabilityBoundingSet=\n\
+AmbientCapabilities={probe_binds}\n\n\
+[Install]\n\
+WantedBy=multi-user.target\n",
+        paths.config
+    );
+    Some(root_file(
+        format!("/etc/systemd/system/xpanel-php-fpm-{user}-{version}.service"),
+        content,
+        0o644,
+    ))
+}
+
+fn webdisk_instance_id(subject: &str, dir: &str, read_only: bool) -> String {
+    let mut payload = Vec::with_capacity(subject.len() + dir.len() + 4);
+    payload.extend_from_slice(subject.as_bytes());
+    payload.push(0);
+    payload.extend_from_slice(dir.as_bytes());
+    payload.push(0);
+    payload.extend_from_slice(if read_only { b"ro" } else { b"rw" });
+    crate::crypto_util::sha256_hex(&payload)[..12].to_string()
+}
+
+fn dav_isolation_lines(
+    user: &str,
+    uid: u32,
+    bind_root: &str,
+    writable: &str,
+    read_only_home: bool,
+) -> String {
+    let bind_directive = if read_only_home {
+        format!("BindReadOnlyPaths={bind_root}")
+    } else {
+        format!("BindPaths={bind_root}")
+    };
+    let rw_directive = if writable.is_empty() {
+        format!("ReadWritePaths={bind_root}")
+    } else if read_only_home {
+        format!("ReadWritePaths={writable}")
+    } else {
+        format!("ReadWritePaths={bind_root} {writable}")
+    };
+    format!(
+        "SocketBindAllow=udp\n\
+SocketBindDeny=any\n\
+User={user}\n\
+Group={user}\n\
+Slice=xpanel-{uid}.slice\n\
+UMask=0027\n\
+PrivateTmp=yes\n\
+PrivateDevices=yes\n\
+ProtectSystem=strict\n\
+ProtectHome=tmpfs\n\
+{bind_directive}\n\
+{rw_directive}\n\
+ProtectProc=invisible\n\
+ProtectKernelTunables=yes\n\
+ProtectKernelModules=yes\n\
+ProtectKernelLogs=yes\n\
+ProtectControlGroups=yes\n\
+ProtectClock=yes\n\
+ProtectHostname=yes\n\
+NoNewPrivileges=yes\n\
+RestrictSUIDSGID=yes\n\
+RestrictNamespaces=yes\n\
+RestrictRealtime=yes\n\
+LockPersonality=yes\n\
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n\
+SystemCallArchitectures=native\n\
+CapabilityBoundingSet=\n\
+AmbientCapabilities="
+    )
+}
+
+fn cert_covers_host(cert: &Certificate, host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    cert.names.iter().any(|n| {
+        let pat = n.to_ascii_lowercase();
+        if pat == h {
+            return true;
+        }
+        if let Some(suffix) = pat.strip_prefix("*.")
+            && let Some((_, rest)) = h.split_once('.')
+        {
+            return rest == suffix;
+        }
+        false
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_account_dav(
+    acc: &AccountRecord,
+    account_domains: &[Domain],
+    account_users: &[&ServiceUserRecord],
+    certs: &[Certificate],
+    os_prof: &XpanelOsProfile,
+    panel_host: Option<&str>,
+    disabled_features: &[String],
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+) -> Vec<String> {
+    let user = &acc.account.username;
+    let uid = acc.account.uid;
+    let home = &acc.account.home;
+    let nginx_group = &os_prof.paths.nginx_user;
+
+    let mut ensure_dir_once = |path: &str, mode: u32| {
+        if !pre_actions
+            .iter()
+            .any(|a| matches!(a, HostAction::EnsureDir { path: p, .. } if p == path))
+        {
+            pre_actions.push(HostAction::EnsureDir {
+                path: path.to_string(),
+                mode,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+        }
+    };
+    ensure_dir_once(RUNTIME_CONFIG_ROOT, 0o711);
+    ensure_dir_once(&format!("{RUNTIME_CONFIG_ROOT}/{user}"), 0o700);
+    if !files.iter().any(|f| f.path == DAV_LAUNCHER_PATH) {
+        files.push(root_file(DAV_LAUNCHER_PATH, DAV_LAUNCHER_SCRIPT, 0o644));
+    }
+
+    if acc.account.status != AccountStatus::Active {
+        return Vec::new();
+    }
+
+    let caldav_conf_path = format!("{RUNTIME_CONFIG_ROOT}/{user}/caldav.conf");
+    let caldav_store = format!("{home}/.caldav");
+    files.push(root_file(
+        &caldav_conf_path,
+        format!(
+            "# Generated by xPanel (calendars and contacts for {user}). Manual edits are overwritten.\n\
+[auth]\n\
+type = http_x_remote_user\n\
+[rights]\n\
+type = owner_only\n\
+[storage]\n\
+filesystem_folder = {caldav_store}\n\
+[web]\n\
+type = none\n\
+[logging]\n\
+level = warning\n"
+        ),
+        0o600,
+    ));
+
+    let caldav_svc = format!("xpanel-caldav-{user}.service");
+    let caldav_sock = format!("xpanel-caldav-{user}.socket");
+    let caldav_iso = dav_isolation_lines(user, uid, home, "", false);
+    files.push(root_file(
+        format!("/etc/systemd/system/{caldav_svc}"),
+        format!(
+            "# Generated by xPanel (calendars and contacts for {user}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel calendars and contacts for {user}\n\n\
+[Service]\n\
+Type=simple\n\
+ExecStart=/usr/bin/python3 {DAV_LAUNCHER_PATH} ${{CREDENTIALS_DIRECTORY}}/caldav.conf \"{caldav_store}\" 60\n\
+LoadCredential=caldav.conf:{caldav_conf_path}\n\
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\n\
+{caldav_iso}\n"
+        ),
+        0o644,
+    ));
+    files.push(root_file(
+        format!("/etc/systemd/system/{caldav_sock}"),
+        format!(
+            "# Generated by xPanel (socket of calendars and contacts for {user}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel socket of calendars and contacts for {user}\n\n\
+[Socket]\n\
+ListenStream={CALDAV_SOCKET_DIR}/{user}.sock\n\
+SocketUser=root\n\
+SocketGroup={nginx_group}\n\
+SocketMode=0660\n\
+DirectoryMode=0755\n\
+Service={caldav_svc}\n\n\
+[Install]\n\
+WantedBy=sockets.target\n"
+        ),
+        0o644,
+    ));
+    post_actions.push(HostAction::Systemd {
+        verb: "enable".to_string(),
+        unit: caldav_sock.clone(),
+    });
+    post_actions.push(HostAction::Systemd {
+        verb: "start".to_string(),
+        unit: caldav_sock,
+    });
+
+    let webdisk_enabled = !disabled_features.iter().any(|k| k == "web-disk");
+    let caldav_enabled = !disabled_features
+        .iter()
+        .any(|k| k == "calendars-contacts-config" || k == "Calendars and Contacts");
+
+    // Group active account domains by covering certificate
+    let own_certs: Vec<&Certificate> = certs
+        .iter()
+        .filter(|c| {
+            c.account_id.is_none() || c.account_id.as_deref() == Some(acc.account.id.as_str())
+        })
+        .collect();
+    let mut cert_groups: Vec<(&Certificate, Vec<String>)> = Vec::new();
+    for dom in account_domains {
+        if dom.suspended {
+            continue;
+        }
+        let assigned = dom
+            .certificate_id
+            .as_deref()
+            .and_then(|cid| own_certs.iter().copied().find(|c| c.id == cid))
+            .filter(|c| cert_covers_host(c, &dom.name));
+        let cert = assigned.or_else(|| {
+            own_certs
+                .iter()
+                .copied()
+                .find(|c| cert_covers_host(c, &dom.name))
+        });
+        let Some(cert) = cert else {
+            continue;
+        };
+        if let Some((_, names)) = cert_groups.iter_mut().find(|(c, _)| c.id == cert.id) {
+            names.push(dom.name.clone());
+        } else {
+            cert_groups.push((cert, vec![dom.name.clone()]));
+        }
+    }
+
+    let Some(panel_host) = panel_host else {
+        return Vec::new();
+    };
+    if (!webdisk_enabled && !caldav_enabled) || cert_groups.is_empty() {
+        return Vec::new();
+    }
+
+    if webdisk_enabled {
+        let mut logins: Vec<(String, String, bool)> =
+            vec![("main".to_string(), String::new(), false)];
+        for u in account_users {
+            if u.services.webdisk {
+                logins.push((
+                    u.id.clone(),
+                    u.ftp_dir.clone().unwrap_or_default(),
+                    u.webdisk_read_only.unwrap_or(false),
+                ));
+            }
+        }
+        for (subject, rel_dir, read_only) in logins {
+            let clean_rel = rel_dir.trim_matches('/');
+            let instance = webdisk_instance_id(&subject, clean_rel, read_only);
+            let root_dir = if clean_rel.is_empty() {
+                home.clone()
+            } else {
+                format!("{home}/{clean_rel}")
+            };
+            let rt_dir = format!("xpanel-webdisk-state/{user}-{instance}");
+            let state_path = format!("/run/{rt_dir}");
+            let conf_path = format!("{RUNTIME_CONFIG_ROOT}/{user}/webdisk-{instance}.conf");
+            let label = if subject == "main" {
+                format!("Web Disk main account {instance} for {user}")
+            } else {
+                format!("Web Disk user {instance} for {user}")
+            };
+            let ro_line = if read_only {
+                "webdav.is-readonly = \"enable\"\n"
+            } else {
+                ""
+            };
+            files.push(root_file(
+                &conf_path,
+                format!(
+                    "# Generated by xPanel ({label}). Manual edits are overwritten.\n\
+server.modules = (\"mod_webdav\")\n\
+server.systemd-socket-activation = \"enable\"\n\
+server.document-root = \"{root_dir}\"\n\
+server.upload-dirs = (\"{state_path}\")\n\
+server.max-connections = 32\n\
+webdav.activate = \"enable\"\n\
+webdav.sqlite-db-name = \"{state_path}/webdav.sqlite\"\n{ro_line}"
+                ),
+                0o600,
+            ));
+
+            let front_sock_unit = format!("xpanel-webdisk-{user}-{instance}.socket");
+            let proxy_svc = format!("xpanel-webdisk-{user}-{instance}.service");
+            let back_sock_unit = format!("xpanel-webdiskd-{user}-{instance}.socket");
+            let back_svc = format!("xpanel-webdiskd-{user}-{instance}.service");
+            let front_sock_path = format!("{WEBDISK_SOCKET_DIR}/{user}-{instance}.sock");
+            let back_sock_path = format!("{WEBDISK_BACKEND_DIR}/{user}-{instance}/dav.sock");
+
+            let back_iso = dav_isolation_lines(user, uid, &root_dir, &state_path, read_only);
+            files.push(root_file(
+                format!("/etc/systemd/system/{back_svc}"),
+                format!(
+                    "# Generated by xPanel ({label}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel {label}\n\
+StopWhenUnneeded=yes\n\n\
+[Service]\n\
+Type=simple\n\
+ExecStart=/usr/sbin/lighttpd -D -f ${{CREDENTIALS_DIRECTORY}}/webdisk.conf\n\
+LoadCredential=webdisk.conf:{conf_path}\n\
+RuntimeDirectory={rt_dir}\n\
+RuntimeDirectoryMode=0700\n\
+{back_iso}\n"
+                ),
+                0o644,
+            ));
+            files.push(root_file(
+                format!("/etc/systemd/system/{back_sock_unit}"),
+                format!(
+                    "# Generated by xPanel (backend socket of {label}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel backend socket of {label}\n\n\
+[Socket]\n\
+ListenStream={back_sock_path}\n\
+SocketUser={user}\n\
+SocketGroup={user}\n\
+SocketMode=0600\n\
+DirectoryMode=0755\n\
+Service={back_svc}\n\n\
+[Install]\n\
+WantedBy=sockets.target\n"
+                ),
+                0o644,
+            ));
+
+            let proxy_iso = dav_isolation_lines(user, uid, home, "", false);
+            files.push(root_file(
+                format!("/etc/systemd/system/{proxy_svc}"),
+                format!(
+                    "# Generated by xPanel (front proxy of {label}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel front proxy of {label}\n\
+Requires={front_sock_unit} {back_svc}\n\
+After={front_sock_unit} {back_sock_unit} {back_svc}\n\n\
+[Service]\n\
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=10min {back_sock_path}\n\
+{proxy_iso}\n"
+                ),
+                0o644,
+            ));
+            files.push(root_file(
+                format!("/etc/systemd/system/{front_sock_unit}"),
+                format!(
+                    "# Generated by xPanel (front socket of {label}). Manual edits are overwritten.\n\
+[Unit]\n\
+Description=xPanel front socket of {label}\n\n\
+[Socket]\n\
+ListenStream={front_sock_path}\n\
+SocketUser=root\n\
+SocketGroup={nginx_group}\n\
+SocketMode=0660\n\
+DirectoryMode=0755\n\
+Service={proxy_svc}\n\n\
+[Install]\n\
+WantedBy=sockets.target\n"
+                ),
+                0o644,
+            ));
+
+            post_actions.push(HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: back_sock_unit.clone(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "start".to_string(),
+                unit: back_sock_unit,
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: front_sock_unit.clone(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "start".to_string(),
+                unit: front_sock_unit,
+            });
+        }
+    }
+
+    let mut cal_names = Vec::new();
+    let mut blocks = Vec::new();
+    for (cert, names) in &cert_groups {
+        if caldav_enabled {
+            cal_names.extend(names.iter().cloned());
+        }
+        let cert_path = format!("/etc/xpanel/ssl/{}/fullchain.pem", cert.id);
+        let key_path = format!("/etc/xpanel/ssl/{}/privkey.pem", cert.id);
+        let name_line = names.join(" ");
+        if webdisk_enabled {
+            blocks.push(format!(
+                "server {{\n\
+    listen 2078 ssl;\n\
+    listen [::]:2078 ssl;\n\
+    server_name {name_line};\n\
+    ssl_certificate {cert_path};\n\
+    ssl_certificate_key {key_path};\n\
+    ssl_protocols TLSv1.2 TLSv1.3;\n\
+    ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;\n\
+    access_log {DAV_ACCESS_LOG};\n\
+    client_max_body_size 0;\n\
+    location = /.xpanel-dav-auth {{\n\
+        internal;\n\
+        proxy_pass http://127.0.0.1:12083/api/dav/authorize;\n\
+        include {DAV_INGRESS_INCLUDE};\n\
+        proxy_pass_request_body off;\n\
+        proxy_set_header Content-Length \"\";\n\
+        proxy_set_header Content-Type \"\";\n\
+        proxy_set_header Host {panel_host};\n\
+        proxy_set_header X-Forwarded-Proto https;\n\
+        proxy_set_header X-Real-IP $remote_addr;\n\
+        proxy_set_header X-Forwarded-For \"\";\n\
+        proxy_set_header Forwarded \"\";\n\
+        proxy_set_header Cookie \"\";\n\
+        proxy_set_header Authorization $http_authorization;\n\
+        proxy_set_header X-Xpanel-Dav-Service webdisk;\n\
+        proxy_set_header X-Xpanel-Dav-Account {user};\n\
+    }}\n\
+    location / {{\n\
+        auth_request /.xpanel-dav-auth;\n\
+        auth_request_set $xpanel_webdisk_instance $upstream_http_x_xpanel_dav_instance;\n\
+        proxy_pass http://unix:{WEBDISK_SOCKET_DIR}/{user}-$xpanel_webdisk_target.sock:;\n\
+        proxy_request_buffering off;\n\
+        proxy_buffering off;\n\
+        proxy_set_header X-Remote-User \"\";\n\
+        proxy_http_version 1.1;\n\
+        proxy_set_header Connection \"\";\n\
+        proxy_set_header Host $http_host;\n\
+        proxy_set_header X-Real-IP $remote_addr;\n\
+        proxy_set_header X-Forwarded-For \"\";\n\
+        proxy_set_header Authorization \"\";\n\
+        proxy_set_header Proxy \"\";\n\
+        proxy_read_timeout 300s;\n\
+        proxy_send_timeout 300s;\n\
+    }}\n\
+}}"
+            ));
+        }
+        if caldav_enabled {
+            blocks.push(format!(
+                "server {{\n\
+    listen 2080 ssl;\n\
+    listen [::]:2080 ssl;\n\
+    server_name {name_line};\n\
+    ssl_certificate {cert_path};\n\
+    ssl_certificate_key {key_path};\n\
+    ssl_protocols TLSv1.2 TLSv1.3;\n\
+    ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;\n\
+    access_log {DAV_ACCESS_LOG};\n\
+    client_max_body_size 64m;\n\
+    location = /.xpanel-dav-auth {{\n\
+        internal;\n\
+        proxy_pass http://127.0.0.1:12083/api/dav/authorize;\n\
+        include {DAV_INGRESS_INCLUDE};\n\
+        proxy_pass_request_body off;\n\
+        proxy_set_header Content-Length \"\";\n\
+        proxy_set_header Content-Type \"\";\n\
+        proxy_set_header Host {panel_host};\n\
+        proxy_set_header X-Forwarded-Proto https;\n\
+        proxy_set_header X-Real-IP $remote_addr;\n\
+        proxy_set_header X-Forwarded-For \"\";\n\
+        proxy_set_header Forwarded \"\";\n\
+        proxy_set_header Cookie \"\";\n\
+        proxy_set_header Authorization $http_authorization;\n\
+        proxy_set_header X-Xpanel-Dav-Service caldav;\n\
+        proxy_set_header X-Xpanel-Dav-Account {user};\n\
+    }}\n\
+    location = /.well-known/caldav {{ return 301 /; }}\n\
+    location = /.well-known/carddav {{ return 301 /; }}\n\
+    location ^~ /.xpanel/ {{ return 404; }}\n\
+    location / {{\n\
+        auth_request /.xpanel-dav-auth;\n\
+        auth_request_set $xpanel_dav_user $upstream_http_x_xpanel_dav_user;\n\
+        proxy_pass http://unix:{CALDAV_SOCKET_DIR}/{user}.sock:;\n\
+        proxy_set_header X-Remote-User $xpanel_dav_user;\n\
+        proxy_http_version 1.1;\n\
+        proxy_set_header Connection \"\";\n\
+        proxy_set_header Host $http_host;\n\
+        proxy_set_header X-Real-IP $remote_addr;\n\
+        proxy_set_header X-Forwarded-For \"\";\n\
+        proxy_set_header Authorization \"\";\n\
+        proxy_set_header Proxy \"\";\n\
+        proxy_read_timeout 300s;\n\
+        proxy_send_timeout 300s;\n\
+    }}\n\
+}}"
+            ));
+        }
+    }
+
+    if !blocks.is_empty() {
+        files.push(root_file(
+            format!("{}/xpanel-dav-{user}.conf", os_prof.paths.nginx_vhost_dir),
+            format!(
+                "# Managed by xPanel: Web Disk and calendars and contacts of account {user}\n\n{}\n",
+                blocks.join("\n\n")
+            ),
+            0o644,
+        ));
+    }
+
+    let dav_default_path = format!("{}/xpanel-dav.conf", os_prof.paths.nginx_vhost_dir);
+    if !files.iter().any(|f| f.path == dav_default_path) {
+        files.push(root_file(
+            dav_default_path,
+            "# Managed by xPanel: default servers of Web Disk and calendars and contacts\n\
+map $xpanel_webdisk_instance $xpanel_webdisk_target {\n\
+    \"~^[0-9a-f]{12}$\" $xpanel_webdisk_instance;\n\
+    default unavailable;\n\
+}\n\n\
+server {\n\
+    listen 2078 ssl default_server;\n\
+    listen [::]:2078 ssl default_server;\n\
+    listen 2080 ssl default_server;\n\
+    listen [::]:2080 ssl default_server;\n\
+    server_name _;\n\
+    ssl_certificate /etc/xpanel/ssl/default/fullchain.pem;\n\
+    ssl_certificate_key /etc/xpanel/ssl/default/privkey.pem;\n\
+    ssl_protocols TLSv1.2 TLSv1.3;\n\
+    ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;\n\
+    access_log off;\n\
+    set $xpanel_webdisk_instance \"\";\n\
+    set $xpanel_dav_user \"\";\n\
+    return 421;\n\
+}\n",
+            0o644,
+        ));
+    }
+
+    cal_names.sort();
+    cal_names.dedup();
+    cal_names
+}
+
+fn compile_mail_stack(
+    snapshot: &StateSnapshot,
+    settings: Option<&ServerSettings>,
+    os_prof: &XpanelOsProfile,
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+) {
+    let active_accounts: BTreeMap<&str, &AccountRecord> = snapshot
+        .accounts
+        .iter()
+        .filter(|a| a.account.status != AccountStatus::Terminating)
+        .map(|a| (a.account.id.as_str(), a))
+        .collect();
+
+    let mut domains_with_mail: BTreeMap<String, (&AccountRecord, Vec<&ServiceUserRecord>)> =
+        BTreeMap::new();
+    for dom in &snapshot.domains {
+        let Some(acc) = active_accounts.get(dom.account_id.as_str()) else {
+            continue;
+        };
+        let mut mailboxes: Vec<&ServiceUserRecord> = snapshot
+            .service_users
+            .iter()
+            .filter(|u| {
+                u.account_id == acc.account.id
+                    && u.services.email
+                    && u.login
+                        .split_once('@')
+                        .is_some_and(|(_, d)| d.eq_ignore_ascii_case(&dom.name))
+            })
+            .collect();
+        mailboxes.sort_by(|a, b| a.login.cmp(&b.login));
+        if !mailboxes.is_empty() {
+            domains_with_mail.insert(dom.name.to_ascii_lowercase(), (acc, mailboxes));
+        }
+    }
+
+    // Parse extended mail routing (forwarders, domain forwarders, default addresses)
+    let mut forwarder_entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut domain_forwarders: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(routing) = &snapshot.mail_routing {
+        if let Some(arr) = routing.get("forwarders").and_then(|v| v.as_array()) {
+            for item in arr {
+                let Some(src) = item
+                    .get("address")
+                    .or_else(|| item.get("source"))
+                    .and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                let dsts: Vec<String> = item
+                    .get("destinations")
+                    .or_else(|| item.get("to"))
+                    .and_then(|v| v.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !dsts.is_empty() {
+                    forwarder_entries
+                        .entry(src.to_ascii_lowercase())
+                        .or_default()
+                        .extend(dsts);
+                }
+            }
+        }
+        if let Some(arr) = routing.get("domainForwarders").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let (Some(src_dom), Some(target)) = (
+                    item.get("domain").and_then(|v| v.as_str()),
+                    item.get("targetDomain")
+                        .or_else(|| item.get("target"))
+                        .and_then(|v| v.as_str()),
+                ) {
+                    domain_forwarders
+                        .insert(src_dom.to_ascii_lowercase(), target.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
+    if domains_with_mail.is_empty() && forwarder_entries.is_empty() && domain_forwarders.is_empty()
+    {
+        return;
+    }
+
+    let dovecot_dir = &os_prof.paths.dovecot_dir;
+    let postfix_dir = &os_prof.paths.postfix_dir;
+    pre_actions.push(HostAction::EnsureDir {
+        path: format!("{dovecot_dir}/xpanel"),
+        mode: 0o755,
+        owner: "root".to_string(),
+        group: "root".to_string(),
+    });
+    pre_actions.push(HostAction::EnsureDir {
+        path: format!("{dovecot_dir}/xpanel/domains"),
+        mode: 0o750,
+        owner: "root".to_string(),
+        group: "dovecot".to_string(),
+    });
+    pre_actions.push(HostAction::EnsureDir {
+        path: format!("{postfix_dir}/xpanel"),
+        mode: 0o750,
+        owner: "root".to_string(),
+        group: "postfix".to_string(),
+    });
+
+    let postmaster = settings
+        .map(|s| format!("postmaster@{}", s.hostname))
+        .unwrap_or_else(|| "postmaster@localhost".to_string());
+
+    files.push(root_file(
+        format!("{dovecot_dir}/conf.d/11-xpanel-mailboxes.conf"),
+        format!(
+            "# managed by xPanel: per-domain passwd-file, Postfix SASL, and LMTP delivery\n\
+first_valid_uid = 1000\n\
+last_valid_uid = 60000\n\
+first_valid_gid = 1000\n\
+last_valid_gid = 60000\n\
+recipient_delimiter = +\n\n\
+passdb {{\n\
+  driver = passwd-file\n\
+  args = username_format=%Lu {dovecot_dir}/xpanel/domains/%Ld.passwd\n\
+  result_success = return-ok\n\
+}}\n\n\
+userdb {{\n\
+  driver = passwd-file\n\
+  args = username_format=%Lu {dovecot_dir}/xpanel/domains/%Ld.passwd\n\
+}}\n\n\
+service auth {{\n\
+  unix_listener /var/spool/postfix/private/auth {{\n\
+    mode = 0660\n\
+    user = postfix\n\
+    group = postfix\n\
+  }}\n\
+}}\n\n\
+service lmtp {{\n\
+  vsz_limit = 0\n\
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {{\n\
+    mode = 0600\n\
+    user = postfix\n\
+    group = postfix\n\
+  }}\n\
+}}\n\n\
+protocol lmtp {{\n\
+  postmaster_address = {postmaster}\n\
+}}\n"
+        ),
+        0o644,
+    ));
+
+    files.push(root_file(
+        format!("{dovecot_dir}/conf.d/95-xpanel-sieve.conf"),
+        "# managed by xPanel: Sieve during delivery, mailbox spam policy before the mailbox's own filters\n\
+protocol lmtp {\n\
+  mail_plugins = $mail_plugins sieve\n\
+}\n\n\
+plugin {\n\
+  sieve = file:~/mail/%Ld/%Ln/sieve;active=~/mail/%Ld/%Ln/.dovecot.sieve\n\
+  sieve_before = /etc/dovecot/xpanel/sieve/%Ld/%Ln.sieve\n\
+  sieve_before2 = /etc/dovecot/xpanel/sieve/%Ld/%Ln.boxtrapper.sieve\n\
+  sieve_extensions = +vacation-seconds\n\
+  sieve_max_script_size = 1M\n\
+  sieve_max_actions = 32\n\
+  sieve_max_redirects = 4\n\
+  sieve_vacation_min_period = 1h\n\
+}\n",
+        0o644,
+    ));
+
+    let mut vdomains = vec!["# managed by xPanel: virtual mailbox domains".to_string()];
+    let mut valias_domains = vec!["# managed by xPanel: virtual alias domains".to_string()];
+    let mut vmailboxes = vec!["# managed by xPanel: virtual mailboxes".to_string()];
+    let mut valiases = vec!["# managed by xPanel: forwarders and default addresses".to_string()];
+    let transport = ["# managed by xPanel: transports".to_string()];
+    let mut sender_logins = vec!["# managed by xPanel: sender login ownership".to_string()];
+    let mut recipient_access =
+        vec!["# managed by xPanel: suspended and deferred recipients".to_string()];
+
+    for (dom_name, (acc, mailboxes)) in &domains_with_mail {
+        let suspended = acc.account.status != AccountStatus::Active;
+        vdomains.push(format!("{dom_name}\tOK"));
+        let mut passwd_lines = vec![format!("# managed by xPanel: mailboxes of {dom_name}")];
+        let mut domain_logins = Vec::new();
+        for mb in mailboxes {
+            let addr = mb.login.to_ascii_lowercase();
+            let local = mb
+                .local_part
+                .as_deref()
+                .unwrap_or_else(|| addr.split('@').next().unwrap_or(&addr));
+            let hash = if suspended {
+                "*LOCKED*".to_string()
+            } else {
+                mb.password_hash
+                    .clone()
+                    .unwrap_or_else(|| "*LOCKED*".to_string())
+            };
+            let quota_str = match mb.mail_quota_mb {
+                Some(Limit::Bounded(mb_val)) => format!("userdb_quota_rule=*:storage={mb_val}M"),
+                _ => "userdb_quota_rule=*:bytes=0".to_string(),
+            };
+            let nologin = if suspended { " nopassword nologin" } else { "" };
+            passwd_lines.push(format!(
+                "{addr}:{hash}:{}:{}::{home}::userdb_mail=maildir:~/mail/{dom_name}/{local} {quota_str}{nologin}",
+                acc.account.uid,
+                acc.account.gid,
+                home = acc.account.home,
+            ));
+            vmailboxes.push(format!("{addr}\tOK"));
+            domain_logins.push(addr.clone());
+            sender_logins.push(format!("{addr}\t{addr}"));
+            recipient_access.push(format!(
+                "{addr}\t{}",
+                if suspended {
+                    "DEFER_IF_PERMIT account suspended"
+                } else {
+                    "DUNNO"
+                }
+            ));
+        }
+        if !domain_logins.is_empty() {
+            sender_logins.push(format!("@{dom_name}\t{}", domain_logins.join(",")));
+        }
+        recipient_access.push(format!("{dom_name}\t550 5.1.1 No such user here"));
+        files.push(RenderedConfigFile {
+            path: format!("{dovecot_dir}/xpanel/domains/{dom_name}.passwd"),
+            content: format!("{}\n", passwd_lines.join("\n")),
+            mode: 0o640,
+            owner: "root".to_string(),
+            group: "dovecot".to_string(),
+        });
+    }
+
+    for (src, dsts) in &forwarder_entries {
+        if let Some((_, dom)) = src.split_once('@')
+            && !domains_with_mail.contains_key(dom)
+        {
+            vdomains.push(format!("{dom}\tOK"));
+        }
+        valiases.push(format!("{src}\t{}", dsts.join(",")));
+    }
+    for (src_dom, target_dom) in &domain_forwarders {
+        valias_domains.push(format!("{src_dom}\tOK"));
+        valiases.push(format!("@{src_dom}\t@{target_dom}"));
+    }
+
+    let myhostname = settings
+        .map(|s| s.hostname.clone())
+        .unwrap_or_else(|| "localhost.localdomain".to_string());
+    let main_fragment = format!(
+        "virtual_mailbox_domains = texthash:{postfix_dir}/xpanel/virtual_domains\n\
+virtual_alias_domains = texthash:{postfix_dir}/xpanel/virtual_alias_domains\n\
+virtual_mailbox_maps = texthash:{postfix_dir}/xpanel/virtual_mailboxes\n\
+virtual_alias_maps = texthash:{postfix_dir}/xpanel/virtual_aliases\n\
+virtual_transport = lmtp:unix:private/dovecot-lmtp\n\
+transport_maps = texthash:{postfix_dir}/xpanel/transport\n\
+recipient_delimiter = +\n\
+smtpd_sasl_auth_enable = no\n\
+smtpd_sasl_type = dovecot\n\
+smtpd_sasl_path = private/auth\n\
+smtpd_sender_login_maps = texthash:{postfix_dir}/xpanel/sender_logins\n\
+smtpd_recipient_restrictions = check_recipient_access texthash:{postfix_dir}/xpanel/recipient_access\n\
+smtpd_milters = local:opendkim/opendkim.sock\n\
+non_smtpd_milters = local:opendkim/opendkim.sock\n\
+milter_protocol = 6\n\
+milter_default_action = accept\n\
+myhostname = {myhostname}\n"
+    );
+    let master_fragment = format!(
+        "127.0.0.1:587 inet n - n - - smtpd\n\
+  -o syslog_name=postfix/submission\n\
+  -o smtpd_tls_security_level=may\n\
+  -o smtpd_tls_auth_only=yes\n\
+  -o smtpd_sasl_auth_enable=yes\n\
+  -o smtpd_sasl_type=dovecot\n\
+  -o smtpd_sasl_path=private/auth\n\
+  -o smtpd_sender_login_maps=texthash:{postfix_dir}/xpanel/sender_logins\n\
+  -o smtpd_sender_restrictions=reject_sender_login_mismatch\n\
+  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject\n\
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject\n"
+    );
+
+    let postfix_files = [
+        ("virtual_domains", format!("{}\n", vdomains.join("\n"))),
+        (
+            "virtual_alias_domains",
+            format!("{}\n", valias_domains.join("\n")),
+        ),
+        ("virtual_mailboxes", format!("{}\n", vmailboxes.join("\n"))),
+        ("virtual_aliases", format!("{}\n", valiases.join("\n"))),
+        ("transport", format!("{}\n", transport.join("\n"))),
+        ("sender_logins", format!("{}\n", sender_logins.join("\n"))),
+        (
+            "recipient_access",
+            format!("{}\n", recipient_access.join("\n")),
+        ),
+        ("main.cf.fragment", main_fragment),
+        ("master.cf.fragment", master_fragment),
+    ];
+    for (name, content) in postfix_files {
+        files.push(RenderedConfigFile {
+            path: format!("{postfix_dir}/xpanel/{name}"),
+            content,
+            mode: 0o640,
+            owner: "root".to_string(),
+            group: "postfix".to_string(),
+        });
+    }
+
+    for unit in [
+        os_prof.service_unit(xpanel_os::types::ServiceRole::Dovecot),
+        os_prof.service_unit(xpanel_os::types::ServiceRole::Postfix),
+    ] {
+        if !unit.is_empty() {
+            post_actions.push(HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: unit.to_string(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "reload".to_string(),
+                unit: unit.to_string(),
+            });
+        }
+    }
+}
+
+fn compile_ftp_stack(
+    snapshot: &StateSnapshot,
+    settings: &ServerSettings,
+    os_prof: &XpanelOsProfile,
+    files: &mut Vec<RenderedConfigFile>,
+    post_actions: &mut Vec<HostAction>,
+) {
+    let ftp = settings.ftp.as_ref();
+    let enabled = ftp.map(|f| f.enabled).unwrap_or(true);
+    let tls_val = ftp
+        .map(|f| if f.tls == "required" { "2" } else { "1" })
+        .unwrap_or("2");
+    let cipher = ftp.map(|f| f.tls_cipher_suite.as_str()).unwrap_or("HIGH");
+    let passive = ftp
+        .map(|f| format!("{} {}", f.passive_ports.min, f.passive_ports.max))
+        .unwrap_or_else(|| "30000 35000".to_string());
+    let max_clients = ftp.map(|f| f.max_connections).unwrap_or(150);
+    let max_per_ip = ftp.map(|f| f.max_connections_per_ip).unwrap_or(8);
+    let max_idle = ftp.map(|f| f.max_idle_minutes).unwrap_or(15);
+    let broken = ftp
+        .map(|f| if f.broken_clients { "yes" } else { "no" })
+        .unwrap_or("no");
+    let limit_rec = ftp
+        .map(|f| format!("{} 8", f.listing_limit))
+        .unwrap_or_else(|| "10000 8".to_string());
+
+    if os_prof.family == OsFamily::Debian {
+        let directives = [
+            ("AltLog", "clf:/var/log/pure-ftpd/transfer.log".to_string()),
+            ("BrokenClientsCompatibility", broken.to_string()),
+            ("ChrootEveryone", "yes".to_string()),
+            ("CreateHomeDir", "no".to_string()),
+            ("CustomerProof", "yes".to_string()),
+            ("DontResolve", "yes".to_string()),
+            ("FSCharset", "UTF-8".to_string()),
+            ("LimitRecursion", limit_rec),
+            ("MaxClientsNumber", max_clients.to_string()),
+            ("MaxClientsPerIP", max_per_ip.to_string()),
+            ("MaxDiskUsage", "95".to_string()),
+            ("MaxIdleTime", max_idle.to_string()),
+            ("MinUID", "1000".to_string()),
+            ("NoAnonymous", "yes".to_string()),
+            ("PAMAuthentication", "no".to_string()),
+            ("PassivePortRange", passive),
+            ("PureDB", PURE_FTPD_PDB_FILE.to_string()),
+            ("TLS", tls_val.to_string()),
+            ("TLSCipherSuite", cipher.to_string()),
+            ("UnixAuthentication", "no".to_string()),
+        ];
+        for (k, v) in directives {
+            files.push(root_file(
+                format!("{PURE_FTPD_CONF_DIR}/{k}"),
+                format!("{v}\n"),
+                0o644,
+            ));
+        }
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/ln".to_string(),
+                "-sfn".to_string(),
+                "../conf/PureDB".to_string(),
+                "/etc/pure-ftpd/auth/50pure".to_string(),
+            ],
+            run_as_user: None,
+        });
+    } else {
+        let conf = format!(
+            "# Managed by xPanel\n\
+ChrootEveryone yes\n\
+NoAnonymous yes\n\
+PAMAuthentication no\n\
+UnixAuthentication no\n\
+PureDB {PURE_FTPD_PDB_FILE}\n\
+TLS {tls_val}\n\
+TLSCipherSuite {cipher}\n\
+PassivePortRange {passive}\n\
+CreateHomeDir no\n\
+CustomerProof yes\n\
+MinUID 1000\n\
+DontResolve yes\n\
+MaxClientsNumber {max_clients}\n\
+MaxClientsPerIP {max_per_ip}\n\
+MaxIdleTime {max_idle}\n"
+        );
+        files.push(root_file(PURE_FTPD_CONF_FILE, conf, 0o644));
+    }
+
+    let accounts_by_id: BTreeMap<&str, &AccountRecord> = snapshot
+        .accounts
+        .iter()
+        .filter(|a| a.account.status != AccountStatus::Terminating)
+        .map(|a| (a.account.id.as_str(), a))
+        .collect();
+    let mut passwd_lines = Vec::new();
+    for u in &snapshot.service_users {
+        if !u.services.ftp {
+            continue;
+        }
+        let Some(acc) = accounts_by_id.get(u.account_id.as_str()) else {
+            continue;
+        };
+        let suspended = acc.account.status != AccountStatus::Active;
+        let raw_hash = u.password_hash.as_deref().unwrap_or("");
+        let clean_hash = if suspended {
+            "*".to_string()
+        } else if let Some((_, rest)) = raw_hash.strip_prefix('{').and_then(|s| s.split_once('}')) {
+            rest.to_string()
+        } else {
+            raw_hash.to_string()
+        };
+        let rel_dir = u
+            .ftp_dir
+            .as_deref()
+            .unwrap_or("public_html")
+            .trim_matches('/');
+        let home_dir = if rel_dir.is_empty() {
+            acc.account.home.clone()
+        } else {
+            format!("{}/{rel_dir}", acc.account.home)
+        };
+        passwd_lines.push(format!(
+            "{}:{clean_hash}:{}:{}::{home_dir}::::::::::::",
+            u.login, acc.account.uid, acc.account.gid
+        ));
+    }
+    let pw_content = if passwd_lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", passwd_lines.join("\n"))
+    };
+    files.push(root_file(PURE_FTPD_PASSWD_FILE, pw_content, 0o600));
+    post_actions.push(HostAction::Exec {
+        argv: vec!["/usr/bin/pure-pw".to_string(), "mkdb".to_string()],
+        run_as_user: None,
+    });
+
+    let ftp_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Ftp);
+    if !ftp_unit.is_empty() {
+        if enabled {
+            post_actions.push(HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: ftp_unit.to_string(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "start".to_string(),
+                unit: ftp_unit.to_string(),
+            });
+        } else {
+            post_actions.push(HostAction::Systemd {
+                verb: "stop".to_string(),
+                unit: ftp_unit.to_string(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "disable".to_string(),
+                unit: ftp_unit.to_string(),
+            });
+        }
+    }
+}
+
+fn read_opendkim_txt_for_zone(domain: &str) -> Option<(String, String)> {
+    let raw = fs::read_to_string(OPENDKIM_SIGNING_PATH).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let mat = parsed.get("domains")?.get(domain)?;
+    let selector = mat.get("selector")?.as_str()?.trim();
+    let pem = mat.get("publicKeyPem")?.as_str()?;
+    if selector.is_empty() || pem.contains("PRIVATE KEY") {
+        return None;
+    }
+    let b64: String = pem
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+        .collect();
+    if b64.is_empty() {
+        return None;
+    }
+    Some((
+        format!("{selector}._domainkey"),
+        format!("v=DKIM1; k=rsa; p={b64}"),
+    ))
+}
+
+fn compile_dns_zones(
+    snapshot: &StateSnapshot,
+    settings: Option<&ServerSettings>,
+    caldav_names: &[String],
+    files: &mut Vec<RenderedConfigFile>,
+    post_actions: &mut Vec<HostAction>,
+) {
+    if snapshot.zones.is_empty() {
+        return;
+    }
+    let terminating_ids: BTreeSet<&str> = snapshot
+        .accounts
+        .iter()
+        .filter(|a| a.account.status == AccountStatus::Terminating)
+        .map(|a| a.account.id.as_str())
+        .collect();
+
+    let mut catalog_lines = vec!["// Managed by xPanel: PowerDNS BIND zone catalog".to_string()];
+    let mut active_zone_names = Vec::new();
+    for z in &snapshot.zones {
+        if let Some(aid) = z.account_id.as_deref()
+            && terminating_ids.contains(aid)
+        {
+            continue;
+        }
+        let zone_name = z.name.trim_end_matches('.').to_ascii_lowercase();
+        let zone_path = format!("/var/lib/powerdns/zones/{zone_name}.zone");
+        catalog_lines.push(format!(
+            "zone \"{zone_name}\" {{\n  type master;\n  file \"{zone_path}\";\n}};"
+        ));
+        active_zone_names.push(zone_name.clone());
+
+        let primary_ns = settings
+            .and_then(|s| s.nameservers.first())
+            .map(|n| n.trim_end_matches('.').to_string())
+            .unwrap_or_else(|| format!("ns1.{zone_name}"));
+        let serial = if z.serial == 0 { 2026010101 } else { z.serial };
+
+        let mut records: Vec<ZoneRecord> = Vec::new();
+        let has_soa = z
+            .records
+            .iter()
+            .any(|r| r.record_type.eq_ignore_ascii_case("SOA"));
+        if !has_soa {
+            records.push(ZoneRecord {
+                zone: zone_name.clone(),
+                name: "@".to_string(),
+                record_type: ZoneRecordType::Soa,
+                ttl: 3600,
+                content: format!(
+                    "{primary_ns}. hostmaster.{zone_name}. {serial} 3600 1800 1209600 3600"
+                ),
+                priority: None,
+            });
+        }
+        for r in &z.records {
+            let Some(rtype) = ZoneRecordType::parse(&r.record_type) else {
+                continue;
+            };
+            records.push(ZoneRecord {
+                zone: zone_name.clone(),
+                name: r.name.clone(),
+                record_type: rtype,
+                ttl: r.ttl,
+                content: r.content.clone(),
+                priority: r.priority,
+            });
+        }
+
+        // Add RFC 6764 CalDAV/CardDAV SRV/TXT records when served on 2080 and not already declared
+        for served in caldav_names {
+            if served == &zone_name || served.ends_with(&format!(".{zone_name}")) {
+                for svc in ["_caldavs._tcp", "_carddavs._tcp"] {
+                    let owner = if served == &zone_name {
+                        svc.to_string()
+                    } else {
+                        let sub = &served[..served.len() - zone_name.len() - 1];
+                        format!("{svc}.{sub}")
+                    };
+                    if !records
+                        .iter()
+                        .any(|r| r.record_type == ZoneRecordType::Srv && r.name == owner)
+                    {
+                        records.push(ZoneRecord {
+                            zone: zone_name.clone(),
+                            name: owner.clone(),
+                            record_type: ZoneRecordType::Srv,
+                            ttl: 3600,
+                            content: format!("0 2080 {served}."),
+                            priority: Some(0),
+                        });
+                        records.push(ZoneRecord {
+                            zone: zone_name.clone(),
+                            name: owner,
+                            record_type: ZoneRecordType::Txt,
+                            ttl: 3600,
+                            content: "path=/".to_string(),
+                            priority: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Preserve OpenDKIM TXT key record from /etc/opendkim/signing.json if present
+        if let Some((dkim_name, dkim_txt)) = read_opendkim_txt_for_zone(&zone_name)
+            && !records
+                .iter()
+                .any(|r| r.record_type == ZoneRecordType::Txt && r.name == dkim_name)
+        {
+            records.push(ZoneRecord {
+                zone: zone_name.clone(),
+                name: dkim_name,
+                record_type: ZoneRecordType::Txt,
+                ttl: 3600,
+                content: dkim_txt,
+                priority: None,
+            });
+        }
+
+        if let Ok(zone_body) = render_bind_zone(&zone_name, &records) {
+            files.push(root_file(zone_path, zone_body, 0o644));
+        }
+    }
+
+    files.push(root_file(
+        "/etc/powerdns/named.conf.xpanel-zones",
+        format!("{}\n", catalog_lines.join("\n")),
+        0o644,
+    ));
+
+    if Path::new("/usr/bin/pdns_control").exists() {
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                "/usr/bin/pdns_control".to_string(),
+                "rediscover".to_string(),
+            ],
+            run_as_user: None,
+        });
+        for zn in active_zone_names {
+            post_actions.push(HostAction::Exec {
+                argv: vec![
+                    "/usr/bin/pdns_control".to_string(),
+                    "bind-reload-now".to_string(),
+                    zn,
+                ],
+                run_as_user: None,
+            });
+        }
+        post_actions.push(HostAction::Exec {
+            argv: vec!["/usr/bin/pdns_control".to_string(), "reload".to_string()],
+            run_as_user: None,
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec!["/usr/bin/pdns_control".to_string(), "purge".to_string()],
+            run_as_user: None,
+        });
+    }
+}
+
+pub fn compile_full_generation(
+    snapshot: &StateSnapshot,
+    os: &SupportedOs,
+    quota_filesystem: Option<&str>,
+    state_root: Option<&Path>,
+    bin_dir: Option<&Path>,
+) -> Result<CompiledGeneration> {
+    let mut files = Vec::new();
+    let mut tests = Vec::new();
+    let mut pre_actions = Vec::new();
+    let mut post_actions = Vec::new();
+    let mut needs_daemon_reload = false;
+
+    let os_prof = profile_for_supported_os(os)?;
+    let plans_by_id: BTreeMap<&str, &crate::ports::PlanRecord> =
+        snapshot.plans.iter().map(|p| (p.id.as_str(), p)).collect();
+    let feature_lists_by_id: BTreeMap<&str, &[String]> = snapshot
+        .feature_lists
+        .iter()
+        .map(|fl| (fl.id.as_str(), fl.disabled.as_slice()))
+        .collect();
+
+    // 1. Symlink & kernel hardening + home base permissions
+    files.push(root_file(
+        SYMLINK_SYSCTL_PATH,
+        "# Generated by xPanel: kernel symlink, hardlink, FIFO, and ptrace isolation.\n\
+fs.protected_symlinks = 1\n\
+fs.protected_hardlinks = 1\n\
+fs.protected_fifos = 2\n\
+fs.protected_regular = 2\n\
+kernel.yama.ptrace_scope = 2\n\
+kernel.dmesg_restrict = 1\n\
+kernel.kptr_restrict = 2\n",
+        0o644,
+    ));
+    let sysctl_bin = if Path::new("/usr/sbin/sysctl").exists() {
+        "/usr/sbin/sysctl"
+    } else {
+        "/sbin/sysctl"
+    };
+    if Path::new(sysctl_bin).exists() {
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                sysctl_bin.to_string(),
+                "-p".to_string(),
+                SYMLINK_SYSCTL_PATH.to_string(),
+            ],
+            run_as_user: None,
+        });
+    }
+    let mut home_bases = BTreeSet::from(["/home".to_string()]);
+    for acc in &snapshot.accounts {
+        if let Some(parent) = Path::new(&acc.account.home).parent()
+            && let Some(s) = parent.to_str()
+            && s.starts_with('/')
+        {
+            home_bases.insert(s.to_string());
+        }
+    }
+    for base in home_bases {
+        pre_actions.push(HostAction::EnsureDir {
+            path: base,
+            mode: 0o711,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+    }
+
+    let os_certs = to_os_certificates(&snapshot.certificates);
+    let (panel_redirects, management_hosts, panel_host) = parse_api_env_origins();
+    let status_token = read_web_status_token();
+
+    let server_settings = snapshot
+        .server
+        .as_ref()
+        .map(|s| to_os_server_settings(&s.settings));
+    let active_accounts: Vec<&AccountRecord> = snapshot
+        .accounts
+        .iter()
+        .filter(|a| a.account.status != AccountStatus::Terminating)
+        .collect();
+
+    let any_probe_account = active_accounts.iter().any(|acc| {
+        snapshot.domains.iter().any(|d| {
+            d.account_id == acc.account.id
+                && d.site_type == SiteType::Php
+                && d.php
+                    .as_ref()
+                    .map(|p| p.handler == PhpHandler::Fpm)
+                    .unwrap_or(true)
+        })
+    });
+
+    if let Some(ref settings) = server_settings {
+        files.push(render_jailshell());
+        files.extend(render_account_pages(&settings.admin_email));
+        files.push(render_logrotate_file(settings.engine, &active_accounts));
+        files.push(root_file(
+            "/etc/hostname",
+            format!("{}\n", settings.hostname),
+            0o644,
+        ));
+        files.push(root_file(
+            "/etc/hosts",
+            render_hosts_content(&settings.hostname, &snapshot.ip_pool),
+            0o644,
+        ));
+
+        // Account probe asset
+        if any_probe_account {
+            pre_actions.push(HostAction::EnsureDir {
+                path: ACCOUNT_PROBE_ASSET_DIR.to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            pre_actions.push(HostAction::EnsureDir {
+                path: format!("{ACCOUNT_PROBE_ASSET_DIR}/runtime"),
+                mode: 0o555,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            pre_actions.push(HostAction::EnsureDir {
+                path: ACCOUNT_PROBE_RUNTIME.to_string(),
+                mode: 0o711,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            files.push(root_file(ACCOUNT_PROBE_ASSET, ACCOUNT_PROBE_PHP, 0o444));
+        }
+
+        // Nginx main + default + status
+        if let Ok(edge_dirs) = nginx_edge_dirs(&os_prof) {
+            for a in edge_dirs {
+                if let Some(conv) = convert_host_action(a) {
+                    pre_actions.push(conv);
+                }
+            }
+        }
+        if let Ok(nginx_main) = render_nginx_main(settings, &os_prof, None, None) {
+            push_rendered(&mut files, nginx_main, "root", "root");
+        }
+        if let Ok(def_site) =
+            default_site_file(&os_prof, Some(settings), None, &management_hosts, None)
+        {
+            push_rendered(&mut files, def_site, "root", "root");
+        }
+        if let Some(ref tok) = status_token {
+            files.push(root_file(
+                format!("{}/000-xpanel-status.conf", os_prof.paths.nginx_vhost_dir),
+                "# Managed by xPanel: Web Server Status\n\
+server {\n\
+    listen unix:/run/xpanel-nginx-status.sock;\n\
+    server_name _;\n\
+    access_log off;\n\
+    location = /status { stub_status; }\n\
+    location / { return 404; }\n\
+}\n",
+                0o644,
+            ));
+            if settings.engine == Engine::Apache {
+                files.push(root_file(
+                    format!("{}/000-xpanel-status.conf", os_prof.paths.apache_vhost_dir),
+                    format!(
+                        "# Managed by xPanel: Web Server Status\n\
+<IfModule mod_status.c>\n\
+ExtendedStatus On\n\
+<Location \"/.xpanel-status-{tok}\">\n\
+SetHandler server-status\n\
+Require local\n\
+</Location>\n\
+</IfModule>\n"
+                    ),
+                    0o640,
+                ));
+            }
+        }
+        if let Ok(t) = nginx_config_test(&os_prof) {
+            tests.push(ConfigTestSpec {
+                name: t.name,
+                argv: t.argv,
+            });
+        }
+
+        // Apache base + MPM
+        if settings.engine == Engine::Apache {
+            for a in apache_log_dirs() {
+                if let Some(conv) = convert_host_action(a) {
+                    pre_actions.push(conv);
+                }
+            }
+            let mpm_opts = ApacheMpmOptions {
+                uid_range: Some((1000, 60000)),
+                gid_range: Some((1000, 60000)),
+                max_clients_vhost: None,
+            };
+            if let Ok(mpm) = apache_mpm_file(settings, &os_prof, &mpm_opts) {
+                push_rendered(&mut files, mpm, "root", "root");
+            }
+            if let Ok(base) = render_apache_base(settings, &os_prof) {
+                push_rendered(&mut files, base, "root", "root");
+            }
+            if let Ok(Some(post_inc)) = render_apache_post_vhost_include(settings, &os_prof) {
+                push_rendered(&mut files, post_inc, "root", "root");
+            }
+            if let Ok(t) = apache_config_test(&os_prof) {
+                tests.push(ConfigTestSpec {
+                    name: t.name,
+                    argv: t.argv,
+                });
+            }
+        }
+
+        // Firewall (nftables)
+        let nft_file = render_nftables_file(snapshot, settings, &os_prof);
+        let nft_path = nft_file.path.clone();
+        files.push(nft_file);
+        tests.push(ConfigTestSpec {
+            name: "nftables".to_string(),
+            argv: vec![
+                "/usr/sbin/nft".to_string(),
+                "-c".to_string(),
+                "-f".to_string(),
+                nft_path.clone(),
+            ],
+        });
+        post_actions.push(HostAction::Exec {
+            argv: vec!["/usr/sbin/nft".to_string(), "-f".to_string(), nft_path],
+            run_as_user: None,
+        });
+        let nft_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Nftables);
+        if !nft_unit.is_empty() {
+            post_actions.push(HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: nft_unit.to_string(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "start".to_string(),
+                unit: nft_unit.to_string(),
+            });
+        }
+
+        // SSHD drop-in
+        files.push(render_sshd_dropin_file(settings, &os_prof));
+        if Path::new("/usr/sbin/sshd").exists() {
+            tests.push(ConfigTestSpec {
+                name: "sshd".to_string(),
+                argv: vec![
+                    "/usr/sbin/sshd".to_string(),
+                    "-t".to_string(),
+                    "-f".to_string(),
+                    os_prof.paths.sshd_config.clone(),
+                ],
+            });
+        }
+
+        // MariaDB config drop-in
+        if Path::new(MARIADB_SERVER_BINARY).exists() {
+            files.push(render_mariadb_dropin(os, state_root));
+            post_actions.push(HostAction::Exec {
+                argv: vec![
+                    MARIADB_SERVER_BINARY.to_string(),
+                    "--verbose".to_string(),
+                    "--help".to_string(),
+                ],
+                run_as_user: None,
+            });
+            let db_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Mariadb);
+            if !db_unit.is_empty() {
+                post_actions.push(HostAction::Systemd {
+                    verb: "enable".to_string(),
+                    unit: db_unit.to_string(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "start".to_string(),
+                    unit: db_unit.to_string(),
+                });
+            }
+        }
+    }
+
+    // 2. Accounts, slices, web sites, PHP-FPM, DAV, crons, SQL
+    let mut sql_statements = Vec::new();
+    let mut all_caldav_names = Vec::new();
+    let default_io_dev = if Path::new("/dev/block/8:0").exists() {
+        Some("/dev/block/8:0")
+    } else {
+        None
+    };
+
+    for acc in &active_accounts {
+        let plan = plans_by_id.get(acc.account.plan_id.as_str()).copied();
+        let res = plan
+            .map(|p| acc.effective_resources(p))
+            .unwrap_or_else(|| ResourceLimits {
+                disk_mb: Limit::Bounded(10240),
+                bandwidth_mb_month: Limit::Unlimited,
+                io_read_bps: Limit::Unlimited,
+                io_write_bps: Limit::Unlimited,
+                io_read_iops: Limit::Unlimited,
+                io_write_iops: Limit::Unlimited,
+                memory_mb: Limit::Bounded(1024),
+                max_processes: Limit::Bounded(64),
+                cpu_percent: Limit::Bounded(200),
+            });
+
+        // Linux user/group, home dirs, quota
+        if server_settings.is_some() {
+            let shell = if acc.account.status == AccountStatus::Active
+                && acc.account.shell == ShellAccess::Jailed
+                && plan.and_then(|p| p.shell) == Some(ShellAccess::Jailed)
+            {
+                DEFAULT_JAIL_SHELL.to_string()
+            } else {
+                "/usr/sbin/nologin".to_string()
+            };
+            pre_actions.push(HostAction::EnsureGroup {
+                name: acc.account.username.clone(),
+                gid: acc.account.gid,
+            });
+            pre_actions.push(HostAction::EnsureUser {
+                name: acc.account.username.clone(),
+                uid: acc.account.uid,
+                gid: acc.account.gid,
+                home: acc.account.home.clone(),
+                shell,
+            });
+            for (rel, mode) in [
+                ("", 0o750),
+                ("public_html", 0o750),
+                ("tmp", 0o700),
+                ("logs", 0o750),
+                ("mail", 0o700),
+            ] {
+                let p = if rel.is_empty() {
+                    acc.account.home.clone()
+                } else {
+                    format!("{}/{rel}", acc.account.home)
+                };
+                pre_actions.push(HostAction::EnsureDir {
+                    path: p,
+                    mode,
+                    owner: acc.account.username.clone(),
+                    group: acc.account.username.clone(),
+                });
+            }
+        }
+
+        if let Some(fs_mount) = quota_filesystem
+            && let Limit::Bounded(disk_mb) = res.disk_mb
+        {
+            let kb = disk_mb.saturating_mul(1024);
+            pre_actions.push(HostAction::SetQuota {
+                user: acc.account.username.clone(),
+                filesystem: fs_mount.to_string(),
+                block_soft_kb: kb,
+                block_hard_kb: kb,
+            });
+        }
+
+        // Systemd account slice + user login slice drop-in
+        files.push(render_account_slice_file(acc, &res, default_io_dev));
+        pre_actions.push(HostAction::EnsureDir {
+            path: format!("/etc/systemd/system/user-{}.slice.d", acc.account.uid),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+        files.push(render_login_slice_dropin_file(acc, &res, default_io_dev));
+        needs_daemon_reload = true;
+
+        let account_domains_raw: Vec<&DomainRecord> = snapshot
+            .domains
+            .iter()
+            .filter(|d| d.account_id == acc.account.id)
+            .collect();
+        let account_domains: Vec<Domain> = account_domains_raw
+            .iter()
+            .map(|d| to_os_domain(d))
+            .collect();
+        let account_users: Vec<&ServiceUserRecord> = snapshot
+            .service_users
+            .iter()
+            .filter(|u| u.account_id == acc.account.id)
+            .collect();
+        let disabled_features: &[String] = plan
+            .and_then(|p| feature_lists_by_id.get(p.feature_list_id.as_str()).copied())
+            .unwrap_or(&[]);
+
+        if server_settings.is_some() {
+            let cal_names = compile_account_dav(
+                acc,
+                &account_domains,
+                &account_users,
+                &os_certs,
+                &os_prof,
+                panel_host.as_deref(),
+                disabled_features,
+                &mut files,
+                &mut pre_actions,
+                &mut post_actions,
+            );
+            all_caldav_names.extend(cal_names.iter().cloned());
+
+            if let Some(ref settings) = server_settings {
+                let acc_ext = AccountRenderExt {
+                    account: acc.account.clone(),
+                    bandwidth_limited_month: acc.extra.bandwidth_limited_month.clone(),
+                    extra_ips: Vec::new(),
+                };
+                if !account_domains.is_empty() {
+                    let nginx_opts = NginxSiteOptions {
+                        cal_dav_names: cal_names,
+                        panel_redirects: panel_redirects.clone(),
+                        ..Default::default()
+                    };
+                    if let Ok(site_file) = nginx_site_file(
+                        &acc_ext,
+                        &account_domains,
+                        settings,
+                        &os_prof,
+                        &os_certs,
+                        &nginx_opts,
+                    ) {
+                        push_rendered(&mut files, site_file, "root", "root");
+                    }
+
+                    if settings.engine == Engine::Apache {
+                        let vhost_opts = ApacheVhostOptions::default();
+                        if let Ok(vhosts) = render_apache_vhosts(
+                            &acc.account,
+                            &account_domains,
+                            settings,
+                            &os_prof,
+                            &vhost_opts,
+                        ) {
+                            for vf in vhosts {
+                                push_rendered(&mut files, vf, "root", "root");
+                            }
+                        }
+                    }
+
+                    // PHP-FPM per distinct FPM version used by account domains
+                    let mut fpm_versions: BTreeMap<String, &xpanel_os::PhpSettings> =
+                        BTreeMap::new();
+                    for d in &account_domains {
+                        if d.site_type == SiteType::Php
+                            && d.php.handler == PhpHandler::Fpm
+                            && !fpm_versions.contains_key(&d.php.version)
+                        {
+                            fpm_versions.insert(d.php.version.clone(), &d.php);
+                        }
+                    }
+                    let has_probe = !fpm_versions.is_empty();
+                    if has_probe && let Ok((probe_runtime, _)) = account_probe_paths(&acc.account) {
+                        pre_actions.push(HostAction::EnsureDir {
+                            path: probe_runtime,
+                            mode: 0o711,
+                            owner: "root".to_string(),
+                            group: "root".to_string(),
+                        });
+                    }
+                    let allowed_fns: Vec<String> = settings
+                        .php_function_exceptions
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter(|e| e.account == acc.account.username)
+                        .flat_map(|e| e.functions.iter().cloned())
+                        .collect();
+
+                    for (ver, php_cfg) in fpm_versions {
+                        if let Ok(dirs) = fpm_instance_dirs(&acc.account, &ver) {
+                            for a in dirs {
+                                if let Some(conv) = convert_host_action(a) {
+                                    pre_actions.push(conv);
+                                }
+                            }
+                        }
+                        let pool_opts = FpmPoolOptions {
+                            isolation: PhpIsolationOptions {
+                                global_disabled_functions: None,
+                                allowed_functions: allowed_fns.clone(),
+                                include_system_php_lib: false,
+                                pear_library: None,
+                            },
+                            max_memory_mb: Some(res.memory_mb),
+                            narrowable_basedir: account_domains.iter().any(|d| {
+                                d.php.version == ver
+                                    && d.site.as_ref().and_then(|s| s.isolated) == Some(true)
+                            }),
+                            worker_cap: plan.map(|p| p.caps.php_workers),
+                            request_terminate_timeout_sec: None,
+                            apache_mpm: Some(settings.apache_mpm),
+                            ini_defaults: Vec::new(),
+                        };
+                        if let Ok(pool_file) =
+                            render_fpm_pool(&acc.account, php_cfg, &os_prof, &pool_opts)
+                        {
+                            push_rendered(&mut files, pool_file, "root", &acc.account.username);
+                        }
+                        if let Ok(master_file) = render_fpm_master(&acc.account, &ver, &os_prof) {
+                            push_rendered(&mut files, master_file, "root", &acc.account.username);
+                        }
+                        if let Some(unit_file) =
+                            render_fpm_service_unit(acc, &ver, &os_prof, has_probe)
+                        {
+                            files.push(unit_file);
+                            needs_daemon_reload = true;
+                        }
+                        if let Ok(t) = fpm_config_test(&acc.account, &ver, &os_prof) {
+                            tests.push(ConfigTestSpec {
+                                name: t.name,
+                                argv: t.argv,
+                            });
+                        }
+                        let unit = format!("xpanel-php-fpm-{}-{ver}.service", acc.account.username);
+                        if acc.account.status == AccountStatus::Active {
+                            post_actions.push(HostAction::Systemd {
+                                verb: "enable".to_string(),
+                                unit: unit.clone(),
+                            });
+                            post_actions.push(HostAction::Systemd {
+                                verb: "restart".to_string(),
+                                unit,
+                            });
+                        } else {
+                            post_actions.push(HostAction::Systemd {
+                                verb: "stop".to_string(),
+                                unit: unit.clone(),
+                            });
+                            post_actions.push(HostAction::Systemd {
+                                verb: "disable".to_string(),
+                                unit,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // MariaDB databases, users, and grants for this account
+        let acc_dbs: Vec<_> = snapshot
+            .databases
+            .iter()
+            .filter(|d| {
+                d.account_id == acc.account.id && (d.engine.is_empty() || d.engine == "mariadb")
+            })
+            .collect();
+        for db in &acc_dbs {
+            if db.trashed_at.is_none()
+                && let Ok(stmts) = os_db::create_database(&db.name, None, None)
+            {
+                sql_statements.extend(stmts);
+            }
+        }
+        let dbs_by_id: BTreeMap<&str, &crate::ports::DatabaseRecord> =
+            acc_dbs.iter().map(|d| (d.id.as_str(), *d)).collect();
+        for dbu in snapshot.database_users.iter().filter(|u| {
+            u.account_id == acc.account.id && (u.engine.is_empty() || u.engine == "mariadb")
+        }) {
+            if let Some(ref auth_str) = dbu.auth_string {
+                let plugin = dbu
+                    .auth_plugin
+                    .as_deref()
+                    .unwrap_or("mysql_native_password");
+                let mut hosts = vec!["localhost".to_string()];
+                if let Some(remote) = &acc.extra.database_remote_access {
+                    for r in remote {
+                        let h = r.host.trim();
+                        if !h.is_empty() && !hosts.contains(&h.to_string()) {
+                            hosts.push(h.to_string());
+                        }
+                    }
+                }
+                for host in &hosts {
+                    if plugin == "mysql_native_password"
+                        && let Ok(stmts) = os_db::create_user(&dbu.name, host, auth_str, true)
+                    {
+                        sql_statements.extend(stmts);
+                    }
+                    for grant in &dbu.grants {
+                        if let Some(target_db) = dbs_by_id.get(grant.database_id.as_str())
+                            && target_db.trashed_at.is_none()
+                            && let Ok(stmts) = os_db::grant_privileges(
+                                &target_db.name,
+                                &dbu.name,
+                                host,
+                                if grant.privileges.is_empty() {
+                                    None
+                                } else {
+                                    Some(grant.privileges.as_slice())
+                                },
+                            )
+                        {
+                            sql_statements.extend(stmts);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Account cron jobs
+    let accounts_by_id: BTreeMap<&str, &AccountRecord> = active_accounts
+        .iter()
+        .map(|a| (a.account.id.as_str(), *a))
+        .collect();
+    for cron in &snapshot.cron_jobs {
+        let Some(acc_rec) = accounts_by_id.get(cron.account_id.as_str()) else {
+            continue;
+        };
+        let active_cron = cron.enabled && acc_rec.account.status == AccountStatus::Active;
+        let input = CronJobInput {
+            id: cron.id.clone(),
+            schedule: cron.schedule.clone(),
+            command: cron.command.clone(),
+            enabled: active_cron,
+            description: None,
+        };
+        if let (Ok(rendered), Ok(names)) = (
+            render_cron_units(&acc_rec.account, &input, None),
+            cron_unit_names(&acc_rec.account.username, &cron.id),
+        ) {
+            for rf in rendered {
+                push_rendered(&mut files, rf, "root", "root");
+            }
+            needs_daemon_reload = true;
+            if active_cron {
+                post_actions.push(HostAction::Systemd {
+                    verb: "enable".to_string(),
+                    unit: names.timer.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "start".to_string(),
+                    unit: names.timer,
+                });
+            } else {
+                post_actions.push(HostAction::Systemd {
+                    verb: "stop".to_string(),
+                    unit: names.timer.clone(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "disable".to_string(),
+                    unit: names.timer,
+                });
+            }
+        }
+    }
+
+    // Mail, FTP, DNS
+    compile_mail_stack(
+        snapshot,
+        server_settings.as_ref(),
+        &os_prof,
+        &mut files,
+        &mut pre_actions,
+        &mut post_actions,
+    );
+    if let Some(ref settings) = server_settings {
+        compile_ftp_stack(snapshot, settings, &os_prof, &mut files, &mut post_actions);
+    }
+    compile_dns_zones(
+        snapshot,
+        server_settings.as_ref(),
+        &all_caldav_names,
+        &mut files,
+        &mut post_actions,
+    );
+
+    if let Some(root) = state_root {
+        crate::reconciler::append_extended_host_generation(
+            root,
+            bin_dir,
+            snapshot,
+            os,
+            &mut files,
+            &mut pre_actions,
+            &mut post_actions,
+            &mut needs_daemon_reload,
+        );
+    }
+
+    if needs_daemon_reload {
+        post_actions.insert(0, HostAction::SystemdDaemonReload);
+    }
+
+    if let Some(ref settings) = server_settings {
+        if settings.engine == Engine::Apache {
+            let apache_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Apache);
+            if !apache_unit.is_empty() {
+                post_actions.push(HostAction::Systemd {
+                    verb: "enable".to_string(),
+                    unit: apache_unit.to_string(),
+                });
+                post_actions.push(HostAction::Systemd {
+                    verb: "reload".to_string(),
+                    unit: apache_unit.to_string(),
+                });
+            }
+        }
+        let nginx_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Nginx);
+        if !nginx_unit.is_empty() {
+            post_actions.push(HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: nginx_unit.to_string(),
+            });
+            post_actions.push(HostAction::Systemd {
+                verb: "reload".to_string(),
+                unit: nginx_unit.to_string(),
+            });
+        }
+    }
+
+    if !sql_statements.is_empty() {
+        post_actions.push(HostAction::Sql {
+            engine: "mariadb".to_string(),
+            statements: sql_statements,
+        });
+    }
+
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(CompiledGeneration {
+        files,
+        tests,
+        pre_actions,
+        post_actions,
+    })
+}

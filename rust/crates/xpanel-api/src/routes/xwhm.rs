@@ -2756,6 +2756,20 @@ async fn accounts_delete(
             "confirmation must match the account username",
         ));
     }
+    let dbs: Vec<String> = state
+        .store
+        .list_databases(Some(&target.id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    let db_users: Vec<String> = state
+        .store
+        .list_database_users(Some(&target.id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| u.name)
+        .collect();
     let res = state
         .store_mutate(
             &caller,
@@ -2763,6 +2777,28 @@ async fn accounts_delete(
             json!({ "caller": caller, "accountId": target.id, "confirmUsername": target.username }),
         )
         .await?;
+    if state.config.agent_socket_path.exists()
+        && let Err(err) = state
+            .forward_agent_json(
+                None,
+                Method::POST,
+                &format!("/host/accounts/{}/cleanup", target.username),
+                Some(json!({
+                    "uid": target.uid,
+                    "home": target.home,
+                    "databases": dbs,
+                    "dbUsers": db_users,
+                })),
+            )
+            .await
+    {
+        tracing::error!(
+            username = %target.username,
+            error = ?err,
+            "account host cleanup failed after account deletion"
+        );
+        return Err(err);
+    }
     Ok(json_response(res))
 }
 

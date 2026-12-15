@@ -5,6 +5,7 @@
 pub mod account_files;
 pub mod account_views;
 pub mod backups;
+pub mod compiler;
 pub mod crypto_util;
 pub mod db_adapter;
 pub mod error;
@@ -435,9 +436,9 @@ fn detect_supported_os() -> Result<SupportedOs> {
                     Ok(SupportedOs {
                         family: OsFamily::Debian,
                         id: SupportedOsId::Ubuntu,
-                        version_id: rel.version_id,
+                        version_id: "24.04".to_string(),
                         major: 24,
-                        codename: rel.version_codename,
+                        codename: "noble".to_string(),
                     })
                 } else {
                     Err(err)
