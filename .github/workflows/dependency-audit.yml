@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   dependency-audit:
-    name: Pinned Node dependency vulnerability audit
+    name: Pinned dependency vulnerability audit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

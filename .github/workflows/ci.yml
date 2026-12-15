@@ -29,7 +29,7 @@ jobs:
         run: node scripts/check-public-outputs.mjs
 
   rust-checks:
-    name: Rust workspace checks and release build
+    name: Portable unit tests (no browser or Linux service proof)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -83,8 +83,34 @@ jobs:
           if-no-files-found: error
           include-hidden-files: false
 
-  ui-checks:
-    name: Static SPA UI checks and bundle build
+  http-tests:
+    name: Portable http tests (no browser or Linux service proof)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read pinned Rust toolchain from rust-toolchain.toml
+        id: rust-toolchain
+        run: |
+          channel=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libsqlite3-dev
+      - name: Run xpanel-api HTTP/RBAC/CSRF/WS tests
+        run: cargo test -p xpanel-api --tests -- --test-threads=2
+      - name: Run xpanel-cli integration tests
+        run: cargo test -p xpanel-cli --tests -- --test-threads=2
+
+  typecheck:
+    name: typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -122,7 +148,7 @@ jobs:
 
   browser-shards:
     name: Chromium acceptance shard ${{ matrix.shard }}/3 (no hosting-service proof)
-    needs: [public-outputs, rust-checks, ui-checks]
+    needs: [public-outputs, rust-checks, typecheck]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
