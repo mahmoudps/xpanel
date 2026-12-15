@@ -483,16 +483,35 @@ fn parse_systemd_unit_contract(
     path: &str,
     sha256: &str,
 ) -> Result<ReleaseUnitMetadata> {
+    let is_service = unit_name.ends_with(".service");
+    let expected_section = if is_service {
+        "[Service]"
+    } else if unit_name.ends_with(".socket") {
+        "[Socket]"
+    } else if unit_name.ends_with(".timer") {
+        "[Timer]"
+    } else if unit_name.ends_with(".slice") {
+        "[Slice]"
+    } else {
+        return Err(LifecycleError::prerequisite(
+            "INVALID_SYSTEMD_UNIT",
+            format!("{unit_name} has unsupported systemd unit extension"),
+        ));
+    };
+
     let mut map = BTreeMap::new();
-    let mut in_service = false;
+    let mut in_expected_section = false;
+    let mut saw_expected_section = false;
     for raw in content.lines() {
         let trimmed = raw.trim();
-        if trimmed.starts_with('[') {
-            in_service = trimmed == "[Service]";
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        if !in_service || trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';')
-        {
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_expected_section = trimmed == expected_section;
+            if in_expected_section {
+                saw_expected_section = true;
+            }
             continue;
         }
         if let Some((k, v)) = trimmed.split_once('=') {
@@ -508,15 +527,47 @@ fn parse_systemd_unit_contract(
                     format!("{unit_name} uses forbidden ExecStartPre chown workaround"),
                 ));
             }
-            if key == "Environment" && val.contains("NODE_ENV=") {
+            if (key == "Environment" && val.contains("NODE_ENV=")) || val.contains("NODE_ENV=") {
                 return Err(LifecycleError::prerequisite(
                     "INVALID_SYSTEMD_UNIT",
                     format!("{unit_name} retains forbidden NODE_ENV environment variable"),
                 ));
             }
-            map.entry(key.to_string())
-                .or_insert_with(|| val.to_string());
+            if val.contains("/apps/") || val.contains("dist/index.js") {
+                return Err(LifecycleError::prerequisite(
+                    "INVALID_SYSTEMD_UNIT",
+                    format!("{unit_name} references forbidden application path: {val}"),
+                ));
+            }
+            if in_expected_section {
+                map.entry(key.to_string())
+                    .or_insert_with(|| val.to_string());
+            }
         }
+    }
+
+    if !saw_expected_section {
+        return Err(LifecycleError::prerequisite(
+            "INVALID_SYSTEMD_UNIT",
+            format!("{unit_name} is missing {expected_section} section"),
+        ));
+    }
+
+    if !is_service {
+        return Ok(ReleaseUnitMetadata {
+            name: unit_name.to_string(),
+            exec_start: String::new(),
+            user: None,
+            group: None,
+            supplementary_groups: None,
+            umask: None,
+            runtime_directory: None,
+            runtime_directory_mode: None,
+            runtime_directory_preserve: None,
+            no_new_privileges: None,
+            path: path.to_string(),
+            sha256: sha256.to_string(),
+        });
     }
 
     let exec_start = map.get("ExecStart").cloned().ok_or_else(|| {
@@ -525,13 +576,18 @@ fn parse_systemd_unit_contract(
             format!("{unit_name} is missing ExecStart"),
         )
     })?;
+    let exec_bin = exec_start.split_whitespace().next().unwrap_or("");
     if exec_start.contains("dist/index.js")
         || exec_start.contains("/apps/")
         || exec_start.contains("/node")
+        || !(exec_bin.starts_with("/opt/xpanel/current/rust/bin/")
+            || exec_bin.starts_with("/opt/xpanel/rust/bin/"))
     {
         return Err(LifecycleError::prerequisite(
             "INVALID_SYSTEMD_UNIT",
-            format!("{unit_name} ExecStart must target compiled Rust binary, got {exec_start}"),
+            format!(
+                "{unit_name} ExecStart must target compiled Rust binary under /opt/xpanel[/current]/rust/bin/, got {exec_start}"
+            ),
         ));
     }
 
@@ -574,6 +630,22 @@ fn parse_systemd_unit_contract(
             return Err(LifecycleError::prerequisite(
                 "INVALID_SYSTEMD_UNIT",
                 "xpanel-api.service violates the verified unit contract",
+            ));
+        }
+    } else if unit_name == "xpanel-lifecycle.service" {
+        let valid_exec = exec_start == "/opt/xpanel/rust/bin/xpanel-lifecycle"
+            || exec_start == "/opt/xpanel/current/rust/bin/xpanel-lifecycle";
+        if user.as_deref() != Some("root")
+            || group.as_deref() != Some("root")
+            || runtime_directory.as_deref() != Some("xpanel-lifecycle")
+            || runtime_directory_mode.as_deref() != Some("0700")
+            || runtime_directory_preserve.as_deref() != Some("yes")
+            || umask.as_deref() != Some("0077")
+            || !valid_exec
+        {
+            return Err(LifecycleError::prerequisite(
+                "INVALID_SYSTEMD_UNIT",
+                "xpanel-lifecycle.service violates the verified unit contract",
             ));
         }
     }

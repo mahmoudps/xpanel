@@ -132,6 +132,26 @@ fn populate_clean_rust_source(root: &Path) {
         b"[Unit]\nDescription=xPanel API\n\n[Service]\nType=simple\nUser=xpanel\nGroup=xpanel\nSupplementaryGroups=xpanel-agent\nEnvironment=XPANEL_ENV=production\nEnvironment=MALLOC_ARENA_MAX=2\nExecStart=/opt/xpanel/current/rust/bin/xpanel-api\nUMask=0007\nNoNewPrivileges=yes\n",
         0o644,
     );
+    write_file(
+        &root.join("deploy/systemd/xpanel-lifecycle.service"),
+        b"[Unit]\nDescription=xPanel native lifecycle coordinator\nRequires=xpanel-lifecycle.socket\n\n[Service]\nType=simple\nUser=root\nGroup=root\nEnvironment=XPANEL_ENV=production\nExecStart=/opt/xpanel/current/rust/bin/xpanel-lifecycle\nRuntimeDirectory=xpanel-lifecycle\nRuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=yes\nUMask=0077\n",
+        0o644,
+    );
+    write_file(
+        &root.join("deploy/systemd/xpanel-lifecycle.socket"),
+        b"[Unit]\nDescription=xPanel native lifecycle coordinator socket\n\n[Socket]\nListenStream=/run/xpanel-lifecycle/upgrade.sock\nSocketUser=root\nSocketGroup=root\nSocketMode=0600\nDirectoryMode=0700\nAccept=no\nService=xpanel-lifecycle.service\n\n[Install]\nWantedBy=sockets.target\n",
+        0o644,
+    );
+    write_file(
+        &root.join("deploy/systemd/xpanel-maintenance.timer"),
+        b"[Unit]\nDescription=xPanel maintenance timer\n\n[Timer]\nOnCalendar=daily\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
+        0o644,
+    );
+    write_file(
+        &root.join("deploy/systemd/xpanel-accounts.slice"),
+        b"[Unit]\nDescription=xPanel accounts cgroup slice\n\n[Slice]\nCPUAccounting=yes\nMemoryAccounting=yes\n",
+        0o644,
+    );
 
     write_file(
         &root.join("rust/crates/xpanel-db/src/migrations/0001_init.sql"),
@@ -187,6 +207,23 @@ fn package_verify_and_extract_rust_native_release() {
     assert_eq!(verified.manifest.schema_version, 2);
     assert_eq!(verified.manifest.control_db_schema_version, 2);
     assert_eq!(verified.manifest.runtime.execution_mode, "rust-native");
+    let socket_unit = verified
+        .manifest
+        .systemd_units
+        .iter()
+        .find(|u| u.name == "xpanel-lifecycle.socket")
+        .expect("xpanel-lifecycle.socket metadata recorded");
+    assert!(socket_unit.exec_start.is_empty());
+    let lifecycle_unit = verified
+        .manifest
+        .systemd_units
+        .iter()
+        .find(|u| u.name == "xpanel-lifecycle.service")
+        .expect("xpanel-lifecycle.service metadata recorded");
+    assert_eq!(
+        lifecycle_unit.exec_start,
+        "/opt/xpanel/current/rust/bin/xpanel-lifecycle"
+    );
 
     extract_authenticated_release(&verified, &dest).expect("extract succeeds");
     assert!(dest.join("rust/bin/xpanel-api").is_file());
@@ -675,4 +712,62 @@ fn release_retention_keep_set_and_host_pruning() {
     assert!(!r.join("opt/xpanel/releases/0.1.77").exists());
     assert!(r.join("opt/xpanel/releases/0.1.82").exists());
     assert!(r.join("opt/xpanel/releases/0.1.83").exists());
+}
+
+#[test]
+fn systemd_unit_contract_validates_service_socket_timer_and_slice() {
+    let cases: &[(&str, &str, &[u8])] = &[
+        (
+            "deploy/systemd/xpanel-lifecycle.socket",
+            "socket missing [Socket] header",
+            b"[Unit]\nDescription=bad socket\n",
+        ),
+        (
+            "deploy/systemd/xpanel-lifecycle.socket",
+            "socket with NODE_ENV=",
+            b"[Socket]\nEnvironment=NODE_ENV=production\nListenStream=/run/x.sock\n",
+        ),
+        (
+            "deploy/systemd/xpanel-maintenance.timer",
+            "timer with /apps/ path",
+            b"[Timer]\nOnCalendar=daily\nDescription=/apps/api\n",
+        ),
+        (
+            "deploy/systemd/xpanel-accounts.slice",
+            "slice with ExecStartPre chown",
+            b"[Slice]\nExecStartPre=/bin/chown root /tmp/x\n",
+        ),
+        (
+            "deploy/systemd/xpanel-custom.service",
+            "service targeting outside rust/bin",
+            b"[Service]\nExecStart=/usr/bin/python3 /opt/xpanel/tool.py\n",
+        ),
+        (
+            "deploy/systemd/xpanel-lifecycle.service",
+            "lifecycle service violating umask",
+            b"[Service]\nUser=root\nGroup=root\nExecStart=/opt/xpanel/current/rust/bin/xpanel-lifecycle\nRuntimeDirectory=xpanel-lifecycle\nRuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=yes\nUMask=0022\n",
+        ),
+    ];
+
+    for (idx, (unit_rel, label, body)) in cases.iter().enumerate() {
+        let tmp = TempDir::new(&format!("xpanel-unit-reject-{idx}"));
+        let src = tmp.path().join("src");
+        let out = tmp.path().join("out");
+        let keys_dir = tmp.path().join("keys");
+        populate_clean_rust_source(&src);
+        let (hmac_key, ed_priv, _) = make_keys(&keys_dir);
+        write_file(&src.join(unit_rel), body, 0o644);
+
+        let res = package_release(&PackageReleaseOptions {
+            source_root: src,
+            output_dir: out,
+            version: "0.1.83".to_string(),
+            hmac_key_file: hmac_key,
+            hmac_key_id: DEFAULT_HMAC_KEY_ID.to_string(),
+            ed25519_key_file: Some(ed_priv),
+            ed25519_key_id: Some(DEFAULT_PUBLISHER_KEY_ID.to_string()),
+            allow_dirty: true,
+        });
+        assert!(res.is_err(), "expected rejection for case: {label}");
+    }
 }
