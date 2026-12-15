@@ -395,7 +395,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       : undefined
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
@@ -493,8 +493,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             </section>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-8 space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
+            <div className="lg:col-span-8 space-y-4 lg:space-y-6 min-w-0">
               <DataTable
                 rows={data.domains}
                 columns={domainColumns}
@@ -535,7 +535,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                   ) : (
                     <ul className="divide-y divide-line m-0 p-0 list-none">
                       {data.recentAudit.map((entry, index) => (
-                        <li key={`${entry.at}-${entry.action}-${index}`} className="py-3 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
+                        <li key={`${entry.at}-${entry.action}-${index}`} className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0 space-y-0.5">
                             <p className="m-0 text-[14px] leading-[22px] font-medium text-text">
                               <Bdi>{entry.action}</Bdi>
@@ -561,7 +561,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               </Card>
             </div>
 
-            <div className="lg:col-span-4 space-y-6">
+            <div className="lg:col-span-4 space-y-4 lg:space-y-6 min-w-0">
               <Card>
                 <CardHeader
                   title={bi(locale, 'Resource quotas', 'حصص الموارد')}
@@ -572,7 +572,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                     </Link>
                   }
                 />
-                <CardBody className="space-y-4">
+                <CardBody className="space-y-3">
                   <QuotaMeter
                     label={bi(locale, 'Disk space', 'مساحة القرص')}
                     usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
@@ -621,12 +621,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               <Card>
                 <CardHeader title={bi(locale, 'Quick actions', 'إجراءات سريعة')} />
                 <CardBody>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5">
                     {quickLinks.map(item => (
                       <Link
                         key={item.to}
                         to={item.to}
-                        className="flex items-center gap-2.5 rounded-control border border-line bg-subtle px-3 py-2.5 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
+                        className="flex items-center gap-2 min-h-[44px] rounded-control border border-line bg-subtle px-3 py-2 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
                       >
                         {item.icon}
                         <span className="truncate">{item.label}</span>
@@ -716,7 +716,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                   }
                 />
                 <CardBody>
-                  <dl className="grid grid-cols-1 gap-3 m-0">
+                  <dl className="grid grid-cols-2 gap-3 m-0">
                     <div>
                       <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Last run', 'آخر تشغيل')}</dt>
                       <dd className="m-0 mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
@@ -730,7 +730,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                       </dd>
                     </div>
                     {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
-                      <div>
+                      <div className="col-span-2">
                         <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Renewal window', 'نافذة التجديد')}</dt>
                         <dd className="m-0 mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
                           {formatNumber(data.autoSsl.renewDays, locale)} {bi(locale, 'days before expiry', 'يوم قبل الانتهاء')}

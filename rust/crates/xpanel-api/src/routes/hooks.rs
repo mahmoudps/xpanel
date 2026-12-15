@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/account/git/webhook/{webhook_id}", post(git_webhook))
         .route("/share/{*token}", get(share_download))
         .route("/api/dav/authorize", get(dav_authorize))
+        .route("/api/integrations/whmcs", post(whmcs_provision))
         .route("/api/integrations/whmcs/provision", post(whmcs_provision))
         // DNS cluster peer endpoints (`xwhm` only, bearer token + IP allowlist)
         .route("/api/cluster/dns/hello", get(cluster_dns_hello))

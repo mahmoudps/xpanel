@@ -17,10 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, broadcast};
-use xpanel_core::{AccountStatus, AuditOutcome, Engine, ErrorCode, Limit, OsFamily, Result};
+use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::SupportedOs;
-use xpanel_os::systemd::{CronJobInput, cron_unit_names, render_cron_units};
 use xpanel_state::DesiredStateStore;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +396,13 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
             }],
         );
     }
+    if path.contains("/pure-ftpd/") {
+        return (
+            "pure-ftpd".to_string(),
+            "server:ftp".to_string(),
+            vec!["pure-ftpd.service".to_string()],
+        );
+    }
     if path.contains("/dovecot/") {
         return (
             "dovecot".to_string(),
@@ -419,7 +425,18 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
         );
     }
     if path.contains("/systemd/") {
-        return ("systemd".to_string(), format!("systemd:{path}"), Vec::new());
+        let unit_name = path.rsplit('/').next().unwrap_or(path);
+        let deps = if unit_name.starts_with("xpanel-")
+            && (unit_name.ends_with(".service")
+                || unit_name.ends_with(".socket")
+                || unit_name.ends_with(".slice")
+                || unit_name.ends_with(".timer"))
+        {
+            vec![unit_name.to_string()]
+        } else {
+            Vec::new()
+        };
+        return ("systemd".to_string(), format!("systemd:{unit_name}"), deps);
     }
     ("system".to_string(), "server".to_string(), Vec::new())
 }
@@ -612,18 +629,11 @@ pub struct CompiledGeneration {
     pub post_actions: Vec<HostAction>,
 }
 
-fn format_limit_value(limit: Limit, scale: u64) -> String {
-    match limit {
-        Limit::Unlimited => "max".to_string(),
-        Limit::Bounded(n) => n.saturating_mul(scale).to_string(),
-    }
-}
-
 pub fn compile_desired_generation(
     snapshot: &StateSnapshot,
     os: &SupportedOs,
     quota_filesystem: Option<&str>,
-) -> CompiledGeneration {
+) -> Result<CompiledGeneration> {
     compile_desired_generation_for_root(
         snapshot,
         os,
@@ -639,239 +649,28 @@ pub fn compile_desired_generation_for_root(
     quota_filesystem: Option<&str>,
     state_root: Option<&Path>,
     bin_dir: Option<&Path>,
-) -> CompiledGeneration {
-    let mut files = Vec::new();
-    let mut tests = Vec::new();
-    let mut pre_actions = Vec::new();
-    let mut post_actions = Vec::new();
-    let mut needs_daemon_reload = false;
+) -> Result<CompiledGeneration> {
+    crate::compiler::compile_full_generation(snapshot, os, quota_filesystem, state_root, bin_dir)
+}
 
-    // Symlink protection sysctl (99-xpanel-symlink.conf)
-    files.push(RenderedConfigFile {
-        path: "/etc/sysctl.d/99-xpanel-symlink.conf".to_string(),
-        content: "# Managed by xPanel\nfs.protected_hardlinks = 1\nfs.protected_symlinks = 1\n"
-            .to_string(),
-        mode: 0o644,
-        owner: "root".to_string(),
-        group: "root".to_string(),
-    });
-
-    if let Some(srv) = &snapshot.server {
-        let nginx_bin = if Path::new("/usr/sbin/nginx").exists() {
-            "/usr/sbin/nginx"
-        } else {
-            "/usr/bin/nginx"
-        };
-        tests.push(ConfigTestSpec {
-            name: "nginx".to_string(),
-            argv: vec![nginx_bin.to_string(), "-t".to_string()],
-        });
-        if srv.settings.engine == Engine::Apache {
-            let apache_ctl = if os.family == OsFamily::Debian {
-                "/usr/sbin/apache2ctl"
-            } else {
-                "/usr/sbin/apachectl"
-            };
-            tests.push(ConfigTestSpec {
-                name: "apache".to_string(),
-                argv: vec![apache_ctl.to_string(), "configtest".to_string()],
-            });
-        }
-        post_actions.push(HostAction::Systemd {
-            verb: "reload".to_string(),
-            unit: "nginx.service".to_string(),
-        });
-    }
-
-    let plans_by_id: BTreeMap<&str, &crate::ports::PlanRecord> =
-        snapshot.plans.iter().map(|p| (p.id.as_str(), p)).collect();
-
-    for acc_rec in &snapshot.accounts {
-        let acc = &acc_rec.account;
-        if acc.status == AccountStatus::Terminating {
-            continue;
-        }
-        if let Some(plan) = plans_by_id.get(acc.plan_id.as_str()) {
-            let res = acc_rec.effective_resources(plan);
-            let slice_unit = format!("xpanel-{}.slice", acc.uid);
-            let slice_path = format!("/etc/systemd/system/{slice_unit}");
-            let cpu_quota = match res.cpu_percent {
-                Limit::Unlimited => "infinity".to_string(),
-                Limit::Bounded(p) => format!("{p}%"),
-            };
-            let mem_max = match res.memory_mb {
-                Limit::Unlimited => "infinity".to_string(),
-                Limit::Bounded(m) => format!("{m}M"),
-            };
-            let tasks_max = match res.max_processes {
-                Limit::Unlimited => "infinity".to_string(),
-                Limit::Bounded(n) => n.to_string(),
-            };
-            let slice_content = format!(
-                "# Managed by xPanel for account {}\n[Unit]\nDescription=xPanel Slice for {}\n\n[Slice]\nSlice=xpanel.slice\nCPUAccounting=yes\nMemoryAccounting=yes\nIOAccounting=yes\nTasksAccounting=yes\nCPUQuota={}\nMemoryMax={}\nTasksMax={}\n",
-                acc.username, acc.username, cpu_quota, mem_max, tasks_max
-            );
-            files.push(RenderedConfigFile {
-                path: slice_path,
-                content: slice_content,
-                mode: 0o644,
-                owner: "root".to_string(),
-                group: "root".to_string(),
-            });
-            let _ = format_limit_value(res.memory_mb, 1024 * 1024);
-
-            if let Some(fs_mount) = quota_filesystem
-                && let Limit::Bounded(disk_mb) = res.disk_mb
-            {
-                let kb = disk_mb.saturating_mul(1024);
-                pre_actions.push(HostAction::SetQuota {
-                    user: acc.username.clone(),
-                    filesystem: fs_mount.to_string(),
-                    block_soft_kb: kb,
-                    block_hard_kb: kb,
-                });
-            }
-        }
-    }
-
-    // PowerDNS zone catalog when zones exist
-    if !snapshot.zones.is_empty() {
-        let mut catalog_lines =
-            vec!["// Managed by xPanel: PowerDNS BIND zone catalog".to_string()];
-        for z in &snapshot.zones {
-            let zone_path = format!("/var/lib/powerdns/zones/{}.zone", z.name);
-            catalog_lines.push(format!(
-                "zone \"{}\" {{ type master; file \"{zone_path}\"; }};",
-                z.name
-            ));
-            let mut zone_body = format!("$ORIGIN {}.\n$TTL 3600\n", z.name);
-            for r in &z.records {
-                if let Some(prio) = r.priority {
-                    zone_body.push_str(&format!(
-                        "{} {} IN {} {} {}\n",
-                        r.name, r.ttl, r.record_type, prio, r.content
-                    ));
-                } else {
-                    zone_body.push_str(&format!(
-                        "{} {} IN {} {}\n",
-                        r.name, r.ttl, r.record_type, r.content
-                    ));
-                }
-            }
-            files.push(RenderedConfigFile {
-                path: zone_path,
-                content: zone_body,
-                mode: 0o644,
-                owner: "root".to_string(),
-                group: "root".to_string(),
-            });
-        }
-        files.push(RenderedConfigFile {
-            path: "/etc/powerdns/named.conf.xpanel-zones".to_string(),
-            content: format!("{}\n", catalog_lines.join("\n")),
-            mode: 0o644,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        });
-    }
-
-    // Account cron units rendered into systemd with account isolation
-    let accounts_by_id: BTreeMap<&str, &crate::ports::AccountRecord> = snapshot
-        .accounts
-        .iter()
-        .filter(|a| a.account.status != AccountStatus::Terminating)
-        .map(|a| (a.account.id.as_str(), a))
-        .collect();
-    for cron in &snapshot.cron_jobs {
-        let Some(acc_rec) = accounts_by_id.get(cron.account_id.as_str()) else {
-            continue;
-        };
-        let active_cron = cron.enabled && acc_rec.account.status == AccountStatus::Active;
-        let input = CronJobInput {
-            id: cron.id.clone(),
-            schedule: cron.schedule.clone(),
-            command: cron.command.clone(),
-            enabled: active_cron,
-            description: None,
-        };
-        if let (Ok(rendered), Ok(names)) = (
-            render_cron_units(&acc_rec.account, &input, None),
-            cron_unit_names(&acc_rec.account.username, &cron.id),
-        ) {
-            for rf in rendered {
-                files.push(RenderedConfigFile {
-                    path: rf.path,
-                    content: rf.content,
-                    mode: rf.mode,
-                    owner: "root".to_string(),
-                    group: "root".to_string(),
-                });
-            }
-            needs_daemon_reload = true;
-            if active_cron {
-                post_actions.push(HostAction::Systemd {
-                    verb: "enable".to_string(),
-                    unit: names.timer.clone(),
-                });
-                post_actions.push(HostAction::Systemd {
-                    verb: "start".to_string(),
-                    unit: names.timer,
-                });
-            } else {
-                post_actions.push(HostAction::Systemd {
-                    verb: "stop".to_string(),
-                    unit: names.timer.clone(),
-                });
-                post_actions.push(HostAction::Systemd {
-                    verb: "disable".to_string(),
-                    unit: names.timer,
-                });
-            }
-        }
-    }
-
-    // Install compiled Rust host binaries (`xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_extended_host_generation(
+    root: &Path,
+    bin_dir: Option<&Path>,
+    snapshot: &StateSnapshot,
+    os: &SupportedOs,
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+    needs_daemon_reload: &mut bool,
+) {
     if let Some(src_bin_dir) = bin_dir {
-        append_host_binary_install_actions(src_bin_dir, &mut pre_actions);
+        append_host_binary_install_actions(src_bin_dir, pre_actions);
     }
-
-    // Render BoxTrapper, ListGate, and HostTask specs/units from extended desired state
-    if let Some(root) = state_root {
-        append_boxtrapper_generation(
-            root,
-            snapshot,
-            &mut files,
-            &mut pre_actions,
-            &mut post_actions,
-        );
-        append_list_gate_generation(
-            root,
-            snapshot,
-            &mut files,
-            &mut pre_actions,
-            &mut post_actions,
-        );
-        if append_host_tasks_generation(
-            root,
-            snapshot,
-            os,
-            &mut files,
-            &mut pre_actions,
-            &mut post_actions,
-        ) {
-            needs_daemon_reload = true;
-        }
-    }
-
-    if needs_daemon_reload {
-        post_actions.insert(0, HostAction::SystemdDaemonReload);
-    }
-
-    CompiledGeneration {
-        files,
-        tests,
-        pre_actions,
-        post_actions,
+    append_boxtrapper_generation(root, snapshot, files, pre_actions, post_actions);
+    append_list_gate_generation(root, snapshot, files, pre_actions, post_actions);
+    if append_host_tasks_generation(root, snapshot, os, files, pre_actions, post_actions) {
+        *needs_daemon_reload = true;
     }
 }
 
@@ -1917,7 +1716,7 @@ impl HostReconciler {
             self.quota_filesystem.as_deref(),
             Some(self.store.root_dir()),
             resolve_host_bin_dir().as_deref(),
-        );
+        )?;
         let files_checksum = compute_files_checksum(&compiled.files);
         let all_actions: Vec<&HostAction> = compiled
             .pre_actions
@@ -2037,7 +1836,7 @@ impl HostReconciler {
             .stage_candidate_files(pending_gen.id, &compiled.files, &candidate_manifest)?;
         self.emit_stage(pending_gen.id, "render", "passed", &scope, None);
 
-        // Stage 2: Test
+        // Stage 2: Verify staged file integrity before activation
         journal_record.phase = "test".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.emit_stage(
@@ -2045,76 +1844,15 @@ impl HostReconciler {
             "test",
             "running",
             &scope,
-            Some(&format!("Running {} config tests", compiled.tests.len())),
+            Some(&format!("Verifying {} staged files", compiled.files.len())),
         );
         let staged_files = self
             .journal
             .verify_staged_integrity(pending_gen.id, &candidate_manifest)?;
-
-        for test in &compiled.tests {
-            let res = self.executor.run_test(test).await?;
-            candidate_manifest
-                .test_results
-                .push(RecordedConfigTestResult {
-                    name: test.name.clone(),
-                    argv: test.argv.clone(),
-                    ok: res.ok,
-                    code: res.code,
-                    tested_config_checksum: files_checksum.clone(),
-                    at: now_iso_utc(),
-                });
-            if !res.ok {
-                let err_msg = format!(
-                    "{} failed (exit {}): {}",
-                    test.name,
-                    res.code,
-                    if res.stderr.is_empty() {
-                        &res.stdout
-                    } else {
-                        &res.stderr
-                    }
-                );
-                journal_record.phase = "failed".to_string();
-                journal_record.error = Some(err_msg.clone());
-                self.journal.cleanup_staging_dir(pending_gen.id);
-                self.journal.save_journal(&mut journal_record)?;
-                let failed_gen = self.db.mark_failed(pending_gen.id, &err_msg).await?;
-                self.emit_stage(pending_gen.id, "test", "failed", &scope, Some(&err_msg));
-                let mut detail = BTreeMap::new();
-                detail.insert("failedTest".into(), serde_json::json!(test.name));
-                detail.insert("error".into(), serde_json::json!(err_msg));
-                let _ = self
-                    .db
-                    .append_audit(NewAuditEntry {
-                        actor: actor.to_string(),
-                        action: "reconcile.failed".to_string(),
-                        target: format!("generation:{}", pending_gen.id),
-                        detail,
-                        outcome: AuditOutcome::Failed,
-                        principal_id: None,
-                        ip: None,
-                    })
-                    .await;
-                return Ok(ReconcileOutcome {
-                    status: "failed".to_string(),
-                    generation: Some(failed_gen),
-                    state_checksum: None,
-                    files_count: None,
-                    duration_ms: None,
-                    removed_files_count: None,
-                    repaired_drift_count: None,
-                    rolled_back: Some(false),
-                    restored_generation_id: None,
-                    failed_test: Some(test.name.clone()),
-                    error: Some(err_msg),
-                    verification_required: Some(false),
-                });
-            }
-        }
         self.db.mark_tested(pending_gen.id).await?;
         self.emit_stage(pending_gen.id, "test", "passed", &scope, None);
 
-        // Stage 3: Activate
+        // Stage 3: Activate (pre-actions, switch files, stop obsolete units, validate configs, post-actions)
         journal_record.phase = "activate".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.emit_stage(pending_gen.id, "switch", "running", &scope, None);
@@ -2134,6 +1872,67 @@ impl HostReconciler {
                 self.executor.remove_path(&rem.path).await?;
                 journal_record.removed_file_paths.push(rem.path.clone());
             }
+            for test in &compiled.tests {
+                let res = self.executor.run_test(test).await?;
+                candidate_manifest
+                    .test_results
+                    .push(RecordedConfigTestResult {
+                        name: test.name.clone(),
+                        argv: test.argv.clone(),
+                        ok: res.ok,
+                        code: res.code,
+                        tested_config_checksum: files_checksum.clone(),
+                        at: now_iso_utc(),
+                    });
+                if !res.ok {
+                    let err_msg = format!(
+                        "{} failed (exit {}): {}",
+                        test.name,
+                        res.code,
+                        if res.stderr.is_empty() {
+                            &res.stdout
+                        } else {
+                            &res.stderr
+                        }
+                    );
+                    return Err(xpanel_err(ErrorCode::ConfigTestFailed, err_msg));
+                }
+            }
+            let mut stopped_any_unit = false;
+            for unit in &diff.removed_units {
+                if !unit.starts_with("xpanel-") {
+                    continue;
+                }
+                let _ = self
+                    .executor
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        "stop".to_string(),
+                        "--".to_string(),
+                        unit.clone(),
+                    ])
+                    .await;
+                let _ = self
+                    .executor
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        "disable".to_string(),
+                        "--".to_string(),
+                        unit.clone(),
+                    ])
+                    .await;
+                journal_record.stopped_obsolete_units.push(unit.clone());
+                stopped_any_unit = true;
+            }
+            if stopped_any_unit {
+                let _ = self
+                    .executor
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        "daemon-reload".to_string(),
+                    ])
+                    .await;
+            }
             for action in &compiled.post_actions {
                 self.executor.run_action(action).await?;
                 journal_record.completed_post_actions += 1;
@@ -2145,8 +1944,17 @@ impl HostReconciler {
         if let Err(stage_err) = activate_res {
             let err_msg = stage_err.message.clone();
             self.emit_stage(pending_gen.id, "switch", "failed", &scope, Some(&err_msg));
+            let touched_paths: std::collections::BTreeSet<&str> = journal_record
+                .switched_file_paths
+                .iter()
+                .chain(journal_record.removed_file_paths.iter())
+                .map(String::as_str)
+                .collect();
             let mut rb_ok = true;
             for backup in &journal_record.previous_files_backup {
+                if !touched_paths.contains(backup.path.as_str()) {
+                    continue;
+                }
                 if backup.existed {
                     if let Some(ref content) = backup.content
                         && self
@@ -2471,7 +2279,8 @@ mod tests {
             None,
             Some(&state_root),
             Some(&bin_dir),
-        );
+        )
+        .expect("compile_desired_generation_for_root");
         assert!(compiled.files.iter().any(|f| {
             f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.service"
         }));
@@ -2494,5 +2303,362 @@ mod tests {
             if path == crate::mail_ops::LIST_GATE_PROGRAM && *mode == 0o755
         )));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compile_full_generation_produces_web_fpm_mail_ftp_dns_db_dav_and_hardening() {
+        use super::build_generation_manifest;
+        use crate::ports::{
+            CertificateRecord, DatabaseGrantEntry, DatabaseRecord, DatabaseUserRecord,
+            DnsRecordEntry, DnsZoneRecord, DomainPhpConfig, DomainRecord, FeatureListRecord,
+            PlanRecord, ServerRecord, ServerSettingsRecord, ServiceCapabilities, ServiceUserRecord,
+        };
+        use std::collections::BTreeMap;
+        use xpanel_core::{
+            ApacheMpm, DomainKind, Engine, Limit, PhpHandler, PlanCaps, ResourceLimits, SiteType,
+        };
+
+        let acc_a_id = "11111111-1111-4111-8111-111111111111".to_string();
+        let acc_b_id = "22222222-2222-4222-8222-222222222222".to_string();
+        let plan_id = "33333333-3333-4333-8333-333333333333".to_string();
+        let fl_id = "44444444-4444-4444-8444-444444444444".to_string();
+        let dom_a_id = "55555555-5555-4555-8555-555555555555".to_string();
+        let dom_b_id = "66666666-6666-4666-8666-666666666666".to_string();
+        let cert_id = "77777777-7777-4777-8777-777777777777".to_string();
+        let db_id = "88888888-8888-4888-8888-888888888888".to_string();
+
+        let make_account =
+            |id: &str, user: &str, uid: u32, dom: &str, owner: Option<&str>| AccountRecord {
+                account: Account {
+                    id: id.to_string(),
+                    username: user.to_string(),
+                    uid,
+                    gid: uid,
+                    home: format!("/home/{user}"),
+                    primary_domain: dom.to_string(),
+                    plan_id: plan_id.clone(),
+                    owner_id: owner.map(str::to_string),
+                    status: AccountStatus::Active,
+                    suspend_reason: None,
+                    contact_email: format!("{user}@{dom}"),
+                    ipv4: "192.0.2.10".to_string(),
+                    ipv6: None,
+                    shell: ShellAccess::Jailed,
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+                extra: ExtendedAccountFields::default(),
+            };
+
+        let snap = StateSnapshot {
+            server: Some(ServerRecord {
+                settings: ServerSettingsRecord {
+                    hostname: "srv.example.test".to_string(),
+                    nameservers: vec![
+                        "ns1.example.test".to_string(),
+                        "ns2.example.test".to_string(),
+                    ],
+                    admin_email: Some("ops@example.test".to_string()),
+                    engine: Engine::Apache,
+                    apache_mpm: ApacheMpm::Itk,
+                    panel_port: 2087,
+                    ssh_port: 22,
+                    nginx: None,
+                    apache: None,
+                    backend_port: 8080,
+                    backend_tls_port: 8443,
+                    default_site: None,
+                    default_php_version: Some("8.3".to_string()),
+                    php_function_exceptions: Vec::new(),
+                    web: None,
+                    ssh: None,
+                    ftp: None,
+                    edge: None,
+                    default_ttl: None,
+                },
+            }),
+            plans: vec![PlanRecord {
+                id: plan_id.clone(),
+                name: "Standard".to_string(),
+                feature_list_id: fl_id.clone(),
+                resources: ResourceLimits {
+                    disk_mb: Limit::Bounded(4096),
+                    bandwidth_mb_month: Limit::Bounded(40960),
+                    io_read_bps: Limit::Unlimited,
+                    io_write_bps: Limit::Unlimited,
+                    io_read_iops: Limit::Unlimited,
+                    io_write_iops: Limit::Unlimited,
+                    memory_mb: Limit::Bounded(1024),
+                    max_processes: Limit::Bounded(64),
+                    cpu_percent: Limit::Bounded(200),
+                },
+                caps: PlanCaps {
+                    addon_domains: Limit::Bounded(5),
+                    alias_domains: Limit::Bounded(5),
+                    subdomains: Limit::Bounded(10),
+                    mailboxes: Limit::Bounded(10),
+                    forwarders: Limit::Bounded(10),
+                    mailing_lists: Limit::Bounded(2),
+                    ftp_accounts: Limit::Bounded(5),
+                    databases: Limit::Bounded(5),
+                    php_workers: Limit::Bounded(4),
+                },
+                enforce_bandwidth: true,
+                shell: Some(ShellAccess::Jailed),
+            }],
+            feature_lists: vec![FeatureListRecord {
+                id: fl_id,
+                name: "default".to_string(),
+                disabled: Vec::new(),
+            }],
+            accounts: vec![
+                make_account(&acc_a_id, "alice", 20003, "alice.example.test", None),
+                make_account(
+                    &acc_b_id,
+                    "bob",
+                    20004,
+                    "bob.example.test",
+                    Some("99999999-9999-4999-8999-999999999999"),
+                ),
+            ],
+            domains: vec![
+                DomainRecord {
+                    id: dom_a_id,
+                    account_id: acc_a_id.clone(),
+                    name: "alice.example.test".to_string(),
+                    kind: DomainKind::Primary,
+                    parent_id: None,
+                    doc_root: "/home/alice/public_html".to_string(),
+                    site_type: SiteType::Php,
+                    upstream: None,
+                    redirect: None,
+                    php: Some(DomainPhpConfig {
+                        handler: PhpHandler::Fpm,
+                        version: "8.3".to_string(),
+                        fpm: xpanel_os::FpmSettings::default(),
+                        ini: BTreeMap::new(),
+                    }),
+                    wildcard: false,
+                    certificate_id: Some(cert_id.clone()),
+                    suspended: false,
+                    expires_at: None,
+                    path_quota_mb: None,
+                    index_files: None,
+                    ipv4: None,
+                    ipv6: None,
+                    proxy: None,
+                    force_https: None,
+                    site: None,
+                },
+                DomainRecord {
+                    id: dom_b_id,
+                    account_id: acc_b_id.clone(),
+                    name: "bob.example.test".to_string(),
+                    kind: DomainKind::Primary,
+                    parent_id: None,
+                    doc_root: "/home/bob/public_html".to_string(),
+                    site_type: SiteType::Php,
+                    upstream: None,
+                    redirect: None,
+                    php: Some(DomainPhpConfig {
+                        handler: PhpHandler::Fpm,
+                        version: "8.3".to_string(),
+                        fpm: xpanel_os::FpmSettings::default(),
+                        ini: BTreeMap::new(),
+                    }),
+                    wildcard: false,
+                    certificate_id: None,
+                    suspended: false,
+                    expires_at: None,
+                    path_quota_mb: None,
+                    index_files: None,
+                    ipv4: None,
+                    ipv6: None,
+                    proxy: None,
+                    force_https: None,
+                    site: None,
+                },
+            ],
+            certificates: vec![CertificateRecord {
+                id: cert_id,
+                account_id: Some(acc_a_id.clone()),
+                names: vec!["alice.example.test".to_string()],
+                source: None,
+                challenge: None,
+                not_after: "2027-01-01T00:00:00Z".to_string(),
+                auto_renew: Some(true),
+                cert_path: None,
+                key_path: None,
+                fingerprint_sha256: None,
+            }],
+            service_users: vec![ServiceUserRecord {
+                id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+                account_id: acc_a_id.clone(),
+                login: "info@alice.example.test".to_string(),
+                local_part: Some("info".to_string()),
+                domain_id: None,
+                services: ServiceCapabilities {
+                    email: true,
+                    ftp: true,
+                    webdisk: false,
+                },
+                mail_quota_mb: Some(Limit::Bounded(512)),
+                ftp_dir: Some("public_html".to_string()),
+                webdisk_read_only: None,
+                password_hash: Some(
+                    "{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
+                ),
+            }],
+            databases: vec![DatabaseRecord {
+                id: db_id.clone(),
+                account_id: acc_a_id.clone(),
+                name: "alice_app".to_string(),
+                engine: "mariadb".to_string(),
+                trashed_at: None,
+            }],
+            database_users: vec![DatabaseUserRecord {
+                id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+                account_id: acc_a_id,
+                name: "alice_u".to_string(),
+                engine: "mariadb".to_string(),
+                auth_plugin: Some("mysql_native_password".to_string()),
+                auth_string: Some("*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19".to_string()),
+                grants: vec![DatabaseGrantEntry {
+                    database_id: db_id,
+                    privileges: vec!["ALL".to_string()],
+                }],
+            }],
+            zones: vec![DnsZoneRecord {
+                id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".to_string(),
+                account_id: None,
+                name: "alice.example.test".to_string(),
+                serial: 2026121501,
+                records: vec![DnsRecordEntry {
+                    id: None,
+                    name: "@".to_string(),
+                    record_type: "A".to_string(),
+                    content: "192.0.2.10".to_string(),
+                    ttl: 3600,
+                    priority: None,
+                }],
+            }],
+            ..Default::default()
+        };
+
+        let compiled =
+            compile_desired_generation_for_root(&snap, &test_os(), Some("/home"), None, None)
+                .expect("compile_desired_generation_for_root");
+        let paths: std::collections::BTreeSet<&str> =
+            compiled.files.iter().map(|f| f.path.as_str()).collect();
+        for required in [
+            "/etc/sysctl.d/90-xpanel-symlink-protection.conf",
+            "/opt/xpanel/bin/jailshell",
+            "/etc/hostname",
+            "/etc/hosts",
+            "/etc/logrotate.d/xpanel",
+            "/etc/nftables.conf",
+            "/etc/ssh/sshd_config.d/00-xpanel.conf",
+            "/etc/nginx/nginx.conf",
+            "/etc/nginx/conf.d/000-xpanel-default.conf",
+            "/etc/nginx/conf.d/xpanel-alice.conf",
+            "/etc/nginx/conf.d/xpanel-bob.conf",
+            "/etc/apache2/sites-enabled/000-xpanel-base.conf",
+            "/etc/apache2/sites-enabled/000-xpanel-mpm.conf",
+            "/etc/apache2/sites-enabled/xpanel-site-alice.example.test.conf",
+            "/etc/apache2/sites-enabled/xpanel-site-bob.example.test.conf",
+            "/etc/xpanel/php-fpm/8.3/alice.conf",
+            "/etc/xpanel/php-fpm/8.3/alice.pool.conf",
+            "/etc/xpanel/php-fpm/8.3/bob.conf",
+            "/etc/xpanel/php-fpm/8.3/bob.pool.conf",
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
+            "/etc/systemd/system/xpanel-php-fpm-bob-8.3.service",
+            "/etc/systemd/system/xpanel-20003.slice",
+            "/etc/systemd/system/xpanel-20004.slice",
+            "/etc/systemd/system/user-20003.slice.d/50-xpanel.conf",
+            "/etc/systemd/system/user-20004.slice.d/50-xpanel.conf",
+            "/etc/xpanel/account-probe/probe.php",
+            "/usr/share/xpanel/default/index.html",
+            "/usr/share/xpanel/suspended/index.html",
+            "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf",
+            "/etc/dovecot/conf.d/95-xpanel-sieve.conf",
+            "/etc/dovecot/xpanel/domains/alice.example.test.passwd",
+            "/etc/postfix/xpanel/main.cf.fragment",
+            "/etc/postfix/xpanel/master.cf.fragment",
+            "/etc/postfix/xpanel/virtual_domains",
+            "/etc/postfix/xpanel/virtual_mailboxes",
+            "/etc/pure-ftpd/pureftpd.passwd",
+            "/etc/pure-ftpd/conf/ChrootEveryone",
+            "/etc/powerdns/named.conf.xpanel-zones",
+            "/var/lib/powerdns/zones/alice.example.test.zone",
+            "/etc/xpanel/runtime/dav-radicale.py",
+            "/etc/systemd/system/xpanel-caldav-alice.service",
+            "/etc/systemd/system/xpanel-caldav-alice.socket",
+        ] {
+            assert!(
+                paths.contains(required),
+                "missing compiled path: {required}"
+            );
+        }
+        assert!(
+            compiled
+                .pre_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::EnsureUser { name, .. } if name == "alice"))
+        );
+        assert!(
+            compiled
+                .pre_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::EnsureUser { name, .. } if name == "bob"))
+        );
+        assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { engine, statements } if engine == "mariadb" && statements.iter().any(|s| s.contains("alice_app")) && statements.iter().any(|s| s.contains("alice_u")))));
+        for test in &compiled.tests {
+            crate::executor::LinuxHostExecutor::validate_argv(&test.argv).unwrap_or_else(|e| {
+                panic!(
+                    "compiled config test {} has invalid argv {:?}: {e}",
+                    test.name, test.argv
+                )
+            });
+        }
+        for action in compiled
+            .pre_actions
+            .iter()
+            .chain(compiled.post_actions.iter())
+        {
+            if let HostAction::Exec { argv, .. } = action {
+                crate::executor::LinuxHostExecutor::validate_argv(argv).unwrap_or_else(|e| {
+                    panic!("compiled HostAction::Exec has invalid argv {argv:?}: {e}")
+                });
+            }
+        }
+        let manifest = build_generation_manifest(
+            1,
+            "s",
+            "f",
+            "e",
+            "root",
+            &compiled.files,
+            &compiled.pre_actions,
+            &compiled.post_actions,
+            &test_os(),
+        );
+        for unit in [
+            "apache2",
+            "dovecot",
+            "nftables",
+            "nginx",
+            "pure-ftpd",
+            "xpanel-20003.slice",
+            "xpanel-20004.slice",
+            "xpanel-caldav-alice.service",
+            "xpanel-caldav-alice.socket",
+            "xpanel-php-fpm-alice-8.3.service",
+            "xpanel-php-fpm-bob-8.3.service",
+        ] {
+            assert!(
+                manifest.managed_units.iter().any(|u| u == unit),
+                "missing managed unit {unit} in {:?}",
+                manifest.managed_units
+            );
+        }
     }
 }

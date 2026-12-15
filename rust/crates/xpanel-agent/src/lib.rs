@@ -3,14 +3,20 @@
 //! confined account file runner, and socket-activated `xpanel-lifecycle` upgrade coordinator.
 
 pub mod account_files;
+pub mod account_views;
 pub mod backups;
+pub mod compiler;
 pub mod crypto_util;
 pub mod db_adapter;
 pub mod error;
 pub mod executor;
 pub mod firewall_services;
+pub mod host_databases;
 pub mod host_info;
+pub mod host_monitoring;
 pub mod host_ops;
+pub mod host_php_software;
+pub mod host_security_tools;
 pub mod lifecycle_client;
 pub mod listener;
 pub mod mail_ops;
@@ -430,9 +436,9 @@ fn detect_supported_os() -> Result<SupportedOs> {
                     Ok(SupportedOs {
                         family: OsFamily::Debian,
                         id: SupportedOsId::Ubuntu,
-                        version_id: rel.version_id,
+                        version_id: "24.04".to_string(),
                         major: 24,
-                        codename: rel.version_codename,
+                        codename: "noble".to_string(),
                     })
                 } else {
                     Err(err)

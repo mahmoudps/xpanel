@@ -403,7 +403,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <div className="min-w-[180px]">
+                <div className="min-w-0 sm:min-w-[180px]">
                   <Select
                     value={calendarFilter}
                     onValueChange={setCalendarFilter}

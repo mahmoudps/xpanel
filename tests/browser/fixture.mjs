@@ -24,12 +24,12 @@ const CONTENT_TYPES = {
   '.ico': 'image/x-icon',
 }
 
-function isBackendPath(pathname) {
+function isBackendPath(pathname, method = 'GET') {
   return (
     pathname === '/api' ||
     pathname.startsWith('/api/') ||
     pathname.startsWith('/branding/') ||
-    pathname === '/login/handoff' ||
+    (pathname === '/login/handoff' && method.toUpperCase() === 'POST') ||
     pathname.startsWith('/share/') ||
     pathname.startsWith('/hook/') ||
     pathname === '/nic/update' ||
@@ -188,7 +188,7 @@ export async function createSpaProxy(apiPort, distDir = DEFAULT_DIST_DIR) {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const pathname = url.pathname
 
-      if (isBackendPath(pathname)) {
+      if (isBackendPath(pathname, req.method)) {
         const proxyReq = httpRequest(
           {
             hostname: '127.0.0.1',
@@ -524,7 +524,7 @@ export async function createBrowserFixture(options = {}) {
         domainId,
         localPart: 'owner',
         login: 'owner@browserowner.test',
-        passwordHash: ownerHash,
+        passwordHash: `{ARGON2ID}${ownerHash}`,
         services: { email: true, ftp: false, webdisk: false },
         mailboxQuotaMb: 512,
         ftpDir: '',
@@ -614,6 +614,7 @@ export async function createBrowserFixture(options = {}) {
         XPANEL_HOME_BASE_DIR: homeBaseDir,
         XPANEL_SERVER_SECRET_FILE: serverSecretFile,
         XPANEL_AGENT_TOKEN_FILE: agentTokenFile,
+        XPANEL_ALLOW_DEV_OS: '1',
         XPANEL_REQUIRE_INGRESS_SECRET: '0',
         XPANEL_SECURE_COOKIES: '0',
         XPANEL_REQUIRE_SECURE_COOKIES: '0',

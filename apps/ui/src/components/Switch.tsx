@@ -36,9 +36,11 @@ export function Switch({
         checked={checked}
         onCheckedChange={onCheckedChange}
         disabled={disabled}
-        className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-pill border border-line-strong bg-sunken transition-colors data-[state=checked]:bg-accent-fill data-[state=checked]:border-accent-fill disabled:opacity-50 disabled:cursor-not-allowed"
+        className="group relative inline-flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 shrink-0 cursor-pointer items-center justify-center rounded-pill disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        <RadixSwitch.Thumb className="block size-5 rounded-pill bg-surface shadow-xs transition-transform translate-x-0.5 data-[state=checked]:translate-x-[21px] rtl:-translate-x-0.5 rtl:data-[state=checked]:-translate-x-[21px]" />
+        <span className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-pill border border-line-strong bg-sunken transition-colors group-data-[state=checked]:bg-accent-fill group-data-[state=checked]:border-accent-fill">
+          <RadixSwitch.Thumb className="block size-5 rounded-pill bg-surface shadow-xs transition-transform translate-x-0.5 data-[state=checked]:translate-x-[21px] rtl:-translate-x-0.5 rtl:data-[state=checked]:-translate-x-[21px]" />
+        </span>
       </RadixSwitch.Root>
     </div>
   )

@@ -577,7 +577,7 @@ pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, met
     if pathname == "/api/handoff/xmail" {
         return entry_point == EntryPoint::Xpanel && method == "POST";
     }
-    if pathname == "/api/integrations/whmcs/provision" {
+    if pathname == "/api/integrations/whmcs" || pathname == "/api/integrations/whmcs/provision" {
         return entry_point == EntryPoint::Xwhm && method == "POST";
     }
     if pathname.starts_with("/api/cluster/dns/") {

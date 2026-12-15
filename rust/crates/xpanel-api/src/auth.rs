@@ -2214,7 +2214,7 @@ async fn handle_team_password_set(
     is_password_allowed(password)?;
     let token_hash = sha256_hex(token);
     let db = state.require_db()?;
-    let (member_id, _account_id) = tokio::task::spawn_blocking({
+    let (member_id, account_id) = tokio::task::spawn_blocking({
         let db = db.clone();
         let th = token_hash.clone();
         move || find_team_password_link(&db, &th, None)
@@ -2225,6 +2225,33 @@ async fn handle_team_password_set(
     .ok_or_else(|| {
         ApiError::unchanged(ErrorCode::NotFound, "team password link expired or invalid")
     })?;
+
+    let store = state.store.clone();
+    let aid_lookup = account_id.clone();
+    let mid_lookup = member_id.clone();
+    let team_login = tokio::task::spawn_blocking(move || -> xpanel_core::Result<String> {
+        let acct = store.get_account_by_id(&aid_lookup)?.ok_or_else(|| {
+            xpanel_core::XpanelError::new(ErrorCode::NotFound, "account not found")
+        })?;
+        let team = store.get_account_team(&aid_lookup)?;
+        let member = team
+            .members
+            .into_iter()
+            .find(|m| m.id == mid_lookup)
+            .ok_or_else(|| {
+                xpanel_core::XpanelError::new(ErrorCode::NotFound, "team member not found")
+            })?;
+        if member.status == xpanel_state::TeamMemberStatus::Suspended {
+            return Err(xpanel_core::XpanelError::new(
+                ErrorCode::Forbidden,
+                "team member is suspended",
+            ));
+        }
+        Ok(format!("{}@{}", member.username, acct.primary_domain))
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "team lookup failed"))?
+    .map_err(ApiError::from_xpanel)?;
 
     let new_hash = hash_password_argon2id(password).await?;
     let mid_c = member_id.clone();
@@ -2250,7 +2277,7 @@ async fn handle_team_password_set(
                 actor: member_id.clone(),
                 action: "team.password_set".to_owned(),
                 target: format!("team:{member_id}"),
-                detail: BTreeMap::new(),
+                detail: BTreeMap::from([("login".to_owned(), Value::String(team_login.clone()))]),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: None,
                 ip: Some(client_ip_or_loopback(state, headers)),
@@ -2258,7 +2285,7 @@ async fn handle_team_password_set(
             None,
         )
         .await;
-    Ok(json_response(json!({ "ok": true })))
+    Ok(json_response(json!({ "ok": true, "login": team_login })))
 }
 
 async fn handle_auth_logout(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {

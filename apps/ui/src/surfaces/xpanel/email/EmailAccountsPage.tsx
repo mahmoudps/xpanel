@@ -207,6 +207,11 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       setCreateError(tx('Password must be at least 8 characters.', 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.'))
       return
     }
+    const selectedDomainName = domains.find(d => d.id === createDomainId)?.name ?? ''
+    if (!selectedDomainName) {
+      setCreateError(tx('Choose a valid domain.', 'اختر نطاقاً صالحاً.'))
+      return
+    }
     const quotaValue = createUnlimited ? 'unlimited' : Math.max(1, Math.round(Number(createQuotaMb) || 1024))
     setCreatePending(true)
     setCreateError(null)
@@ -214,13 +219,14 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       await apiPost('/api/service-users', {
         localPart: local,
         domainId: createDomainId,
+        login: `${local}@${selectedDomainName}`,
         password: createPassword,
         services: { email: true, ftp: false, webdisk: false },
         mailboxQuotaMb: quotaValue,
       })
       pushToast({
         title: tx('Mailbox created', 'تم إنشاء صندوق البريد'),
-        description: `${local}@${domains.find(d => d.id === createDomainId)?.name ?? ''}`,
+        description: `${local}@${selectedDomainName}`,
         tone: 'ok',
       })
       setCreateOpen(false)

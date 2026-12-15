@@ -69,7 +69,7 @@ export function PageHeader({
       </div>
 
       {(primaryAction || secondaryActions.length > 0) && (
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap min-w-0 max-w-full items-center gap-2">
           {secondaryActions.length > 0 && <ActionMenu items={secondaryActions} />}
           {primaryAction && (
             <Button

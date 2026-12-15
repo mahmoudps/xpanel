@@ -27,9 +27,9 @@ use crate::generation::{
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
 use crate::types::{
-    AccountFilter, AccountPatch, AppliedGenerationState, BrandingAsset, BrandingAssetKind,
-    ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant, DatabaseUser,
-    DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainPatch,
+    AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, BrandingAsset,
+    BrandingAssetKind, ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant,
+    DatabaseUser, DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainPatch,
     ExternalAuthFile, FeatureList, FeatureListPatch, FirewallRule, GenerationDesiredState,
     GenerationManifest, IpOwnerKind, IpReleasingHold, IpRole, Ipv6Range, MailDomainSummary,
     MailIpConfig, MailRoutingState, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
@@ -1401,6 +1401,12 @@ impl StateStore {
             let reseller = self
                 .get_reseller(owner_id)?
                 .ok_or_else(|| not_found("referenced reseller not found"))?;
+            if reseller.suspended == Some(true) {
+                return Err(XpanelError::new(
+                    ErrorCode::Forbidden,
+                    "suspended reseller cannot create accounts",
+                ));
+            }
             if let Some(plan_owner) = &plan.owner_id
                 && plan_owner != owner_id
             {
@@ -1429,6 +1435,21 @@ impl StateStore {
                     },
                     needed_disk,
                     "reseller disk",
+                )?;
+            }
+            if !reseller.oversell.bandwidth {
+                let needed_bw = match plan.resources.bandwidth_mb_month {
+                    Limit::Unlimited => 1,
+                    Limit::Bounded(v) => v,
+                };
+                assert_cap_available(
+                    reseller.total_bandwidth_mb,
+                    match usage.bandwidth_mb {
+                        Limit::Unlimited => u64::MAX,
+                        Limit::Bounded(v) => v,
+                    },
+                    needed_bw,
+                    "reseller bandwidth",
                 )?;
             }
         }
@@ -1547,6 +1568,112 @@ impl StateStore {
         })?;
 
         Ok((account, domain))
+    }
+
+    pub fn assert_reseller_account_quota_for_change(
+        &self,
+        account: &StoredAccount,
+        new_owner_id: Option<&str>,
+        new_plan_id: &str,
+        new_limits: Option<&AccountLimits>,
+    ) -> Result<()> {
+        let new_plan = self
+            .get_plan(new_plan_id)?
+            .ok_or_else(|| not_found("referenced plan not found"))?;
+        let Some(owner_id) = new_owner_id else {
+            return Ok(());
+        };
+        let reseller = self
+            .get_reseller(owner_id)?
+            .ok_or_else(|| not_found("referenced reseller not found"))?;
+        if let Some(plan_owner) = &new_plan.owner_id
+            && plan_owner != owner_id
+        {
+            return Err(XpanelError::new(
+                ErrorCode::Forbidden,
+                "reseller cannot assign another reseller's plan",
+            ));
+        }
+
+        let owned_accounts = self.list_stored_accounts(Some(&AccountFilter {
+            owner_id: Some(Some(owner_id.to_owned())),
+            ..Default::default()
+        }))?;
+        let other_accounts: Vec<&StoredAccount> = owned_accounts
+            .iter()
+            .filter(|a| a.id != account.id)
+            .collect();
+
+        if account.owner_id.as_deref() != Some(owner_id) {
+            if reseller.suspended == Some(true) {
+                return Err(XpanelError::new(
+                    ErrorCode::Forbidden,
+                    "suspended reseller cannot receive accounts",
+                ));
+            }
+            assert_cap_available(
+                reseller.max_accounts,
+                other_accounts.len() as u64,
+                1,
+                "reseller accounts",
+            )?;
+        }
+
+        let plans_by_id: BTreeMap<Id, Plan> = self
+            .list_plans(None)?
+            .into_iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let mut other_disks = Vec::with_capacity(other_accounts.len());
+        let mut other_bws = Vec::with_capacity(other_accounts.len());
+        for other in &other_accounts {
+            if let Some(p) = plans_by_id.get(&other.plan_id) {
+                let eff = effective_plan(p, other);
+                other_disks.push(eff.resources.disk_mb);
+                other_bws.push(eff.resources.bandwidth_mb_month);
+            }
+        }
+        let other_disk_used = sum_limits(&other_disks);
+        let other_bw_used = sum_limits(&other_bws);
+
+        let mut candidate = account.clone();
+        candidate.plan_id = new_plan_id.to_owned();
+        if let Some(l) = new_limits {
+            candidate.limits = Some(l.clone());
+        }
+        let new_eff = effective_plan(&new_plan, &candidate);
+
+        if !reseller.oversell.disk {
+            let needed_disk = match new_eff.resources.disk_mb {
+                Limit::Unlimited => 1,
+                Limit::Bounded(v) => v,
+            };
+            assert_cap_available(
+                reseller.total_disk_mb,
+                match other_disk_used {
+                    Limit::Unlimited => u64::MAX,
+                    Limit::Bounded(v) => v,
+                },
+                needed_disk,
+                "reseller disk",
+            )?;
+        }
+        if !reseller.oversell.bandwidth {
+            let needed_bw = match new_eff.resources.bandwidth_mb_month {
+                Limit::Unlimited => 1,
+                Limit::Bounded(v) => v,
+            };
+            assert_cap_available(
+                reseller.total_bandwidth_mb,
+                match other_bw_used {
+                    Limit::Unlimited => u64::MAX,
+                    Limit::Bounded(v) => v,
+                },
+                needed_bw,
+                "reseller bandwidth",
+            )?;
+        }
+        Ok(())
     }
 
     pub fn update_account(

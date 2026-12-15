@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
 use uuid::Uuid;
 use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, Result};
 use xpanel_db::NewAuditEntry;
@@ -35,6 +36,7 @@ const DB_PROFILES_PATH: &str = "/etc/xpanel/db-profiles.json";
 
 pub async fn account_ssh_keys(
     executor: &LinuxHostExecutor,
+    store: &FileDesiredStateStore,
     account: &AccountRecord,
     method: &str,
     body: &serde_json::Value,
@@ -68,6 +70,9 @@ pub async fn account_ssh_keys(
                     "line": idx + 1,
                     "type": key_type,
                     "comment": comment,
+                    "bits": Value::Null,
+                    "hasOptions": !trimmed.starts_with("ssh-") && !trimmed.starts_with("ecdsa-"),
+                    "allowed": true,
                     "key": trimmed,
                     "fingerprint": format!("SHA256:{}", &fp[..32]),
                 }))
@@ -78,9 +83,28 @@ pub async fn account_ssh_keys(
     match method {
         "GET" => {
             let raw = executor.read_file(&auth_str).await?.unwrap_or_default();
+            let keys = read_keys(&raw);
+            let rev = sha256_hex(raw.as_bytes());
+            let plan_shell = store
+                .get_plan(&account.account.plan_id)
+                .ok()
+                .flatten()
+                .and_then(|p| p.shell)
+                .map(|s| format!("{s:?}").to_ascii_lowercase())
+                .unwrap_or_else(|| "disabled".to_owned());
             Ok(serde_json::json!({
                 "username": username,
-                "keys": read_keys(&raw),
+                "file": { "exists": !raw.is_empty(), "revision": rev },
+                "keys": keys,
+                "capacity": { "maxKeys": 50, "used": keys.len() },
+                "login": {
+                    "enabled": account.account.shell != xpanel_core::ShellAccess::None,
+                    "accountShell": format!("{:?}", account.account.shell).to_ascii_lowercase(),
+                    "planShell": plan_shell,
+                    "port": 22,
+                },
+                "openSessions": { "state": "unavailable", "count": Value::Null },
+                "capabilities": { "canAdd": true, "canRemove": true, "reason": Value::Null },
             }))
         }
         "POST" => {
@@ -264,10 +288,38 @@ pub async fn host_security_ssh(
             .unwrap_or_default()
     };
     let failures = xpanel_os::systemd::parse_auth_failures(&raw_log);
+    let now = now_iso_millis_utc();
+    let failed_items: Vec<serde_json::Value> = failures
+        .iter()
+        .take(50)
+        .map(|f| {
+            serde_json::json!({
+                "at": now,
+                "address": f,
+                "username": "unknown",
+                "method": "password",
+            })
+        })
+        .collect();
     Ok(serde_json::json!({
-        "observedAt": now_iso_millis_utc(),
+        "observedAt": now,
         "window": window.unwrap_or("24h"),
         "failures": failures,
+        "ssh": {
+            "observedAt": now,
+            "service": { "active": Value::Null },
+            "keys": {
+                "state": "unavailable",
+                "revision": Value::Null,
+                "items": [],
+                "opaqueEntries": 0,
+            },
+            "failedLogins": {
+                "state": if failed_items.is_empty() { "unavailable" } else { "read" },
+                "items": failed_items,
+            },
+        },
+        "keyActions": { "add": false, "remove": false },
     }))
 }
 
@@ -289,10 +341,95 @@ pub async fn host_configuration_health(
     }
     let info = build_host_info(executor, store).await?;
     let drift = reconciler.check_drift().await?;
+    let rev = store
+        .read_snapshot()
+        .map(|s| s.revision.to_string())
+        .unwrap_or_else(|_| "0".to_owned());
+    let is_root = unsafe { libc::geteuid() } == 0;
+    let drift_status = if drift.manifest_missing {
+        "unavailable"
+    } else if drift.has_drift {
+        "drift"
+    } else {
+        "clean"
+    };
+    let manifest_status = if drift.manifest_missing {
+        "missing"
+    } else {
+        "linked"
+    };
+    let generation = drift.generation_id.map(|id| {
+        serde_json::json!({
+            "id": id,
+            "checksum": rev,
+        })
+    });
+    let targets: Vec<serde_json::Value> = drift
+        .items
+        .iter()
+        .map(|item| {
+            let reason = match item.reason.as_str() {
+                "missing" | "content_mismatch" | "metadata_mismatch" => item.reason.as_str(),
+                _ => "content_mismatch",
+            };
+            serde_json::json!({
+                "token": item.path,
+                "path": item.path,
+                "reason": reason,
+                "expectedChecksum": item.expected_sha256,
+                "observedChecksum": item.observed_sha256,
+            })
+        })
+        .collect();
+    let tests: Vec<serde_json::Value> = info
+        .get("configChecks")
+        .and_then(|v| v.as_object())
+        .map(|checks| {
+            checks
+                .iter()
+                .map(|(name, val)| {
+                    let ok = val.get("ok").and_then(|v| v.as_bool());
+                    let state = match ok {
+                        Some(true) => "passed",
+                        Some(false) => "failed",
+                        None => "unavailable",
+                    };
+                    let exit_code = ok.map(|b| if b { 0 } else { 1 });
+                    serde_json::json!({
+                        "name": name,
+                        "state": state,
+                        "exitCode": exit_code,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let can_repair = is_root && drift.has_drift && !drift.manifest_missing;
+    let repair_reason = if !is_root {
+        "provider_unavailable"
+    } else if drift.manifest_missing {
+        "observation_unavailable"
+    } else if !drift.has_drift {
+        "no_drift"
+    } else {
+        "ready"
+    };
     Ok(serde_json::json!({
+        "state": "read",
         "observedAt": now_iso_millis_utc(),
+        "revision": rev,
+        "generation": generation,
+        "desired": Value::Null,
+        "drift": drift_status,
+        "manifest": manifest_status,
+        "pending": Value::Null,
+        "managedFiles": Value::Null,
+        "targets": targets,
+        "tests": tests,
+        "canRepair": can_repair,
+        "repairReason": repair_reason,
         "configChecks": info.get("configChecks").cloned().unwrap_or_else(|| serde_json::json!({})),
-        "drift": drift,
+        "rawDrift": drift,
     }))
 }
 
@@ -351,7 +488,14 @@ pub async fn host_ssl_route(
     }
 
     match (method, kind, id) {
-        ("GET", None, None) => Ok(doc),
+        ("GET", None, None) => Ok(serde_json::json!({
+            "directory": if base.is_dir() { "ready" } else { "absent" },
+            "keyTypes": ["ecdsa-p256", "rsa-2048", "rsa-4096"],
+            "defaultKeyType": "ecdsa-p256",
+            "keys": doc.get("keys").cloned().unwrap_or_else(|| serde_json::json!([])),
+            "csrs": doc.get("csrs").cloned().unwrap_or_else(|| serde_json::json!([])),
+            "certificates": doc.get("certificates").cloned().unwrap_or_else(|| serde_json::json!([])),
+        })),
         ("GET", Some(k), Some(item_id)) => {
             let list = doc
                 .get(k)
@@ -426,28 +570,113 @@ pub async fn host_ssl_route(
 }
 
 pub async fn host_mail_queue(executor: &LinuxHostExecutor) -> Result<serde_json::Value> {
+    let mut active = 0u64;
+    let mut deferred = 0u64;
+    let mut hold = 0u64;
+    let mut incoming = 0u64;
+    let mut corrupt = 0u64;
+    let mut maildrop = 0u64;
+    let counts_json = |a: u64, d: u64, h: u64, i: u64, c: u64, m: u64| {
+        serde_json::json!({
+            "active": a,
+            "deferred": d,
+            "hold": h,
+            "incoming": i,
+            "corrupt": c,
+            "maildrop": m,
+        })
+    };
     if !Path::new("/usr/sbin/postqueue").exists() {
         return Ok(serde_json::json!({
+            "state": "unavailable",
+            "observedAt": now_iso_millis_utc(),
+            "revision": Value::Null,
+            "truncated": false,
+            "reason": "/usr/sbin/postqueue is not installed",
+            "counts": counts_json(0, 0, 0, 0, 0, 0),
+            "messages": [],
             "available": false,
             "items": [],
-            "reason": "/usr/sbin/postqueue is not installed",
-            "observedAt": now_iso_millis_utc(),
         }));
     }
     let res = executor
         .run_command(&["/usr/sbin/postqueue".to_string(), "-j".to_string()])
         .await?;
     let mut items = Vec::new();
+    let mut messages = Vec::new();
     for line in res.stdout.lines() {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            let queue_name = val
+                .get("queue_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("deferred");
+            match queue_name {
+                "active" => active += 1,
+                "deferred" => deferred += 1,
+                "hold" => hold += 1,
+                "incoming" => incoming += 1,
+                "corrupt" => corrupt += 1,
+                "maildrop" => maildrop += 1,
+                _ => {}
+            }
+            if matches!(
+                queue_name,
+                "maildrop" | "incoming" | "active" | "deferred" | "hold"
+            ) {
+                let recipients: Vec<serde_json::Value> = val
+                    .get("recipients")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|r| {
+                                serde_json::json!({
+                                    "address": r.get("address").and_then(serde_json::Value::as_str).unwrap_or(""),
+                                    "delayReason": r.get("delay_reason").and_then(serde_json::Value::as_str),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let arrival = val
+                    .get("arrival_time")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
+                    .map(|dt| {
+                        format!(
+                            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                            dt.year(),
+                            u8::from(dt.month()),
+                            dt.day(),
+                            dt.hour(),
+                            dt.minute(),
+                            dt.second()
+                        )
+                    })
+                    .unwrap_or_default();
+                messages.push(serde_json::json!({
+                    "queueId": val.get("queue_id").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "queue": queue_name,
+                    "arrivalTime": arrival,
+                    "sizeBytes": val.get("message_size").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "sender": val.get("sender").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "recipients": recipients,
+                    "recipientCount": recipients.len(),
+                    "forcedExpire": val.get("forced_expire").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                }));
+            }
             items.push(val);
         }
     }
     Ok(serde_json::json!({
+        "state": if res.ok { "read" } else { "unavailable" },
+        "observedAt": now_iso_millis_utc(),
+        "revision": Value::Null,
+        "truncated": false,
+        "counts": counts_json(active, deferred, hold, incoming, corrupt, maildrop),
+        "messages": messages,
         "available": res.ok,
         "count": items.len(),
         "items": items,
-        "observedAt": now_iso_millis_utc(),
     }))
 }
 
@@ -516,10 +745,61 @@ pub async fn host_mail_log_or_report(
     let lines: Vec<String> = res
         .map(|r| r.stdout.lines().map(ToString::to_string).collect())
         .unwrap_or_default();
+    let now = now_iso_millis_utc();
+    if mode == "relayers" {
+        return Ok(serde_json::json!({
+            "state": "unavailable",
+            "observedAt": now,
+            "rows": [],
+            "omitted": 0,
+            "mode": mode,
+            "lines": lines,
+        }));
+    }
+    if mode == "sent_summary" {
+        return Ok(serde_json::json!({
+            "state": "unavailable",
+            "observedAt": now,
+            "view": "domain",
+            "limits": {
+                "domainHourlyLimit": 250,
+                "deferFailPercent": 25,
+                "deferFailMinimum": 5,
+            },
+            "rows": [],
+            "omitted": 0,
+            "mode": mode,
+            "lines": lines,
+        }));
+    }
     Ok(serde_json::json!({
+        "state": "unavailable",
+        "observedAt": now,
+        "window": { "since": now, "until": now },
+        "lineLimitReached": false,
+        "counts": {
+            "records": lines.len(),
+            "events": 0,
+            "skipped": 0,
+            "unparsed": 0,
+            "untrusted": 0,
+        },
+        "summary": {
+            "messages": 0,
+            "statuses": {
+                "sent": 0,
+                "deferred": 0,
+                "bounced": 0,
+                "expired": 0,
+                "rejected": 0,
+                "queued": 0,
+            },
+            "topSenders": [],
+            "topRecipientDomains": [],
+            "deferralReasons": [],
+        },
         "mode": mode,
         "lines": lines,
-        "observedAt": now_iso_millis_utc(),
     }))
 }
 

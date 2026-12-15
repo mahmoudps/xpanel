@@ -1261,7 +1261,7 @@ pub fn account_terminate_actions(account: &Account) -> Result<Vec<HostAction>> {
             name: account.username.clone(),
         },
         HostAction::Exec {
-            argv: vec!["groupdel".to_string(), account.username.clone()],
+            argv: vec!["/usr/sbin/groupdel".to_string(), account.username.clone()],
             run_as_user: None,
             creates: None,
         },
@@ -1377,7 +1377,7 @@ pub fn render_sshd_dropin(opts: &SshdHardeningOptions) -> Result<RenderedFile> {
 pub fn sshd_config_test() -> ConfigTest {
     ConfigTest {
         name: "sshd-test".to_string(),
-        argv: vec!["sshd".to_string(), "-t".to_string()],
+        argv: vec!["/usr/sbin/sshd".to_string(), "-t".to_string()],
     }
 }
 
@@ -1687,7 +1687,7 @@ pub fn nft_config_test(path: Option<&str>) -> ConfigTest {
     ConfigTest {
         name: "nft-check".to_string(),
         argv: vec![
-            "nft".to_string(),
+            "/usr/sbin/nft".to_string(),
             "-c".to_string(),
             "-f".to_string(),
             path.unwrap_or(NFTABLES_CONF_PATH).to_string(),
@@ -1698,7 +1698,7 @@ pub fn nft_config_test(path: Option<&str>) -> ConfigTest {
 pub fn nft_apply_actions(path: Option<&str>) -> Vec<HostAction> {
     vec![HostAction::Exec {
         argv: vec![
-            "nft".to_string(),
+            "/usr/sbin/nft".to_string(),
             "-f".to_string(),
             path.unwrap_or(NFTABLES_CONF_PATH).to_string(),
         ],
@@ -1758,7 +1758,11 @@ net.ipv6.conf.all.forwarding = {v}\n"
 pub fn render_hostname_change(hostname: &str) -> Result<Vec<HostAction>> {
     let h = normalize_hostname(hostname, "hostname")?;
     Ok(vec![HostAction::Exec {
-        argv: vec!["hostnamectl".to_string(), "set-hostname".to_string(), h],
+        argv: vec![
+            "/usr/bin/hostnamectl".to_string(),
+            "set-hostname".to_string(),
+            h,
+        ],
         run_as_user: None,
         creates: None,
     }])
@@ -1769,7 +1773,7 @@ pub fn render_quota_init_actions(mount_point: &str) -> Result<Vec<HostAction>> {
     Ok(vec![
         HostAction::Exec {
             argv: vec![
-                "quotacheck".to_string(),
+                "/usr/sbin/quotacheck".to_string(),
                 "-cugm".to_string(),
                 mnt.to_string(),
             ],
@@ -1777,7 +1781,7 @@ pub fn render_quota_init_actions(mount_point: &str) -> Result<Vec<HostAction>> {
             creates: None,
         },
         HostAction::Exec {
-            argv: vec!["quotaon".to_string(), mnt.to_string()],
+            argv: vec!["/usr/sbin/quotaon".to_string(), mnt.to_string()],
             run_as_user: None,
             creates: None,
         },

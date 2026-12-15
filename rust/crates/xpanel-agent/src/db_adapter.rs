@@ -345,8 +345,14 @@ impl AgentDbPort for SqliteAgentDb {
         let db = self.db.clone();
         let gen_id = i64::try_from(id).unwrap_or(i64::MAX);
         self.run_write(move || {
-            let outcome = generations::rollback_to_generation(&db, gen_id, "reconciler rollback")?;
-            Ok(map_gen(outcome))
+            let restore_to_id = generations::latest_active_generation(&db)?.map(|g| g.id);
+            let outcome = generations::mark_generation_rolled_back(
+                &db,
+                gen_id,
+                restore_to_id,
+                "reconciler rollback",
+            )?;
+            Ok(map_gen(outcome.rolled_back))
         })
     }
 
@@ -794,6 +800,42 @@ mod tests {
             .unwrap();
         assert_eq!(cache_size, -1024);
         assert_eq!(mmap_size, 0);
+        drop(agent_db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mark_rolled_back_transitions_tested_candidate_and_preserves_active() {
+        use crate::ports::AgentDbPort;
+        use xpanel_state::GenerationStatus;
+
+        let dir = std::env::temp_dir().join(format!("xpanel-db-rb-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("control.db");
+        let agent_db = SqliteAgentDb::open(&db_path, &dir).unwrap();
+
+        let g1 = agent_db
+            .create_generation(&"a".repeat(64), "root")
+            .await
+            .unwrap();
+        agent_db.mark_tested(g1.id).await.unwrap();
+        let g1_act = agent_db.activate_generation(g1.id).await.unwrap();
+        assert_eq!(g1_act.status, GenerationStatus::Active);
+
+        let g2 = agent_db
+            .create_generation(&"b".repeat(64), "root")
+            .await
+            .unwrap();
+        let g2_tested = agent_db.mark_tested(g2.id).await.unwrap();
+        assert_eq!(g2_tested.status, GenerationStatus::Tested);
+
+        let g2_rb = agent_db.mark_rolled_back(g2.id).await.unwrap();
+        assert_eq!(g2_rb.status, GenerationStatus::RolledBack);
+
+        let still_active = agent_db.latest_active_generation().await.unwrap().unwrap();
+        assert_eq!(still_active.id, g1.id);
+        assert_eq!(still_active.status, GenerationStatus::Active);
+
         drop(agent_db);
         let _ = fs::remove_dir_all(&dir);
     }

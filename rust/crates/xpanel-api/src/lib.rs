@@ -10,6 +10,7 @@ pub mod ingress_gate;
 pub mod routes;
 pub mod session;
 pub mod terminal_ws;
+pub(crate) mod workspace_views;
 pub mod ws;
 
 use std::collections::{BTreeMap, HashSet};
@@ -44,16 +45,21 @@ use xpanel_db::repos::{
     mailbox_sessions::get_mailbox_session,
     metrics::{MetricsScope, list_metrics_history_page},
     principals::{
-        CreatePrincipalInput, PrincipalKind, consume_totp_step, find_principal_by_account_id,
-        find_principal_by_username, get_principal, revoke_account_sessions_and_tokens,
-        set_password_hash, set_principal_disabled,
+        CreatePrincipalInput, PrincipalKind, consume_totp_step, create_reseller_principal,
+        find_principal_by_account_id, find_principal_by_username, get_principal,
+        revoke_account_sessions_and_tokens, set_password_hash, set_principal_disabled,
     },
     reindex::{SearchEntityKind, reindex_from_state, search_index},
     sessions::{
         find_active_session_by_token_hash, list_sessions_for_principal,
-        revoke_other_sessions_for_principal, revoke_session, touch_session,
+        revoke_all_sessions_for_principal, revoke_other_sessions_for_principal, revoke_session,
+        touch_session,
     },
-    team::{find_active_team_session, revoke_team_member_sessions, touch_team_session},
+    team::{
+        TeamCredential, clear_team_password_link, delete_team_credential, find_active_team_session,
+        list_team_credentials, revoke_team_member_sessions, save_team_password_link,
+        touch_team_session,
+    },
 };
 use xpanel_db::{Db, NewAuditEntry};
 use xpanel_state::lifecycle_admission::{LifecycleAdmissionController, LifecyclePublicStatus};
@@ -61,17 +67,19 @@ use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
     AccountLimits, AccountLogSettings, AccountPatch, BackupDestination, BackupSchedule,
     BackupSnapshotRecord, BrandingAssetKind, ClusterNodeRecord, DatabaseGrant, DefaultSitePolicy,
-    DnsRecordType, DnsTemplate, DnsTemplateRecord, DnsZoneState, DomainForwarder, DomainPatch,
-    EmailFilter, EmailFilterRule, EmailForwarder, FeatureList, FeatureListPatch, FirewallAction,
+    DnsRecord, DnsRecordType, DnsTemplate, DnsTemplateRecord, DnsZoneState, DomainForwarder,
+    DomainPatch, EmailFilter, EmailFilterRule, EmailForwarder, ExternalAuthEntryPoints,
+    ExternalAuthFile, ExternalAuthProvider, FeatureList, FeatureListPatch, FirewallAction,
     FirewallProtocol, FirewallRule, FirewallRuleKind, FpmSettings, InstalledAppRecord, IpOwnerKind,
     IpRole, Ipv6Range, MailIpConfig, MailingList, MutationOptions, NewAccount, NewCertificate,
     NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller,
     NewServiceUser, PanelBrandingFields, PanelGatePolicy, PanelSettingsFields, PhpSettings, Plan,
     PlanPatch, ResellerAclList, ResellerOversell, ResellerPatch, SecCompilerAccessPolicy,
-    SecDnsClusterConfig, SecFloodPolicy, SecPanelAccessPolicy, SecWafPolicy, ServerFtpSettings,
-    ServerIpEntry, ServerSettings, ServerSshSettings, ServiceUserPatch, ServiceUserServices,
-    SetupWizardState, StateStore, StateStoreConfig, StoredFirewallState, StoredServiceUser,
-    TeamMember, TeamMemberStatus, TransferSession, now_iso_utc,
+    SecDnsClusterConfig, SecFloodPolicy, SecPanelAccessPolicy, SecWafPolicy, SecWafSites,
+    ServerFtpSettings, ServerIpEntry, ServerSettings, ServerSshSettings, ServiceUserPatch,
+    ServiceUserServices, SetupWizardState, SignInPolicy, StateStore, StateStoreConfig,
+    StoredFirewallState, StoredServiceUser, TeamMember, TeamMemberStatus, TransferSession,
+    now_iso_utc,
 };
 
 pub use agent_client::AgentClient;
@@ -1572,14 +1580,200 @@ impl AppState {
                 })?;
             return Ok(serde_json::to_value(status).unwrap_or(Value::Null));
         }
+        if op == "server.sec.dispatch" {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path == "sign-in/lockouts" {
+                let db = self.db.clone();
+                let entries = if let Some(db) = db {
+                    tokio::task::spawn_blocking(move || {
+                        xpanel_db::repos::lockouts::list_lockouts(&db, None)
+                    })
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "lockout read failed")
+                    })?
+                    .map_err(ApiError::from_xpanel)?
+                } else {
+                    Vec::new()
+                };
+                return Ok(json!({
+                    "at": now_iso_utc(),
+                    "truncated": false,
+                    "lockouts": entries,
+                }));
+            }
+            if path == "external-auth" {
+                let store = self.store.clone();
+                let db = self.db.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let auth = store.get_external_auth()?;
+                    let identities = match db {
+                        Some(db) => xpanel_db::repos::identity_factors::list_external_identities(
+                            &db,
+                            &xpanel_db::repos::identity_factors::ExternalIdentityFilter::All,
+                        )?,
+                        None => Vec::new(),
+                    };
+                    Ok(build_external_auth_response(&auth, &identities))
+                })
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "external auth read failed")
+                })?
+                .map_err(ApiError::from_xpanel);
+            }
+        }
         let store = self.store.clone();
         let op_owned = op.to_owned();
-        tokio::task::spawn_blocking(move || dispatch_store_read(&store, &op_owned, &params))
-            .await
-            .map_err(|_| {
-                ApiError::unchanged(ErrorCode::ServiceUnavailable, "store read worker failed")
-            })?
-            .map_err(ApiError::from_xpanel)
+        let aid_for_team = if op == "team.list" {
+            params
+                .get("accountId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let out =
+            tokio::task::spawn_blocking(move || dispatch_store_read(&store, &op_owned, &params))
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "store read worker failed")
+                })?
+                .map_err(ApiError::from_xpanel)?;
+        if let Some(aid) = aid_for_team {
+            return Ok(self.enrich_team_response(&aid, out).await);
+        }
+        Ok(out)
+    }
+
+    async fn enrich_team_response(&self, account_id: &str, mut res: Value) -> Value {
+        let store = self.store.clone();
+        let db = self.db.clone();
+        let catalog_items = self.catalog.catalog_list();
+        let aid = account_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let db_available = db.is_some();
+            let creds: std::collections::HashMap<String, TeamCredential> = db
+                .as_ref()
+                .and_then(|d| list_team_credentials(d, &aid).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| (c.member_id.clone(), c))
+                .collect();
+            let now = crate::session::now_ms();
+            let enrich_member = |m: &mut Value| {
+                let Some(obj) = m.as_object_mut() else {
+                    return;
+                };
+                let mid = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let status = obj
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("active");
+                let expired = obj
+                    .get("expiresAt")
+                    .and_then(Value::as_str)
+                    .and_then(crate::session::parse_iso_ms)
+                    .is_some_and(|ms| ms <= now);
+                let phase = if status == "suspended" {
+                    "suspended"
+                } else if expired {
+                    "expired"
+                } else {
+                    "active"
+                };
+                let roles: Vec<TeamRole> = obj
+                    .get("roles")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let tool_count = catalog_items
+                    .iter()
+                    .filter(|t| {
+                        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+                        let grp = t.get("groupId").and_then(Value::as_str);
+                        let surface = t.get("surface").and_then(Value::as_str).unwrap_or("");
+                        let root_only = t.get("rootOnly").and_then(Value::as_bool).unwrap_or(false);
+                        surface == "xpanel" && !root_only && team_roles_allow_tool(&roles, id, grp)
+                    })
+                    .count();
+                let sign_in = match creds.get(&mid) {
+                    Some(c) => {
+                        let valid_link = c.link_expires_at.as_deref().filter(|exp| {
+                            crate::session::parse_iso_ms(exp).is_some_and(|ms| ms > now)
+                        });
+                        json!({
+                            "password": if c.password_hash.is_some() { "set" } else { "not-set" },
+                            "linkExpiresAt": valid_link,
+                            "lastLoginAt": c.last_login_at,
+                        })
+                    }
+                    None => json!({
+                        "password": "not-set",
+                        "linkExpiresAt": Value::Null,
+                        "lastLoginAt": Value::Null,
+                    }),
+                };
+                obj.insert("phase".to_owned(), Value::String(phase.to_owned()));
+                obj.insert("toolCount".to_owned(), json!(tool_count));
+                obj.insert("signIn".to_owned(), sign_in);
+            };
+            if let Some(member) = res.get_mut("member") {
+                enrich_member(member);
+            }
+            let member_count =
+                if let Some(arr) = res.get_mut("members").and_then(Value::as_array_mut) {
+                    for m in arr.iter_mut() {
+                        enrich_member(m);
+                    }
+                    arr.len()
+                } else {
+                    0
+                };
+            let acct_info = store.get_account_by_id(&aid).ok().flatten();
+            if let Some(obj) = res.as_object_mut() {
+                if !obj.contains_key("state") {
+                    obj.insert(
+                        "state".to_owned(),
+                        Value::String(
+                            if member_count == 0 {
+                                "default"
+                            } else {
+                                "configured"
+                            }
+                            .to_owned(),
+                        ),
+                    );
+                }
+                if let Some(acc) = acct_info
+                    && !obj.contains_key("account")
+                {
+                    obj.insert(
+                        "account".to_owned(),
+                        json!({
+                            "id": acc.id,
+                            "username": acc.username,
+                            "primaryDomain": acc.primary_domain,
+                        }),
+                    );
+                }
+                obj.insert("signIn".to_owned(), json!({ "available": db_available }));
+                obj.insert(
+                    "limits".to_owned(),
+                    json!({
+                        "roleHolders": 7,
+                        "members": 7,
+                        "roleHoldersUsed": member_count,
+                    }),
+                );
+            }
+            res
+        })
+        .await
+        .unwrap_or_else(|_| json!({}))
     }
 
     async fn handle_catalog_visible(&self, params: Value) -> std::result::Result<Value, ApiError> {
@@ -1759,14 +1953,161 @@ impl AppState {
                 }
             }));
         }
+        if op == "server.sec.dispatch" {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path == "sign-in/unlock" {
+                let body = body_of(&params);
+                let username = opt_str_param(body, "username");
+                let ip = opt_str_param(body, "ip");
+                if username.is_none() && ip.is_none() {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Validation,
+                        "username or ip is required to unlock",
+                    ));
+                }
+                if let Some(db) = self.db.clone() {
+                    let u = username.clone();
+                    let a = ip.clone();
+                    tokio::task::spawn_blocking(move || {
+                        xpanel_db::repos::lockouts::clear_lockout(&db, u.as_deref(), a.as_deref())
+                    })
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "unlock worker failed")
+                    })?
+                    .map_err(ApiError::from_xpanel)?;
+                }
+                return Ok(json!({ "ok": true, "username": username, "ip": ip }));
+            }
+            if path == "external-auth" {
+                let store = self.store.clone();
+                let db = self.db.clone();
+                let params_owned = params.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let cur = store.get_external_auth()?;
+                    let cur_rev = panel_config_revision(
+                        "external-auth",
+                        &serde_json::to_value(&cur).unwrap_or(Value::Null),
+                    );
+                    check_cas_hex(
+                        &params_owned,
+                        &cur_rev,
+                        "external authentication settings changed; reload before saving",
+                    )?;
+                    let body = body_of(&params_owned);
+                    let raw_providers = body
+                        .get("providers")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| {
+                            XpanelError::new(ErrorCode::Validation, "providers array is required")
+                        })?;
+                    let now = now_iso_utc();
+                    let mut next_providers = Vec::with_capacity(raw_providers.len());
+                    for item in raw_providers {
+                        let id = req_str_param(item, "id", "provider id is required")?.to_owned();
+                        let label =
+                            req_str_param(item, "label", "provider label is required")?.to_owned();
+                        let issuer = req_str_param(item, "issuer", "provider issuer is required")?
+                            .to_owned();
+                        let client_id =
+                            req_str_param(item, "clientId", "provider clientId is required")?
+                                .to_owned();
+                        let existing = cur.providers.iter().find(|p| p.id == id);
+                        let client_secret = item
+                            .get("clientSecret")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| existing.map(|e| e.client_secret.clone()))
+                            .unwrap_or_default();
+                        let entry_points = item
+                            .get("entryPoints")
+                            .cloned()
+                            .and_then(|v| serde_json::from_value::<ExternalAuthEntryPoints>(v).ok())
+                            .unwrap_or(ExternalAuthEntryPoints {
+                                xpanel: true,
+                                xwhm: false,
+                            });
+                        next_providers.push(ExternalAuthProvider {
+                            id,
+                            label,
+                            issuer,
+                            client_id,
+                            client_secret,
+                            entry_points,
+                            created_at: existing
+                                .map(|e| e.created_at.clone())
+                                .unwrap_or_else(|| now.clone()),
+                            updated_at: now.clone(),
+                        });
+                    }
+                    let saved = store.save_external_auth(&ExternalAuthFile {
+                        version: 1,
+                        providers: next_providers,
+                    })?;
+                    let identities = match db {
+                        Some(db) => xpanel_db::repos::identity_factors::list_external_identities(
+                            &db,
+                            &xpanel_db::repos::identity_factors::ExternalIdentityFilter::All,
+                        )?,
+                        None => Vec::new(),
+                    };
+                    Ok(build_external_auth_response(&saved, &identities))
+                })
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "external auth save failed")
+                })?
+                .map_err(ApiError::from_xpanel);
+            }
+            if let Some(link_id) = path.strip_prefix("external-auth/links/") {
+                let store = self.store.clone();
+                let db = self.db.clone();
+                let link_id_owned = link_id.to_owned();
+                return tokio::task::spawn_blocking(move || {
+                    if let Some(ref db) = db {
+                        let _ = xpanel_db::repos::identity_factors::unlink_external_identity(
+                            db,
+                            &link_id_owned,
+                            None,
+                        )?;
+                    }
+                    let auth = store.get_external_auth()?;
+                    let identities = match db {
+                        Some(db) => xpanel_db::repos::identity_factors::list_external_identities(
+                            &db,
+                            &xpanel_db::repos::identity_factors::ExternalIdentityFilter::All,
+                        )?,
+                        None => Vec::new(),
+                    };
+                    Ok(build_external_auth_response(&auth, &identities))
+                })
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(
+                        ErrorCode::ServiceUnavailable,
+                        "external identity unlink failed",
+                    )
+                })?
+                .map_err(ApiError::from_xpanel);
+            }
+        }
 
         let prepared = self
             .prepare_store_mutation_with_auth(caller, op, params)
             .await?;
+        let team_aid = if op.starts_with("team.") {
+            prepared
+                .get("accountId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let store = self.store.clone();
         let op_owned = op.to_owned();
         let caller_c = caller.clone();
-        let res = tokio::task::spawn_blocking(move || {
+        let mut res = tokio::task::spawn_blocking(move || {
             dispatch_store_mutate(&store, &caller_c, &op_owned, &prepared)
         })
         .await
@@ -1776,6 +2117,16 @@ impl AppState {
         .map_err(ApiError::from_xpanel)?;
 
         self.finalize_store_mutation_in_db(caller, op, &res).await?;
+        if let Some(obj) = res.as_object_mut() {
+            obj.remove("_initialPasswordHash");
+            obj.remove("_servicePasswordHash");
+            obj.remove("_linkHash");
+            obj.remove("_linkExpiresAt");
+            obj.remove("_accountId");
+        }
+        if let Some(aid) = team_aid {
+            res = self.enrich_team_response(&aid, res).await;
+        }
 
         let mut detail = BTreeMap::new();
         if let Some(id) = res
@@ -1933,7 +2284,7 @@ impl AppState {
                     obj.insert("_passwordUpdated".to_owned(), Value::Bool(true));
                 }
             }
-            "accounts.create" => {
+            "accounts.create" | "resellers.create" | "resellers.update" => {
                 if let Some(pw) = body
                     .get("password")
                     .and_then(Value::as_str)
@@ -1951,10 +2302,22 @@ impl AppState {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let hashed = hash_password_argon2id(pw).await?;
+                    let hashed = format!("{{ARGON2ID}}{}", hash_password_argon2id(pw).await?);
                     if let Some(obj) = params.as_object_mut() {
                         obj.insert("_servicePasswordHash".to_owned(), Value::String(hashed));
                     }
+                }
+            }
+            "team.password-link" => {
+                let _ = self.require_db()?;
+                let raw_token = crate::auth::random_token_b64url(32);
+                let link_hash = crate::session::sha256_hex(&raw_token);
+                let expires_at =
+                    crate::session::format_ms_iso(crate::session::now_ms() + 24 * 60 * 60 * 1000);
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("_linkToken".to_owned(), Value::String(raw_token));
+                    obj.insert("_linkHash".to_owned(), Value::String(link_hash));
+                    obj.insert("_linkExpiresAt".to_owned(), Value::String(expires_at));
                 }
             }
             _ => {}
@@ -2034,12 +2397,196 @@ impl AppState {
                     .await;
                 }
             }
-            "team.delete" | "team.suspend" | "team.revoke-sessions" => {
+            "resellers.create" => {
+                if let (Some(rid), Some(username), Some(pw_hash)) = (
+                    res.get("reseller")
+                        .and_then(|v| v.get("id"))
+                        .and_then(Value::as_str),
+                    res.get("reseller")
+                        .and_then(|v| v.get("username"))
+                        .and_then(Value::as_str),
+                    res.get("_initialPasswordHash").and_then(Value::as_str),
+                ) {
+                    let rid_owned = rid.to_owned();
+                    let uname = username.to_owned();
+                    let ph = pw_hash.to_owned();
+                    let disabled = res
+                        .get("reseller")
+                        .and_then(|v| v.get("suspended"))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if find_principal_by_username(&db, &uname)?.is_none() {
+                            create_reseller_principal(
+                                &db,
+                                Some(rid_owned),
+                                &uname,
+                                &ph,
+                                Some(false),
+                                disabled,
+                            )?;
+                        }
+                        Ok::<_, XpanelError>(())
+                    })
+                    .await;
+                }
+            }
+            "resellers.update" => {
+                if let (Some(rid), Some(username)) = (
+                    res.get("reseller")
+                        .and_then(|v| v.get("id"))
+                        .and_then(Value::as_str),
+                    res.get("reseller")
+                        .and_then(|v| v.get("username"))
+                        .and_then(Value::as_str),
+                ) {
+                    let rid_owned = rid.to_owned();
+                    let uname = username.to_owned();
+                    let pw_hash = res
+                        .get("_initialPasswordHash")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let suspended = res
+                        .get("reseller")
+                        .and_then(|v| v.get("suspended"))
+                        .and_then(Value::as_bool);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let existing_pid = if get_principal(&db, &rid_owned)?.is_some() {
+                            Some(rid_owned.clone())
+                        } else {
+                            find_principal_by_username(&db, &uname)?.map(|p| p.id)
+                        };
+                        match (existing_pid, pw_hash) {
+                            (Some(pid), Some(ph)) => {
+                                let _ = set_password_hash(&db, &pid, &ph, false, true, None);
+                                if let Some(susp) = suspended {
+                                    let _ = set_principal_disabled(&db, &pid, susp);
+                                    if susp {
+                                        let _ = revoke_all_sessions_for_principal(&db, &pid);
+                                    }
+                                }
+                            }
+                            (Some(pid), None) => {
+                                if let Some(susp) = suspended {
+                                    let _ = set_principal_disabled(&db, &pid, susp);
+                                    if susp {
+                                        let _ = revoke_all_sessions_for_principal(&db, &pid);
+                                    }
+                                }
+                            }
+                            (None, Some(ph)) => {
+                                let _ = create_reseller_principal(
+                                    &db,
+                                    Some(rid_owned),
+                                    &uname,
+                                    &ph,
+                                    Some(false),
+                                    suspended == Some(true),
+                                );
+                            }
+                            (None, None) => {}
+                        }
+                        Ok::<_, XpanelError>(())
+                    })
+                    .await;
+                }
+            }
+            "resellers.suspend" | "resellers.unsuspend" => {
+                if let Some(rid) = res
+                    .get("reseller")
+                    .and_then(|v| v.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                {
+                    let disable = op == "resellers.suspend";
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = set_principal_disabled(&db, &rid, disable);
+                        if disable {
+                            let _ = revoke_all_sessions_for_principal(&db, &rid);
+                        }
+                    })
+                    .await;
+                }
+            }
+            "resellers.delete" => {
+                if let Some(rid) = res
+                    .get("deletedId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = set_principal_disabled(&db, &rid, true);
+                        let _ = revoke_all_sessions_for_principal(&db, &rid);
+                        if let Ok(tokens) = list_api_tokens_for_principal(&db, &rid) {
+                            for tok in tokens {
+                                let _ = revoke_api_token(&db, &tok.id, Some(&rid));
+                            }
+                        }
+                    })
+                    .await;
+                }
+            }
+            "team.password-link" => {
+                if let (Some(mid), Some(aid), Some(lhash), Some(exp)) = (
+                    res.get("member")
+                        .and_then(|v| v.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    res.get("_accountId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    res.get("_linkHash")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    res.get("_linkExpiresAt")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                ) {
+                    tokio::task::spawn_blocking(move || {
+                        save_team_password_link(&db, &mid, &aid, &lhash, &exp, None)
+                    })
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(
+                            ErrorCode::ServiceUnavailable,
+                            "team password link save failed",
+                        )
+                    })?
+                    .map_err(ApiError::from_xpanel)?;
+                }
+            }
+            "team.suspend" => {
                 if let Some(mid) = res
                     .get("member")
                     .and_then(|v| v.get("id"))
                     .and_then(Value::as_str)
-                    .or_else(|| res.get("deletedId").and_then(Value::as_str))
+                    .map(str::to_owned)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = revoke_team_member_sessions(&db, &mid, None);
+                        let _ = clear_team_password_link(&db, &mid, None);
+                    })
+                    .await;
+                }
+            }
+            "team.delete" => {
+                if let Some(mid) = res
+                    .get("deletedId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = revoke_team_member_sessions(&db, &mid, None);
+                        let _ = delete_team_credential(&db, &mid);
+                    })
+                    .await;
+                }
+            }
+            "team.revoke-sessions" => {
+                if let Some(mid) = res
+                    .get("member")
+                    .and_then(|v| v.get("id"))
+                    .and_then(Value::as_str)
                     .map(str::to_owned)
                 {
                     let _ = tokio::task::spawn_blocking(move || {
@@ -2572,19 +3119,20 @@ impl AppState {
             .await
         {
             Ok(val) => {
-                if val.get("state").is_some() {
-                    val
-                } else if val.get("available").and_then(Value::as_bool) == Some(true) {
+                let exec = val.get("execution").unwrap_or(&val);
+                if exec.get("state").is_some() {
+                    exec.clone()
+                } else if exec.get("available").and_then(Value::as_bool) == Some(true) {
                     json!({
                         "state": "available",
-                        "idleTimeoutSeconds": val.get("idleTimeoutSeconds").and_then(Value::as_u64).unwrap_or(900),
-                        "absoluteTimeoutSeconds": val.get("absoluteTimeoutSeconds").and_then(Value::as_u64).unwrap_or(3600),
-                        "maxInputBytes": val.get("maxInputBytes").and_then(Value::as_u64).unwrap_or(4096),
+                        "idleTimeoutSeconds": exec.get("idleTimeoutSeconds").and_then(Value::as_u64).unwrap_or(900),
+                        "absoluteTimeoutSeconds": exec.get("absoluteTimeoutSeconds").and_then(Value::as_u64).unwrap_or(3600),
+                        "maxInputBytes": exec.get("maxInputBytes").and_then(Value::as_u64).unwrap_or(4096),
                     })
                 } else {
                     json!({
                         "state": "unavailable",
-                        "reason": val.get("reason").and_then(Value::as_str).unwrap_or("terminal helper unavailable"),
+                        "reason": exec.get("reason").and_then(Value::as_str).unwrap_or("terminal helper unavailable"),
                     })
                 }
             }
@@ -2844,6 +3392,262 @@ fn check_cas_hex(params: &Value, expected_hex: &str, message: &str) -> xpanel_co
     Ok(())
 }
 
+fn default_whmcs_settings_json() -> Value {
+    json!({
+        "enabled": false,
+        "whmcsUrl": "",
+        "allowedAddresses": [],
+        "ssoTarget": "xpanel",
+        "autoCreate": true,
+        "planMap": {},
+    })
+}
+
+fn build_whmcs_response(
+    store: &StateStore,
+    secret_opt: Option<String>,
+) -> xpanel_core::Result<Value> {
+    let existing = store.extended().read_value_if_exists("panel/whmcs.json")?;
+    let state_label = if existing.is_some() {
+        "saved"
+    } else {
+        "default"
+    };
+    let raw = existing.unwrap_or_else(|| json!({}));
+    let default_settings = default_whmcs_settings_json();
+    let settings_val = raw.get("settings").unwrap_or(&default_settings);
+    let settings = json!({
+        "enabled": settings_val.get("enabled").and_then(Value::as_bool)
+            .or_else(|| raw.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(false),
+        "whmcsUrl": settings_val.get("whmcsUrl").and_then(Value::as_str).unwrap_or(""),
+        "allowedAddresses": settings_val.get("allowedAddresses").cloned().unwrap_or_else(|| json!([])),
+        "ssoTarget": settings_val.get("ssoTarget").and_then(Value::as_str).unwrap_or("xpanel"),
+        "autoCreate": settings_val.get("autoCreate").and_then(Value::as_bool).unwrap_or(true),
+        "planMap": settings_val.get("planMap").cloned().unwrap_or_else(|| json!({})),
+    });
+    let token = raw
+        .get("token")
+        .cloned()
+        .filter(|v| v.is_object())
+        .unwrap_or(Value::Null);
+    let updated_at = raw.get("updatedAt").cloned().unwrap_or(Value::Null);
+    let rev_input = json!({ "settings": settings, "token": token, "updatedAt": updated_at });
+    let revision = sha256_hex_bytes(rev_input.to_string().as_bytes());
+    let plans = store.list_plans(None)?;
+    let accounts = store.list_stored_accounts(None)?;
+    let mut plan_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for acc in &accounts {
+        *plan_counts.entry(acc.plan_id.as_str()).or_insert(0) += 1;
+    }
+    let plans_json: Vec<Value> = plans
+        .into_iter()
+        .map(|p| {
+            let count = plan_counts.get(p.id.as_str()).copied().unwrap_or(0);
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "accounts": count,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "state": state_label,
+        "settings": settings,
+        "apiIdentifier": "xpanel-whmcs",
+        "token": token,
+        "updatedAt": updated_at,
+        "revision": revision,
+        "plans": plans_json,
+    });
+    if let Some(secret) = secret_opt
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("secret".to_owned(), Value::String(secret));
+    }
+    Ok(out)
+}
+
+fn build_external_auth_response(
+    auth: &ExternalAuthFile,
+    identities: &[xpanel_db::repos::identity_factors::ExternalIdentityRecord],
+) -> Value {
+    let revision = panel_config_revision(
+        "external-auth",
+        &serde_json::to_value(auth).unwrap_or(Value::Null),
+    );
+    let providers: Vec<Value> = auth
+        .providers
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "label": p.label,
+                "issuer": p.issuer,
+                "clientId": p.client_id,
+                "entryPoints": p.entry_points,
+            })
+        })
+        .collect();
+    let id_views: Vec<Value> = identities
+        .iter()
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "principal": i.principal_id,
+                "providerId": i.provider_id,
+                "label": i.label.clone().unwrap_or_else(|| i.subject.clone()),
+                "lastUsedAt": i.last_used_at,
+            })
+        })
+        .collect();
+    json!({
+        "state": if auth.providers.is_empty() { "default" } else { "saved" },
+        "revision": revision,
+        "providers": providers,
+        "redirectUris": {
+            "xpanel": "/api/auth/oidc/callback",
+            "xwhm": "/api/auth/oidc/callback",
+        },
+        "identities": id_views,
+    })
+}
+
+fn format_sec_record_view<T: serde::Serialize>(
+    kind: &str,
+    rec: Option<xpanel_state::SecRecord<T>>,
+    default_fn: fn() -> T,
+) -> Value {
+    match rec {
+        Some(r) => {
+            let policy_val = serde_json::to_value(&r.policy).unwrap_or(Value::Null);
+            let rev = panel_config_revision(kind, &policy_val);
+            json!({
+                "state": "saved",
+                "revision": rev,
+                "policy": policy_val,
+                "updatedAt": r.updated_at,
+            })
+        }
+        None => {
+            let policy_val = serde_json::to_value(default_fn()).unwrap_or(Value::Null);
+            let rev = panel_config_revision(kind, &policy_val);
+            json!({
+                "state": "default",
+                "revision": rev,
+                "policy": policy_val,
+                "updatedAt": Value::Null,
+            })
+        }
+    }
+}
+
+fn build_sec_waf_response(store: &StateStore) -> xpanel_core::Result<Value> {
+    Ok(format_sec_record_view(
+        "waf",
+        store.get_sec_waf()?,
+        SecWafPolicy::default,
+    ))
+}
+
+fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value> {
+    Ok(format_sec_record_view(
+        "waf-sites",
+        store.get_sec_waf_sites()?,
+        SecWafSites::default,
+    ))
+}
+
+fn build_sec_flood_response(store: &StateStore) -> xpanel_core::Result<Value> {
+    Ok(format_sec_record_view(
+        "flood",
+        store.get_sec_flood()?,
+        SecFloodPolicy::default,
+    ))
+}
+
+fn build_sec_compiler_response(store: &StateStore) -> xpanel_core::Result<Value> {
+    let rec = store.get_sec_compiler_access()?;
+    let mut base = format_sec_record_view("compiler-access", rec, SecCompilerAccessPolicy::default);
+    let accounts: Vec<Value> = store
+        .list_stored_accounts(None)?
+        .into_iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "username": a.username,
+                "jailedShell": a.shell == ShellAccess::Jailed,
+            })
+        })
+        .collect();
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("accounts".to_owned(), Value::Array(accounts));
+    }
+    Ok(base)
+}
+
+fn build_sec_panel_access_response(
+    store: &StateStore,
+    client_addr: Value,
+) -> xpanel_core::Result<Value> {
+    let exists = store
+        .extended()
+        .read_value_if_exists("server/sec-panel-access.json")?
+        .is_some();
+    let rec = store.get_sec_panel_access()?;
+    let policy_val = serde_json::to_value(&rec.policy).unwrap_or(Value::Null);
+    let rev = panel_config_revision("panel-access", &policy_val);
+    Ok(json!({
+        "state": if exists { "saved" } else { "default" },
+        "revision": rev,
+        "policy": policy_val,
+        "client": {
+            "listener": "xwhm",
+            "address": client_addr,
+            "admitted": {
+                "xpanel": true,
+                "xwhm": true,
+                "xmail": true,
+            },
+        },
+        "enforcement": "api_listener",
+    }))
+}
+
+fn build_sign_in_response(store: &StateStore, client_addr: Value) -> xpanel_core::Result<Value> {
+    let view = store.get_sign_in_policy()?;
+    let state = if view.state == "configured" {
+        "saved"
+    } else {
+        "default"
+    };
+    let policy = view.policy.unwrap_or_default();
+    Ok(json!({
+        "state": state,
+        "revision": view.revision,
+        "policy": policy,
+        "updatedAt": view.updated_at,
+        "client": { "address": client_addr },
+    }))
+}
+
+fn build_security_questions_response(store: &StateStore) -> xpanel_core::Result<Value> {
+    let raw = store
+        .extended()
+        .read_value_if_exists("panel/security-questions.json")?;
+    let verified = raw
+        .as_ref()
+        .and_then(|v| v.get("verifiedIpSignIn"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let policy = json!({ "verifiedIpSignIn": verified });
+    let revision = panel_config_revision("security-questions", &policy);
+    Ok(json!({
+        "revision": revision,
+        "policy": policy,
+    }))
+}
+
 fn req_str_param<'a>(val: &'a Value, key: &str, msg: &str) -> xpanel_core::Result<&'a str> {
     val.get(key)
         .and_then(Value::as_str)
@@ -2951,6 +3755,39 @@ fn parse_reseller_id_or_none(caller: Option<&CallerContext>) -> Option<String> {
     caller.and_then(|c| match &c.principal {
         Principal::Reseller { id, .. } => Some(id.clone()),
         _ => None,
+    })
+}
+
+fn personal_preferences_view(raw: Option<Value>) -> Value {
+    let rev = sha256_hex_bytes(
+        serde_json::to_string(&json!({ "exists": raw.is_some(), "raw": raw }))
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    let prefs = raw.clone().unwrap_or_else(|| {
+        json!({
+            "locale": Value::Null,
+            "noticePosition": "bottom-right",
+            "notifications": { "disk": true, "bandwidth": true, "announcements": true },
+            "onboardingDismissed": false,
+            "timeZone": Value::Null,
+        })
+    });
+    json!({
+        "state": if raw.is_some() { "saved" } else { "default" },
+        "locale": prefs.get("locale").cloned().unwrap_or(Value::Null),
+        "noticePosition": prefs.get("noticePosition").cloned().unwrap_or_else(|| json!("bottom-right")),
+        "notifications": prefs.get("notifications").cloned().unwrap_or_else(|| json!({ "disk": true, "bandwidth": true, "announcements": true })),
+        "onboardingDismissed": prefs.get("onboardingDismissed").and_then(Value::as_bool).unwrap_or(false),
+        "timeZone": prefs.get("timeZone").cloned().unwrap_or(Value::Null),
+        "inheritedLocale": Value::Null,
+        "choices": {
+            "locales": ["en", "ar"],
+            "positions": ["top-right", "top-left", "bottom-right", "bottom-left", "center"],
+            "timeZones": ["UTC", "local", "Africa/Cairo", "Asia/Amman", "Asia/Gaza", "Asia/Riyadh", "Asia/Dubai", "Europe/London", "Europe/Berlin", "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Tokyo", "Australia/Sydney"],
+        },
+        "revision": rev,
+        "updatedAt": prefs.get("updatedAt").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -3195,67 +4032,64 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
     let val = match op {
         "ui_preferences.get" => {
             let Some(ref c) = caller else {
-                return Err(XpanelError::new(ErrorCode::Unauthenticated, "caller required"));
+                return Err(XpanelError::new(
+                    ErrorCode::Unauthenticated,
+                    "caller required",
+                ));
             };
             let rel = preference_state_path(c, "ui");
             store.read_json_value(&rel)?.unwrap_or_else(|| json!({}))
         }
         "personal_preferences.get" => {
             let Some(ref c) = caller else {
-                return Err(XpanelError::new(ErrorCode::Unauthenticated, "caller required"));
+                return Err(XpanelError::new(
+                    ErrorCode::Unauthenticated,
+                    "caller required",
+                ));
             };
             let rel = preference_state_path(c, "personal");
             let raw = store.read_json_value(&rel)?;
-            let rev = sha256_hex_bytes(
-                serde_json::to_string(&json!({ "exists": raw.is_some(), "raw": raw }))
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
-            let prefs = raw.clone().unwrap_or_else(|| {
-                json!({
-                    "locale": Value::Null,
-                    "noticePosition": "bottom-right",
-                    "notifications": { "disk": true, "bandwidth": true, "announcements": true },
-                    "onboardingDismissed": false,
-                    "timeZone": Value::Null,
-                })
-            });
-            json!({
-                "state": if raw.is_some() { "saved" } else { "default" },
-                "locale": prefs.get("locale").cloned().unwrap_or(Value::Null),
-                "noticePosition": prefs.get("noticePosition").cloned().unwrap_or_else(|| json!("bottom-right")),
-                "notifications": prefs.get("notifications").cloned().unwrap_or_else(|| json!({ "disk": true, "bandwidth": true, "announcements": true })),
-                "onboardingDismissed": prefs.get("onboardingDismissed").and_then(Value::as_bool).unwrap_or(false),
-                "timeZone": prefs.get("timeZone").cloned().unwrap_or(Value::Null),
-                "inheritedLocale": Value::Null,
-                "choices": {
-                    "locales": ["en", "ar"],
-                    "positions": ["top-right", "top-left", "bottom-right", "bottom-left", "center"],
-                    "timeZones": ["UTC", "local", "Africa/Cairo", "Asia/Amman", "Asia/Gaza", "Asia/Riyadh", "Asia/Dubai", "Europe/London", "Europe/Berlin", "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Tokyo", "Australia/Sydney"],
-                },
-                "revision": rev,
-                "updatedAt": prefs.get("updatedAt").cloned().unwrap_or(Value::Null),
-            })
+            personal_preferences_view(raw)
         }
         "admin_preferences.get" => {
             let Some(ref c) = caller else {
-                return Err(XpanelError::new(ErrorCode::Unauthenticated, "caller required"));
+                return Err(XpanelError::new(
+                    ErrorCode::Unauthenticated,
+                    "caller required",
+                ));
             };
             let pid = c.principal_id().to_ascii_lowercase();
-            let raw = store.extended().read_value_if_exists(&format!("preferences/{pid}.json"))?;
+            let raw = store
+                .extended()
+                .read_value_if_exists(&format!("preferences/{pid}.json"))?;
             admin_preferences_view(raw, &pid)
         }
         "admin_favorites.get" => {
-            let pid = caller.as_ref().map(|c| c.principal_id().to_ascii_lowercase()).unwrap_or_else(|| "root".to_owned());
-            store.extended().read_or_default(&format!("admin/favorites/{pid}.json"), json!({ "items": [], "favorites": [] }))?
+            let pid = caller
+                .as_ref()
+                .map(|c| c.principal_id().to_ascii_lowercase())
+                .unwrap_or_else(|| "root".to_owned());
+            store.extended().read_or_default(
+                &format!("admin/favorites/{pid}.json"),
+                json!({ "items": [], "favorites": [] }),
+            )?
         }
         "admin_notifications.list" => {
-            let pid = caller.as_ref().map(|c| c.principal_id().to_ascii_lowercase()).unwrap_or_else(|| "root".to_owned());
-            store.extended().read_or_default(&format!("admin/notifications/{pid}.json"), json!({ "notifications": [], "readIds": [] }))?
+            let pid = caller
+                .as_ref()
+                .map(|c| c.principal_id().to_ascii_lowercase())
+                .unwrap_or_else(|| "root".to_owned());
+            store.extended().read_or_default(
+                &format!("admin/notifications/{pid}.json"),
+                json!({ "notifications": [], "readIds": [] }),
+            )?
         }
         "account.workspace" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let include_trashed = params.get("includeTrashed").and_then(Value::as_bool).unwrap_or(false);
+            let include_trashed = params
+                .get("includeTrashed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             account_workspace_view(store, aid, include_trashed)?
         }
         "account.preferences.get" => {
@@ -3268,6 +4102,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 &json!({ "accountId": acc.id, "contactEmail": acc.contact_email }),
             );
             json!({
+                "context": { "accountId": acc.id },
+                "preferences": { "contactEmail": acc.contact_email },
                 "accountId": acc.id,
                 "username": acc.username,
                 "contactEmail": acc.contact_email,
@@ -3275,9 +4111,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             })
         }
         "account.databases" | "databases.list_scoped" => {
-            let aid = aid_param.ok_or_else(|| {
-                XpanelError::new(ErrorCode::Validation, "accountId is required")
-            })?;
+            let aid = aid_param
+                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             let include_trashed = params
                 .get("includeTrashed")
                 .and_then(Value::as_bool)
@@ -3290,33 +4125,48 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "databases": databases, "databaseUsers": database_users })
         }
         "database_users.list" => {
-            let aid = aid_param.ok_or_else(|| {
-                XpanelError::new(ErrorCode::Validation, "accountId is required")
-            })?;
-            json!({ "databaseUsers": store.list_database_users(Some(aid))? })
+            let users = if let Some(aid) = aid_param {
+                store.list_database_users(Some(aid))?
+            } else {
+                match caller.as_ref().map(|c| &c.principal) {
+                    Some(Principal::Root { .. }) => store.list_database_users(None)?,
+                    Some(Principal::Reseller { id: rid, .. }) => {
+                        let owned_ids: HashSet<String> = store
+                            .list_stored_accounts(None)?
+                            .into_iter()
+                            .filter(|a| a.owner_id.as_deref() == Some(rid.as_str()))
+                            .map(|a| a.id)
+                            .collect();
+                        store
+                            .list_database_users(None)?
+                            .into_iter()
+                            .filter(|u| owned_ids.contains(&u.account_id))
+                            .collect()
+                    }
+                    _ => {
+                        return Err(XpanelError::new(
+                            ErrorCode::Validation,
+                            "accountId is required",
+                        ));
+                    }
+                }
+            };
+            json!({ "users": users, "databaseUsers": users })
         }
         "databases.remote_hosts.get" | "account.db_remote_access.get" => {
-            let aid = aid_param.ok_or_else(|| {
-                XpanelError::new(ErrorCode::Validation, "accountId is required")
-            })?;
-            let hosts = store.extended().get_remote_db_hosts(aid)?;
-            let acc = store.get_account_by_id(aid)?;
-            json!({
-                "hosts": hosts,
-                "entries": acc.and_then(|a| a.database_remote_access).unwrap_or_default(),
-            })
+            let aid = aid_param
+                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
+            workspace_views::build_db_remote_access(store, aid)?
         }
         "account.databases.sql_preview" => {
-            let aid = aid_param.ok_or_else(|| {
-                XpanelError::new(ErrorCode::Validation, "accountId is required")
-            })?;
+            let aid = aid_param
+                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             let dbs = store.list_databases(Some(aid))?;
             json!({ "databases": dbs, "preview": params.get("body").cloned().unwrap_or_else(|| json!({})) })
         }
         "account.pg.workspace" => {
-            let aid = aid_param.ok_or_else(|| {
-                XpanelError::new(ErrorCode::Validation, "accountId is required")
-            })?;
+            let aid = aid_param
+                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             let acc = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
@@ -3346,9 +4196,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             })
         }
         "account.domains.certificate" => {
-            let aid = aid_param.ok_or_else(|| {
-                XpanelError::new(ErrorCode::Validation, "accountId is required")
-            })?;
+            let aid = aid_param
+                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             let did = req_str_param(params, "domainId", "domainId is required")?;
             let dom = store
                 .get_domain_by_id(did)?
@@ -3399,7 +4248,13 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let dom = store
                 .get_domain_by_id(did)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-            json!({ "domain": dom, "site": dom.site, "php": dom.php, "forceHttps": dom.force_https })
+            json!({
+                "domain": dom,
+                "site": dom.site,
+                "php": dom.php,
+                "forceHttps": dom.force_https,
+                "quota": { "state": "unavailable" },
+            })
         }
         "domains.reverse_proxy.get" => {
             let did = req_str_param(params, "domainId", "domainId is required")?;
@@ -3413,20 +4268,18 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let dom = store
                 .get_domain_by_id(did)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-            let saved = store.extended().read_or_default(
-                &format!("domains/htaccess/{did}.json"),
-                json!({ "content": "" }),
-            )?;
-            json!({ "domain": dom, "htaccess": saved })
+            workspace_views::build_domain_htaccess(store, &dom)?
         }
         "domains.web_directives.get" => {
             let did = req_str_param(params, "domainId", "domainId is required")?;
-            let kind = params.get("kind").and_then(Value::as_str).unwrap_or("nginx");
+            let kind = params
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("nginx");
             let dom = store
                 .get_domain_by_id(did)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-            let cfg = store.get_domain_custom_config(did)?;
-            json!({ "domain": dom, "kind": kind, "customConfig": cfg })
+            workspace_views::build_domain_web_directives(store, &dom, kind)?
         }
         "accounts.list_scoped" | "accounts.list_with_usage" => {
             let filter = reseller_id.as_ref().map(|rid| xpanel_state::AccountFilter {
@@ -3459,39 +4312,20 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "accounts": accounts, "domainCount": domains.len() })
         }
         "accounts.preflight" => {
-            let plans = store.list_plans(None)?;
-            let ips = store.get_ip_pool()?;
             let q = parse_query_map(params.get("query").and_then(Value::as_str).unwrap_or(""));
-            let username_taken = q
-                .get("username")
-                .and_then(|u| store.get_account(u).ok().flatten())
-                .is_some();
-            let domain_taken = q
-                .get("primaryDomain")
-                .or_else(|| q.get("domain"))
-                .and_then(|d| store.get_domain(d).ok().flatten())
-                .is_some();
-            json!({
-                "ok": !username_taken && !domain_taken,
-                "usernameAvailable": !username_taken,
-                "domainAvailable": !domain_taken,
-                "plans": plans,
-                "ips": ips,
-            })
+            workspace_views::build_accounts_preflight(store, caller.as_ref(), &q)?
         }
-        "accounts.bandwidth.custom" => {
-            store.extended().read_or_default("accounts/bandwidth-custom.json", json!({ "overrides": [] }))?
-        }
+        "accounts.bandwidth.custom" => store
+            .extended()
+            .read_or_default("accounts/bandwidth-custom.json", json!({ "overrides": [] }))?,
         "accounts.skeleton.get" => {
-            let scope = reseller_id.as_deref().unwrap_or("root");
-            store.extended().read_or_default(&format!("accounts/skeletons/{scope}.json"), json!({ "files": [] }))?
+            workspace_views::build_accounts_skeleton(store, reseller_id.as_deref())?
         }
         "accounts.web_templates.get" => {
-            let scope = reseller_id.as_deref().unwrap_or("root");
-            store.extended().read_or_default(&format!("accounts/web-templates/{scope}.json"), json!({ "templates": {} }))?
+            workspace_views::build_accounts_web_templates(store, reseller_id.as_deref())?
         }
         "accounts.enhancements.list" | "server.account_enhancements.get" => {
-            store.extended().read_or_default("plans/enhancements.json", json!({ "enhancements": [] }))?
+            workspace_views::build_account_enhancements(store, reseller_id.as_deref())?
         }
         "plans.list" => {
             let plans = store.list_plans(None)?;
@@ -3527,9 +4361,10 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "resellers": resellers, "usage": usage_map })
         }
         "resellers.acl_lists.get" => json!({ "aclLists": store.list_reseller_acl_lists()? }),
-        "resellers.web_stats.get" => {
-            store.extended().read_or_default("resellers/web-stats.json", json!({ "enabled": false, "resellers": {} }))?
-        }
+        "resellers.web_stats.get" => store.extended().read_or_default(
+            "resellers/web-stats.json",
+            json!({ "enabled": false, "resellers": {} }),
+        )?,
         "service_users.list" | "service_users.list_scoped" => {
             json!({ "serviceUsers": store.list_service_users(aid_param)? })
         }
@@ -3550,55 +4385,50 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let zone = store
                 .get_zone(zone_name)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "DNS zone not found"))?;
-            let mut lines = vec![format!("$ORIGIN {}.", zone.name), format!("; serial {}", zone.serial)];
+            let mut lines = vec![
+                format!("$ORIGIN {}.", zone.name),
+                format!("; serial {}", zone.serial),
+            ];
             for rec in &zone.records {
                 let prio = rec.priority.map(|p| format!("{p} ")).unwrap_or_default();
-                lines.push(format!("{} {} IN {:?} {}{}", rec.name, rec.ttl, rec.r#type, prio, rec.content));
+                lines.push(format!(
+                    "{} {} IN {:?} {}{}",
+                    rec.name, rec.ttl, rec.r#type, prio, rec.content
+                ));
             }
             json!({ "zone": zone, "zoneFile": lines.join("\n") })
         }
         "dns.templates.get" => json!({ "templates": store.extended().list_dns_templates()? }),
-        "certificates.list" => json!({ "certificates": store.list_certificates(aid_param)? }),
+        "certificates.list" => {
+            workspace_views::build_certificate_workspace(store, caller.as_ref(), aid_param, "")?
+        }
         "certificate_workspace.get" | "certificate_workspace.sub" => {
             let sub = params.get("path").and_then(Value::as_str).unwrap_or("");
-            match caller.as_ref().map(|c| &c.principal) {
-                Some(Principal::Root { .. }) => {
-                    let certs = store.list_certificates(None)?;
-                    let domains = store.list_domains(None)?;
-                    let extra = store.extended().read_or_default("tls/workspace.json", json!({}))?;
-                    json!({ "certificates": certs, "domains": domains, "path": sub, "settings": extra })
-                }
-                Some(Principal::Reseller { id: rid, .. }) => {
-                    let owned_ids: HashSet<String> = store
-                        .list_stored_accounts(None)?
-                        .into_iter()
-                        .filter(|a| a.owner_id.as_deref() == Some(rid.as_str()))
-                        .map(|a| a.id)
-                        .collect();
-                    let domains: Vec<_> = store
-                        .list_domains(None)?
-                        .into_iter()
-                        .filter(|d| owned_ids.contains(&d.account_id))
-                        .collect();
-                    let certs: Vec<_> = store
-                        .list_certificates(None)?
-                        .into_iter()
-                        .filter(|c| c.account_id.as_deref().is_some_and(|aid| owned_ids.contains(aid)))
-                        .collect();
-                    json!({ "certificates": certs, "domains": domains, "path": sub, "settings": {} })
-                }
-                _ => {
-                    return Err(XpanelError::new(
-                        ErrorCode::Forbidden,
-                        "administrator access is required",
-                    ));
-                }
-            }
+            workspace_views::build_certificate_workspace(store, caller.as_ref(), None, sub)?
         }
-        "cron.list" => json!({ "jobs": store.list_cron_jobs(aid_param)? }),
+        "cron.list" => workspace_views::build_account_cron(store, aid_param)?,
         "cron.mailto.get" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            store.extended().read_or_default(&format!("cron/mailto/{aid}.json"), json!({ "mailto": "" }))?
+            let saved = store.extended().read_or_default(
+                &format!("cron/mailto/{aid}.json"),
+                json!({ "mailto": Value::Null, "mode": "failures" }),
+            )?;
+            let mailto = saved
+                .get("mailto")
+                .filter(|v| !v.is_null() && v.as_str() != Some(""))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let mode = saved
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("failures");
+            let rev = panel_config_revision(&format!("cron-mailto-{aid}"), &saved);
+            json!({
+                "mailto": mailto,
+                "mode": mode,
+                "updatedAt": saved.get("updatedAt").cloned().unwrap_or(Value::Null),
+                "revision": rev,
+            })
         }
         "cron.preview" | "cron.compat" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -3606,9 +4436,11 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "dynamic_dns.list" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            store.extended().read_or_default(&format!("dns/dynamic/{aid}.json"), json!({ "entries": [] }))?
+            workspace_views::build_account_dynamic_dns(store, aid)?
         }
-        "backups.destinations.list" => json!({ "destinations": store.extended().list_backup_destinations()? }),
+        "backups.destinations.list" => {
+            json!({ "destinations": store.extended().list_backup_destinations()? })
+        }
         "backups.schedule.get" => json!({ "schedule": store.extended().get_backup_schedule()? }),
         "backups.snapshots.list" | "backups.files.list" => {
             let mut snapshots = store.extended().list_backup_snapshots(aid_param)?;
@@ -3644,30 +4476,34 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                     "root role is required",
                 ));
             }
-            if op == "backups.workspace.dispatch" {
-                let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-                return match path {
-                    "destinations" => Ok(json!({ "destinations": store.extended().list_backup_destinations()? })),
-                    "schedule" => Ok(json!({ "schedule": store.extended().get_backup_schedule()? })),
-                    "snapshots" => Ok(json!({ "snapshots": store.extended().list_backup_snapshots(None)? })),
-                    _ => Err(XpanelError::new(
-                        ErrorCode::NotFound,
-                        "backup workspace path not found",
-                    )),
-                };
-            }
-            json!({
-                "destinations": store.extended().list_backup_destinations()?,
-                "schedule": store.extended().get_backup_schedule()?,
-                "snapshots": store.extended().list_backup_snapshots(None)?,
-            })
+            let sub = if op == "backups.workspace.dispatch" {
+                Some(params.get("path").and_then(Value::as_str).unwrap_or(""))
+            } else {
+                None
+            };
+            workspace_views::build_backups_workspace(store, sub)?
         }
-        "transfers.convert_addon.get" => store.extended().read_or_default("transfers/convert-addon.json", json!({ "jobs": [] }))?,
-        "transfers.credentials.list" => store.extended().read_or_default("transfers/credentials.json", json!({ "credentials": [] }))?,
-        "transfers.sessions.list" => json!({ "sessions": store.extended().list_transfers()? }),
-        "transfers.source.inventory" => store.extended().read_or_default("transfers/inventory.json", json!({ "accounts": [] }))?,
-        "firewall.get" | "firewall.export" => serde_json::to_value(store.get_firewall_state()?).unwrap_or(Value::Null),
-        "firewall.staged.get" => store.extended().read_or_default("firewall/staged.json", json!({ "staged": false, "rules": [] }))?,
+        "transfers.convert_addon.get" => workspace_views::build_transfers_convert_addon(store)?,
+        "transfers.credentials.list" => workspace_views::build_transfers_credentials(store)?,
+        "transfers.sessions.list" => workspace_views::build_transfers_sessions(store)?,
+        "transfers.source.inventory" => store
+            .extended()
+            .read_or_default("transfers/inventory.json", json!({ "accounts": [] }))?,
+        "firewall.get" | "firewall.export" => {
+            let mut val = serde_json::to_value(store.get_firewall_state()?).unwrap_or(Value::Null);
+            if let Some(obj) = val.as_object_mut() {
+                obj.entry("session".to_owned())
+                    .or_insert_with(|| json!({ "ip": Value::Null }));
+                obj.entry("pending".to_owned()).or_insert(Value::Null);
+                obj.entry("confirmWindowSeconds".to_owned())
+                    .or_insert_with(|| json!(60));
+            }
+            val
+        }
+        "firewall.staged.get" => store.extended().read_or_default(
+            "firewall/staged.json",
+            json!({ "staged": false, "rules": [] }),
+        )?,
         "firewall.prefix_lists.get" => {
             let name = req_str_param(params, "name", "prefix list name is required")?;
             let fw = store.get_firewall_state()?;
@@ -3685,7 +4521,9 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 },
             })
         }
-        "ips.list" | "ips.usage" | "server.ips.overview" => json!({ "ips": store.get_ip_pool()? }),
+        "ips.list" => json!({ "ips": store.get_ip_pool()? }),
+        "ips.usage" => workspace_views::build_ips_usage(store)?,
+        "server.ips.overview" => workspace_views::build_server_ips_overview(store)?,
         "ips.ranges.get" => json!({ "ranges": store.get_ipv6_ranges()? }),
         "mail.ips.get" => serde_json::to_value(store.get_mail_ip_config()?).unwrap_or(Value::Null),
         "mail.domain_forwarders.list" => {
@@ -3765,23 +4603,39 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             serde_json::to_value(store.extended().get_spam_settings(aid)?).unwrap_or(Value::Null)
         }
         "mail.default_addresses.get" => {
-            let aid = caller.as_ref().and_then(|c| c.account_id()).unwrap_or("global");
-            store.extended().read_or_default(&format!("mail/default-addresses/{aid}.json"), json!({ "rules": [] }))?
+            let aid = caller
+                .as_ref()
+                .and_then(|c| c.account_id())
+                .unwrap_or("global");
+            store.extended().read_or_default(
+                &format!("mail/default-addresses/{aid}.json"),
+                json!({ "rules": [] }),
+            )?
         }
         "mail.autoresponders.get" => {
-            let aid = caller.as_ref().and_then(|c| c.account_id()).unwrap_or("global");
-            store.extended().read_or_default(&format!("mail/autoresponders/{aid}.json"), json!({ "autoresponders": [] }))?
+            let aid = caller
+                .as_ref()
+                .and_then(|c| c.account_id())
+                .unwrap_or("global");
+            store.extended().read_or_default(
+                &format!("mail/autoresponders/{aid}.json"),
+                json!({ "autoresponders": [] }),
+            )?
         }
         "mail.quarantine.list" => {
-            let aid = caller.as_ref().and_then(|c| c.account_id()).unwrap_or("global");
-            store.extended().read_or_default(&format!("mail/quarantine/{aid}.json"), json!({ "messages": [] }))?
+            let aid = caller
+                .as_ref()
+                .and_then(|c| c.account_id())
+                .unwrap_or("global");
+            store.extended().read_or_default(
+                &format!("mail/quarantine/{aid}.json"),
+                json!({ "messages": [] }),
+            )?
         }
         "mail.boxtrapper.list" => {
             let aid = aid_param
                 .or_else(|| caller.as_ref().and_then(|c| c.account_id()))
-                .ok_or_else(|| {
-                    XpanelError::new(ErrorCode::Validation, "accountId is required")
-                })?;
+                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             if let Some(ref rid) = reseller_id {
                 let acct = store
                     .get_account_by_id(aid)?
@@ -3831,13 +4685,14 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "BoxTrapper mailbox inspection must be routed through the host agent",
             ));
         }
-        "account.email.compat" | "account.mailx.dispatch" | "server.mail.dispatch" => {
-            let aid = aid_param;
-            json!({
-                "mailDomains": store.list_mail_domains(aid)?,
-                "routing": store.get_mail_routing()?,
-                "mailIpConfig": store.get_mail_ip_config()?,
-            })
+        "account.email.compat" | "account.mailx.dispatch" => {
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            workspace_views::build_account_mailx_dispatch(store, aid, path)?
+        }
+        "server.mail.dispatch" => {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            workspace_views::build_server_mail_dispatch(store, path)?
         }
         "server.mail_log.delivery" => {
             let mut records = store.extended().list_delivery_records(None)?;
@@ -3862,44 +4717,53 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "records": records })
         }
         "server.mail_quality.get" | "server.mail_quality.check" => {
-            store.extended().read_or_default("mail/quality.json", json!({ "checks": [], "dkim": true, "spf": true, "dmarc": true }))?
+            store.extended().read_or_default(
+                "mail/quality.json",
+                json!({ "checks": [], "dkim": true, "spf": true, "dmarc": true }),
+            )?
         }
-        "server.mail_reports.send_limits.get" => {
-            store.extended().read_or_default("mail/send-limits.json", json!({ "maxPerHour": 250, "perDomain": {} }))?
+        "server.mail_reports.send_limits.get" => store.extended().read_or_default(
+            "mail/send-limits.json",
+            json!({ "maxPerHour": 250, "perDomain": {} }),
+        )?,
+        "server.mail_server.page" => {
+            let page = params.get("page").and_then(Value::as_str).unwrap_or("");
+            workspace_views::build_mail_server_page(store, page)?
         }
-        "server.mail_server.page" | "server.mailx.get" | "server.mailx.preview" => {
-            json!({
-                "routing": store.get_mail_routing()?,
-                "ipConfig": store.get_mail_ip_config()?,
-                "settings": store.extended().read_or_default("mail/server-config.json", json!({}))?,
-            })
+        "server.mailx.get" | "server.mailx.preview" => {
+            let section = params.get("section").and_then(Value::as_str).unwrap_or("");
+            workspace_views::build_server_mailx_section(store, section)?
         }
         "team.list" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             team_view(store, aid)?
         }
         "announcements.for_account" => {
-            let saved = store.extended().read_or_default("accounts/announcements.json", json!({ "announcements": [] }))?;
+            let saved = store.extended().read_or_default(
+                "accounts/announcements.json",
+                json!({ "announcements": [] }),
+            )?;
             let dismissed = if let Some(aid) = aid_param {
-                store.extended().read_or_default(&format!("accounts/announcement-dismissals/{aid}.json"), json!({ "dismissedIds": [] }))?
+                store.extended().read_or_default(
+                    &format!("accounts/announcement-dismissals/{aid}.json"),
+                    json!({ "dismissedIds": [] }),
+                )?
             } else {
                 json!({ "dismissedIds": [] })
             };
             json!({ "announcements": saved.get("announcements").cloned().unwrap_or_else(|| json!([])), "dismissedIds": dismissed.get("dismissedIds").cloned().unwrap_or_else(|| json!([])) })
         }
-        "server.announcements.list" => {
-            store.extended().read_or_default("accounts/announcements.json", json!({ "announcements": [] }))?
-        }
-        "plugins.for_account" | "server.plugins.list" | "server.plan_features.plugins" => {
-            store.extended().read_or_default("plugins/installed.json", json!({ "plugins": [] }))?
-        }
-        "autossl.scheduler" => {
-            store.extended().read_or_default("tls/autossl-scheduler.json", json!({ "enabled": true, "provider": "letsencrypt", "intervalHours": 24, "lastRunAt": Value::Null }))?
-        }
+        "server.announcements.list" => store.extended().read_or_default(
+            "accounts/announcements.json",
+            json!({ "announcements": [] }),
+        )?,
+        "plugins.for_account" | "server.plugins.list" | "server.plan_features.plugins" => store
+            .extended()
+            .read_or_default("plugins/installed.json", json!({ "plugins": [] }))?,
+        "autossl.scheduler" => workspace_views::build_autossl_scheduler(store)?,
         "staging.list" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let apps = store.extended().list_installed_apps(aid)?;
-            json!({ "apps": apps })
+            workspace_views::build_staging_list(store, aid)?
         }
         "staging.get" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -3915,41 +4779,49 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "containers": store.extended().list_containers(aid)? })
         }
         "cache.project" | "account.edge_cache.get" => {
-            read_account_scoped_ext(store, "web/edge-cache", params, json!({ "enabled": false, "ttlSec": 300, "bypassPaths": [] }))?
+            let aid = aid_param.unwrap_or("global");
+            workspace_views::build_account_edge_cache(store, aid)?
         }
         "account.waf.get" => {
-            let mut base = read_account_scoped_ext(store, "web/account-waf", params, json!({ "modsecurity": true, "rules": [] }))?;
-            if let Some(aid) = aid_param
-                && let Ok(Some(sites)) = store.get_sec_waf_sites()
-                    && let Some(entry) = sites.policy.sites.get(aid)
-                        && let Some(obj) = base.as_object_mut() {
-                            obj.insert("modsecurity".to_owned(), Value::Bool(entry.modsecurity));
-                        }
-            base
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            workspace_views::build_account_waf(store, aid)?
         }
         "account.ip_blocker.get" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let extras = store.extended().get_web_extras(aid)?;
-            json!({ "accountId": aid, "blockedIps": extras.ip_blocker })
+            workspace_views::build_account_ip_blocker(store, aid)?
         }
-        "account.leech_protection.get" => {
-            read_account_scoped_ext(store, "web/leech-protection", params, json!({ "entries": [] }))?
-        }
+        "account.leech_protection.get" => read_account_scoped_ext(
+            store,
+            "web/leech-protection",
+            params,
+            json!({ "entries": [] }),
+        )?,
         "account.php_ini.get" | "account.php_ini.preview" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let domains = store.list_domains(Some(aid))?;
             json!({ "domains": domains, "overrides": read_account_scoped_ext(store, "web/php-ini", params, json!({ "directives": {} }))? })
         }
-        "account.proxy_projects.list" => {
-            read_account_scoped_ext(store, "web/proxy-projects", params, json!({ "projects": [] }))?
-        }
+        "account.proxy_projects.list" => read_account_scoped_ext(
+            store,
+            "web/proxy-projects",
+            params,
+            json!({ "projects": [] }),
+        )?,
         "account.proxy_projects.get" => {
-            let all = read_account_scoped_ext(store, "web/proxy-projects", params, json!({ "projects": [] }))?;
+            let all = read_account_scoped_ext(
+                store,
+                "web/proxy-projects",
+                params,
+                json!({ "projects": [] }),
+            )?;
             let id = req_str_param(params, "id", "project id is required")?;
             let proj = all
                 .get("projects")
                 .and_then(Value::as_array)
-                .and_then(|arr| arr.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id)))
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
+                })
                 .cloned()
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "proxy project not found"))?;
             json!({ "project": proj })
@@ -3976,10 +4848,11 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "account.web_disk" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            serde_json::to_value(store.extended().get_web_disk_config(aid)?).unwrap_or(Value::Null)
+            workspace_views::build_account_web_disk(store, aid)?
         }
         "ftp.anonymous.get" => {
-            read_account_scoped_ext(store, "ftp/anonymous", params, json!({ "enabled": false, "incomingEnabled": false }))?
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            workspace_views::build_ftp_anonymous(store, aid)?
         }
         "logs.settings.get" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -3991,7 +4864,10 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 json!({ "archive": true, "removePreviousMonthArchive": false, "retentionDays": 30 }),
             )?;
             let defaults = AccountLogSettings {
-                archive: defaults_raw.get("archive").and_then(Value::as_bool).unwrap_or(true),
+                archive: defaults_raw
+                    .get("archive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
                 remove_previous_month_archive: defaults_raw
                     .get("removePreviousMonthArchive")
                     .or_else(|| defaults_raw.get("removePrevious"))
@@ -4022,14 +4898,19 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             })
         }
         "web_features.directory_privacy.get" => {
-            read_account_scoped_ext(store, "web/directory-privacy", params, json!({ "directories": [] }))?
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            workspace_views::build_directory_privacy(store, aid)?
         }
         "web_stats.account.get" => {
-            read_account_scoped_ext(store, "web/stats-account", params, json!({ "engines": [], "enabled": false }))?
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            workspace_views::build_account_web_stats(store, aid)?
         }
-        "account.cloudflare.get" | "account.cloudflare.zone" => {
-            read_account_scoped_ext(store, "dns/cloudflare", params, json!({ "connected": false, "zones": [] }))?
-        }
+        "account.cloudflare.get" | "account.cloudflare.zone" => read_account_scoped_ext(
+            store,
+            "dns/cloudflare",
+            params,
+            json!({ "connected": false, "zones": [] }),
+        )?,
         "account.phpmyadmin.get" | "account.phppgadmin.get" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let acc = store
@@ -4103,10 +4984,26 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 }
             }
         }
-        "account.site_health" | "account.optimize" | "analytics.websites" | "dav.connection_info" => {
+        "account.site_health" => {
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            workspace_views::build_account_site_health(store, aid)?
+        }
+        "dav.connection_info" => {
             let aid = aid_param.unwrap_or("global");
-            let domains = if aid != "global" { store.list_domains(Some(aid))? } else { Vec::new() };
-            let svc_users = if aid != "global" { store.list_service_users(Some(aid))? } else { Vec::new() };
+            workspace_views::build_dav_connection_info(store, aid)?
+        }
+        "account.optimize" | "analytics.websites" => {
+            let aid = aid_param.unwrap_or("global");
+            let domains = if aid != "global" {
+                store.list_domains(Some(aid))?
+            } else {
+                Vec::new()
+            };
+            let svc_users = if aid != "global" {
+                store.list_service_users(Some(aid))?
+            } else {
+                Vec::new()
+            };
             json!({
                 "accountId": aid,
                 "domains": domains,
@@ -4114,30 +5011,39 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "settings": store.extended().read_or_default(&format!("accounts/op-{}-{aid}.json", op.replace('.', "-")), json!({}))?,
             })
         }
-        "developer.account.get" | "developer.admin.get" | "developer.functions" | "developer.openapi" => {
-            let surface = params.get("surface").and_then(Value::as_str).unwrap_or("xpanel");
+        "developer.account.get"
+        | "developer.admin.get"
+        | "developer.functions"
+        | "developer.openapi" => {
+            let surface = params
+                .get("surface")
+                .and_then(Value::as_str)
+                .unwrap_or("xpanel");
+            workspace_views::build_developer_surface(store, surface)?
+        }
+        "panel.branding.get" => {
+            serde_json::to_value(store.get_panel_branding()?).unwrap_or(Value::Null)
+        }
+        "panel.settings.get" => {
+            serde_json::to_value(store.get_panel_settings()?).unwrap_or(Value::Null)
+        }
+        "panel.integrations.get" => store
+            .extended()
+            .read_or_default("panel/integrations.json", json!({ "integrations": [] }))?,
+        "panel.languages.list" => workspace_views::build_panel_languages(store)?,
+        "panel.notifications.get" => workspace_views::build_panel_notifications(store)?,
+        "panel.whmcs.get" => build_whmcs_response(store, None)?,
+        "panel.whmcs.activity" => {
+            let raw = store
+                .extended()
+                .read_or_default("panel/whmcs.json", json!({ "activity": [] }))?;
             json!({
-                "surface": surface,
-                "operations": [],
-                "webhooks": store.extended().read_or_default("developer/webhooks.json", json!({ "hooks": [] }))?,
+                "entries": raw.get("activity").cloned().unwrap_or_else(|| json!([])),
             })
         }
-        "panel.branding.get" => serde_json::to_value(store.get_panel_branding()?).unwrap_or(Value::Null),
-        "panel.settings.get" => serde_json::to_value(store.get_panel_settings()?).unwrap_or(Value::Null),
-        "panel.integrations.get" => store.extended().read_or_default("panel/integrations.json", json!({ "integrations": [] }))?,
-        "panel.languages.list" => store.extended().read_or_default("panel/languages.json", json!({ "locales": ["en", "ar"], "copies": [] }))?,
-        "panel.notifications.get" => store.extended().read_or_default("panel/notifications.json", json!({ "channels": {}, "templates": [] }))?,
-        "panel.whmcs.get" | "panel.whmcs.activity" => {
-            store.extended().read_or_default("panel/whmcs.json", json!({ "enabled": false, "activity": [] }))?
-        }
-        "panel_access.get" => json!({
-            "gate": store.get_panel_gate()?,
-            "access": store.get_sec_panel_access()?,
-            "temporary": store.get_panel_temporary_logins()?,
-            "signInPolicy": store.get_sign_in_policy()?,
-            "externalAuth": store.get_external_auth()?,
-        }),
-        "security.workspace" | "server.security.access_summary" => json!({
+        "panel_access.get" => workspace_views::build_panel_access(store)?,
+        "server.security.access_summary" => workspace_views::build_security_access_summary(store)?,
+        "security.workspace" => json!({
             "waf": store.get_sec_waf()?,
             "wafSites": store.get_sec_waf_sites()?,
             "flood": store.get_sec_flood()?,
@@ -4173,29 +5079,29 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "domainsCount": domains.len(),
             })
         }
-        "server.default_site.get" => {
-            let srv = store.get_server_settings()?;
-            json!({ "defaultSite": srv.and_then(|s| s.settings.default_site) })
-        }
+        "server.default_site.get" => workspace_views::build_server_default_site(store)?,
         "server.ftp.settings.get" => {
             let srv = store.get_server_settings()?;
             json!({ "ftp": srv.and_then(|s| s.settings.ftp) })
         }
-        "server.ssh.get" => {
-            let srv = store.get_server_settings()?;
-            let keys = store.extended().read_or_default("server/ssh-keys.json", json!({ "keys": [] }))?;
-            json!({ "ssh": srv.and_then(|s| s.settings.ssh), "keys": keys.get("keys").cloned().unwrap_or_else(|| json!([])) })
-        }
+        "server.ssh.get" => workspace_views::build_server_ssh(store)?,
         "server.dns_cluster.get" => json!({ "cluster": store.get_sec_dns_cluster()? }),
         "server.nodes.list" | "server.nodes.dispatch" | "server.cluster.get" => {
-            json!({ "nodes": store.extended().list_cluster_nodes()? })
+            workspace_views::build_server_nodes(store)?
         }
-        "server.account_templates.list" => store.extended().read_or_default("server/account-templates.json", json!({ "templates": [] }))?,
-        "server.config_as_code.export" => serde_json::to_value(store.read_snapshot()?).unwrap_or(Value::Null),
+        "server.account_templates.list" => workspace_views::build_server_account_templates(store)?,
+        "server.config_as_code.export" => {
+            serde_json::to_value(store.read_snapshot()?).unwrap_or(Value::Null)
+        }
         "server.default_index.get" | "server.default_index.sub" => {
-            store.extended().read_or_default("server/default-index.json", json!({ "html": "", "enabled": false }))?
+            store.extended().read_or_default(
+                "server/default-index.json",
+                json!({ "html": "", "enabled": false }),
+            )?
         }
-        "server.demo_mode.get" => store.extended().read_or_default("server/demo-mode.json", json!({ "enabled": false }))?,
+        "server.demo_mode.get" => store
+            .extended()
+            .read_or_default("server/demo-mode.json", json!({ "enabled": false }))?,
         "server.dns.nameserver_report" | "server.dns_tools.get" | "server.dns_ops.dispatch" => {
             let srv = store.get_server_settings()?;
             json!({
@@ -4203,8 +5109,10 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "zones": store.list_zones(None)?,
             })
         }
-        "server.error_reporting.get" => store.extended().read_or_default("server/error-reporting.json", json!({ "enabled": false }))?,
-        "server.file_sharing.get" => store.extended().read_or_default("file-sharing/shares.json", json!({ "shares": [] }))?,
+        "server.error_reporting.get" => store
+            .extended()
+            .read_or_default("server/error-reporting.json", json!({ "enabled": false }))?,
+        "server.file_sharing.get" => workspace_views::build_server_file_sharing(store)?,
         "server.file_sharing.links.list" => {
             let doc = store
                 .extended()
@@ -4227,7 +5135,11 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 })
                 .map(|row| {
                     let expires_at = row.get("expiresAt").and_then(Value::as_str).unwrap_or("");
-                    let state = if expires_at > now_iso.as_str() { "active" } else { "expired" };
+                    let state = if expires_at > now_iso.as_str() {
+                        "active"
+                    } else {
+                        "expired"
+                    };
                     json!({
                         "id": row.get("id").cloned().unwrap_or(Value::Null),
                         "username": row.get("username").cloned().unwrap_or(Value::Null),
@@ -4246,27 +5158,51 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "links": links,
             })
         }
-        "server.hooks.list" => store.extended().read_or_default("server/hooks.json", json!({ "hooks": [] }))?,
-        "server.integrations.get" => store.extended().read_or_default("server/integrations.json", json!({ "integrations": [] }))?,
-        "server.metrics_export.get" => store.extended().read_or_default("server/metrics-export.json", json!({ "enabled": false }))?,
+        "server.hooks.list" => store
+            .extended()
+            .read_or_default("server/hooks.json", json!({ "hooks": [] }))?,
+        "server.integrations.get" => store
+            .extended()
+            .read_or_default("server/integrations.json", json!({ "integrations": [] }))?,
+        "server.metrics_export.get" => store
+            .extended()
+            .read_or_default("server/metrics-export.json", json!({ "enabled": false }))?,
         "server.monitoring_alerts.get" | "server.monitoring_alerts.sub" => {
-            store.extended().read_or_default("server/monitoring-alerts.json", json!({ "alerts": [], "channels": [] }))?
+            workspace_views::build_monitoring_alerts(store)?
         }
         "server.nginx_proxy.get" | "server.nginx_proxy.domain.get" => {
-            store.extended().read_or_default("server/nginx-proxy.json", json!({ "enabled": false, "domains": {} }))?
+            let domain = params.get("domain").and_then(Value::as_str);
+            workspace_views::build_server_nginx_proxy(store, domain)?
         }
-        "server.notification_templates.get" => {
-            store.extended().read_or_default("server/notification-templates.json", json!({ "templates": [] }))?
+        "server.notification_templates.get" => store.extended().read_or_default(
+            "server/notification-templates.json",
+            json!({ "templates": [] }),
+        )?,
+        "server.ops.domain_forwards.list" => store
+            .extended()
+            .read_or_default("server/ops-domain-forwards.json", json!({ "forwards": [] }))?,
+        "server.ops.maintenance_schedule.get" => {
+            workspace_views::build_maintenance_schedule(store)?
         }
-        "server.ops.domain_forwards.list" => store.extended().read_or_default("server/ops-domain-forwards.json", json!({ "forwards": [] }))?,
-        "server.ops.maintenance_schedule.get" => store.extended().read_or_default("server/ops-maintenance.json", json!({ "enabled": false }))?,
-        "server.ops.panel_tls.get" => store.extended().read_or_default("server/ops-panel-tls.json", json!({ "mode": "managed" }))?,
-        "server.ops.resolvers.get" => store.extended().read_or_default("server/ops-resolvers.json", json!({ "resolvers": [] }))?,
+        "server.ops.panel_tls.get" => store
+            .extended()
+            .read_or_default("server/ops-panel-tls.json", json!({ "mode": "managed" }))?,
+        "server.ops.resolvers.get" => store
+            .extended()
+            .read_or_default("server/ops-resolvers.json", json!({ "resolvers": [] }))?,
         "server.ops.role_profile.get" | "server.ops.role_profile.review" => {
-            store.extended().read_or_default("server/ops-role-profile.json", json!({ "profile": "standard" }))?
+            store.extended().read_or_default(
+                "server/ops-role-profile.json",
+                json!({ "profile": "standard" }),
+            )?
         }
-        "server.ops.service_selection.get" => store.extended().read_or_default("server/ops-service-selection.json", json!({ "services": {} }))?,
-        "server.ops.system_mail.get" => store.extended().read_or_default("server/ops-system-mail.json", json!({ "forwardTo": "" }))?,
+        "server.ops.service_selection.get" => store.extended().read_or_default(
+            "server/ops-service-selection.json",
+            json!({ "services": {} }),
+        )?,
+        "server.ops.system_mail.get" => store
+            .extended()
+            .read_or_default("server/ops-system-mail.json", json!({ "forwardTo": "" }))?,
         "server.ops.update_preferences.get" => {
             let saved = store.extended().read_or_default(
                 "server/ops-update-prefs.json",
@@ -4277,10 +5213,22 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                     "majorDelayDays": 0
                 }),
             )?;
-            let tier = saved.get("tier").and_then(Value::as_str).unwrap_or("stable");
-            let updates = saved.get("updates").and_then(Value::as_str).unwrap_or("manual");
-            let security_patches = saved.get("securityPatches").and_then(Value::as_bool).unwrap_or(true);
-            let major_delay_days = saved.get("majorDelayDays").and_then(Value::as_u64).unwrap_or(0);
+            let tier = saved
+                .get("tier")
+                .and_then(Value::as_str)
+                .unwrap_or("stable");
+            let updates = saved
+                .get("updates")
+                .and_then(Value::as_str)
+                .unwrap_or("manual");
+            let security_patches = saved
+                .get("securityPatches")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let major_delay_days = saved
+                .get("majorDelayDays")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let core = json!({
                 "tier": tier,
                 "updates": updates,
@@ -4296,31 +5244,46 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "majorDelayDays": major_delay_days,
             })
         }
-        "server.registered_apps.list" => store.extended().read_or_default("server/registered-apps.json", json!({ "apps": [] }))?,
-        "server.remote_service_ips.get" => store.extended().read_or_default("server/remote-service-ips.json", json!({ "ips": [] }))?,
+        "server.registered_apps.list" => store
+            .extended()
+            .read_or_default("server/registered-apps.json", json!({ "apps": [] }))?,
+        "server.remote_service_ips.get" => store
+            .extended()
+            .read_or_default("server/remote-service-ips.json", json!({ "ips": [] }))?,
         "server.root_password.get" => json!({ "canChange": true }),
-        "server.site_software.get" | "server.site_software.dispatch" => {
-            store.extended().read_or_default("server/site-software.json", json!({ "packages": [] }))?
+        "server.site_software.get" => workspace_views::build_server_site_software(store)?,
+        "server.site_software.dispatch" => {
+            if params.get("path").and_then(Value::as_str) == Some("instances") {
+                json!({ "instances": [] })
+            } else {
+                workspace_views::build_server_site_software(store)?
+            }
         }
-        "server.support.get" => store.extended().read_or_default("server/support.json", json!({ "tickets": [] }))?,
-        "server.themes.list" => store.extended().read_or_default("server/themes.json", json!({ "themes": [] }))?,
+        "server.support.get" => workspace_views::build_server_support(store)?,
+        "server.themes.list" => store
+            .extended()
+            .read_or_default("server/themes.json", json!({ "themes": [] }))?,
         "server.trusted_proxies.get" | "server.trusted_proxies.sub" => {
-            store.extended().read_or_default("server/trusted-proxies.json", json!({ "proxies": [] }))?
+            workspace_views::build_trusted_proxies(store)?
         }
         "server.web_stack.get" => {
             let srv = store.get_server_settings()?;
             json!({ "server": srv })
         }
-        "server.web_stats.get" => store.extended().read_or_default("server/web-stats.json", json!({ "engines": {} }))?,
+        "server.web_stats.get" => store
+            .extended()
+            .read_or_default("server/web-stats.json", json!({ "engines": {} }))?,
         "server.sec.dispatch" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            let client_addr = params.get("clientAddr").cloned().unwrap_or(Value::Null);
             match path {
-                "waf" => serde_json::to_value(store.get_sec_waf()?).unwrap_or(Value::Null),
-                "waf/sites" => serde_json::to_value(store.get_sec_waf_sites()?).unwrap_or(Value::Null),
-                "flood" => serde_json::to_value(store.get_sec_flood()?).unwrap_or(Value::Null),
-                "compiler" => serde_json::to_value(store.get_sec_compiler_access()?).unwrap_or(Value::Null),
-                "panel-access" => serde_json::to_value(store.get_sec_panel_access()?).unwrap_or(Value::Null),
-                "sign-in-policy" => serde_json::to_value(store.get_sign_in_policy()?).unwrap_or(Value::Null),
+                "waf" => build_sec_waf_response(store)?,
+                "waf/sites" => build_sec_waf_sites_response(store)?,
+                "flood" => build_sec_flood_response(store)?,
+                "compiler" | "compiler-access" => build_sec_compiler_response(store)?,
+                "panel-access" => build_sec_panel_access_response(store, client_addr)?,
+                "sign-in" | "sign-in-policy" => build_sign_in_response(store, client_addr)?,
+                "security-questions" => build_security_questions_response(store)?,
                 _ => {
                     return Err(XpanelError::new(
                         ErrorCode::NotFound,
@@ -4358,12 +5321,18 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "server.panel.dispatch" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
             match path {
-                "settings" => serde_json::to_value(store.get_panel_settings()?).unwrap_or(Value::Null),
-                "branding" => serde_json::to_value(store.get_panel_branding()?).unwrap_or(Value::Null),
-                "languages" => store.extended().read_or_default("panel/languages.json", json!({ "locales": ["en", "ar"], "copies": [] }))?,
-                "whmcs" => store.extended().read_or_default("panel/whmcs.json", json!({ "enabled": false, "activity": [] }))?,
-                "integrations" => store.extended().read_or_default("panel/integrations.json", json!({ "integrations": [] }))?,
-                "notifications" => store.extended().read_or_default("panel/notifications.json", json!({ "channels": {}, "templates": [] }))?,
+                "settings" => {
+                    serde_json::to_value(store.get_panel_settings()?).unwrap_or(Value::Null)
+                }
+                "branding" => {
+                    serde_json::to_value(store.get_panel_branding()?).unwrap_or(Value::Null)
+                }
+                "languages" => workspace_views::build_panel_languages(store)?,
+                "whmcs" => build_whmcs_response(store, None)?,
+                "integrations" => store
+                    .extended()
+                    .read_or_default("panel/integrations.json", json!({ "integrations": [] }))?,
+                "notifications" => workspace_views::build_panel_notifications(store)?,
                 _ => {
                     return Err(XpanelError::new(
                         ErrorCode::NotFound,
@@ -4409,22 +5378,31 @@ fn dispatch_store_mutate(
         "personal_preferences.put" => {
             let rel = preference_state_path(caller, "personal");
             let existing = store.read_json_value(&rel)?;
-            let current_rev = sha256_hex_bytes(
-                serde_json::to_string(&json!({ "exists": existing.is_some(), "raw": existing }))
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
+            let current_view = personal_preferences_view(existing.clone());
+            let current_rev = current_view
+                .get("revision")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             check_cas_hex(
                 params,
-                &current_rev,
+                current_rev,
                 "preferences changed; reload before saving",
             )?;
-            let mut saved_obj = body.as_object().cloned().unwrap_or_default();
+            let mut saved_obj = existing
+                .as_ref()
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(src) = body.as_object() {
+                for (k, v) in src {
+                    saved_obj.insert(k.clone(), v.clone());
+                }
+            }
             saved_obj.remove("expectedRevision");
             saved_obj.insert("updatedAt".to_owned(), Value::String(now_iso_utc()));
             let next = Value::Object(saved_obj);
             store.write_json(&rel, &next, 0o640, &opts)?;
-            Ok(next)
+            Ok(personal_preferences_view(Some(next)))
         }
         "admin_preferences.put" => {
             let pid = caller.principal_id().to_ascii_lowercase();
@@ -4572,6 +5550,18 @@ fn dispatch_store_mutate(
         }
         "accounts.update" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
+            let existing = store
+                .get_account_by_id(aid)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+            let next_plan_id = opt_str_param(body, "planId");
+            if let Some(ref plan_id) = next_plan_id {
+                store.assert_reseller_account_quota_for_change(
+                    &existing,
+                    existing.owner_id.as_deref(),
+                    plan_id,
+                    existing.limits.as_ref(),
+                )?;
+            }
             let patch = AccountPatch {
                 contact_email: opt_str_param(body, "contactEmail"),
                 shell: body
@@ -4579,13 +5569,7 @@ fn dispatch_store_mutate(
                     .and_then(|v| serde_json::from_value(v.clone()).ok()),
             };
             let mut updated = store.update_account(aid, &patch, &opts)?;
-            if let Some(plan_id) = opt_str_param(body, "planId") {
-                if store.get_plan(&plan_id)?.is_none() {
-                    return Err(XpanelError::new(
-                        ErrorCode::NotFound,
-                        "referenced plan not found",
-                    ));
-                }
+            if let Some(plan_id) = next_plan_id {
                 updated.plan_id = plan_id;
                 store.write_json(
                     &format!("accounts/{}/account.json", updated.username),
@@ -4676,6 +5660,12 @@ fn dispatch_store_mutate(
                     format!("invalid account limits: {e}"),
                 )
             })?;
+            store.assert_reseller_account_quota_for_change(
+                &acc,
+                acc.owner_id.as_deref(),
+                &acc.plan_id,
+                Some(&limits),
+            )?;
             acc.limits = Some(limits);
             store.write_json(
                 &format!("accounts/{}/account.json", acc.username),
@@ -4738,6 +5728,104 @@ fn dispatch_store_mutate(
                     } else {
                         updated.push(store.unsuspend_account(id, &opts)?);
                     }
+                }
+            }
+            Ok(json!({ "accounts": updated }))
+        }
+        "accounts.bulk.plan" => {
+            let ids = body
+                .get("accountIds")
+                .or_else(|| body.get("ids"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    XpanelError::new(ErrorCode::Validation, "accountIds array is required")
+                })?;
+            let plan_id = req_str_param(body, "planId", "planId is required")?;
+            let mut updated = Vec::new();
+            for v in ids {
+                if let Some(id) = v.as_str() {
+                    let mut acc = store.get_account_by_id(id)?.ok_or_else(|| {
+                        XpanelError::new(ErrorCode::NotFound, "account not found")
+                    })?;
+                    store.assert_reseller_account_quota_for_change(
+                        &acc,
+                        acc.owner_id.as_deref(),
+                        plan_id,
+                        acc.limits.as_ref(),
+                    )?;
+                    acc.plan_id = plan_id.to_owned();
+                    store.write_json(
+                        &format!("accounts/{}/account.json", acc.username),
+                        &acc,
+                        0o600,
+                        &opts,
+                    )?;
+                    updated.push(Account::from(&acc));
+                }
+            }
+            Ok(json!({ "accounts": updated }))
+        }
+        "accounts.bulk.owner" => {
+            if !caller.is_root() {
+                return Err(XpanelError::new(
+                    ErrorCode::Forbidden,
+                    "only root can reassign account ownership",
+                ));
+            }
+            let ids = body
+                .get("accountIds")
+                .or_else(|| body.get("ids"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    XpanelError::new(ErrorCode::Validation, "accountIds array is required")
+                })?;
+            let owner_id = opt_str_param(body, "ownerId");
+            let mut updated = Vec::new();
+            for v in ids {
+                if let Some(id) = v.as_str() {
+                    let mut acc = store.get_account_by_id(id)?.ok_or_else(|| {
+                        XpanelError::new(ErrorCode::NotFound, "account not found")
+                    })?;
+                    store.assert_reseller_account_quota_for_change(
+                        &acc,
+                        owner_id.as_deref(),
+                        &acc.plan_id,
+                        acc.limits.as_ref(),
+                    )?;
+                    acc.owner_id = owner_id.clone();
+                    store.write_json(
+                        &format!("accounts/{}/account.json", acc.username),
+                        &acc,
+                        0o600,
+                        &opts,
+                    )?;
+                    updated.push(Account::from(&acc));
+                }
+            }
+            Ok(json!({ "accounts": updated }))
+        }
+        "accounts.bulk.shell" => {
+            let ids = body
+                .get("accountIds")
+                .or_else(|| body.get("ids"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    XpanelError::new(ErrorCode::Validation, "accountIds array is required")
+                })?;
+            let shell: ShellAccess = body
+                .get("shell")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .ok_or_else(|| {
+                    XpanelError::new(ErrorCode::Validation, "valid shell is required")
+                })?;
+            let patch = AccountPatch {
+                contact_email: None,
+                shell: Some(shell),
+            };
+            let mut updated = Vec::new();
+            for v in ids {
+                if let Some(id) = v.as_str() {
+                    updated.push(Account::from(&store.update_account(id, &patch, &opts)?));
                 }
             }
             Ok(json!({ "accounts": updated }))
@@ -4965,7 +6053,13 @@ fn dispatch_store_mutate(
                 }
             };
             let res = store.create_reseller(&input, &opts)?;
-            Ok(json!({ "reseller": res }))
+            let mut out = json!({ "reseller": res });
+            if let Some(ph) = params.get("_initialPasswordHash").cloned()
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert("_initialPasswordHash".to_owned(), ph);
+            }
+            Ok(out)
         }
         "resellers.update" => {
             let id = req_str_param(params, "id", "reseller id is required")?;
@@ -4976,7 +6070,13 @@ fn dispatch_store_mutate(
                 )
             })?;
             let res = store.update_reseller(id, &patch, &opts)?;
-            Ok(json!({ "reseller": res }))
+            let mut out = json!({ "reseller": res });
+            if let Some(ph) = params.get("_initialPasswordHash").cloned()
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert("_initialPasswordHash".to_owned(), ph);
+            }
+            Ok(out)
         }
         "resellers.suspend" => {
             let id = req_str_param(params, "id", "reseller id is required")?;
@@ -5451,10 +6551,60 @@ fn dispatch_store_mutate(
         }
         "domains.htaccess.post" | "domains.htaccess.put" => {
             let did = req_str_param(params, "domainId", "domainId is required")?;
+            if let Ok(prev) = store
+                .extended()
+                .read_or_default(&format!("domains/htaccess/{did}.json"), json!({}))
+                && prev.get("content").and_then(Value::as_str).is_some()
+            {
+                let _ = store
+                    .extended()
+                    .write_json(&format!("domains/htaccess-backups/{did}.json"), &prev);
+            }
             store
                 .extended()
                 .write_json(&format!("domains/htaccess/{did}.json"), body)?;
             Ok(json!({ "domainId": did, "htaccess": body }))
+        }
+        "domains.htaccess.restore" => {
+            let did = req_str_param(params, "domainId", "domainId is required")?;
+            let restored = if let Some(content) = body.get("content").and_then(Value::as_str) {
+                json!({ "content": content, "restoredAt": now_iso_utc() })
+            } else {
+                let mut prev = store.extended().read_or_default(
+                    &format!("domains/htaccess-backups/{did}.json"),
+                    json!({ "content": "" }),
+                )?;
+                if let Some(obj) = prev.as_object_mut() {
+                    obj.insert("restoredAt".to_owned(), Value::String(now_iso_utc()));
+                }
+                prev
+            };
+            store
+                .extended()
+                .write_json(&format!("domains/htaccess/{did}.json"), &restored)?;
+            Ok(json!({ "ok": true, "domainId": did, "action": "restore", "htaccess": restored }))
+        }
+        "domains.htaccess.migrate-php" => {
+            let did = req_str_param(params, "domainId", "domainId is required")?;
+            let mut cur = store.extended().read_or_default(
+                &format!("domains/htaccess/{did}.json"),
+                json!({ "content": "" }),
+            )?;
+            let target_ver = body
+                .get("phpVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("fpm");
+            if let Some(obj) = cur.as_object_mut() {
+                obj.insert(
+                    "migratedPhp".to_owned(),
+                    Value::String(target_ver.to_owned()),
+                );
+                obj.insert("migratedAt".to_owned(), Value::String(now_iso_utc()));
+            }
+            store
+                .extended()
+                .write_json(&format!("domains/htaccess/{did}.json"), &cur)?;
+            Ok(json!({ "ok": true, "domainId": did, "action": "migrate-php", "htaccess": cur }))
         }
         "domains.bulk_actions" => {
             let ids = body
@@ -5487,28 +6637,71 @@ fn dispatch_store_mutate(
                 .or_else(|| body.get("accountId"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
-            let login = req_str_param(body, "login", "login is required")?.to_owned();
+            let login = match opt_str_param(body, "login").filter(|s| !s.is_empty()) {
+                Some(explicit) => explicit,
+                None => {
+                    let local_part = req_str_param(body, "localPart", "login is required")?;
+                    let domain_id = req_str_param(body, "domainId", "domainId is required")?;
+                    let domain = store
+                        .get_domain_by_id(domain_id)?
+                        .filter(|d| d.account_id == aid)
+                        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
+                    format!("{local_part}@{}", domain.name)
+                }
+            };
             let password_hash = params
                 .get("_servicePasswordHash")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "password is required"))?;
+            let default_email = !matches!(
+                caller.team.as_ref(),
+                Some(t)
+                    if !t.roles.contains(&TeamRole::Administrator)
+                        && !t.roles.contains(&TeamRole::Email)
+            );
             let services = body
                 .get("services")
                 .and_then(|v| serde_json::from_value::<ServiceUserServices>(v.clone()).ok())
                 .unwrap_or(ServiceUserServices {
-                    email: body.get("email").and_then(Value::as_bool).unwrap_or(true),
+                    email: body
+                        .get("email")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(default_email),
                     ftp: body.get("ftp").and_then(Value::as_bool).unwrap_or(false),
                     webdisk: body
                         .get("webdisk")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                 });
+            let ftp_dir = opt_str_param(body, "ftpDir").unwrap_or_default();
+            if let Some(ref team) = caller.team
+                && !team.roles.contains(&TeamRole::Administrator)
+            {
+                let allow_email = team.roles.contains(&TeamRole::Email);
+                let allow_files = team.roles.contains(&TeamRole::Web);
+                if services.email && !allow_email {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "team member roles do not allow email service users",
+                    ));
+                }
+                if (services.ftp
+                    || services.webdisk
+                    || !ftp_dir.is_empty()
+                    || body.get("webdiskReadOnly").is_some())
+                    && !allow_files
+                {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "team member roles do not allow FTP or Web Disk service users",
+                    ));
+                }
+            }
             let mailbox_quota_mb = body
                 .get("mailboxQuotaMb")
                 .and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())
                 .unwrap_or(Limit::Bounded(512));
-            let ftp_dir = opt_str_param(body, "ftpDir").unwrap_or_else(|| "/".to_owned());
             let su = store.create_service_user(
                 &NewServiceUser {
                     id: None,
@@ -5526,6 +6719,9 @@ fn dispatch_store_mutate(
         }
         "service_users.update" => {
             let id = req_str_param(params, "id", "service user id is required")?;
+            let existing = store
+                .get_service_user(id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "service user not found"))?;
             let patch = ServiceUserPatch {
                 services: body
                     .get("services")
@@ -5540,11 +6736,62 @@ fn dispatch_store_mutate(
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             };
+            if let Some(ref team) = caller.team
+                && !team.roles.contains(&TeamRole::Administrator)
+            {
+                let allow_email = team.roles.contains(&TeamRole::Email);
+                let allow_files = team.roles.contains(&TeamRole::Web);
+                if !allow_email
+                    && ((existing.services.email
+                        && !existing.services.ftp
+                        && !existing.services.webdisk)
+                        || patch.services.as_ref().is_some_and(|s| s.email)
+                        || patch.mailbox_quota_mb.is_some())
+                {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "team member roles do not allow email service users",
+                    ));
+                }
+                if !allow_files
+                    && (((existing.services.ftp || existing.services.webdisk)
+                        && !existing.services.email)
+                        || patch.services.as_ref().is_some_and(|s| s.ftp || s.webdisk)
+                        || patch.ftp_dir.is_some()
+                        || patch.webdisk_read_only.is_some())
+                {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "team member roles do not allow FTP or Web Disk service users",
+                    ));
+                }
+            }
             let su = store.update_service_user(id, &patch, &opts)?;
             Ok(json!({ "serviceUser": xpanel_state::ServiceUser::from(&su) }))
         }
         "service_users.delete" => {
             let id = req_str_param(params, "id", "service user id is required")?;
+            let existing = store
+                .get_service_user(id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "service user not found"))?;
+            if let Some(ref team) = caller.team
+                && !team.roles.contains(&TeamRole::Administrator)
+            {
+                let allow_email = team.roles.contains(&TeamRole::Email);
+                let allow_files = team.roles.contains(&TeamRole::Web);
+                if existing.services.email && !allow_email {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "team member roles do not allow email service users",
+                    ));
+                }
+                if (existing.services.ftp || existing.services.webdisk) && !allow_files {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "team member roles do not allow FTP or Web Disk service users",
+                    ));
+                }
+            }
             store.delete_service_user(id, &opts)?;
             Ok(json!({ "ok": true, "deletedId": id }))
         }
@@ -5616,7 +6863,23 @@ fn dispatch_store_mutate(
                 .and_then(Value::as_str)
                 .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             let name = req_str_param(body, "name", "database user name is required")?.to_owned();
-            let auth_string = req_str_param(body, "password", "password is required")?.to_owned();
+            let raw_pw = req_str_param(body, "password", "password is required")?;
+            let auth_plugin = opt_str_param(body, "authPlugin");
+            let auth_string = match auth_plugin.as_deref() {
+                None | Some("mysql_native_password") => {
+                    if raw_pw.len() == 41
+                        && raw_pw.starts_with('*')
+                        && raw_pw[1..]
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+                    {
+                        raw_pw.to_owned()
+                    } else {
+                        xpanel_os::db::mysql_native_password_hash(raw_pw)?
+                    }
+                }
+                _ => raw_pw.to_owned(),
+            };
             let initial_grant = body
                 .get("initialGrant")
                 .and_then(|v| serde_json::from_value::<DatabaseGrant>(v.clone()).ok());
@@ -5625,7 +6888,7 @@ fn dispatch_store_mutate(
                     account_id: aid.to_owned(),
                     name,
                     auth_string,
-                    auth_plugin: opt_str_param(body, "authPlugin"),
+                    auth_plugin,
                     initial_grant,
                 },
                 &opts,
@@ -5634,8 +6897,16 @@ fn dispatch_store_mutate(
         }
         "database_users.password" => {
             let id = req_str_param(params, "id", "database user id is required")?;
-            let pw = req_str_param(body, "password", "password is required")?;
-            let user = store.update_database_user_password(id, pw, None, &opts)?;
+            let raw_pw = req_str_param(body, "password", "password is required")?;
+            let existing = store
+                .get_database_user(id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "database user not found"))?;
+            let hash = if existing.auth_plugin == "mysql_native_password" {
+                xpanel_os::db::mysql_native_password_hash(raw_pw)?
+            } else {
+                raw_pw.to_owned()
+            };
+            let user = store.update_database_user_password(id, &hash, None, &opts)?;
             Ok(json!({ "databaseUser": xpanel_state::DatabaseUser::from(&user) }))
         }
         "database_users.grant" => {
@@ -5735,11 +7006,22 @@ fn dispatch_store_mutate(
                 return Ok(json!({ "zone": z }));
             }
             let existing = store.get_zone(zone_name)?;
-            let records = body
-                .get("records")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .or_else(|| existing.as_ref().map(|e| e.records.clone()))
-                .unwrap_or_default();
+            let mut records: Vec<DnsRecord> = match body.get("records") {
+                Some(raw) => {
+                    serde_json::from_value::<Vec<DnsRecord>>(raw.clone()).map_err(|e| {
+                        XpanelError::new(ErrorCode::Validation, format!("invalid DNS records: {e}"))
+                    })?
+                }
+                None => existing
+                    .as_ref()
+                    .map(|e| e.records.clone())
+                    .unwrap_or_default(),
+            };
+            for rec in &mut records {
+                if rec.zone.trim().is_empty() {
+                    rec.zone = zone_name.to_owned();
+                }
+            }
             let zone = DnsZoneState {
                 id: existing
                     .as_ref()
@@ -6802,6 +8084,12 @@ fn dispatch_store_mutate(
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let id = req_str_param(params, "id", "team member id is required")?;
             let mut team = store.get_account_team(aid)?;
+            let current_rev = sha256_hex_bytes(
+                serde_json::to_string(&team.members)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            check_cas_hex(params, &current_rev, "team changed; reload before saving")?;
             let before = team.members.len();
             team.members.retain(|m| m.id != id);
             if team.members.len() == before {
@@ -6841,6 +8129,11 @@ fn dispatch_store_mutate(
             } else if op == "team.reinstate" {
                 m.status = TeamMemberStatus::Active;
                 m.suspend_reason = None;
+            } else if op == "team.password-link" && m.status == TeamMemberStatus::Suspended {
+                return Err(XpanelError::new(
+                    ErrorCode::Conflict,
+                    "suspended team member cannot receive a password link",
+                ));
             }
             m.updated_at = now_iso_utc();
             m.updated_by = caller.username().to_owned();
@@ -6851,7 +8144,31 @@ fn dispatch_store_mutate(
                     .unwrap_or_default()
                     .as_bytes(),
             );
-            Ok(json!({ "member": member_out, "members": saved.members, "revision": next_rev }))
+            let mut out =
+                json!({ "member": member_out, "members": saved.members, "revision": next_rev });
+            if op == "team.password-link"
+                && let (Some(raw_token), Some(link_hash), Some(expires_at)) = (
+                    params.get("_linkToken").and_then(Value::as_str),
+                    params.get("_linkHash").and_then(Value::as_str),
+                    params.get("_linkExpiresAt").and_then(Value::as_str),
+                )
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert(
+                    "passwordLink".to_owned(),
+                    json!({
+                        "path": format!("/login/team-password?token={raw_token}"),
+                        "expiresAt": expires_at,
+                    }),
+                );
+                obj.insert("_linkHash".to_owned(), Value::String(link_hash.to_owned()));
+                obj.insert(
+                    "_linkExpiresAt".to_owned(),
+                    Value::String(expires_at.to_owned()),
+                );
+                obj.insert("_accountId".to_owned(), Value::String(aid.to_owned()));
+            }
+            Ok(out)
         }
         "announcements.dismiss" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -7141,9 +8458,90 @@ fn dispatch_store_mutate(
                 .write_json("panel/notifications.json", body)?;
             Ok(body.clone())
         }
-        "panel.whmcs.put" | "panel.whmcs.token" => {
-            store.extended().write_json("panel/whmcs.json", body)?;
-            Ok(body.clone())
+        "panel.whmcs.put" => {
+            let current_resp = build_whmcs_response(store, None)?;
+            let current_rev = current_resp
+                .get("revision")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            check_cas_hex(
+                params,
+                current_rev,
+                "WHMCS settings changed; reload before saving",
+            )?;
+            let mut stored = store
+                .extended()
+                .read_or_default("panel/whmcs.json", json!({}))?;
+            let Some(obj) = stored.as_object_mut() else {
+                return Err(XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    "invalid stored WHMCS state",
+                ));
+            };
+            let existing_settings = obj
+                .get("settings")
+                .cloned()
+                .unwrap_or_else(default_whmcs_settings_json);
+            let mut next_settings = existing_settings.as_object().cloned().unwrap_or_default();
+            for key in [
+                "enabled",
+                "whmcsUrl",
+                "allowedAddresses",
+                "ssoTarget",
+                "autoCreate",
+                "planMap",
+            ] {
+                if let Some(val) = body.get(key) {
+                    next_settings.insert(key.to_owned(), val.clone());
+                }
+            }
+            obj.insert("settings".to_owned(), Value::Object(next_settings));
+            obj.insert("updatedAt".to_owned(), Value::String(now_iso_utc()));
+            if let Some(enabled) = obj
+                .get("settings")
+                .and_then(|s| s.get("enabled"))
+                .and_then(Value::as_bool)
+            {
+                obj.insert("enabled".to_owned(), Value::Bool(enabled));
+            }
+            store.extended().write_json("panel/whmcs.json", &stored)?;
+            build_whmcs_response(store, None)
+        }
+        "panel.whmcs.token" => {
+            let mut stored = store
+                .extended()
+                .read_or_default("panel/whmcs.json", json!({}))?;
+            let Some(obj) = stored.as_object_mut() else {
+                return Err(XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    "invalid stored WHMCS state",
+                ));
+            };
+            let secret = format!("xpw_{}", auth::random_token_b64url(32));
+            let token_hash = session::sha256_hex(&secret);
+            let hint = if secret.len() >= 10 {
+                format!("{}…{}", &secret[..8], &secret[secret.len() - 4..])
+            } else {
+                "rotated".to_owned()
+            };
+            let now = now_iso_utc();
+            obj.insert("tokenHash".to_owned(), Value::String(token_hash));
+            obj.insert(
+                "token".to_owned(),
+                json!({
+                    "hint": hint,
+                    "createdAt": now,
+                }),
+            );
+            obj.insert("updatedAt".to_owned(), Value::String(now));
+            if !obj.contains_key("settings") {
+                obj.insert("settings".to_owned(), default_whmcs_settings_json());
+            }
+            if !obj.contains_key("activity") {
+                obj.insert("activity".to_owned(), json!([]));
+            }
+            store.extended().write_json("panel/whmcs.json", &stored)?;
+            build_whmcs_response(store, Some(secret))
         }
         "panel_access.gate.put" | "panel_access.entrance" | "panel_access.service" => {
             let inner = body.get("policy").cloned().unwrap_or_else(|| body.clone());
@@ -8151,46 +9549,139 @@ fn dispatch_store_mutate(
         }
         "server.sec.dispatch" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            let client_addr = params.get("clientAddr").cloned().unwrap_or(Value::Null);
+            let inner = body.get("policy").cloned().unwrap_or_else(|| body.clone());
             match path {
                 "waf" => {
-                    let pol: SecWafPolicy = serde_json::from_value(body.clone()).map_err(|e| {
+                    let cur = build_sec_waf_response(store)?;
+                    check_cas_hex(
+                        params,
+                        cur.get("revision").and_then(Value::as_str).unwrap_or(""),
+                        "WAF policy changed; reload before saving",
+                    )?;
+                    let pol: SecWafPolicy = serde_json::from_value(inner).map_err(|e| {
                         XpanelError::new(ErrorCode::Validation, format!("invalid WAF policy: {e}"))
                     })?;
                     let saved = store.save_sec_waf(&pol)?;
-                    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
+                    let mut out = format_sec_record_view("waf", Some(saved), SecWafPolicy::default);
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert(
+                            "reconcile".to_owned(),
+                            Value::String("requested".to_owned()),
+                        );
+                    }
+                    Ok(out)
                 }
-                "flood" => {
-                    let pol: SecFloodPolicy =
-                        serde_json::from_value(body.clone()).map_err(|e| {
+                "waf/sites" => {
+                    let pol: SecWafSites = serde_json::from_value(inner).map_err(|e| {
+                        XpanelError::new(
+                            ErrorCode::Validation,
+                            format!("invalid WAF sites policy: {e}"),
+                        )
+                    })?;
+                    let saved = store.save_sec_waf_sites(&pol)?;
+                    Ok(format_sec_record_view(
+                        "waf-sites",
+                        Some(saved),
+                        SecWafSites::default,
+                    ))
+                }
+                "flood" | "flood/reset" => {
+                    let cur = build_sec_flood_response(store)?;
+                    if path == "flood" {
+                        check_cas_hex(
+                            params,
+                            cur.get("revision").and_then(Value::as_str).unwrap_or(""),
+                            "flood policy changed; reload before saving",
+                        )?;
+                    }
+                    let pol: SecFloodPolicy = if path == "flood/reset" {
+                        SecFloodPolicy::default()
+                    } else {
+                        serde_json::from_value(inner).map_err(|e| {
                             XpanelError::new(
                                 ErrorCode::Validation,
                                 format!("invalid flood policy: {e}"),
                             )
-                        })?;
+                        })?
+                    };
                     let saved = store.save_sec_flood(&pol)?;
-                    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
+                    let mut out =
+                        format_sec_record_view("flood", Some(saved), SecFloodPolicy::default);
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert(
+                            "reconcile".to_owned(),
+                            Value::String("requested".to_owned()),
+                        );
+                    }
+                    Ok(out)
                 }
-                "compiler" => {
-                    let pol: SecCompilerAccessPolicy = serde_json::from_value(body.clone())
-                        .map_err(|e| {
+                "compiler" | "compiler-access" => {
+                    let cur = build_sec_compiler_response(store)?;
+                    check_cas_hex(
+                        params,
+                        cur.get("revision").and_then(Value::as_str).unwrap_or(""),
+                        "compiler access policy changed; reload before saving",
+                    )?;
+                    let pol: SecCompilerAccessPolicy =
+                        serde_json::from_value(inner).map_err(|e| {
                             XpanelError::new(
                                 ErrorCode::Validation,
                                 format!("invalid compiler access policy: {e}"),
                             )
                         })?;
-                    let saved = store.save_sec_compiler_access(&pol)?;
-                    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
+                    store.save_sec_compiler_access(&pol)?;
+                    build_sec_compiler_response(store)
                 }
                 "panel-access" => {
-                    let pol: SecPanelAccessPolicy =
-                        serde_json::from_value(body.clone()).map_err(|e| {
-                            XpanelError::new(
-                                ErrorCode::Validation,
-                                format!("invalid panel access policy: {e}"),
-                            )
-                        })?;
-                    let saved = store.save_sec_panel_access(&pol)?;
-                    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
+                    let cur = build_sec_panel_access_response(store, client_addr.clone())?;
+                    check_cas_hex(
+                        params,
+                        cur.get("revision").and_then(Value::as_str).unwrap_or(""),
+                        "panel access allowlist changed; reload before saving",
+                    )?;
+                    let pol: SecPanelAccessPolicy = serde_json::from_value(inner).map_err(|e| {
+                        XpanelError::new(
+                            ErrorCode::Validation,
+                            format!("invalid panel access policy: {e}"),
+                        )
+                    })?;
+                    store.save_sec_panel_access(&pol)?;
+                    build_sec_panel_access_response(store, client_addr)
+                }
+                "sign-in" | "sign-in-policy" => {
+                    let cur = store.get_sign_in_policy()?;
+                    check_cas_hex(
+                        params,
+                        &cur.revision,
+                        "sign-in policy changed; reload before saving",
+                    )?;
+                    let pol: SignInPolicy = serde_json::from_value(inner).map_err(|e| {
+                        XpanelError::new(
+                            ErrorCode::Validation,
+                            format!("invalid sign-in policy: {e}"),
+                        )
+                    })?;
+                    store.save_sign_in_policy(&pol)?;
+                    build_sign_in_response(store, client_addr)
+                }
+                "security-questions" => {
+                    let cur = build_security_questions_response(store)?;
+                    check_cas_hex(
+                        params,
+                        cur.get("revision").and_then(Value::as_str).unwrap_or(""),
+                        "security questions settings changed; reload before saving",
+                    )?;
+                    let verified_ip = body
+                        .get("verifiedIpSignIn")
+                        .or_else(|| inner.get("verifiedIpSignIn"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    store.extended().write_json(
+                        "panel/security-questions.json",
+                        &json!({ "verifiedIpSignIn": verified_ip, "updatedAt": now_iso_utc() }),
+                    )?;
+                    build_security_questions_response(store)
                 }
                 _ => Err(XpanelError::new(
                     ErrorCode::EngineUnavailable,
@@ -9317,10 +10808,13 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         root: config.state_root.clone(),
         state_gid: None,
     }));
-    let agent = Arc::new(AgentClient::new(
-        config.agent_socket_path.clone(),
-        agent_token,
-    )?);
+    let dev_unprivileged = config.mfa_mode == MfaRuntimeMode::Disabled
+        && unsafe { libc::geteuid() } != 0
+        && std::env::var("XPANEL_ALLOW_DEV_OS").ok().as_deref() == Some("1");
+    let agent = Arc::new(
+        AgentClient::new(config.agent_socket_path.clone(), agent_token)?
+            .with_strict_ownership(!dev_unprivileged),
+    );
     let base_state = AppState::from_parts(
         config.clone(),
         None,

@@ -478,7 +478,7 @@ pub fn fpm_config_test(
     Ok(ConfigTest {
         name: format!("php-fpm {user}-{v}"),
         argv: vec![
-            "runuser".to_string(),
+            "/usr/sbin/runuser".to_string(),
             "-u".to_string(),
             user.clone(),
             "--".to_string(),

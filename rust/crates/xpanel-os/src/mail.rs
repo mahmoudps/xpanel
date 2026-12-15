@@ -630,7 +630,7 @@ pub fn postconf_action(key: &str, value: &str) -> Result<HostAction> {
     }
     Ok(HostAction::Exec {
         argv: vec![
-            "postconf".to_string(),
+            "/usr/sbin/postconf".to_string(),
             "-e".to_string(),
             format!("{key} = {value}"),
         ],
@@ -765,11 +765,11 @@ pub fn mail_config_tests() -> Vec<ConfigTest> {
     vec![
         ConfigTest {
             name: "postfix-check".to_string(),
-            argv: vec!["postfix".to_string(), "check".to_string()],
+            argv: vec!["/usr/sbin/postfix".to_string(), "check".to_string()],
         },
         ConfigTest {
             name: "doveconf-check".to_string(),
-            argv: vec!["doveconf".to_string(), "-n".to_string()],
+            argv: vec!["/usr/bin/doveconf".to_string(), "-n".to_string()],
         },
     ]
 }
@@ -1243,7 +1243,11 @@ pub fn sieve_config_test(script_path: &str) -> Result<ConfigTest> {
     let p = assert_abs_path("script_path", script_path)?;
     Ok(ConfigTest {
         name: "sievec".to_string(),
-        argv: vec!["sievec".to_string(), p.to_string(), "/dev/null".to_string()],
+        argv: vec![
+            "/usr/bin/sievec".to_string(),
+            p.to_string(),
+            "/dev/null".to_string(),
+        ],
     })
 }
 

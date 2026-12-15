@@ -1109,7 +1109,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
@@ -1152,27 +1152,27 @@ export function FileManagerPage(props: WorkspacePageProps) {
             >
               <ArrowUp className="size-4" />
             </Button>
-            <nav aria-label={bi(locale, 'Current directory', 'المسار الحالي')} className="flex flex-wrap items-center gap-1 min-w-0">
+            <nav aria-label={bi(locale, 'Current directory', 'المسار الحالي')} className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
               <button
                 type="button"
                 onClick={() => navigateTo('')}
-                className={`inline-flex items-center gap-1.5 rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] text-[13px] leading-[20px] font-mono cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] max-w-full min-w-0 text-[13px] leading-[20px] font-mono cursor-pointer ${
                   currentDir === '' ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
                 }`}
               >
                 <Home className="size-3.5 shrink-0" aria-hidden="true" />
-                <Bdi>{accountHome || username}</Bdi>
+                <Bdi className="truncate">{accountHome || username}</Bdi>
               </button>
               {pathSegments.map((seg, idx) => {
                 const segPath = pathSegments.slice(0, idx + 1).join('/')
                 const isLeaf = idx === pathSegments.length - 1
                 return (
-                  <span key={segPath} className="inline-flex items-center gap-1">
-                    <ChevronRight className="size-3.5 text-muted rtl:-scale-x-100" aria-hidden="true" />
+                  <span key={segPath} className="inline-flex items-center gap-1 max-w-full min-w-0">
+                    <ChevronRight className="size-3.5 text-muted shrink-0 rtl:-scale-x-100" aria-hidden="true" />
                     <button
                       type="button"
                       onClick={() => navigateTo(segPath)}
-                      className={`rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] text-[13px] leading-[20px] font-mono cursor-pointer ${
+                      className={`rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] max-w-full min-w-0 truncate text-[13px] leading-[20px] font-mono cursor-pointer ${
                         isLeaf ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
                       }`}
                     >
@@ -1184,7 +1184,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
             </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             {diskUsedBytes !== null && (
               <span className="text-[12px] leading-[18px] text-muted tabular-nums">
                 <Bdi>
@@ -1248,7 +1248,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
       {/* Split Folder Tree + DataTable File List */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <aside className="lg:col-span-3">
+        <aside className="lg:col-span-3 min-w-0">
           <Card className="p-3">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
               <h2 className="m-0 text-[14px] leading-[22px] font-semibold text-text">

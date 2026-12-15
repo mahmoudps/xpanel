@@ -255,7 +255,7 @@ export function AppShell({ children }: AppShellProps) {
 
       <div className="ds-main-column">
         <header data-topbar="true" className="ds-topbar">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0">
             <Button
               variant="ghost"
               size="sm"
@@ -271,7 +271,7 @@ export function AppShell({ children }: AppShellProps) {
               type="button"
               onClick={() => setPaletteOpen(true)}
               title={t('shell.searchShortcut')}
-              className="ds-btn ds-btn--secondary ds-btn--sm min-w-[44px] sm:min-w-[220px] justify-between text-muted font-normal"
+              className="ds-btn ds-btn--secondary ds-btn--sm min-w-[44px] sm:min-w-[220px] justify-center sm:justify-between px-0 sm:px-3 text-muted font-normal"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <Search className="size-4 shrink-0" aria-hidden="true" />
@@ -285,9 +285,9 @@ export function AppShell({ children }: AppShellProps) {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0">
             <span
-              className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-subtle px-2.5 py-1 text-[12px] leading-[18px] text-text-2"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-pill border border-line bg-subtle px-2.5 py-1 text-[12px] leading-[18px] text-text-2"
               title={wsLabel}
             >
               <span className={`size-2 rounded-pill ${wsDotClass}`} aria-hidden="true" />
@@ -301,6 +301,7 @@ export function AppShell({ children }: AppShellProps) {
               data-lang-toggle="true"
               onClick={() => setLanguage(locale === 'en' ? 'ar' : 'en')}
               aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
+              className="px-2 sm:px-3"
             >
               {locale === 'en' ? 'العربية' : 'English'}
             </Button>
@@ -319,8 +320,8 @@ export function AppShell({ children }: AppShellProps) {
             <ActionMenu
               label={t('shell.accountMenu')}
               trigger={
-                <Button variant="secondary" size="sm" trailingIcon={<ChevronDown className="size-3.5" />}>
-                  <Bdi className="max-w-[120px] truncate">{accountDisplay || productTitle}</Bdi>
+                <Button variant="secondary" size="sm" className="px-2 sm:px-3" trailingIcon={<ChevronDown className="size-3.5" />}>
+                  <Bdi className="inline-block max-w-[52px] sm:max-w-[120px] truncate">{accountDisplay || productTitle}</Bdi>
                 </Button>
               }
               items={[

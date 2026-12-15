@@ -104,6 +104,8 @@ pub struct PlanRecord {
     pub caps: PlanCaps,
     #[serde(default)]
     pub enforce_bandwidth: bool,
+    #[serde(default)]
+    pub shell: Option<xpanel_core::ShellAccess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,14 +123,9 @@ pub struct DomainPhpConfig {
     pub handler: PhpHandler,
     pub version: String,
     #[serde(default)]
-    pub ini: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DomainSiteOptions {
+    pub fpm: xpanel_os::FpmSettings,
     #[serde(default)]
-    pub isolated: bool,
+    pub ini: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,13 +140,33 @@ pub struct DomainRecord {
     pub doc_root: String,
     pub site_type: SiteType,
     #[serde(default)]
+    pub upstream: Option<String>,
+    #[serde(default)]
+    pub redirect: Option<xpanel_os::types::DomainRedirect>,
+    #[serde(default)]
     pub php: Option<DomainPhpConfig>,
+    #[serde(default)]
+    pub wildcard: bool,
+    #[serde(default)]
+    pub certificate_id: Option<Id>,
+    #[serde(default)]
+    pub suspended: bool,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub path_quota_mb: Option<Limit>,
+    #[serde(default)]
+    pub index_files: Option<Vec<String>>,
     #[serde(default)]
     pub ipv4: Option<String>,
     #[serde(default)]
     pub ipv6: Option<String>,
     #[serde(default)]
-    pub site: Option<DomainSiteOptions>,
+    pub proxy: Option<xpanel_os::ProxyOptions>,
+    #[serde(default)]
+    pub force_https: Option<bool>,
+    #[serde(default)]
+    pub site: Option<xpanel_os::SiteOptions>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,9 +187,17 @@ pub struct ServiceUserRecord {
     pub account_id: Id,
     pub login: String,
     #[serde(default)]
+    pub local_part: Option<String>,
+    #[serde(default)]
+    pub domain_id: Option<Id>,
+    #[serde(default)]
     pub services: ServiceCapabilities,
     #[serde(default, alias = "mailboxQuotaMb")]
     pub mail_quota_mb: Option<Limit>,
+    #[serde(default)]
+    pub ftp_dir: Option<String>,
+    #[serde(default)]
+    pub webdisk_read_only: Option<bool>,
     #[serde(default)]
     pub password_hash: Option<String>,
 }
@@ -190,12 +215,26 @@ pub struct DatabaseRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DatabaseGrantEntry {
+    pub database_id: Id,
+    #[serde(default)]
+    pub privileges: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DatabaseUserRecord {
     pub id: Id,
     pub account_id: Id,
     pub name: String,
     #[serde(default)]
     pub engine: String,
+    #[serde(default)]
+    pub auth_plugin: Option<String>,
+    #[serde(default)]
+    pub auth_string: Option<String>,
+    #[serde(default)]
+    pub grants: Vec<DatabaseGrantEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,7 +276,13 @@ pub struct CertificateRecord {
     #[serde(default)]
     pub account_id: Option<Id>,
     pub names: Vec<String>,
+    #[serde(default)]
+    pub source: Option<xpanel_os::CertificateSource>,
+    #[serde(default)]
+    pub challenge: Option<xpanel_os::AcmeChallengeType>,
     pub not_after: String,
+    #[serde(default)]
+    pub auto_renew: Option<bool>,
     #[serde(default)]
     pub cert_path: Option<String>,
     #[serde(default)]
@@ -276,22 +321,56 @@ pub struct PhpFunctionException {
 #[serde(rename_all = "camelCase")]
 pub struct ServerSettingsRecord {
     pub hostname: String,
+    #[serde(default)]
+    pub nameservers: Vec<String>,
+    #[serde(default)]
+    pub admin_email: Option<String>,
     pub engine: Engine,
     pub apache_mpm: ApacheMpm,
+    #[serde(default = "default_panel_port")]
+    pub panel_port: u16,
+    #[serde(default = "default_ssh_port")]
+    pub ssh_port: u16,
+    #[serde(default)]
+    pub nginx: Option<xpanel_os::NginxWorkers>,
+    #[serde(default)]
+    pub apache: Option<xpanel_os::ApacheWorkers>,
     #[serde(default = "default_backend_port")]
     pub backend_port: u16,
+    #[serde(default = "default_backend_tls_port")]
+    pub backend_tls_port: u16,
+    #[serde(default)]
+    pub default_site: Option<xpanel_os::DefaultSitePolicy>,
+    #[serde(default)]
+    pub default_php_version: Option<String>,
     #[serde(default)]
     pub php_function_exceptions: Vec<PhpFunctionException>,
+    #[serde(default)]
+    pub web: Option<xpanel_os::ServerWebSettings>,
     #[serde(default)]
     pub ssh: Option<serde_json::Value>,
     #[serde(default)]
     pub ftp: Option<serde_json::Value>,
     #[serde(default)]
     pub edge: Option<serde_json::Value>,
+    #[serde(default)]
+    pub default_ttl: Option<u64>,
+}
+
+const fn default_panel_port() -> u16 {
+    2087
+}
+
+const fn default_ssh_port() -> u16 {
+    22
 }
 
 const fn default_backend_port() -> u16 {
     8080
+}
+
+const fn default_backend_tls_port() -> u16 {
+    8443
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,25 +719,11 @@ pub fn is_valid_uuid(value: &str) -> bool {
 }
 
 pub fn is_valid_username(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 16 {
-        return false;
-    }
-    bytes[0].is_ascii_lowercase()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    xpanel_core::validation::validate_username(value).is_ok()
 }
 
 pub fn is_account_home(home: &str, username: &str) -> bool {
-    if !is_valid_username(username) {
-        return false;
-    }
-    home == format!("/home/{username}")
-        || (home.starts_with('/')
-            && !home.contains("..")
-            && !home.contains('\0')
-            && home.ends_with(&format!("/{username}")))
+    is_valid_username(username) && xpanel_core::validation::is_account_home(home, username)
 }
 
 pub fn is_valid_domain_name(input: &str) -> Result<String> {
@@ -688,4 +753,30 @@ pub fn is_valid_domain_name(input: &str) -> Result<String> {
 
 pub fn is_active_account_status(status: AccountStatus) -> bool {
     matches!(status, AccountStatus::Active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_account_home, is_valid_username};
+
+    #[test]
+    fn username_and_account_home_delegate_strictly_to_core_validation() {
+        assert!(is_valid_username("alice"));
+        assert!(is_valid_username("xpa1"));
+        assert!(!is_valid_username("root"));
+        assert!(!is_valid_username("bin"));
+        assert!(!is_valid_username("sys"));
+        assert!(!is_valid_username("xpanel"));
+        assert!(!is_valid_username("www-data"));
+
+        assert!(is_account_home("/home/alice", "alice"));
+        assert!(is_account_home("/home2/alice", "alice"));
+        assert!(!is_account_home("/etc", "alice"));
+        assert!(!is_account_home("/bin", "bin"));
+        assert!(!is_account_home("/root", "root"));
+        assert!(!is_account_home("/tmp/alice", "alice"));
+        assert!(!is_account_home("/var/lib/xpanel/alice", "alice"));
+        assert!(!is_account_home("/home/alice/../bob", "bob"));
+        assert!(!is_account_home("/home/root", "root"));
+    }
 }
