@@ -5,9 +5,10 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -735,13 +736,215 @@ pub fn db_quick_check(db_path: &Path) -> Result<String> {
 }
 
 pub(crate) fn restore_control_db_bytes(db_path: &Path, bytes: &[u8]) -> Result<()> {
+    if !db_path.is_absolute()
+        || !db_path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    {
+        return Err(LifecycleError::usage(
+            "LIFECYCLE_DATABASE_INVALID",
+            format!(
+                "database path {} must be canonical and absolute",
+                db_path.display()
+            ),
+        ));
+    }
+    let file_name = db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            LifecycleError::usage(
+                "LIFECYCLE_DATABASE_INVALID",
+                "database path missing file name",
+            )
+        })?;
+    let parent = db_path.parent().ok_or_else(|| {
+        LifecycleError::usage("LIFECYCLE_DATABASE_INVALID", "database path has no parent")
+    })?;
+
+    // Reject symlinked ancestors without requiring root-only/non-group-writable parent modes
+    // because live hosts keep `/var/lib/xpanel` at `2770 xpanel:xpanel` for SQLite WAL/SHM.
+    let mut prefix = PathBuf::from("/");
+    for comp in parent.components() {
+        if let Component::Normal(seg) = comp {
+            prefix.push(seg);
+            let meta = fs::symlink_metadata(&prefix).map_err(|e| {
+                LifecycleError::prerequisite(
+                    "UNTRUSTED_DIRECTORY",
+                    format!("cannot inspect directory {}: {e}", prefix.display()),
+                )
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(LifecycleError::prerequisite(
+                    "UNTRUSTED_DIRECTORY",
+                    format!(
+                        "directory {} must be a real non-symlink directory",
+                        prefix.display()
+                    ),
+                ));
+            }
+        }
+    }
+
+    let parent_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(parent)
+        .map_err(|e| {
+            LifecycleError::prerequisite(
+                "UNTRUSTED_DIRECTORY",
+                format!("failed opening parent directory {}: {e}", parent.display()),
+            )
+        })?;
+    let parent_meta = parent_file
+        .metadata()
+        .map_err(|e| LifecycleError::io(format!("stat {}", parent.display()), e))?;
+    let parent_lstat = fs::symlink_metadata(parent)
+        .map_err(|e| LifecycleError::io(format!("lstat {}", parent.display()), e))?;
+    if parent_lstat.file_type().is_symlink()
+        || !parent_meta.is_dir()
+        || parent_meta.dev() != parent_lstat.dev()
+        || parent_meta.ino() != parent_lstat.ino()
+    {
+        return Err(LifecycleError::prerequisite(
+            "UNTRUSTED_DIRECTORY",
+            format!(
+                "parent directory {} drifted or is a symlink",
+                parent.display()
+            ),
+        ));
+    }
+    if (parent_meta.mode() & 0o002) != 0 {
+        return Err(LifecycleError::prerequisite(
+            "UNTRUSTED_DIRECTORY",
+            format!(
+                "parent directory {} must not be world-writable (mode {:o})",
+                parent.display(),
+                parent_meta.mode() & 0o7777
+            ),
+        ));
+    }
+
+    let (target_uid, target_gid, existing_db_uid) = match fs::symlink_metadata(db_path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() || !m.is_file() {
+                return Err(LifecycleError::prerequisite(
+                    "LIFECYCLE_DATABASE_UNSAFE",
+                    format!("{} must be a regular non-symlink file", db_path.display()),
+                ));
+            }
+            (m.uid(), m.gid(), Some(m.uid()))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (parent_meta.uid(), parent_meta.gid(), None),
+        Err(e) => {
+            return Err(LifecycleError::io(
+                format!("lstat {}", db_path.display()),
+                e,
+            ));
+        }
+    };
+
+    let xpanel_uid = nix::unistd::User::from_name("xpanel")
+        .ok()
+        .flatten()
+        .map(|u| u.uid.as_raw());
+    let euid = unsafe { libc::geteuid() };
+    let owner_ok = parent_meta.uid() == 0
+        || Some(parent_meta.uid()) == existing_db_uid
+        || Some(parent_meta.uid()) == xpanel_uid
+        || (euid != 0 && parent_meta.uid() == euid);
+    if !owner_ok {
+        return Err(LifecycleError::prerequisite(
+            "UNTRUSTED_DIRECTORY",
+            format!(
+                "parent directory {} owner {} is not trusted",
+                parent.display(),
+                parent_meta.uid()
+            ),
+        ));
+    }
+
     for suffix in ["-wal", "-shm"] {
         let sidecar = PathBuf::from(format!("{}{suffix}", db_path.display()));
-        let _ = fs::remove_file(sidecar);
+        match fs::symlink_metadata(&sidecar) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.is_file() {
+                    return Err(LifecycleError::prerequisite(
+                        "LIFECYCLE_DATABASE_UNSAFE",
+                        format!("SQLite sidecar {} must not be a symlink", sidecar.display()),
+                    ));
+                }
+                fs::remove_file(&sidecar)
+                    .map_err(|e| LifecycleError::io(format!("remove {}", sidecar.display()), e))?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(LifecycleError::io(
+                    format!("lstat {}", sidecar.display()),
+                    e,
+                ));
+            }
+        }
     }
-    trust::write_atomic_file(db_path, bytes, 0o600)?;
-    fs::set_permissions(db_path, fs::Permissions::from_mode(0o660))
-        .map_err(|e| LifecycleError::io(format!("chmod {}", db_path.display()), e))?;
+
+    let tmp_path = parent.join(format!(".{file_name}.restore.{}.tmp", Uuid::new_v4()));
+    let mut tmp_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp_path)
+        .map_err(|e| LifecycleError::io(format!("create {}", tmp_path.display()), e))?;
+
+    let write_res = (|| -> Result<()> {
+        tmp_file
+            .write_all(bytes)
+            .map_err(|e| LifecycleError::io(format!("write {}", tmp_path.display()), e))?;
+        tmp_file
+            .sync_all()
+            .map_err(|e| LifecycleError::io(format!("fsync {}", tmp_path.display()), e))?;
+        if euid == 0 {
+            let rc = unsafe {
+                libc::fchown(
+                    tmp_file.as_raw_fd(),
+                    target_uid as libc::uid_t,
+                    target_gid as libc::gid_t,
+                )
+            };
+            if rc != 0 {
+                return Err(LifecycleError::io(
+                    format!("fchown {}", tmp_path.display()),
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
+        let rc = unsafe { libc::fchmod(tmp_file.as_raw_fd(), 0o660) };
+        if rc != 0 {
+            return Err(LifecycleError::io(
+                format!("fchmod {}", tmp_path.display()),
+                std::io::Error::last_os_error(),
+            ));
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        drop(tmp_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(tmp_file);
+
+    if let Err(err) = fs::rename(&tmp_path, db_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(LifecycleError::io(
+            format!("rename {} -> {}", tmp_path.display(), db_path.display()),
+            err,
+        ));
+    }
+    parent_file
+        .sync_all()
+        .map_err(|e| LifecycleError::io(format!("fsync {}", parent.display()), e))?;
     db_quick_check(db_path)?;
     Ok(())
 }
@@ -2560,5 +2763,56 @@ mod tests {
         let st = status(&paths).unwrap();
         assert_eq!(st.details["phase"], serde_json::json!("not-installed"));
         let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn restore_control_db_bytes_allows_2770_parent_and_rejects_unsafe_parents() {
+        let paths = temp_paths();
+        let root = paths
+            .opt_root
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let db_dir = paths.control_db.parent().unwrap();
+        fs::create_dir_all(db_dir).unwrap();
+        fs::set_permissions(db_dir, fs::Permissions::from_mode(0o2770)).unwrap();
+
+        let db = Db::open_pre_migration(&paths.control_db).unwrap();
+        db.migrate().unwrap();
+        let backup = paths.backups_dir().join("restore-test.db");
+        db_vacuum_into(&paths.control_db, &backup).unwrap();
+        let backup_bytes = fs::read(&backup).unwrap();
+
+        // Seed stale WAL sidecar and overwrite DB with invalid content before restoring.
+        let wal_path = PathBuf::from(format!("{}-wal", paths.control_db.display()));
+        fs::write(&wal_path, b"stale-wal").unwrap();
+        fs::write(&paths.control_db, b"corrupted").unwrap();
+        fs::set_permissions(&paths.control_db, fs::Permissions::from_mode(0o660)).unwrap();
+
+        restore_control_db_bytes(&paths.control_db, &backup_bytes).unwrap();
+        assert!(!wal_path.exists());
+        assert_eq!(
+            fs::symlink_metadata(&paths.control_db).unwrap().mode() & 0o777,
+            0o660
+        );
+        assert_eq!(db_quick_check(&paths.control_db).unwrap(), "ok");
+
+        // World-writable parent directory (0777) must be rejected.
+        let bad_dir = root.join("world-writable");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::set_permissions(&bad_dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let err = restore_control_db_bytes(&bad_dir.join("control.db"), &backup_bytes).unwrap_err();
+        assert_eq!(err.code(), "UNTRUSTED_DIRECTORY");
+
+        // Symlinked parent directory must be rejected.
+        let link_dir = root.join("symlink-parent");
+        std::os::unix::fs::symlink(db_dir, &link_dir).unwrap();
+        let err =
+            restore_control_db_bytes(&link_dir.join("control.db"), &backup_bytes).unwrap_err();
+        assert_eq!(err.code(), "UNTRUSTED_DIRECTORY");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
