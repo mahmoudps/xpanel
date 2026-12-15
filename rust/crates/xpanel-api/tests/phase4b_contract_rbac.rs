@@ -3574,3 +3574,94 @@ async fn reseller_account_delete_invokes_host_cleanup_with_control_plane_authori
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn terminal_status_and_account_ticket_unwrap_agent_execution_payload() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let sock_path = fix._sandbox.root.join("term-test-agent.sock");
+    let listener = tokio::net::UnixListener::bind(&sock_path).expect("bind test unix socket");
+
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"execution":{"state":"available","idleTimeoutSeconds":900,"absoluteTimeoutSeconds":3600,"maxInputBytes":4096}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let mut cfg = fix.base_state.config.clone();
+    cfg.agent_socket_path = sock_path.clone();
+    let agent = Arc::new(
+        AgentClient::new(sock_path, "phase4b-agent-token-32-bytes-minimum!".into())
+            .unwrap()
+            .with_strict_ownership(false),
+    );
+    let base_custom = AppState::from_parts(
+        cfg,
+        Some(EntryPoint::Xwhm),
+        fix.base_state.db.clone(),
+        fix.base_state.store.clone(),
+        agent,
+        SERVER_SECRET.into(),
+        Some(INGRESS_SECRET.into()),
+    );
+    let xwhm_router = build_router(base_custom.with_entry_point(EntryPoint::Xwhm));
+    let xpanel_router = build_router(base_custom.with_entry_point(EntryPoint::Xpanel));
+
+    let (rt_st, rt_cookie_opt, _, _) =
+        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    assert_eq!(rt_st, StatusCode::OK);
+    let (srv_st, srv_body) = authed_request(
+        &xwhm_router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/server/terminal",
+        &rt_cookie_opt.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        srv_st,
+        StatusCode::OK,
+        "GET /api/server/terminal: {srv_body}"
+    );
+    assert_eq!(srv_body["available"], json!(true));
+    assert_eq!(srv_body["execution"]["state"], json!("available"));
+
+    let (al_st, al_cookie_opt, al_csrf_opt, _) =
+        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    assert_eq!(al_st, StatusCode::OK);
+    let (tkt_st, tkt_body) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::POST,
+        "/api/account/terminal",
+        &al_cookie_opt.unwrap(),
+        Some(&al_csrf_opt.unwrap()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        tkt_st,
+        StatusCode::CREATED,
+        "POST /api/account/terminal: {tkt_body}"
+    );
+    assert!(
+        tkt_body["token"].as_str().is_some_and(|s| !s.is_empty())
+            && tkt_body["ticket"]["token"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+        "expected terminal ticket in response: {tkt_body}"
+    );
+
+    server_task.abort();
+}

@@ -3119,19 +3119,20 @@ impl AppState {
             .await
         {
             Ok(val) => {
-                if val.get("state").is_some() {
-                    val
-                } else if val.get("available").and_then(Value::as_bool) == Some(true) {
+                let exec = val.get("execution").unwrap_or(&val);
+                if exec.get("state").is_some() {
+                    exec.clone()
+                } else if exec.get("available").and_then(Value::as_bool) == Some(true) {
                     json!({
                         "state": "available",
-                        "idleTimeoutSeconds": val.get("idleTimeoutSeconds").and_then(Value::as_u64).unwrap_or(900),
-                        "absoluteTimeoutSeconds": val.get("absoluteTimeoutSeconds").and_then(Value::as_u64).unwrap_or(3600),
-                        "maxInputBytes": val.get("maxInputBytes").and_then(Value::as_u64).unwrap_or(4096),
+                        "idleTimeoutSeconds": exec.get("idleTimeoutSeconds").and_then(Value::as_u64).unwrap_or(900),
+                        "absoluteTimeoutSeconds": exec.get("absoluteTimeoutSeconds").and_then(Value::as_u64).unwrap_or(3600),
+                        "maxInputBytes": exec.get("maxInputBytes").and_then(Value::as_u64).unwrap_or(4096),
                     })
                 } else {
                     json!({
                         "state": "unavailable",
-                        "reason": val.get("reason").and_then(Value::as_str).unwrap_or("terminal helper unavailable"),
+                        "reason": exec.get("reason").and_then(Value::as_str).unwrap_or("terminal helper unavailable"),
                     })
                 }
             }
