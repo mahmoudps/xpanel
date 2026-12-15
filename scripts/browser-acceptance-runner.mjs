@@ -46,7 +46,8 @@ export function sourceIdentity(root = ROOT) {
   }
   const commit = git(['rev-parse', 'HEAD'])
   if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new Error('Invalid source revision')
-  const paths = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).sort()
+  const deleted = new Set(git(['ls-files', '--deleted', '-z']).split('\0').filter(Boolean))
+  const paths = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(path => path && !deleted.has(path)).sort()
   if (!paths.length || new Set(paths).size !== paths.length) throw new Error('Invalid source inventory')
   const digest = createHash('sha256')
   for (const path of paths) {
@@ -63,13 +64,15 @@ export function buildPlan(shard, runId, root = ROOT) {
   const steps = BROWSER_ACCEPTANCE.filter(entry => entry.shard === shard).map(entry => {
     const output = join(directory, entry.output.prefix + (['file', 'vitest'].includes(entry.output.kind) ? '.json' : ''))
     const requestedOutput = relative(root, output).split(sep).join('/')
-    const args = ['scripts/toolchain.mjs', ...entry.command]
+    const cmdArgs = entry.command[0] === 'node' ? entry.command.slice(1) : entry.command
+    const args = [...cmdArgs]
     const env = { ...entry.env }
     if (entry.output.kind === 'directory') args.push('--output=' + requestedOutput)
     else if (entry.output.kind === 'file') args.push('--out', requestedOutput)
     else if (entry.output.kind === 'vitest') args.push('--reporter=json', '--outputFile=' + requestedOutput)
     else env[entry.output.key] = requestedOutput
-    return { id: entry.id, command: [process.execPath, ...process.execArgv, ...args], env, output }
+    const executable = entry.command[0] === 'node' ? [process.execPath, ...process.execArgv] : [entry.command[0]]
+    return { id: entry.id, command: [...executable, ...args], env, output }
   })
   return { shard, run_id: runId, directory, steps }
 }

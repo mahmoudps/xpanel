@@ -1,0 +1,2650 @@
+//! Edge & web configuration renderers: NGINX main/vhosts/WAF/ModSecurity/autoconfig/default-site
+//! and shared site-grouping, TLS selection, and edge-isolation verification.
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+use xpanel_core::{
+    Account, AccountStatus, DomainKind, ErrorCode, Limit, OsFamily, Result, SiteType, XpanelError,
+};
+
+use crate::RenderedFile;
+use crate::crypto::sha256_hex;
+use crate::time_util::{now_epoch_millis, parse_iso_millis};
+use crate::types::{
+    AccountEdgePolicyExt, AccountRenderExt, Certificate, ConfigTest, DefaultSitePolicy,
+    DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode, ModsecurityRuleEngine,
+    ModsecuritySettings, NginxHttp2Style, ProxyOptions, RatePer, ServerSettings, SiteOptions,
+    WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
+};
+use crate::validate::{
+    MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, Upstream, UpstreamAddressClass,
+    UpstreamHostKind, assert_account, assert_backend_port, assert_domain_belongs,
+    assert_domain_name, assert_id, assert_include_glob, assert_proxy_options, assert_redirect_url,
+    assert_regex, assert_safe_abs_path, assert_site_options, assert_system_user,
+    assert_web_directives, cidr_contains, classify_ip, format_cidr, include_lines, invalid,
+    is_domain_name, nginx_quote, nginx_regex_quote, normalize_hostname, parse_cidr_strict,
+    parse_ip, parse_upstream,
+};
+
+pub const XP_ACME_DIR: &str = "/var/lib/xpanel/acme";
+pub const XP_NGINX_CACHE_DIR: &str = "/var/cache/xpanel/nginx";
+pub const XP_NGINX_LOG_DIR: &str = "/var/log/xpanel/nginx";
+pub const XP_APACHE_LOG_DIR: &str = "/var/log/xpanel/apache";
+pub const XP_FPM_LOG_DIR: &str = "/var/log/xpanel/php-fpm";
+pub const XP_FPM_RUN_DIR: &str = "/run/xpanel-fpm";
+pub const XP_FPM_CONF_DIR: &str = "/etc/xpanel/php-fpm";
+pub const XP_SSL_DIR: &str = "/etc/xpanel/ssl";
+pub const XP_MODSEC_DIR: &str = "/etc/xpanel/modsecurity";
+pub const XP_SUSPENDED_DIR: &str = "/usr/share/xpanel/suspended";
+pub const XP_DEFAULT_SITE_DIR: &str = "/usr/share/xpanel/default";
+
+pub const DEFAULT_TLS_CERT: &str = "/etc/xpanel/ssl/default/fullchain.pem";
+pub const DEFAULT_TLS_KEY: &str = "/etc/xpanel/ssl/default/privkey.pem";
+
+pub const MODSEC_MAIN_PATH: &str = "/etc/xpanel/modsecurity/main.conf";
+pub const MODSEC_CUSTOM_RULES_PATH: &str = "/etc/xpanel/modsecurity/custom-rules.conf";
+pub const MODSEC_VENDOR_DIR: &str = "/etc/xpanel/modsecurity/vendors";
+pub const MODSEC_AUDIT_LOG: &str = "/var/log/xpanel/nginx/modsec_audit.log";
+
+pub const LOCAL_SERVICE_PORTS: &[u16] = &[3306, 5432, 6379, 11211, 8081, 4190, 7080, 8088];
+
+pub const BANDWIDTH_LIMIT_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Bandwidth limit exceeded</title></head><body><h1>Bandwidth limit exceeded</h1><p>This website has used its monthly bandwidth. It will be available again at the start of next month (UTC) or when the hosting administrator raises the limit.</p></body></html>";
+
+pub const ACCOUNT_PROBE_ROUTE: &str = "/.well-known/xpanel-provisioning";
+pub const ACCOUNT_PROBE_HOLD_SECONDS: u32 = 45;
+pub const ACCOUNT_PROBE_ASSET_DIR: &str = "/etc/xpanel/account-probe";
+pub const ACCOUNT_PROBE_ASSET: &str = "/etc/xpanel/account-probe/probe.php";
+pub const ACCOUNT_PROBE_RUNTIME: &str = "/run/xpanel-account-probe";
+
+pub const ACCOUNT_PAGE_ALIAS: &str = "/.xpanel-page";
+
+pub fn cert_paths(cert_id: &str) -> Result<(String, String)> {
+    let id = assert_id(cert_id, "certificate id")?;
+    Ok((
+        format!("{XP_SSL_DIR}/{id}/fullchain.pem"),
+        format!("{XP_SSL_DIR}/{id}/privkey.pem"),
+    ))
+}
+
+pub fn nginx_access_log(domain: &str) -> Result<String> {
+    let d = assert_domain_name(domain, "domain")?;
+    Ok(format!("{XP_NGINX_LOG_DIR}/{d}.access.log"))
+}
+
+pub fn nginx_error_log(domain: &str) -> Result<String> {
+    let d = assert_domain_name(domain, "domain")?;
+    Ok(format!("{XP_NGINX_LOG_DIR}/{d}.error.log"))
+}
+
+pub fn nginx_module_includes(os: &XpanelOsProfile) -> Vec<String> {
+    if os.family == OsFamily::Rhel {
+        vec!["/usr/share/nginx/modules/*.conf".to_string()]
+    } else {
+        vec![format!("{}/modules-enabled/*.conf", os.paths.nginx_root)]
+    }
+}
+
+pub fn system_php_lib_dir(os: &XpanelOsProfile) -> &'static str {
+    if os.family == OsFamily::Rhel {
+        "/usr/share/pear"
+    } else {
+        "/usr/share/php"
+    }
+}
+
+pub fn indent_lines(lines: &[String], n: usize) -> Vec<String> {
+    let pad = "    ".repeat(n);
+    lines
+        .iter()
+        .map(|l| {
+            if l.is_empty() {
+                l.clone()
+            } else {
+                format!("{pad}{l}")
+            }
+        })
+        .collect()
+}
+
+pub fn nginx_block(head: &str, body: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(body.len() + 2);
+    out.push(format!("{head} {{"));
+    out.extend(indent_lines(body, 1));
+    out.push("}".to_string());
+    out
+}
+
+// ---- Site grouping & TLS selection --------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct SiteGroup {
+    pub main: Domain,
+    pub aliases: Vec<Domain>,
+    pub names: Vec<String>,
+    pub wildcards: Vec<String>,
+    pub owners: BTreeMap<String, Domain>,
+}
+
+fn www_of(name: &str) -> Option<String> {
+    if name.starts_with("www.") {
+        return None;
+    }
+    let w = format!("www.{name}");
+    if is_domain_name(&w) { Some(w) } else { None }
+}
+
+fn names_for(d: &Domain, declared: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    let names = match www_of(&d.name) {
+        Some(w) if !declared.contains(&w) => vec![d.name.clone(), w],
+        _ => vec![d.name.clone()],
+    };
+    let wildcards = if d.wildcard {
+        vec![format!("*.{}", d.name)]
+    } else {
+        Vec::new()
+    };
+    (names, wildcards)
+}
+
+fn joins_parent(d: &Domain) -> bool {
+    d.kind == DomainKind::Alias && d.redirect.is_none() && !d.suspended
+}
+
+pub fn group_sites(account: &Account, domains: &[Domain]) -> Result<Vec<SiteGroup>> {
+    assert_account(account)?;
+    for d in domains {
+        assert_domain_belongs(account, d)?;
+    }
+    let mut by_id = BTreeMap::new();
+    for d in domains {
+        if by_id.contains_key(&d.id) {
+            return Err(invalid("domain id", &d.id, "is duplicated"));
+        }
+        by_id.insert(d.id.clone(), d);
+    }
+    let declared: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
+    let primary = domains
+        .iter()
+        .find(|d| d.kind == DomainKind::Primary)
+        .or_else(|| domains.iter().find(|d| d.name == account.primary_domain));
+
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: BTreeMap<String, SiteGroup> = BTreeMap::new();
+    for d in domains {
+        if joins_parent(d) {
+            continue;
+        }
+        let (names, wildcards) = names_for(d, &declared);
+        let mut owners = BTreeMap::new();
+        for n in names.iter().chain(wildcards.iter()) {
+            owners.insert(n.clone(), d.clone());
+        }
+        order.push(d.id.clone());
+        groups.insert(
+            d.id.clone(),
+            SiteGroup {
+                main: d.clone(),
+                aliases: Vec::new(),
+                names,
+                wildcards,
+                owners,
+            },
+        );
+    }
+    for d in domains {
+        if !joins_parent(d) {
+            continue;
+        }
+        let parent = match &d.parent_id {
+            Some(pid) => by_id.get(pid).copied(),
+            None => primary,
+        }
+        .ok_or_else(|| {
+            invalid(
+                "alias domain",
+                &d.name,
+                "has no parent domain in this account",
+            )
+        })?;
+        let g = groups.get_mut(&parent.id).ok_or_else(|| {
+            invalid(
+                "alias domain",
+                &d.name,
+                &format!("parent {} is itself an alias", parent.name),
+            )
+        })?;
+        let (names, wildcards) = names_for(d, &declared);
+        g.aliases.push(d.clone());
+        for n in names.iter().chain(wildcards.iter()) {
+            g.owners.insert(n.clone(), d.clone());
+        }
+        g.names.extend(names);
+        g.wildcards.extend(wildcards);
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::with_capacity(order.len());
+    for id in order {
+        let g = groups.remove(&id).unwrap();
+        for n in g.names.iter().chain(g.wildcards.iter()) {
+            if !seen.insert(n.clone()) {
+                return Err(invalid("server name", n, "is used by more than one site"));
+            }
+        }
+        result.push(g);
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteMode {
+    Suspended,
+    Redirect,
+    Backend,
+    Upstream,
+}
+
+pub fn is_site_suspended(account: &Account, d: &Domain, now_ms: Option<i64>) -> bool {
+    if account.status != AccountStatus::Active || d.suspended {
+        return true;
+    }
+    if let Some(exp) = &d.expires_at {
+        let now = now_ms.unwrap_or_else(now_epoch_millis);
+        !matches!(parse_iso_millis(exp), Some(at) if at > now)
+    } else {
+        false
+    }
+}
+
+pub fn site_mode(account: &Account, d: &Domain, now_ms: Option<i64>) -> SiteMode {
+    if is_site_suspended(account, d, now_ms) {
+        return SiteMode::Suspended;
+    }
+    if d.redirect.is_some() {
+        return SiteMode::Redirect;
+    }
+    match d.site_type {
+        SiteType::Php | SiteType::Static => SiteMode::Backend,
+        SiteType::Proxy | SiteType::Node | SiteType::Python => SiteMode::Upstream,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpstreamPolicy {
+    pub allow_private_upstreams: bool,
+    pub reserved_ports: Vec<u16>,
+}
+
+pub fn site_upstream(
+    d: &Domain,
+    settings: &ServerSettings,
+    policy: &UpstreamPolicy,
+) -> Result<Upstream> {
+    let raw = d
+        .upstream
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            invalid(
+                "upstream",
+                "",
+                &format!("{:?} site {} needs an upstream", d.site_type, d.name),
+            )
+        })?;
+    let u = parse_upstream(raw, "upstream")?;
+    if u.address_class == UpstreamAddressClass::Forbidden {
+        return Err(invalid(
+            "upstream",
+            raw,
+            "targets a forbidden address range",
+        ));
+    }
+    if d.site_type != SiteType::Proxy && u.address_class != UpstreamAddressClass::Loopback {
+        return Err(invalid(
+            "upstream",
+            raw,
+            &format!("{:?} apps must listen on loopback", d.site_type),
+        ));
+    }
+    if u.address_class == UpstreamAddressClass::Private && !policy.allow_private_upstreams {
+        return Err(invalid("upstream", raw, "targets a private address range"));
+    }
+    if u.address_class == UpstreamAddressClass::Loopback {
+        let backend_p = assert_backend_port(settings)?;
+        let is_reserved = u.port == backend_p
+            || u.port == settings.backend_tls_port
+            || u.port == settings.panel_port
+            || u.port == settings.ssh_port
+            || MANAGEMENT_PUBLIC_PORTS.contains(&u.port)
+            || MANAGEMENT_BACKEND_PORTS.contains(&u.port)
+            || LOCAL_SERVICE_PORTS.contains(&u.port)
+            || policy.reserved_ports.contains(&u.port);
+        if is_reserved {
+            return Err(invalid("upstream", raw, "targets a reserved local port"));
+        }
+        if u.port < 1024 {
+            return Err(invalid(
+                "upstream",
+                raw,
+                "loopback apps must use an unprivileged port",
+            ));
+        }
+    }
+    Ok(u)
+}
+
+pub fn cert_covers(cert: &Certificate, host: &str) -> bool {
+    let host_l = host.to_ascii_lowercase();
+    cert.names.iter().any(|pattern| {
+        let p = pattern.to_ascii_lowercase();
+        if p == host_l {
+            return true;
+        }
+        let Some(rest_p) = p.strip_prefix("*.") else {
+            return false;
+        };
+        if let Some(dot) = host_l.find('.') {
+            dot > 0 && &host_l[dot + 1..] == rest_p
+        } else {
+            false
+        }
+    })
+}
+
+pub fn cert_for_name<'a>(
+    host: &str,
+    owner: &Domain,
+    main: &Domain,
+    certs: &'a [Certificate],
+) -> Option<&'a Certificate> {
+    for id_opt in [&owner.certificate_id, &main.certificate_id] {
+        if let Some(id) = id_opt
+            && let Some(c) = certs.iter().find(|x| &x.id == id)
+            && cert_covers(c, host)
+        {
+            return Some(c);
+        }
+    }
+    certs.iter().find(|c| cert_covers(c, host))
+}
+
+pub fn resolve_domain_effective_ips(
+    domain: &Domain,
+    account: &Account,
+) -> (String, Option<String>) {
+    let v4 = domain.ipv4.as_deref().unwrap_or(&account.ipv4).to_string();
+    let v6 = domain.ipv6.clone().or_else(|| account.ipv6.clone());
+    (v4, v6)
+}
+
+// ---- Trusted proxies ----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedProxyPolicy {
+    pub cidrs: Vec<String>,
+    pub header: String,
+}
+
+impl Default for TrustedProxyPolicy {
+    fn default() -> Self {
+        Self {
+            cidrs: Vec::new(),
+            header: "X-Forwarded-For".to_string(),
+        }
+    }
+}
+
+pub fn parse_trusted_proxy_policy(
+    policy: &TrustedProxyPolicy,
+    local_addresses: &[String],
+) -> Result<TrustedProxyPolicy> {
+    if policy.header != "X-Forwarded-For" || policy.cidrs.len() > 32 {
+        return Err(XpanelError::new(
+            ErrorCode::Validation,
+            "exactly cidrs (at most 32) and header X-Forwarded-For are required",
+        ));
+    }
+    const FORBIDDEN_NETS: &[&str] = &[
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+        "::/128",
+        "::1/128",
+        "64:ff9b::/96",
+        "100::/64",
+        "fc00::/7",
+        "fe80::/10",
+        "ff00::/8",
+    ];
+    let global_v6 = parse_cidr_strict("2000::/3", "trusted proxy")?;
+    let mut nets = Vec::with_capacity(policy.cidrs.len());
+    for raw in &policy.cidrs {
+        if raw.len() > 64 || !raw.contains('/') || raw.trim() != raw {
+            return Err(XpanelError::new(
+                ErrorCode::Validation,
+                "each proxy must be an explicit canonical CIDR",
+            ));
+        }
+        let parsed = parse_cidr_strict(raw, "trusted proxy")?;
+        if format_cidr(parsed) != *raw {
+            return Err(XpanelError::new(
+                ErrorCode::Validation,
+                "each proxy must be an explicit canonical CIDR with zero host bits",
+            ));
+        }
+        let too_broad = match parsed.version {
+            crate::validate::IpVersion::V4 => parsed.prefix < 16,
+            crate::validate::IpVersion::V6 => {
+                parsed.prefix < 32 || !cidr_contains(global_v6, parsed.ip())
+            }
+        };
+        let overlaps_forbidden = FORBIDDEN_NETS.iter().any(|f| {
+            let fn_ = parse_cidr_strict(f, "forbidden").unwrap();
+            fn_.version == parsed.version
+                && (cidr_contains(fn_, parsed.ip()) || cidr_contains(parsed, fn_.ip()))
+        });
+        if too_broad || overlaps_forbidden {
+            return Err(XpanelError::new(
+                ErrorCode::Validation,
+                "local, private, shared, multicast and overly broad networks cannot be trusted",
+            ));
+        }
+        nets.push(parsed);
+    }
+    for local_raw in local_addresses {
+        let local = parse_ip(local_raw).ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                "local interface inventory could not be verified",
+            )
+        })?;
+        if nets.iter().any(|n| cidr_contains(*n, local)) {
+            return Err(XpanelError::new(
+                ErrorCode::Validation,
+                "a trusted proxy range cannot include a local interface",
+            ));
+        }
+    }
+    for i in 0..nets.len() {
+        for j in 0..i {
+            if nets[i].version == nets[j].version
+                && (cidr_contains(nets[i], nets[j].ip()) || cidr_contains(nets[j], nets[i].ip()))
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    "trusted proxy ranges must be distinct and non-overlapping",
+                ));
+            }
+        }
+    }
+    let mut cidrs: Vec<String> = nets.into_iter().map(format_cidr).collect();
+    cidrs.sort();
+    Ok(TrustedProxyPolicy {
+        cidrs,
+        header: "X-Forwarded-For".to_string(),
+    })
+}
+
+pub fn render_trusted_proxy_real_ip(policy: &TrustedProxyPolicy) -> Result<String> {
+    let checked = parse_trusted_proxy_policy(policy, &[])?;
+    if checked.cidrs.is_empty() {
+        Ok("# real client IP: TCP peer (no trusted proxies configured)\n".to_string())
+    } else {
+        let mut lines: Vec<String> = checked
+            .cidrs
+            .iter()
+            .map(|c| format!("set_real_ip_from {c};"))
+            .collect();
+        lines.push("real_ip_header X-Forwarded-For;".to_string());
+        lines.push("real_ip_recursive off;".to_string());
+        lines.push(String::new());
+        Ok(lines.join("\n"))
+    }
+}
+
+// ---- WAF & ModSecurity --------------------------------------------------------------------------
+
+pub fn site_zone_id(site_name: &str) -> String {
+    sha256_hex(site_name.as_bytes())[..12].to_string()
+}
+
+pub fn modsec_rule_problem(text: &str) -> Option<&'static str> {
+    if text
+        .replace("\r\n", "\n")
+        .chars()
+        .any(|c| matches!(c, '\u{0000}'..='\u{0008}' | '\u{000b}'..='\u{001f}' | '\u{007f}'))
+    {
+        return Some("control_characters");
+    }
+    static FORBIDDEN_RE: OnceLock<Regex> = OnceLock::new();
+    let fre = FORBIDDEN_RE.get_or_init(|| {
+        Regex::new(r"(?im)\bexec:|@inspectFile\b|\bSec(?:RuleScript|RemoteRules\w*|AuditLog\w*|DebugLog\w*|DataDir|TmpDir|UploadDir|GeoLookupDb|GsbLookupDb|Unicode\w*|ChrootDir|Guardian\w*)\b|^\s*Include\b").unwrap()
+    });
+    if fre.is_match(text) {
+        return Some("forbidden_directive");
+    }
+    static DIR_RE: OnceLock<Regex> = OnceLock::new();
+    let dre = DIR_RE.get_or_init(|| {
+        Regex::new(r"^Sec(?:Rule|Action|Marker|ComponentSignature|DefaultAction|CollectionTimeout|RuleRemoveBy(?:Id|Tag|Msg)|RuleUpdate(?:ActionById|TargetBy(?:Id|Tag|Msg)))(?:\s|$)").unwrap()
+    });
+    let mut continued = false;
+    for raw in text.split('\n') {
+        let line = raw.trim();
+        if !continued && !line.is_empty() && !line.starts_with('#') && !dre.is_match(line) {
+            return Some("unsupported_directive");
+        }
+        continued = line.ends_with('\\');
+    }
+    None
+}
+
+pub fn modsec_rule_ids(text: &str) -> Vec<u32> {
+    static ID_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ID_RE.get_or_init(|| Regex::new(r"\bid:'?(\d{1,9})").unwrap());
+    re.captures_iter(text)
+        .filter_map(|c| c[1].parse::<u32>().ok())
+        .collect()
+}
+
+fn safe_rule_file(name: &str) -> Result<&str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if RE
+        .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").unwrap())
+        .is_match(name)
+    {
+        Ok(name)
+    } else {
+        Err(invalid(
+            "ModSecurity rule file",
+            name,
+            "must be one file name",
+        ))
+    }
+}
+
+fn unique_cidrs(what: &str, v: &[String]) -> Result<Vec<String>> {
+    if v.len() > 5000 {
+        return Err(invalid(
+            what,
+            &v.len().to_string(),
+            "more than 5000 entries",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in v {
+        let formatted = format_cidr(parse_cidr_strict(item, what)?);
+        if seen.insert(formatted.clone()) {
+            out.push(formatted);
+        }
+    }
+    Ok(out)
+}
+
+fn unique_regexes(what: &str, v: &[String]) -> Result<Vec<String>> {
+    if v.len() > 5000 {
+        return Err(invalid(
+            what,
+            &v.len().to_string(),
+            "more than 5000 entries",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in v {
+        let r = assert_regex(item, what)?;
+        if seen.insert(r.to_string()) {
+            out.push(r.to_string());
+        }
+    }
+    Ok(out)
+}
+
+pub fn render_waf_http(
+    policy: Option<&WafGlobalPolicy>,
+    modsec: Option<&ModsecuritySettings>,
+) -> Result<String> {
+    let default_p = WafGlobalPolicy::default();
+    let p = policy.unwrap_or(&default_p);
+    let trusted = unique_cidrs("trusted IP", &p.trusted_ips)?;
+    let ips = unique_cidrs("denied IP", &p.deny_ips)?;
+    let uas = unique_regexes("denied user agent", &p.deny_user_agents)?;
+    let paths = unique_regexes("denied path", &p.deny_paths)?;
+
+    let mut lines = vec![
+        "# xPanel WAF: server-wide lists".to_string(),
+        "limit_req_status 429;".to_string(),
+        "limit_conn_status 429;".to_string(),
+    ];
+    let mut trusted_body = vec!["default 0;".to_string()];
+    trusted_body.extend(trusted.iter().map(|ip| format!("{ip} 1;")));
+    lines.extend(nginx_block("geo $xpanel_waf_trusted", &trusted_body));
+    lines.extend(nginx_block(
+        "map $xpanel_waf_trusted $xpanel_waf_key",
+        &[
+            "1 \"\";".to_string(),
+            "default $binary_remote_addr;".to_string(),
+        ],
+    ));
+    let mut deny_ip_body = vec!["default 0;".to_string()];
+    deny_ip_body.extend(ips.iter().map(|ip| format!("{ip} 1;")));
+    lines.extend(nginx_block("geo $xpanel_waf_deny_ip", &deny_ip_body));
+
+    let mut deny_ua_body = vec!["default 0;".to_string()];
+    for r in &uas {
+        deny_ua_body.push(format!(
+            "{} 1;",
+            nginx_regex_quote(&format!("~*{r}"), "nginx pattern")?
+        ));
+    }
+    lines.extend(nginx_block(
+        "map $http_user_agent $xpanel_waf_deny_ua",
+        &deny_ua_body,
+    ));
+
+    let mut deny_path_body = vec!["default 0;".to_string()];
+    for r in &paths {
+        deny_path_body.push(format!(
+            "{} 1;",
+            nginx_regex_quote(&format!("~{r}"), "nginx pattern")?
+        ));
+    }
+    lines.extend(nginx_block(
+        "map $uri $xpanel_waf_deny_path",
+        &deny_path_body,
+    ));
+
+    if let Some(m) = modsec {
+        assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
+        if let Some(crs) = &m.crs_dir {
+            assert_safe_abs_path(crs, "OWASP CRS directory")?;
+        }
+        lines.push("modsecurity on;".to_string());
+        lines.push(format!("modsecurity_rules_file {MODSEC_MAIN_PATH};"));
+    }
+    Ok(format!("{}\n", lines.join("\n")))
+}
+
+pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> {
+    assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
+    if let Some(crs) = &m.crs_dir {
+        assert_safe_abs_path(crs, "OWASP CRS directory")?;
+    }
+    let mut lines = vec![
+        "# Managed by xPanel: ModSecurity rules for Nginx".to_string(),
+        format!("Include {}", m.engine_conf),
+    ];
+    match m.rule_engine {
+        Some(ModsecurityRuleEngine::On) => lines.push("SecRuleEngine On".to_string()),
+        Some(ModsecurityRuleEngine::DetectionOnly) => {
+            lines.push("SecRuleEngine DetectionOnly".to_string())
+        }
+        None => {}
+    }
+    lines.extend([
+        "SecAuditEngine RelevantOnly".to_string(),
+        "SecAuditLogType Serial".to_string(),
+        "SecAuditLogFormat JSON".to_string(),
+        "SecAuditLogParts ABHZ".to_string(),
+        format!("SecAuditLog {MODSEC_AUDIT_LOG}"),
+    ]);
+    if let Some(crs) = &m.crs_dir {
+        lines.push(format!(
+            "Include {}",
+            assert_include_glob(&format!("{crs}/crs-setup.conf"), "include path")?
+        ));
+        if let Some(files) = &m.crs_files {
+            for name in files {
+                let sf = safe_rule_file(name)?;
+                lines.push(format!(
+                    "Include {}",
+                    assert_include_glob(&format!("{crs}/rules/{sf}"), "include path")?
+                ));
+            }
+        } else {
+            lines.push(format!(
+                "Include {}",
+                assert_include_glob(&format!("{crs}/rules/*.conf"), "include path")?
+            ));
+        }
+    }
+    if let Some(vendors) = &m.vendor_files {
+        for vf in vendors {
+            let v = safe_rule_file(&vf.vendor)?;
+            let f = safe_rule_file(&vf.file)?;
+            lines.push(format!(
+                "Include {}",
+                assert_include_glob(&format!("{MODSEC_VENDOR_DIR}/{v}/{f}"), "include path")?
+            ));
+        }
+    }
+    if m.custom_rules.as_ref().is_some_and(|r| !r.is_empty()) {
+        lines.push(format!("Include {MODSEC_CUSTOM_RULES_PATH}"));
+    }
+    Ok(RenderedFile {
+        path: MODSEC_MAIN_PATH.to_string(),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    })
+}
+
+pub fn render_modsecurity_custom_rules(rules: &[String]) -> Result<Option<RenderedFile>> {
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    for rule in rules {
+        if let Some(problem) = modsec_rule_problem(rule) {
+            return Err(invalid("ModSecurity rule", problem, "is not accepted"));
+        }
+    }
+    let mut lines = vec!["# Managed by xPanel: deployed custom rules".to_string()];
+    lines.extend(rules.iter().cloned());
+    lines.push(String::new());
+    Ok(Some(RenderedFile {
+        path: MODSEC_CUSTOM_RULES_PATH.to_string(),
+        content: lines.join("\n"),
+        mode: 0o644,
+    }))
+}
+
+pub struct WafSiteRender {
+    pub http: Vec<String>,
+    pub server: Vec<String>,
+}
+
+pub fn render_waf_site(
+    site_name: &str,
+    policy: Option<&WafSitePolicy>,
+    default_body_mb: Limit,
+    modsecurity_present: bool,
+    deny_status: u16,
+) -> Result<WafSiteRender> {
+    if deny_status != 403 && deny_status != 444 {
+        return Err(invalid(
+            "denied response",
+            &deny_status.to_string(),
+            "must be 403 or 444",
+        ));
+    }
+    let default_p = WafSitePolicy::default();
+    let p = policy.unwrap_or(&default_p);
+    let mut server = vec![
+        format!("if ($xpanel_waf_deny_ip) {{ return {deny_status}; }}"),
+        format!("if ($xpanel_waf_deny_ua) {{ return {deny_status}; }}"),
+        format!("if ($xpanel_waf_deny_path) {{ return {deny_status}; }}"),
+    ];
+    let mut http = Vec::new();
+    let enabled = p.enabled != Some(false);
+    let body = if enabled {
+        p.max_body_mb.unwrap_or(default_body_mb)
+    } else {
+        default_body_mb
+    };
+    if enabled {
+        let id = site_zone_id(site_name);
+        for ip in unique_cidrs("denied IP", &p.deny_ips)? {
+            server.push(format!("deny {ip};"));
+        }
+        for r in unique_regexes("denied user agent", &p.deny_user_agents)? {
+            server.push(format!(
+                "if ($http_user_agent ~* {}) {{ return {deny_status}; }}",
+                nginx_regex_quote(&r, "nginx pattern")?
+            ));
+        }
+        for r in unique_regexes("denied path", &p.deny_paths)? {
+            server.push(format!(
+                "if ($uri ~ {}) {{ return {deny_status}; }}",
+                nginx_regex_quote(&r, "nginx pattern")?
+            ));
+        }
+        if let Some(rl) = &p.rate_limit {
+            if rl.requests < 1 || rl.requests > 100_000 {
+                return Err(invalid(
+                    "rate limit",
+                    &rl.requests.to_string(),
+                    "must be within 1..100000",
+                ));
+            }
+            if rl.burst > 100_000 {
+                return Err(invalid(
+                    "rate limit burst",
+                    &rl.burst.to_string(),
+                    "must be within 0..100000",
+                ));
+            }
+            let per = match rl.per {
+                RatePer::Second => "s",
+                RatePer::Minute => "m",
+            };
+            http.push(format!(
+                "limit_req_zone $xpanel_waf_key zone=xpw_r_{id}:1m rate={}r/{per};",
+                rl.requests
+            ));
+            let nodelay = if rl.nodelay == Some(false) {
+                ""
+            } else {
+                " nodelay"
+            };
+            server.push(format!(
+                "limit_req zone=xpw_r_{id} burst={}{nodelay};",
+                rl.burst
+            ));
+        }
+        if let Some(conn) = p.conn_limit {
+            if !(1..=100_000).contains(&conn) {
+                return Err(invalid(
+                    "connection limit",
+                    &conn.to_string(),
+                    "must be within 1..100000",
+                ));
+            }
+            http.push(format!(
+                "limit_conn_zone $xpanel_waf_key zone=xpw_c_{id}:1m;"
+            ));
+            server.push(format!("limit_conn xpw_c_{id} {conn};"));
+        }
+    }
+    let body_size = match body {
+        Limit::Unlimited => "0".to_string(),
+        Limit::Bounded(mb) => {
+            if !(1..=102_400).contains(&mb) {
+                return Err(invalid(
+                    "client_max_body_size (MB)",
+                    &mb.to_string(),
+                    "must be within 1..102400",
+                ));
+            }
+            format!("{mb}m")
+        }
+    };
+    server.push(format!("client_max_body_size {body_size};"));
+    if modsecurity_present && p.modsecurity == Some(false) {
+        server.push("modsecurity off;".to_string());
+    }
+    Ok(WafSiteRender { http, server })
+}
+
+// ---- Account pages, site edge, account edge, autoconfig, probe ----------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountPageKind {
+    Default,
+    Suspended,
+}
+
+pub fn account_page_dir(kind: AccountPageKind, scope: Option<&str>) -> Result<String> {
+    let base = match kind {
+        AccountPageKind::Default => XP_DEFAULT_SITE_DIR,
+        AccountPageKind::Suspended => XP_SUSPENDED_DIR,
+    };
+    match scope {
+        None | Some("") => Ok(base.to_string()),
+        Some(s) => {
+            static SCOPE_RE: OnceLock<Regex> = OnceLock::new();
+            if !SCOPE_RE
+                .get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,99}$").unwrap())
+                .is_match(s)
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    "invalid account page scope",
+                ));
+            }
+            Ok(format!("{base}/{s}"))
+        }
+    }
+}
+
+pub fn render_account_edge_server(
+    policy: Option<&AccountEdgePolicyExt>,
+    cache: bool,
+) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let deny = policy.map(|p| p.deny.as_slice()).unwrap_or(&[]);
+    if deny.len() > 1000 {
+        return Err(invalid(
+            "blocked addresses",
+            &deny.len().to_string(),
+            "more than 1000 entries",
+        ));
+    }
+    for entry in deny {
+        let c = parse_cidr_strict(entry, "blocked address")?;
+        out.push(format!("deny {};", format_cidr(c)));
+    }
+    let epoch = policy.and_then(|p| p.cache_epoch.as_deref());
+    if let Some(ep) = epoch {
+        static EPOCH_RE: OnceLock<Regex> = OnceLock::new();
+        if !EPOCH_RE
+            .get_or_init(|| Regex::new(r"^[a-z0-9]{1,16}$").unwrap())
+            .is_match(ep)
+        {
+            return Err(invalid(
+                "cache epoch",
+                ep,
+                "must be 1-16 lowercase letters or digits",
+            ));
+        }
+    }
+    let epoch_val = epoch.map(|e| format!("{e}:")).unwrap_or_default();
+    out.push(format!("set $xpanel_cache_epoch \"{epoch_val}\";"));
+    if !cache {
+        out.push("add_header X-Cache-Status BYPASS always;".to_string());
+    }
+    Ok(out)
+}
+
+fn regex_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if ".*+?^${}()|[]\\".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub struct SiteEdgeRender {
+    pub http: Vec<String>,
+    pub server: Vec<String>,
+    pub log_format: &'static str,
+}
+
+pub fn render_site_edge(domain: &Domain, serving: bool) -> Result<SiteEdgeRender> {
+    let site = match &domain.site {
+        Some(s) => assert_site_options(s)?,
+        None => SiteOptions::default(),
+    };
+    let mut http = Vec::new();
+    let has_settled = domain.expires_at.is_some()
+        || !matches!(domain.path_quota_mb, Limit::Unlimited)
+        || domain.site.is_some();
+    if has_settled {
+        let settled_json = serde_json::json!([
+            domain.expires_at,
+            match domain.path_quota_mb {
+                Limit::Unlimited => serde_json::Value::Null,
+                Limit::Bounded(n) => serde_json::Value::Number(n.into()),
+            },
+            domain.site
+        ]);
+        let hash = &sha256_hex(settled_json.to_string().as_bytes())[..16];
+        http.push(format!("# site settings {hash}"));
+    }
+    let mut server = Vec::new();
+    if serving {
+        if let Some(rules) = &site.deny_rules {
+            for r in rules {
+                let dir_pat = if r.directory == "/" {
+                    String::new()
+                } else {
+                    regex_literal(&r.directory)
+                };
+                let pat = format!(
+                    "^{dir_pat}/(?:.*/)?[^/]*\\.(?:{})(?:/|$)",
+                    r.extensions.join("|")
+                );
+                server.push(format!(
+                    "if ($uri ~* {}) {{ return 403; }}",
+                    nginx_regex_quote(&pat, "nginx pattern")?
+                ));
+            }
+        }
+        if let Some(limits) = &site.traffic {
+            let id = site_zone_id(&domain.name);
+            server.push("limit_conn_status 503;".to_string());
+            if let Some(sc) = limits.site_connections {
+                http.push(format!("limit_conn_zone $hostname zone=xps_s_{id}:1m;"));
+                server.push(format!("limit_conn xps_s_{id} {sc};"));
+            }
+            if let Some(ic) = limits.ip_connections {
+                http.push(format!(
+                    "limit_conn_zone $xpanel_waf_key zone=xps_i_{id}:1m;"
+                ));
+                server.push(format!("limit_conn xps_i_{id} {ic};"));
+            }
+            if let Some(rate) = limits.rate_kb_per_connection {
+                server.push(format!("limit_rate {rate}k;"));
+            }
+        }
+    }
+    let log_format = if site.visitor_log_off == Some(true) {
+        "xpanel_usage"
+    } else {
+        "xpanel_metrics"
+    };
+    Ok(SiteEdgeRender {
+        http,
+        server,
+        log_format,
+    })
+}
+
+pub fn account_probe_paths(account: &Account) -> Result<(String, String)> {
+    let runtime = format!("{ACCOUNT_PROBE_RUNTIME}/{}", account.uid);
+    let target = format!("{}/.xpanel-probe", account.home);
+    Ok((runtime, target))
+}
+
+pub fn account_probe_nginx_location(account: &Account) -> Result<Vec<String>> {
+    let (runtime, _) = account_probe_paths(account)?;
+    Ok(vec![
+        format!("location = {ACCOUNT_PROBE_ROUTE} {{"),
+        "    access_log off;".to_string(),
+        "    gzip off;".to_string(),
+        "    fastcgi_buffering off;".to_string(),
+        "    fastcgi_request_buffering off;".to_string(),
+        "    fastcgi_keep_conn off;".to_string(),
+        "    fastcgi_pass_request_headers off;".to_string(),
+        "    fastcgi_connect_timeout 2s;".to_string(),
+        format!(
+            "    fastcgi_read_timeout {}s;",
+            ACCOUNT_PROBE_HOLD_SECONDS + 5
+        ),
+        "    fastcgi_send_timeout 5s;".to_string(),
+        "    fastcgi_param REQUEST_METHOD $request_method;".to_string(),
+        "    fastcgi_param SCRIPT_NAME $uri;".to_string(),
+        "    fastcgi_param REQUEST_URI $request_uri;".to_string(),
+        "    fastcgi_param SERVER_NAME $server_name;".to_string(),
+        "    fastcgi_param HTTP_HOST $host;".to_string(),
+        "    fastcgi_param CONTENT_LENGTH $content_length;".to_string(),
+        "    fastcgi_param HTTP_X_XPANEL_PROBE_ADMISSION $http_x_xpanel_probe_admission;"
+            .to_string(),
+        format!("    fastcgi_pass unix:{runtime}/ingress.sock;"),
+        "}".to_string(),
+    ])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAutoconfigOption {
+    pub hostname: String,
+    pub domains: Vec<String>,
+}
+
+pub fn render_autoconfig_xml(option: &MailAutoconfigOption) -> Result<String> {
+    let host = normalize_hostname(&option.hostname, "mail hostname")?;
+    if option.domains.is_empty() {
+        return Err(invalid("mail domains", "", "need at least one domain"));
+    }
+    let mut domains = Vec::with_capacity(option.domains.len());
+    for d in &option.domains {
+        domains.push(normalize_hostname(d, "mail domain")?);
+    }
+    let dom_xml: String = domains
+        .iter()
+        .map(|n| format!("<domain>{n}</domain>"))
+        .collect();
+    let incoming = [
+        ("993", "SSL"),
+        ("143", "STARTTLS"),
+    ]
+    .iter()
+    .map(|(port, sec)| {
+        format!(
+            "<incomingServer type=\"imap\"><hostname>{host}</hostname><port>{port}</port><socketType>{sec}</socketType><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username></incomingServer>"
+        )
+    })
+    .collect::<String>();
+    let outgoing = [
+        ("465", "SSL"),
+        ("587", "STARTTLS"),
+    ]
+    .iter()
+    .map(|(port, sec)| {
+        format!(
+            "<outgoingServer type=\"smtp\"><hostname>{host}</hostname><port>{port}</port><socketType>{sec}</socketType><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username></outgoingServer>"
+        )
+    })
+    .collect::<String>();
+
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><clientConfig version=\"1.1\"><emailProvider id=\"{0}\">{dom_xml}<displayName>{0}</displayName><displayShortName>{0}</displayShortName>{incoming}{outgoing}</emailProvider></clientConfig>",
+        domains[0]
+    ))
+}
+
+pub fn render_autodiscover_xml(option: &MailAutoconfigOption) -> Result<String> {
+    let host = normalize_hostname(&option.hostname, "mail hostname")?;
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><Autodiscover xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006\"><Response xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a\"><Account><AccountType>email</AccountType><Action>settings</Action><Protocol><Type>IMAP</Type><Server>{host}</Server><Port>993</Port><DomainRequired>off</DomainRequired><SPA>off</SPA><SSL>on</SSL><AuthRequired>on</AuthRequired></Protocol><Protocol><Type>SMTP</Type><Server>{host}</Server><Port>465</Port><DomainRequired>off</DomainRequired><SPA>off</SPA><SSL>on</SSL><AuthRequired>on</AuthRequired><UsePOPAuth>on</UsePOPAuth><SMTPLast>off</SMTPLast></Protocol></Account></Response></Autodiscover>"
+    ))
+}
+
+fn autoconfig_doc_location(head: &str, xml: &str) -> Result<Vec<String>> {
+    Ok(nginx_block(
+        head,
+        &[
+            "default_type application/xml;".to_string(),
+            "add_header Cache-Control \"no-cache\" always;".to_string(),
+            format!("return 200 {};", nginx_quote(xml, "mail client document")?),
+        ],
+    ))
+}
+
+pub fn mail_autoconfig_locations(
+    option: Option<&MailAutoconfigOption>,
+    group: &SiteGroup,
+) -> Result<Vec<String>> {
+    let Some(opt) = option else {
+        return Ok(Vec::new());
+    };
+    let has_mine = std::iter::once(&group.main)
+        .chain(group.aliases.iter())
+        .any(|d| opt.domains.contains(&d.name));
+    if !has_mine {
+        return Ok(Vec::new());
+    }
+    let mut out = autoconfig_doc_location(
+        "location = /.well-known/autoconfig/mail/config-v1.1.xml",
+        &render_autoconfig_xml(opt)?,
+    )?;
+    out.extend(autoconfig_doc_location(
+        "location ~* ^/autodiscover/autodiscover\\.xml$",
+        &render_autodiscover_xml(opt)?,
+    )?);
+    Ok(out)
+}
+
+// ---- NGINX Main ---------------------------------------------------------------------------------
+
+const METRICS_FORMAT: &[&str] = &[
+    "'{\"time\":\"$time_iso8601\",\"host\":\"$host\",\"ip\":\"$remote_addr\",\"method\":\"$request_method\",'",
+    "'\"uri\":\"$request_uri\",\"status\":$status,\"body_bytes\":$body_bytes_sent,\"bytes\":$bytes_sent,'",
+    "'\"request_bytes\":$request_length,\"request_time\":$request_time,'",
+    "'\"scheme\":\"$scheme\",\"protocol\":\"$server_protocol\",'",
+    "'\"upstream_time\":\"$upstream_response_time\",\"cache\":\"$upstream_cache_status\",'",
+    "'\"referer\":\"$http_referer\",\"agent\":\"$http_user_agent\"}'",
+];
+
+const USAGE_FORMAT: &[&str] = &[
+    "'{\"time\":\"$time_iso8601\",\"host\":\"$host\",\"ip\":\"-\",\"method\":\"-\",'",
+    "'\"uri\":\"-\",\"status\":$status,\"body_bytes\":$body_bytes_sent,\"bytes\":$bytes_sent,'",
+    "'\"request_bytes\":$request_length,\"request_time\":$request_time,'",
+    "'\"scheme\":\"$scheme\",\"protocol\":\"$server_protocol\",'",
+    "'\"upstream_time\":\"$upstream_response_time\",\"cache\":\"$upstream_cache_status\",'",
+    "'\"referer\":\"\",\"agent\":\"\"}'",
+];
+
+pub fn render_nginx_main(
+    settings: &ServerSettings,
+    os: &XpanelOsProfile,
+    trusted_proxy_policy: Option<&TrustedProxyPolicy>,
+    edge: Option<&EdgeExtras>,
+) -> Result<RenderedFile> {
+    let n = crate::validate::validate_nginx_workers(&settings.nginx)?;
+    let w = assert_web_directives(settings)?;
+    let e = edge.cloned().unwrap_or_default();
+    if e.trusted_proxies.is_some() || e.real_ip_header.is_some() {
+        return Err(invalid(
+            "real IP authority",
+            "unsupported top-level edge extras",
+            "use the guarded canonical trusted proxy policy",
+        ));
+    }
+    let user = assert_system_user(&os.paths.nginx_user, "nginx user")?;
+    let root = assert_safe_abs_path(&os.paths.nginx_root, "nginx root")?;
+    let vhost_dir = assert_safe_abs_path(&os.paths.nginx_vhost_dir, "nginx vhost dir")?;
+
+    let raw_modules = e
+        .nginx_module_includes
+        .clone()
+        .unwrap_or_else(|| nginx_module_includes(os));
+    let mut modules = Vec::with_capacity(raw_modules.len());
+    for m in &raw_modules {
+        modules.push(assert_include_glob(m, "nginx module include")?.to_string());
+    }
+    let cache_mb = e.proxy_cache_max_mb.unwrap_or(1024);
+    if !(16..=1_048_576).contains(&cache_mb) {
+        return Err(invalid(
+            "proxy cache size (MB)",
+            &cache_mb.to_string(),
+            "must be within 16..1048576",
+        ));
+    }
+
+    let default_tp = TrustedProxyPolicy::default();
+    let real_ip_text = render_trusted_proxy_real_ip(trusted_proxy_policy.unwrap_or(&default_tp))?;
+    let waf_http = render_waf_http(e.waf.as_ref(), e.modsecurity.as_ref())?;
+
+    let mut http = vec![
+        format!("include {root}/mime.types;"),
+        "default_type application/octet-stream;".to_string(),
+        "server_tokens off;".to_string(),
+        "sendfile on;".to_string(),
+        "tcp_nopush on;".to_string(),
+        "tcp_nodelay on;".to_string(),
+        format!("keepalive_timeout {}s;", n.keepalive_timeout_sec),
+        "types_hash_max_size 4096;".to_string(),
+        "server_names_hash_bucket_size 512;".to_string(),
+        "server_names_hash_max_size 16384;".to_string(),
+        "variables_hash_max_size 2048;".to_string(),
+        "map_hash_bucket_size 128;".to_string(),
+        format!("client_max_body_size {}m;", w.client_max_body_mb),
+        String::new(),
+        "log_format xpanel_metrics escape=json".to_string(),
+    ];
+    let metrics_vec: Vec<String> = METRICS_FORMAT.iter().map(|s| (*s).to_string()).collect();
+    http.extend(indent_lines(&metrics_vec, 1));
+    http.push("    ;".to_string());
+    http.push("log_format xpanel_usage escape=json".to_string());
+    let usage_vec: Vec<String> = USAGE_FORMAT.iter().map(|s| (*s).to_string()).collect();
+    http.extend(indent_lines(&usage_vec, 1));
+    http.push("    ;".to_string());
+    http.push(format!(
+        "access_log {XP_NGINX_LOG_DIR}/access.log xpanel_metrics;"
+    ));
+    http.push(String::new());
+    http.extend(real_ip_text.trim_end().split('\n').map(|s| s.to_string()));
+    http.push(String::new());
+    let protos: Vec<&str> = w.tls_protocols.iter().map(|p| p.as_str()).collect();
+    http.push(format!("ssl_protocols {};", protos.join(" ")));
+    http.push(format!("ssl_ciphers {};", w.tls_ciphers));
+    http.extend([
+        "ssl_prefer_server_ciphers off;".to_string(),
+        "ssl_session_cache shared:xpanel_tls:32m;".to_string(),
+        "ssl_session_timeout 1d;".to_string(),
+        "ssl_session_tickets off;".to_string(),
+        String::new(),
+    ]);
+    if w.gzip.enabled {
+        http.extend([
+            "gzip on;".to_string(),
+            format!("gzip_comp_level {};", w.gzip.level),
+            "gzip_vary on;".to_string(),
+            "gzip_proxied any;".to_string(),
+            "gzip_min_length 1024;".to_string(),
+            "gzip_types text/plain text/css text/xml application/json application/javascript application/xml application/rss+xml image/svg+xml;".to_string(),
+        ]);
+    } else {
+        http.push("gzip off;".to_string());
+    }
+    http.extend([
+        String::new(),
+        "# responses only: Nginx never reads customer files".to_string(),
+        format!(
+            "proxy_cache_path {XP_NGINX_CACHE_DIR} levels=1:2 keys_zone=xpanel_cache:64m max_size={cache_mb}m inactive=60m use_temp_path=off;"
+        ),
+    ]);
+    http.extend(nginx_block(
+        "map $request_method $xpanel_nocache_method",
+        &[
+            "GET 0;".to_string(),
+            "HEAD 0;".to_string(),
+            "default 1;".to_string(),
+        ],
+    ));
+    http.extend(nginx_block(
+        "map $http_cookie $xpanel_nocache_cookie",
+        &["\"\" 0;".to_string(), "default 1;".to_string()],
+    ));
+    http.extend(nginx_block(
+        "map $http_upgrade $xpanel_connection",
+        &["\"\" close;".to_string(), "default upgrade;".to_string()],
+    ));
+    http.extend([
+        "proxy_http_version 1.1;".to_string(),
+        "proxy_connect_timeout 10s;".to_string(),
+        format!("proxy_send_timeout {}s;", w.timeout_sec),
+        format!("proxy_read_timeout {}s;", w.timeout_sec),
+        "proxy_buffers 16 16k;".to_string(),
+        "proxy_buffer_size 16k;".to_string(),
+        String::new(),
+    ]);
+    http.extend(waf_http.trim_end().split('\n').map(|s| s.to_string()));
+    http.push(String::new());
+    http.extend(include_lines("http", &w.includes.nginx_http));
+    let vhost_glob_raw = format!("{vhost_dir}/*.conf");
+    let vhost_glob = assert_include_glob(&vhost_glob_raw, "include path")?;
+    http.push(format!("include {vhost_glob};"));
+
+    let mut lines = vec![
+        "# Managed by xPanel. Changes are overwritten on the next config generation.".to_string(),
+        format!("user {user};"),
+        format!("worker_processes {};", n.worker_processes),
+        format!("worker_rlimit_nofile {};", n.worker_rlimit_nofile),
+        "pid /run/nginx.pid;".to_string(),
+        format!("error_log {XP_NGINX_LOG_DIR}/error.log warn;"),
+    ];
+    for m in modules {
+        lines.push(format!("include {m};"));
+    }
+    lines.push(String::new());
+    lines.extend(nginx_block(
+        "events",
+        &[
+            format!("worker_connections {};", n.worker_connections),
+            format!(
+                "multi_accept {};",
+                if n.multi_accept { "on" } else { "off" }
+            ),
+        ],
+    ));
+    lines.push(String::new());
+    lines.extend(nginx_block("http", &http));
+
+    Ok(RenderedFile {
+        path: format!("{root}/nginx.conf"),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    })
+}
+
+pub fn nginx_edge_dirs(os: &XpanelOsProfile) -> Result<Vec<HostAction>> {
+    let user = assert_system_user(&os.paths.nginx_user, "nginx user")?.to_string();
+    let cache_parent = XP_NGINX_CACHE_DIR
+        .rsplit_once('/')
+        .map(|(p, _)| p)
+        .unwrap_or("/var/cache");
+    let share_parent = XP_SUSPENDED_DIR
+        .rsplit_once('/')
+        .map(|(p, _)| p)
+        .unwrap_or("/usr/share");
+    Ok(vec![
+        HostAction::EnsureDir {
+            path: cache_parent.to_string(),
+            mode: 0o711,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+        HostAction::EnsureDir {
+            path: XP_NGINX_CACHE_DIR.to_string(),
+            mode: 0o700,
+            owner: user.clone(),
+            group: user.clone(),
+        },
+        HostAction::EnsureDir {
+            path: XP_NGINX_LOG_DIR.to_string(),
+            mode: 0o750,
+            owner: "root".to_string(),
+            group: user,
+        },
+        HostAction::EnsureDir {
+            path: XP_ACME_DIR.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+        HostAction::EnsureDir {
+            path: share_parent.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+        HostAction::EnsureDir {
+            path: XP_SUSPENDED_DIR.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+        HostAction::EnsureDir {
+            path: XP_DEFAULT_SITE_DIR.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
+    ])
+}
+
+pub fn nginx_config_test(os: &XpanelOsProfile) -> Result<ConfigTest> {
+    let root = assert_safe_abs_path(&os.paths.nginx_root, "nginx root")?;
+    let bin = assert_safe_abs_path(&os.bin.nginx, "nginx binary")?;
+    Ok(ConfigTest {
+        name: "nginx".to_string(),
+        argv: vec![
+            bin.to_string(),
+            "-t".to_string(),
+            "-q".to_string(),
+            "-c".to_string(),
+            format!("{root}/nginx.conf"),
+        ],
+    })
+}
+
+// ---- NGINX Sites & Default Site -----------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct AppRoute {
+    pub path: String,
+    pub socket: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PanelRedirect {
+    pub path: String,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SiteCompression {
+    pub mode: CompressionMode,
+    pub types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressionMode {
+    Disabled,
+    All,
+    Types,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxyRule {
+    pub path: String,
+    pub target: String,
+    pub options: ProxyOptions,
+    pub pinned_address: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxyProjectSite {
+    pub id: String,
+    pub name: String,
+    pub domains: Vec<String>,
+    pub rules: Vec<ProxyRule>,
+    pub cache: bool,
+    pub gzip: bool,
+    pub ssl_enabled: bool,
+    pub ssl_certificate_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NginxSiteOptions {
+    pub allow_private_upstreams: bool,
+    pub reserved_ports: Vec<u16>,
+    pub waf: BTreeMap<String, WafSitePolicy>,
+    pub cache: Option<bool>,
+    pub now_ms: Option<i64>,
+    pub app_routes: BTreeMap<String, Vec<AppRoute>>,
+    pub dedicated_addresses: BTreeSet<String>,
+    pub proxy_rules: BTreeMap<String, Vec<ProxyRule>>,
+    pub proxy_projects: Vec<ProxyProjectSite>,
+    pub loopback_port_sockets: BTreeMap<u16, String>,
+    pub account_edge: Option<AccountEdgePolicyExt>,
+    pub mail_autoconfig: Option<MailAutoconfigOption>,
+    pub cal_dav_names: Vec<String>,
+    pub compression: Option<SiteCompression>,
+    pub panel_redirects: Vec<PanelRedirect>,
+    pub page_scope: Option<String>,
+    pub edge: Option<EdgeExtras>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct BindSpec {
+    v4: Option<String>,
+    v6: Option<String>,
+    default4: bool,
+    default6: bool,
+}
+
+fn listen_lines(port: u16, e: &EdgeExtras, extra: &str, bind: Option<&BindSpec>) -> Vec<String> {
+    let h2 = if port == 443 && e.http2.unwrap_or(NginxHttp2Style::Listen) == NginxHttp2Style::Listen
+    {
+        " http2"
+    } else {
+        ""
+    };
+    let ssl = if port == 443 { " ssl" } else { "" };
+    let flag = |on: bool| if on { " default_server" } else { "" };
+    let v4_prefix = bind
+        .and_then(|b| b.v4.as_deref())
+        .map(|a| format!("{a}:"))
+        .unwrap_or_default();
+    let d4 = bind.map(|b| b.default4).unwrap_or(false);
+    let mut out = vec![format!(
+        "listen {v4_prefix}{port}{ssl}{h2}{extra}{};",
+        flag(d4)
+    )];
+    if e.ipv6 != Some(false) {
+        let v6_addr = bind.and_then(|b| b.v6.as_deref()).unwrap_or("::");
+        let d6 = bind.map(|b| b.default6).unwrap_or(false);
+        out.push(format!(
+            "listen [{v6_addr}]:{port}{ssl}{h2}{extra}{};",
+            flag(d6)
+        ));
+    }
+    if port == 443 && e.http2 == Some(NginxHttp2Style::Directive) {
+        out.push("http2 on;".to_string());
+    }
+    out
+}
+
+fn acme_location() -> Vec<String> {
+    nginx_block(
+        "location ^~ /.well-known/acme-challenge/",
+        &[
+            format!("alias {XP_ACME_DIR}/;"),
+            "default_type text/plain;".to_string(),
+        ],
+    )
+}
+
+fn suspended_locations(page_scope: Option<&str>) -> Result<Vec<String>> {
+    let dir = account_page_dir(AccountPageKind::Suspended, page_scope)?;
+    let mut out = vec!["error_page 404 503 /index.html;".to_string()];
+    out.extend(nginx_block(
+        "location = /index.html",
+        &[
+            format!("root {dir};"),
+            "internal;".to_string(),
+            "add_header Retry-After 3600 always;".to_string(),
+        ],
+    ));
+    out.extend(nginx_block("location /", &["return 503;".to_string()]));
+    Ok(out)
+}
+
+fn bandwidth_limit_locations() -> Result<Vec<String>> {
+    Ok(nginx_block(
+        "location /",
+        &[
+            "default_type text/html;".to_string(),
+            "add_header Cache-Control \"no-store\" always;".to_string(),
+            "add_header Retry-After 3600 always;".to_string(),
+            format!(
+                "return 503 {};",
+                nginx_quote(BANDWIDTH_LIMIT_PAGE, "nginx value")?
+            ),
+        ],
+    ))
+}
+
+struct ProxyTarget {
+    url: String,
+    tls: bool,
+    pre: Vec<String>,
+    options: Option<ProxyOptions>,
+    host: Option<String>,
+    ssl_name: Option<String>,
+}
+
+fn proxy_location(t: &ProxyTarget, cache: bool, at: &str) -> Result<Vec<String>> {
+    let mut body = t.pre.clone();
+    body.push(format!("proxy_pass {};", t.url));
+    if let Some(h) = &t.host {
+        body.push(format!("proxy_set_header Host {h};"));
+    } else if t
+        .options
+        .as_ref()
+        .is_some_and(|o| o.host_header == HostHeaderMode::Upstream)
+    {
+        body.push("proxy_set_header Host $proxy_host;".to_string());
+    } else {
+        body.push("proxy_set_header Host $host;".to_string());
+    }
+    body.extend([
+        "proxy_set_header X-Real-IP $remote_addr;".to_string(),
+        "proxy_set_header X-Forwarded-For $remote_addr;".to_string(),
+        "proxy_set_header Forwarded \"\";".to_string(),
+        "proxy_set_header X-Forwarded-Proto $scheme;".to_string(),
+        "proxy_set_header X-Forwarded-Host $host;".to_string(),
+        "proxy_set_header X-Forwarded-Port $server_port;".to_string(),
+    ]);
+    if t.options.as_ref().is_some_and(|o| !o.websocket) {
+        body.push("proxy_set_header Upgrade \"\";".to_string());
+        body.push("proxy_set_header Connection close;".to_string());
+    } else {
+        body.push("proxy_set_header Upgrade $http_upgrade;".to_string());
+        body.push("proxy_set_header Connection $xpanel_connection;".to_string());
+    }
+    body.push("proxy_set_header Proxy \"\";".to_string());
+    if let Some(opts) = &t.options {
+        for h in &opts.headers {
+            body.push(format!(
+                "proxy_set_header {} {};",
+                h.name,
+                nginx_quote(&h.value, "proxy header value")?
+            ));
+        }
+    }
+    if t.tls {
+        body.push("proxy_ssl_server_name on;".to_string());
+        if let Some(sn) = &t.ssl_name {
+            body.push(format!("proxy_ssl_name {sn};"));
+        }
+    }
+    if cache {
+        body.extend([
+            "proxy_cache xpanel_cache;".to_string(),
+            "proxy_cache_key $xpanel_cache_epoch$scheme$host$request_uri;".to_string(),
+            "proxy_cache_methods GET HEAD;".to_string(),
+            "proxy_cache_bypass $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization;".to_string(),
+            "proxy_no_cache $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization $upstream_http_set_cookie;".to_string(),
+            "proxy_cache_use_stale error timeout updating http_502 http_503 http_504;".to_string(),
+            "proxy_cache_lock on;".to_string(),
+            "add_header X-Cache-Status $upstream_cache_status always;".to_string(),
+        ]);
+    }
+    let head = if at == "/" {
+        "location /".to_string()
+    } else {
+        format!("location ^~ {at}/")
+    };
+    Ok(nginx_block(&head, &body))
+}
+
+fn app_locations(routes: &[AppRoute]) -> Result<(Vec<String>, Option<Vec<String>>)> {
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    static SOCK_RE: OnceLock<Regex> = OnceLock::new();
+    let pre = PATH_RE.get_or_init(|| {
+        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
+    });
+    let sre = SOCK_RE.get_or_init(|| {
+        Regex::new(r"^/run/xpanel-app-proxy/[a-z][a-z0-9]{0,15}-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.sock$").unwrap()
+    });
+    let mut seen = BTreeSet::new();
+    let mut root = None;
+    let mut paths = Vec::new();
+    for r in routes {
+        if !pre.is_match(&r.path) || !seen.insert(r.path.clone()) {
+            return Err(invalid(
+                "app route path",
+                &r.path,
+                "must be / or a unique lowercase path without trailing slash",
+            ));
+        }
+        if !sre.is_match(&r.socket) {
+            return Err(invalid(
+                "app route socket",
+                &r.socket,
+                "must be an xPanel app front socket",
+            ));
+        }
+        let target = ProxyTarget {
+            url: format!("http://unix:{}:", r.socket),
+            tls: false,
+            pre: Vec::new(),
+            options: None,
+            host: None,
+            ssl_name: None,
+        };
+        if r.path == "/" {
+            root = Some(proxy_location(&target, false, "/")?);
+        } else {
+            paths.extend(nginx_block(
+                &format!("location = {}", r.path),
+                &[format!("return 308 {}/$is_args$args;", r.path)],
+            ));
+            paths.extend(proxy_location(&target, false, &r.path)?);
+        }
+    }
+    Ok((paths, root))
+}
+
+fn upstream_target(
+    d: &Domain,
+    settings: &ServerSettings,
+    e: &EdgeExtras,
+    opts: &NginxSiteOptions,
+) -> Result<ProxyTarget> {
+    let policy = UpstreamPolicy {
+        allow_private_upstreams: opts.allow_private_upstreams,
+        reserved_ports: opts.reserved_ports.clone(),
+    };
+    let u = site_upstream(d, settings, &policy)?;
+    let tls = u.scheme == "https";
+    let options = if d.site_type == SiteType::Proxy {
+        d.proxy.as_ref().map(assert_proxy_options).transpose()?
+    } else {
+        None
+    };
+    if u.host_kind == UpstreamHostKind::Ip {
+        let url = if !u.path.is_empty() && !u.path.ends_with('/') {
+            format!("{}/", u.url)
+        } else {
+            u.url
+        };
+        return Ok(ProxyTarget {
+            url,
+            tls,
+            pre: Vec::new(),
+            options,
+            host: None,
+            ssl_name: None,
+        });
+    }
+    let raw_res = e.resolvers.as_deref().unwrap_or(&[]);
+    let mut resolvers = Vec::with_capacity(raw_res.len());
+    for r in raw_res {
+        let formatted = format_cidr(parse_cidr_strict(r, "resolver")?);
+        if formatted.contains('/') {
+            return Err(invalid(
+                "upstream",
+                d.upstream.as_deref().unwrap_or(""),
+                "hostname upstreams need edge.resolvers (plain IP addresses)",
+            ));
+        }
+        resolvers.push(if formatted.contains(':') {
+            format!("[{formatted}]")
+        } else {
+            formatted
+        });
+    }
+    if resolvers.is_empty() {
+        return Err(invalid(
+            "upstream",
+            d.upstream.as_deref().unwrap_or(""),
+            "hostname upstreams need edge.resolvers (plain IP addresses)",
+        ));
+    }
+    let base = format!(
+        "{}://{}:{}{}",
+        u.scheme,
+        u.host_literal,
+        u.port,
+        u.path.trim_end_matches('/')
+    );
+    Ok(ProxyTarget {
+        url: format!("{base}$request_uri"),
+        tls,
+        pre: vec![
+            format!("resolver {} valid=300s;", resolvers.join(" ")),
+            "resolver_timeout 5s;".to_string(),
+        ],
+        options,
+        host: None,
+        ssl_name: None,
+    })
+}
+
+fn site_compression_lines(choice: Option<&SiteCompression>) -> Vec<String> {
+    let Some(c) = choice else {
+        return Vec::new();
+    };
+    match c.mode {
+        CompressionMode::Disabled => vec!["gzip off;".to_string()],
+        CompressionMode::All => vec!["gzip on;".to_string(), "gzip_types *;".to_string()],
+        CompressionMode::Types => {
+            let types: Vec<&str> = c
+                .types
+                .iter()
+                .map(String::as_str)
+                .filter(|t| *t != "text/html")
+                .collect();
+            let mut out = vec!["gzip on;".to_string()];
+            if !types.is_empty() {
+                out.push(format!("gzip_types {};", types.join(" ")));
+            }
+            out
+        }
+    }
+}
+
+fn page_text_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' | '<' | '>' | '"' | '\'' | '$' => {
+                out.push_str(&format!("&#{};", c as u32));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn site_stopped_locations(account: &Account, domain: &Domain) -> Result<Option<Vec<String>>> {
+    let Some(msg) = domain
+        .site
+        .as_ref()
+        .and_then(|s| s.stopped_message.as_deref())
+    else {
+        return Ok(None);
+    };
+    if account.status != AccountStatus::Active {
+        return Ok(None);
+    }
+    let page = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>This website is stopped</title></head><body><h1>This website is stopped</h1><p dir=\"auto\">{}</p></body></html>",
+        page_text_escape(msg)
+    );
+    Ok(Some(nginx_block(
+        "location /",
+        &[
+            "default_type text/html;".to_string(),
+            "add_header Cache-Control \"no-store\" always;".to_string(),
+            "add_header Retry-After 3600 always;".to_string(),
+            format!("return 503 {};", nginx_quote(&page, "stopped page")?),
+        ],
+    )))
+}
+
+fn dav_well_known_locations(served: &[String], names: &[String]) -> Vec<String> {
+    if let Some(name) = names.iter().find(|n| served.contains(n)) {
+        vec![
+            format!("location = /.well-known/caldav {{ return 301 https://{name}:2080/; }}"),
+            format!("location = /.well-known/carddav {{ return 301 https://{name}:2080/; }}"),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+fn panel_redirect_locations(redirects: &[PanelRedirect]) -> Result<Vec<String>> {
+    static ORIGIN_RE: OnceLock<Regex> = OnceLock::new();
+    let ore = ORIGIN_RE
+        .get_or_init(|| Regex::new(r"^https://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$").unwrap());
+    let mut out = Vec::new();
+    for r in redirects {
+        if !ore.is_match(&r.origin) {
+            return Err(invalid(
+                "panel redirect origin",
+                &r.origin,
+                "must be an https origin",
+            ));
+        }
+        out.extend(nginx_block(
+            &format!("location = {}", r.path),
+            &[format!(
+                "return 302 {};",
+                nginx_quote(&format!("{}/", r.origin), "nginx value")?
+            )],
+        ));
+    }
+    Ok(out)
+}
+
+fn site_body(
+    g: &SiteGroup,
+    account: &AccountRenderExt,
+    settings: &ServerSettings,
+    e: &EdgeExtras,
+    opts: &NginxSiteOptions,
+    backend: &str,
+    to_https: bool,
+) -> Result<Vec<String>> {
+    let mode = site_mode(&account.account, &g.main, opts.now_ms);
+    let mut body = site_compression_lines(opts.compression.as_ref());
+    body.extend(acme_location());
+    body.extend(mail_autoconfig_locations(opts.mail_autoconfig.as_ref(), g)?);
+    let mut all_names = vec![g.main.name.clone()];
+    all_names.extend(g.aliases.iter().map(|a| a.name.clone()));
+    body.extend(dav_well_known_locations(&opts.cal_dav_names, &all_names));
+
+    if mode == SiteMode::Suspended {
+        if let Some(moved_to) = opts
+            .account_edge
+            .as_ref()
+            .and_then(|ae| ae.moved_to.as_deref())
+        {
+            let parsed = parse_cidr_strict(moved_to, "moved account address")?;
+            if parsed.version != crate::validate::IpVersion::V4 || parsed.prefix != 32 {
+                return Err(invalid(
+                    "moved account address",
+                    moved_to,
+                    "must be one IPv4 address",
+                ));
+            }
+            let target = ProxyTarget {
+                url: format!("https://{}", format_cidr(parsed)),
+                tls: true,
+                pre: vec!["proxy_ssl_name $host;".to_string()],
+                options: None,
+                host: None,
+                ssl_name: None,
+            };
+            body.extend(proxy_location(&target, false, "/")?);
+            return Ok(body);
+        }
+        if let Some(stopped) = site_stopped_locations(&account.account, &g.main)? {
+            body.extend(stopped);
+        } else {
+            body.extend(suspended_locations(opts.page_scope.as_deref())?);
+        }
+        return Ok(body);
+    }
+
+    if account.bandwidth_limited_month.is_some() {
+        body.extend(bandwidth_limit_locations()?);
+        return Ok(body);
+    }
+
+    if g.main.kind == DomainKind::Primary
+        && g.main.site_type == SiteType::Php
+        && g.main.php.handler == xpanel_core::PhpHandler::Fpm
+        && g.main.redirect.is_none()
+    {
+        body.extend(account_probe_nginx_location(&account.account)?);
+    }
+
+    if mode == SiteMode::Redirect
+        && let Some(redir) = &g.main.redirect
+    {
+        body.extend(nginx_block(
+            "location /",
+            &[format!(
+                "return {} {};",
+                redir.code,
+                nginx_quote(&redir.to, "nginx value")?
+            )],
+        ));
+        return Ok(body);
+    }
+
+    body.extend(panel_redirect_locations(&opts.panel_redirects)?);
+    if to_https {
+        body.extend(nginx_block(
+            "location /",
+            &["return 301 https://$host$request_uri;".to_string()],
+        ));
+        return Ok(body);
+    }
+
+    let cache = opts.cache != Some(false);
+    let routes = opts
+        .app_routes
+        .get(&g.main.name)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let (mut app_paths, mut app_root) = app_locations(routes)?;
+
+    // Apply proxy rules for this site if any
+    if let Some(rules) = opts.proxy_rules.get(&g.main.name) {
+        let taken: BTreeSet<String> = body
+            .iter()
+            .chain(app_paths.iter())
+            .map(|l| l.trim().to_string())
+            .collect();
+        for rule in rules {
+            let p_target = proxy_rule_target(rule, settings, e, &opts.loopback_port_sockets);
+            match p_target {
+                Ok(t) => {
+                    let h1 = format!("location = {} {{", rule.path);
+                    let h2 = format!("location ^~ {}/ {{", rule.path);
+                    if rule.path == "/" {
+                        if app_root.is_some() {
+                            app_paths.push(format!(
+                                "# proxy rule skipped: {} (path already served)",
+                                rule.path
+                            ));
+                        } else {
+                            app_root = Some(proxy_location(&t, cache, "/")?);
+                        }
+                    } else if taken.contains(&h1) || taken.contains(&h2) {
+                        app_paths.push(format!(
+                            "# proxy rule skipped: {} (path already served)",
+                            rule.path
+                        ));
+                    } else {
+                        app_paths.extend(nginx_block(
+                            &format!("location = {}", rule.path),
+                            &[format!("return 308 {}/$is_args$args;", rule.path)],
+                        ));
+                        app_paths.extend(proxy_location(&t, cache, &rule.path)?);
+                    }
+                }
+                Err(_) => {
+                    app_paths.push(format!("# proxy rule skipped: {}", rule.path));
+                }
+            }
+        }
+    }
+
+    if let Some(root) = app_root {
+        body.extend(app_paths);
+        body.extend(root);
+        return Ok(body);
+    }
+
+    if mode == SiteMode::Upstream {
+        let target = upstream_target(&g.main, settings, e, opts)?;
+        body.extend(app_paths);
+        body.extend(proxy_location(&target, cache, "/")?);
+        return Ok(body);
+    }
+
+    let backend_target = ProxyTarget {
+        url: backend.to_string(),
+        tls: false,
+        pre: Vec::new(),
+        options: None,
+        host: None,
+        ssl_name: None,
+    };
+    body.extend(app_paths);
+    body.extend(proxy_location(&backend_target, cache, "/")?);
+    Ok(body)
+}
+
+fn proxy_rule_target(
+    rule: &ProxyRule,
+    settings: &ServerSettings,
+    e: &EdgeExtras,
+    loopback_port_sockets: &BTreeMap<u16, String>,
+) -> Result<ProxyTarget> {
+    static RULE_PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let rpre = RULE_PATH_RE.get_or_init(|| {
+        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
+    });
+    if !rpre.is_match(&rule.path) {
+        return Err(invalid("proxy rule path", &rule.path, "invalid"));
+    }
+    let upstream = parse_upstream(&rule.target, "proxy rule target")?;
+    if !upstream.path.is_empty() || upstream.address_class == UpstreamAddressClass::Forbidden {
+        return Err(invalid("proxy rule target", &rule.target, "forbidden"));
+    }
+    let backend_p = assert_backend_port(settings)?;
+    if upstream.port == settings.panel_port
+        || upstream.port == backend_p
+        || upstream.port == settings.backend_tls_port
+        || MANAGEMENT_PUBLIC_PORTS.contains(&upstream.port)
+        || MANAGEMENT_BACKEND_PORTS.contains(&upstream.port)
+    {
+        return Err(invalid("proxy rule target", &rule.target, "panel port"));
+    }
+    let options = Some(assert_proxy_options(&rule.options)?);
+    let tls = upstream.scheme == "https";
+    if upstream.address_class == UpstreamAddressClass::Loopback {
+        static APP_SOCK_RE: OnceLock<Regex> = OnceLock::new();
+        let sre = APP_SOCK_RE.get_or_init(|| {
+            Regex::new(r"^/run/xpanel-app-proxy/[a-z][a-z0-9]{0,15}-[a-z0-9][a-z0-9-]{0,31}\.sock$")
+                .unwrap()
+        });
+        if upstream.scheme != "http" {
+            return Err(invalid("proxy rule target", &rule.target, "loopback"));
+        }
+        let sock = loopback_port_sockets
+            .get(&upstream.port)
+            .filter(|s| sre.is_match(s))
+            .ok_or_else(|| invalid("proxy rule target", &rule.target, "loopback"))?;
+        return Ok(ProxyTarget {
+            url: format!("http://unix:{sock}:"),
+            tls: false,
+            pre: Vec::new(),
+            options,
+            host: None,
+            ssl_name: None,
+        });
+    }
+    if upstream.host_kind == UpstreamHostKind::Ip {
+        return Ok(ProxyTarget {
+            url: upstream.url,
+            tls,
+            pre: Vec::new(),
+            options,
+            host: None,
+            ssl_name: None,
+        });
+    }
+    if let Some(pinned) = &rule.pinned_address {
+        if classify_ip(pinned) != crate::validate::AddressClass::Public {
+            return Err(invalid("pinnedAddress", pinned, "forbidden_range"));
+        }
+        let ip_lit = if pinned.contains(':') {
+            format!("[{pinned}]")
+        } else {
+            pinned.clone()
+        };
+        let default_port = if tls { 443 } else { 80 };
+        let url = format!("{}://{}:{}", upstream.scheme, ip_lit, upstream.port);
+        let upstream_host = if upstream.port == default_port {
+            upstream.host.clone()
+        } else {
+            format!("{}:{}", upstream.host, upstream.port)
+        };
+        let host = if options
+            .as_ref()
+            .is_some_and(|o| o.host_header == HostHeaderMode::Upstream)
+        {
+            Some(upstream_host)
+        } else {
+            None
+        };
+        let ssl_name = if tls { Some(upstream.host) } else { None };
+        return Ok(ProxyTarget {
+            url,
+            tls,
+            pre: Vec::new(),
+            options,
+            host,
+            ssl_name,
+        });
+    }
+    let raw_res = e.resolvers.as_deref().unwrap_or(&[]);
+    let mut resolvers = Vec::new();
+    for r in raw_res {
+        let formatted = format_cidr(parse_cidr_strict(r, "resolver")?);
+        if formatted.contains('/') {
+            return Err(invalid("resolver", r, "must be plain IP"));
+        }
+        resolvers.push(if formatted.contains(':') {
+            format!("[{formatted}]")
+        } else {
+            formatted
+        });
+    }
+    if resolvers.is_empty() {
+        return Err(invalid("proxy rule", &rule.target, "resolver_unavailable"));
+    }
+    Ok(ProxyTarget {
+        url: format!("{}$request_uri", upstream.url),
+        tls,
+        pre: vec![
+            format!("resolver {} valid=300s;", resolvers.join(" ")),
+            "resolver_timeout 5s;".to_string(),
+        ],
+        options,
+        host: None,
+        ssl_name: None,
+    })
+}
+
+struct NamePart<'a> {
+    cert: Option<&'a Certificate>,
+    names: Vec<String>,
+}
+
+fn partition_by_cert<'a>(g: &SiteGroup, certs: &'a [Certificate]) -> Vec<NamePart<'a>> {
+    let mut parts: Vec<NamePart<'a>> = Vec::new();
+    for name in g.names.iter().chain(g.wildcards.iter()) {
+        let owner = g.owners.get(name).unwrap_or(&g.main);
+        let cert = cert_for_name(name, owner, &g.main, certs);
+        let cid = cert.map(|c| c.id.as_str());
+        if let Some(p) = parts
+            .iter_mut()
+            .find(|p| p.cert.map(|c| c.id.as_str()) == cid)
+        {
+            p.names.push(name.clone());
+        } else {
+            parts.push(NamePart {
+                cert,
+                names: vec![name.clone()],
+            });
+        }
+    }
+    parts
+}
+
+pub fn render_nginx_site(
+    account: &AccountRenderExt,
+    domains: &[Domain],
+    settings: &ServerSettings,
+    certs_input: &[Certificate],
+    opts: &NginxSiteOptions,
+) -> Result<String> {
+    let groups = group_sites(&account.account, domains)?;
+    let bind_of = |g: &SiteGroup| -> (Option<String>, Option<String>) {
+        let (v4, v6) = resolve_domain_effective_ips(&g.main, &account.account);
+        (
+            opts.dedicated_addresses.contains(&v4).then_some(v4),
+            v6.filter(|a| opts.dedicated_addresses.contains(a)),
+        )
+    };
+    let mut sorted_indices: Vec<usize> = (0..groups.len()).collect();
+    sorted_indices.sort_by_key(|&i| {
+        if groups[i].main.kind == DomainKind::Primary {
+            0
+        } else {
+            1
+        }
+    });
+
+    let mut addr_owner: BTreeMap<String, usize> = BTreeMap::new();
+    for idx in sorted_indices {
+        let (v4, v6) = bind_of(&groups[idx]);
+        if let Some(a) = v4 {
+            addr_owner.entry(a).or_insert(idx);
+        }
+        if let Some(a) = v6 {
+            addr_owner.entry(a).or_insert(idx);
+        }
+    }
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    let mut make_bind = |idx: usize, port: u16| -> BindSpec {
+        let (v4, v6) = bind_of(&groups[idx]);
+        let mut take = |addr: &Option<String>| -> bool {
+            let Some(a) = addr else {
+                return false;
+            };
+            if addr_owner.get(a).copied() != Some(idx) {
+                return false;
+            }
+            claimed.insert(format!("{a} {port}"))
+        };
+        let default4 = take(&v4);
+        let default6 = take(&v6);
+        BindSpec {
+            v4,
+            v6,
+            default4,
+            default6,
+        }
+    };
+
+    let e = opts.edge.as_ref().cloned().unwrap_or_default();
+    let backend = format!("http://127.0.0.1:{}", assert_backend_port(settings)?);
+    let certs: Vec<Certificate> = certs_input
+        .iter()
+        .filter(|c| c.account_id.is_none() || c.account_id.as_deref() == Some(&account.account.id))
+        .cloned()
+        .collect();
+    let cache = opts.cache != Some(false);
+
+    let mut parts = Vec::new();
+    for (idx, g) in groups.iter().enumerate() {
+        let name = &g.main.name;
+        let default_body_mb = e.client_max_body_mb.unwrap_or(Limit::Bounded(128));
+        let deny_status = e.waf.as_ref().and_then(|w| w.deny_status).unwrap_or(403);
+        let waf = render_waf_site(
+            name,
+            opts.waf.get(name),
+            default_body_mb,
+            e.modsecurity.is_some(),
+            deny_status,
+        )?;
+        let site = render_site_edge(
+            &g.main,
+            site_mode(&account.account, &g.main, opts.now_ms) != SiteMode::Suspended,
+        )?;
+        let acc_edge = render_account_edge_server(opts.account_edge.as_ref(), cache)?;
+        let acc_log = nginx_access_log(name)?;
+        let err_log = nginx_error_log(name)?;
+
+        let head = |names: &[String]| -> Vec<String> {
+            let mut h = vec![
+                format!("server_name {};", names.join(" ")),
+                format!("access_log {acc_log} {};", site.log_format),
+                format!("error_log {err_log} warn;"),
+            ];
+            h.extend(waf.server.clone());
+            h.extend(site.server.clone());
+            h.extend(acc_edge.clone());
+            h
+        };
+
+        let cert_parts = partition_by_cert(g, &certs);
+        let alias_note = if g.aliases.is_empty() {
+            String::new()
+        } else {
+            let anames: Vec<&str> = g.aliases.iter().map(|a| a.name.as_str()).collect();
+            format!(" (+ {})", anames.join(", "))
+        };
+        let mut out = vec![format!("# site {name}{alias_note}")];
+        out.extend(waf.http);
+        out.extend(site.http);
+
+        if g.main.force_https == Some(true) {
+            let tls_names: Vec<String> = cert_parts
+                .iter()
+                .filter(|p| p.cert.is_some())
+                .flat_map(|p| p.names.iter().cloned())
+                .collect();
+            let plain_names: Vec<String> = cert_parts
+                .iter()
+                .filter(|p| p.cert.is_none())
+                .flat_map(|p| p.names.iter().cloned())
+                .collect();
+            if !tls_names.is_empty() {
+                let b80 = make_bind(idx, 80);
+                let mut srv = listen_lines(80, &e, "", Some(&b80));
+                srv.extend(head(&tls_names));
+                srv.extend(site_body(g, account, settings, &e, opts, &backend, true)?);
+                out.extend(nginx_block("server", &srv));
+            }
+            if !plain_names.is_empty() {
+                let b80 = make_bind(idx, 80);
+                let mut srv = listen_lines(80, &e, "", Some(&b80));
+                srv.extend(head(&plain_names));
+                srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
+                out.extend(nginx_block("server", &srv));
+            }
+        } else {
+            let all_names: Vec<String> =
+                g.names.iter().chain(g.wildcards.iter()).cloned().collect();
+            let b80 = make_bind(idx, 80);
+            let mut srv = listen_lines(80, &e, "", Some(&b80));
+            srv.extend(head(&all_names));
+            srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
+            out.extend(nginx_block("server", &srv));
+        }
+
+        for p in cert_parts.iter().filter(|p| p.cert.is_some()) {
+            let cert = p.cert.unwrap();
+            let (cert_f, key_f) = cert_paths(&cert.id)?;
+            let b443 = make_bind(idx, 443);
+            let mut srv = listen_lines(443, &e, "", Some(&b443));
+            srv.extend(head(&p.names));
+            srv.push(format!("ssl_certificate {cert_f};"));
+            srv.push(format!("ssl_certificate_key {key_f};"));
+            srv.extend(site_body(g, account, settings, &e, opts, &backend, false)?);
+            out.extend(nginx_block("server", &srv));
+        }
+
+        for d in std::iter::once(&g.main).chain(g.aliases.iter()) {
+            if let Some(cid) = &d.certificate_id
+                && !certs.iter().any(|c| &c.id == cid)
+            {
+                out.push(format!(
+                        "# tls: certificate {cid} of {} was not supplied; names without a covering certificate fall to the default site on 443",
+                        d.name
+                    ));
+            }
+        }
+        parts.push(out.join("\n"));
+    }
+
+    if let Some(auto) = &opts.mail_autoconfig {
+        let mut srv_blocks = Vec::new();
+        let served: BTreeSet<String> = groups
+            .iter()
+            .flat_map(|g| g.names.iter().chain(g.wildcards.iter()))
+            .cloned()
+            .collect();
+        let mut hosts = Vec::new();
+        for g in &groups {
+            for d in std::iter::once(&g.main).chain(g.aliases.iter()) {
+                if auto.domains.contains(&d.name) {
+                    for label in ["autoconfig", "autodiscover"] {
+                        let name = format!("{label}.{}", d.name);
+                        if !served.contains(&name) {
+                            hosts.push((name, d, &g.main));
+                        }
+                    }
+                }
+            }
+        }
+        if !hosts.is_empty() {
+            let mut body = autoconfig_doc_location(
+                "location = /mail/config-v1.1.xml",
+                &render_autoconfig_xml(auto)?,
+            )?;
+            body.extend(autoconfig_doc_location(
+                "location = /.well-known/autoconfig/mail/config-v1.1.xml",
+                &render_autoconfig_xml(auto)?,
+            )?);
+            body.extend(autoconfig_doc_location(
+                "location ~* ^/autodiscover/autodiscover\\.xml$",
+                &render_autodiscover_xml(auto)?,
+            )?);
+            body.extend(nginx_block("location /", &["return 404;".to_string()]));
+
+            srv_blocks.push("# mail client autoconfiguration".to_string());
+            let names80: Vec<String> = hosts.iter().map(|(n, _, _)| n.clone()).collect();
+            let mut s80 = listen_lines(80, &e, "", None);
+            s80.push(format!("server_name {};", names80.join(" ")));
+            s80.push("access_log off;".to_string());
+            s80.extend(body.clone());
+            srv_blocks.extend(nginx_block("server", &s80));
+
+            let mut by_cert: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (hname, dom, main) in &hosts {
+                if let Some(cert) = cert_for_name(hname, dom, main, &certs) {
+                    by_cert
+                        .entry(cert.id.clone())
+                        .or_default()
+                        .push(hname.clone());
+                }
+            }
+            for (cid, names443) in by_cert {
+                let (cert_f, key_f) = cert_paths(&cid)?;
+                let mut s443 = listen_lines(443, &e, "", None);
+                s443.push(format!("server_name {};", names443.join(" ")));
+                s443.push("access_log off;".to_string());
+                s443.push(format!("ssl_certificate {cert_f};"));
+                s443.push(format!("ssl_certificate_key {key_f};"));
+                s443.extend(body.clone());
+                srv_blocks.extend(nginx_block("server", &s443));
+            }
+            parts.push(srv_blocks.join("\n"));
+        }
+    }
+
+    Ok(format!(
+        "# Managed by xPanel: account {}\n\n{}\n",
+        account.account.username,
+        parts.join("\n\n")
+    ))
+}
+
+pub fn nginx_site_file(
+    account: &AccountRenderExt,
+    domains: &[Domain],
+    settings: &ServerSettings,
+    os: &XpanelOsProfile,
+    certs: &[Certificate],
+    opts: &NginxSiteOptions,
+) -> Result<RenderedFile> {
+    let content = render_nginx_site(account, domains, settings, certs, opts)?;
+    let dir = assert_safe_abs_path(&os.paths.nginx_vhost_dir, "nginx vhost dir")?;
+    Ok(RenderedFile {
+        path: format!("{dir}/xpanel-{}.conf", account.account.username),
+        content,
+        mode: 0o644,
+    })
+}
+
+pub fn validate_default_site_policy(policy: &DefaultSitePolicy) -> Result<()> {
+    match policy.response {
+        DefaultSiteResponse::Reject => Ok(()),
+        DefaultSiteResponse::Redirect => {
+            let target = policy
+                .redirect_to
+                .as_deref()
+                .ok_or_else(|| invalid("default site redirect", "", "redirectTo is required"))?;
+            assert_redirect_url(target, "default site redirect")?;
+            Ok(())
+        }
+        DefaultSiteResponse::Site => {
+            let site = policy
+                .site
+                .as_deref()
+                .ok_or_else(|| invalid("default site", "", "site is required"))?;
+            assert_domain_name(site, "default site")?;
+            Ok(())
+        }
+    }
+}
+
+pub fn render_default_site(
+    settings: Option<&ServerSettings>,
+    cert: Option<&Certificate>,
+    excluded_names: &[String],
+    edge: Option<&EdgeExtras>,
+) -> Result<String> {
+    let e = edge.cloned().unwrap_or_default();
+    let policy = match settings.and_then(|s| s.default_site.as_ref()) {
+        Some(p) => {
+            validate_default_site_policy(p)?;
+            Some(p)
+        }
+        None => None,
+    };
+    let named = match settings {
+        Some(s) => Some(assert_domain_name(&s.hostname, "hostname")?),
+        None => None,
+    };
+    let hostname = named.filter(|n| !excluded_names.iter().any(|ex| ex.eq_ignore_ascii_case(n)));
+    let refuse_https = policy
+        .map(|p| p.refuse_https)
+        .unwrap_or_else(|| e.ssl_reject_handshake.unwrap_or(false));
+    let tls = if refuse_https && cert.is_none() {
+        vec!["ssl_reject_handshake on;".to_string()]
+    } else {
+        let (cert_f, key_f) = match cert {
+            Some(c) => cert_paths(&c.id)?,
+            None => (DEFAULT_TLS_CERT.to_string(), DEFAULT_TLS_KEY.to_string()),
+        };
+        vec![
+            format!("ssl_certificate {cert_f};"),
+            format!("ssl_certificate_key {key_f};"),
+        ]
+    };
+
+    let mut body = Vec::new();
+    body.extend(listen_lines(80, &e, " default_server", None));
+    body.extend(listen_lines(443, &e, " default_server", None));
+    let host_suffix = hostname.map(|h| format!(" {h}")).unwrap_or_default();
+    body.push(format!("server_name _{host_suffix};"));
+    body.extend(tls);
+    body.push(format!(
+        "access_log {XP_NGINX_LOG_DIR}/default.access.log xpanel_metrics;"
+    ));
+    body.push("if ($xpanel_waf_deny_ip) { return 403; }".to_string());
+    body.extend(acme_location());
+    body.push(format!("root {XP_DEFAULT_SITE_DIR};"));
+    body.push("error_page 404 /index.html;".to_string());
+    body.extend(nginx_block(
+        "location = /index.html",
+        &["internal;".to_string()],
+    ));
+    match policy.map(|p| p.response) {
+        Some(DefaultSiteResponse::Site) => {
+            let s = settings.unwrap();
+            let site = policy.unwrap().site.as_deref().unwrap();
+            let target = ProxyTarget {
+                url: format!("http://127.0.0.1:{}", assert_backend_port(s)?),
+                tls: false,
+                pre: Vec::new(),
+                options: None,
+                host: Some(assert_domain_name(site, "default site")?),
+                ssl_name: None,
+            };
+            body.extend(proxy_location(&target, false, "/")?);
+        }
+        Some(DefaultSiteResponse::Redirect) => {
+            let redir = policy.unwrap().redirect_to.as_deref().unwrap();
+            body.extend(nginx_block(
+                "location /",
+                &[format!(
+                    "return 302 {};",
+                    nginx_quote(redir, "default site redirect")?
+                )],
+            ));
+        }
+        _ => {
+            body.extend(nginx_block("location /", &["return 404;".to_string()]));
+        }
+    }
+
+    let mut out = vec!["# Managed by xPanel: default site for unbound names".to_string()];
+    out.extend(nginx_block("server", &body));
+    Ok(format!("{}\n", out.join("\n")))
+}
+
+pub fn default_site_file(
+    os: &XpanelOsProfile,
+    settings: Option<&ServerSettings>,
+    cert: Option<&Certificate>,
+    excluded_names: &[String],
+    edge: Option<&EdgeExtras>,
+) -> Result<RenderedFile> {
+    let dir = assert_safe_abs_path(&os.paths.nginx_vhost_dir, "nginx vhost dir")?;
+    Ok(RenderedFile {
+        path: format!("{dir}/000-xpanel-default.conf"),
+        content: render_default_site(settings, cert, excluded_names, edge)?,
+        mode: 0o644,
+    })
+}
+
+pub fn assert_nginx_zero_home_access(nginx_config: &str, home_bases: &[&str]) -> Result<()> {
+    for base in home_bases {
+        let clean = base.trim_end_matches('/');
+        if nginx_config.contains(&format!("{clean}/")) {
+            return Err(invalid(
+                "nginx home access",
+                clean,
+                &format!("Nginx configuration must never reference tenant home base {clean}"),
+            ));
+        }
+        let pattern = format!(r"\b(?:root|alias)\s+{}\b", regex::escape(clean));
+        if Regex::new(&pattern)
+            .map(|re| re.is_match(nginx_config))
+            .unwrap_or(false)
+        {
+            return Err(invalid(
+                "nginx home access",
+                clean,
+                &format!("Nginx configuration must never reference tenant home base {clean}"),
+            ));
+        }
+    }
+    static ROOT_RE: OnceLock<Regex> = OnceLock::new();
+    static SCOPED_RE: OnceLock<Regex> = OnceLock::new();
+    let rre = ROOT_RE.get_or_init(|| Regex::new(r"\b(root|alias)\s+([^;\s]+)\s*;").unwrap());
+    let sre = SCOPED_RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:/usr/share/xpanel/suspended|/usr/share/xpanel/default)/[a-z0-9][a-z0-9-]{0,99}$",
+        )
+        .unwrap()
+    });
+    for caps in rre.captures_iter(nginx_config) {
+        let directive = &caps[1];
+        let target = &caps[2];
+        let allowed = matches!(
+            target,
+            "/var/lib/xpanel/acme/"
+                | "/var/lib/xpanel/acme"
+                | "/usr/share/xpanel/suspended"
+                | "/usr/share/xpanel/default"
+        ) || sre.is_match(target);
+        if !allowed {
+            return Err(invalid(
+                &format!("nginx {directive}"),
+                target,
+                "only xPanel system directories are permitted in Nginx",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn assert_nginx_edge_header_sanitization(nginx_site: &str) -> Result<()> {
+    if !nginx_site.contains("proxy_pass ") {
+        return Ok(());
+    }
+    if nginx_site.contains("$proxy_add_x_forwarded_for") {
+        return Err(invalid(
+            "nginx proxy header sanitization",
+            "appended forwarding chain",
+            "client forwarding chains must be overwritten",
+        ));
+    }
+    static HDR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = HDR_RE.get_or_init(|| {
+        Regex::new(r"(?i)proxy_set_header\s+(X-Forwarded-For|Forwarded)\s+([^;]+);").unwrap()
+    });
+    for caps in re.captures_iter(nginx_site) {
+        let expected = if caps[1].eq_ignore_ascii_case("forwarded") {
+            "\"\""
+        } else {
+            "$remote_addr"
+        };
+        if caps[2].trim() != expected {
+            return Err(invalid(
+                "nginx proxy header sanitization",
+                &caps[1],
+                "forwarding identity headers must be overwritten or cleared",
+            ));
+        }
+    }
+    const REQUIRED: &[&str] = &[
+        "proxy_set_header Host $host;",
+        "proxy_set_header X-Real-IP $remote_addr;",
+        "proxy_set_header X-Forwarded-For $remote_addr;",
+        "proxy_set_header Forwarded \"\";",
+        "proxy_set_header X-Forwarded-Proto $scheme;",
+        "proxy_set_header X-Forwarded-Host $host;",
+        "proxy_set_header X-Forwarded-Port $server_port;",
+        "proxy_set_header Proxy \"\";",
+    ];
+    for &req in REQUIRED {
+        if !nginx_site.contains(req) {
+            return Err(invalid(
+                "nginx proxy header sanitization",
+                req,
+                &format!("missing mandatory edge header sanitization directive: {req}"),
+            ));
+        }
+    }
+    Ok(())
+}

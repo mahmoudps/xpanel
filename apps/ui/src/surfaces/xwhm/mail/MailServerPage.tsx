@@ -1,0 +1,823 @@
+import { Check } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  ConfirmDialog,
+  DataTable,
+  Dialog,
+  ErrorState,
+  Field,
+  Input,
+  PageHeader,
+  Select,
+  StatusBadge,
+  TableSkeleton,
+  Tabs,
+  useToast,
+  type DataTableColumn,
+} from '../../../components/index.ts';
+import { Bdi } from '../../../components/Bdi.tsx';
+import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useI18n } from '../../../lib/i18n.tsx';
+import {
+  Textarea,
+  bi,
+  buildBreadcrumbs,
+  describeMailxApplication,
+  extractErrorMessage,
+  formatTimestamp,
+  mailxStateLabel,
+  mailxStateTone,
+  type MailxApplicationResult,
+  type MailxSectionResponse,
+  type WorkspacePageProps,
+} from './shared.tsx';
+
+interface ObservedSettingRow {
+  source: 'postfix' | 'dovecot';
+  key: string;
+  observed: string | null;
+  desired: string | null;
+  state: 'match' | 'drift' | 'not-managed' | 'unknown';
+}
+
+interface ObservedServiceRow {
+  service: string;
+  observed: string | null;
+  desired: string | null;
+  state: string;
+  options: Record<string, string>;
+  otherOptions: string[];
+}
+
+interface MailServerObservedResponse {
+  host: string;
+  observedAt: string;
+  sources: {
+    postfix: string;
+    master: string;
+    dovecot: string;
+    desired: string;
+  };
+  settings: ObservedSettingRow[];
+  services: ObservedServiceRow[];
+}
+
+interface MailServerPolicy {
+  postfix: Record<string, string>;
+  dovecot: Record<string, string>;
+  rbl: string[] | null;
+  certificates: {
+    smtp: string | null;
+    submission: string | null;
+    imap: string | null;
+  };
+}
+
+interface MailAdvancedPolicy {
+  postfix: Record<string, string>;
+}
+
+interface MailBackupItem {
+  id: string;
+  createdAt: string;
+  createdBy: string;
+  reason: 'manual' | 'before-restore' | 'before-reset';
+  fingerprint: string;
+}
+
+interface MailBackupsResponse {
+  backups: MailBackupItem[];
+  compositeRevision: string;
+  fingerprint: string;
+  limit: number;
+}
+
+interface PreviewChange {
+  target: string;
+  key: string;
+  before: string | null;
+  after: string | null;
+}
+
+function recordToLines(record: Record<string, string>): string {
+  return Object.entries(record)
+    .map(([k, v]) => `${k} = ${v}`)
+    .join('\n');
+}
+
+function linesToRecord(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of text.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
+  const { locale, t, tPage, tSection } = useI18n();
+  const { pushToast } = useToast();
+
+  const [activeTab, setActiveTab] = useState('observed');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [observed, setObserved] = useState<MailServerObservedResponse | null>(null);
+  const [serverRes, setServerRes] = useState<MailxSectionResponse<MailServerPolicy> | null>(null);
+  const [advancedRes, setAdvancedRes] = useState<MailxSectionResponse<MailAdvancedPolicy> | null>(
+    null,
+  );
+  const [backupsRes, setBackupsRes] = useState<MailBackupsResponse | null>(null);
+
+  const [postfixText, setPostfixText] = useState('');
+  const [dovecotProtocols, setDovecotProtocols] = useState('');
+  const [dovecotSslMin, setDovecotSslMin] = useState('');
+  const [rblText, setRblText] = useState('');
+  const [certSmtp, setCertSmtp] = useState('default');
+  const [certSubmission, setCertSubmission] = useState('default');
+  const [certImap, setCertImap] = useState('default');
+
+  const [advancedText, setAdvancedText] = useState('');
+  const [previewChanges, setPreviewChanges] = useState<PreviewChange[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [applying, setApplying] = useState(false);
+
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: 'restore'; backup: MailBackupItem }
+    | { kind: 'reset'; resetType: 'advanced' | 'full' }
+    | null
+  >(null);
+
+  const syncServerForm = useCallback((res: MailxSectionResponse<MailServerPolicy>) => {
+    setServerRes(res);
+    setPostfixText(recordToLines(res.policy.postfix));
+    setDovecotProtocols(res.policy.dovecot.protocols ?? '');
+    setDovecotSslMin(res.policy.dovecot.ssl_min_protocol ?? '');
+    setRblText((res.policy.rbl ?? []).join('\n'));
+    setCertSmtp(res.policy.certificates.smtp ?? 'default');
+    setCertSubmission(res.policy.certificates.submission ?? 'default');
+    setCertImap(res.policy.certificates.imap ?? 'default');
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [obs, srv, adv, bkp] = await Promise.all([
+        apiGet<MailServerObservedResponse>('/api/server/mail-server/server'),
+        apiGet<MailxSectionResponse<MailServerPolicy>>('/api/server/mailx/server'),
+        apiGet<MailxSectionResponse<MailAdvancedPolicy>>('/api/server/mailx/advanced'),
+        apiGet<MailBackupsResponse>('/api/server/mailx-config/backups'),
+      ]);
+      setObserved(obs);
+      syncServerForm(srv);
+      setAdvancedRes(adv);
+      setAdvancedText(recordToLines(adv.policy.postfix));
+      setBackupsRes(bkp);
+    } catch (err) {
+      setError(extractErrorMessage(err, locale).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [locale, syncServerForm]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const buildServerPolicyDraft = (): MailServerPolicy => {
+    const dovecot: Record<string, string> = { ...(serverRes?.policy.dovecot ?? {}) };
+    if (dovecotProtocols.trim()) dovecot.protocols = dovecotProtocols.trim();
+    if (dovecotSslMin.trim()) dovecot.ssl_min_protocol = dovecotSslMin.trim();
+
+    const rblLines = rblText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    return {
+      postfix: linesToRecord(postfixText),
+      dovecot,
+      rbl: rblLines.length > 0 ? rblLines : null,
+      certificates: {
+        smtp: certSmtp === 'default' ? null : certSmtp,
+        submission: certSubmission === 'default' ? null : certSubmission,
+        imap: certImap === 'default' ? null : certImap,
+      },
+    };
+  };
+
+  const handlePreviewServer = async () => {
+    if (!serverRes) return;
+    setSaving(true);
+    try {
+      const res = await apiPost<{ section: string; changes: PreviewChange[] }>(
+        '/api/server/mailx/server/preview',
+        {
+          expectedRevision: serverRes.revision,
+          policy: buildServerPolicyDraft(),
+        },
+      );
+      setPreviewChanges(res.changes);
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Preview failed', 'فشلت المعاينة'),
+        description: extractErrorMessage(err, locale).message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveServer = async () => {
+    if (!serverRes) return;
+    setSaving(true);
+    try {
+      const updated = await apiPut<MailxSectionResponse<MailServerPolicy>>(
+        '/api/server/mailx/server',
+        {
+          expectedRevision: serverRes.revision,
+          policy: buildServerPolicyDraft(),
+        },
+      );
+      syncServerForm(updated);
+      setPreviewChanges(null);
+      pushToast(describeMailxApplication(updated.application, locale));
+      void loadAll();
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Failed to save server settings', 'تعذر حفظ إعدادات الخادم'),
+        description: extractErrorMessage(err, locale).message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAdvanced = async () => {
+    if (!advancedRes) return;
+    setSaving(true);
+    try {
+      const updated = await apiPut<MailxSectionResponse<MailAdvancedPolicy>>(
+        '/api/server/mailx/advanced',
+        {
+          expectedRevision: advancedRes.revision,
+          policy: { postfix: linesToRecord(advancedText) },
+        },
+      );
+      setAdvancedRes(updated);
+      setAdvancedText(recordToLines(updated.policy.postfix));
+      pushToast(describeMailxApplication(updated.application, locale));
+      void loadAll();
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Failed to save advanced settings', 'تعذر حفظ الإعدادات المتقدمة'),
+        description: extractErrorMessage(err, locale).message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    setSaving(true);
+    try {
+      await apiPost('/api/server/mailx-config/backups', {});
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Configuration backup created', 'تم إنشاء نسخة احتياطية للإعدادات'),
+      });
+      void loadAll();
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Backup creation failed', 'فشل إنشاء النسخة الاحتياطية'),
+        description: extractErrorMessage(err, locale).message,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmBackupOrReset = async () => {
+    if (!confirmAction || !backupsRes) return;
+    try {
+      if (confirmAction.kind === 'restore') {
+        await apiPost('/api/server/mailx-config/restore', {
+          backup: confirmAction.backup.id,
+          expectedRevision: backupsRes.compositeRevision,
+        });
+        pushToast({
+          tone: 'ok',
+          title: bi(locale, 'Mail policy restored from backup', 'تمت استعادة سياسة البريد من النسخة الاحتياطية'),
+        });
+      } else {
+        await apiPost('/api/server/mailx-config/reset', {
+          type: confirmAction.resetType,
+          expectedRevision: backupsRes.compositeRevision,
+        });
+        pushToast({
+          tone: 'ok',
+          title: bi(locale, 'Mail configuration reset completed', 'تمت إعادة ضبط إعدادات البريد'),
+        });
+      }
+      setConfirmAction(null);
+      void loadAll();
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Configuration action failed', 'فشل إجراء الإعدادات'),
+        description: extractErrorMessage(err, locale).message,
+      });
+    }
+  };
+
+  const handleApply = async () => {
+    const rev = backupsRes?.compositeRevision ?? serverRes?.compositeRevision;
+    if (!rev) return;
+    setApplying(true);
+    try {
+      const res = await apiPost<{ application: MailxApplicationResult }>(
+        '/api/server/mailx/apply',
+        { expectedRevision: rev },
+      );
+      pushToast(describeMailxApplication(res.application, locale));
+      void loadAll();
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        description: extractErrorMessage(err, locale).message,
+      });
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const certOptions = [
+    { value: 'default', label: bi(locale, 'Server default certificate', 'شهادة الخادم الافتراضية') },
+    ...(serverRes?.choices?.certificates ?? []).map((c) => ({
+      value: c.id,
+      label: `${c.names[0] ?? c.id} (${formatTimestamp(c.notAfter, locale)})`,
+    })),
+  ];
+
+  const observedColumns: DataTableColumn<ObservedSettingRow>[] = [
+    {
+      id: 'source',
+      header: bi(locale, 'Daemon', 'الخدمة'),
+      sortValue: (r) => r.source,
+      cell: (r) => <StatusBadge tone="neutral" label={r.source} />,
+    },
+    {
+      id: 'key',
+      header: bi(locale, 'Parameter', 'المعامل'),
+      sortValue: (r) => r.key,
+      cell: (r) => <Bdi>{r.key}</Bdi>,
+    },
+    {
+      id: 'observed',
+      header: bi(locale, 'Live value', 'القيمة الحالية'),
+      cell: (r) => <Bdi>{r.observed ?? '-'}</Bdi>,
+    },
+    {
+      id: 'desired',
+      header: bi(locale, 'Managed policy', 'السياسة المدارة'),
+      cell: (r) => <Bdi>{r.desired ?? '-'}</Bdi>,
+    },
+    {
+      id: 'state',
+      header: bi(locale, 'State', 'الحالة'),
+      sortValue: (r) => r.state,
+      cell: (r) => (
+        <StatusBadge
+          tone={r.state === 'match' ? 'ok' : r.state === 'drift' ? 'warn' : 'neutral'}
+          label={r.state}
+        />
+      ),
+    },
+  ];
+
+  const backupColumns: DataTableColumn<MailBackupItem>[] = [
+    {
+      id: 'createdAt',
+      header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+      sortValue: (r) => r.createdAt,
+      cell: (r) => formatTimestamp(r.createdAt, locale),
+    },
+    {
+      id: 'reason',
+      header: bi(locale, 'Reason', 'السبب'),
+      cell: (r) => <StatusBadge tone="info" label={r.reason} />,
+    },
+    {
+      id: 'createdBy',
+      header: bi(locale, 'Actor', 'المنفذ'),
+      cell: (r) => <Bdi>{r.createdBy}</Bdi>,
+    },
+    {
+      id: 'fingerprint',
+      header: bi(locale, 'Fingerprint', 'البصمة'),
+      cell: (r) => <Bdi>{r.fingerprint.slice(0, 16)}</Bdi>,
+    },
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      cell: (r) => (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setConfirmAction({ kind: 'restore', backup: r })}
+        >
+          {bi(locale, 'Restore', 'استعادة')}
+        </Button>
+      ),
+    },
+  ];
+
+  const pageTitle = tPage(surface, page.id, page.name);
+  const sectionTitle = tSection(surface, section.id, section.name);
+
+  return (
+    <div className="ds-stack-lg">
+      <PageHeader
+        title={pageTitle}
+        subtitle={bi(
+          locale,
+          'Manage Postfix and Dovecot configuration, TLS certificates, RBLs, and configuration snapshots.',
+          'إدارة إعدادات Postfix وDovecot وشهادات TLS وقوائم الحظر RBL والنسخ الاحتياطية.',
+        )}
+        breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
+        statusPill={
+          serverRes ? (
+            <StatusBadge
+              tone={mailxStateTone(serverRes.state)}
+              label={mailxStateLabel(serverRes.state, locale)}
+            />
+          ) : undefined
+        }
+        primaryAction={{
+          label: bi(locale, 'Apply configuration', 'تطبيق الإعدادات'),
+          icon: <Check className="size-4" />,
+          onClick: () => void handleApply(),
+          disabled: applying || (!backupsRes && !serverRes),
+        }}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            onSelect: () => void loadAll(),
+            disabled: loading,
+          },
+        ]}
+      />
+
+      {error ? (
+        <ErrorState
+          title={bi(locale, 'Unable to load mail server configuration', 'تعذر تحميل إعدادات خادم البريد')}
+          message={error}
+          onRetry={() => void loadAll()}
+        />
+      ) : loading && !observed ? (
+        <TableSkeleton rows={6} columns={5} />
+      ) : (
+        <Tabs
+          value={activeTab}
+          onValueChange={setActiveTab}
+          items={[
+            {
+              value: 'observed',
+              label: bi(locale, 'Live daemon state', 'حالة الخدمات المباشرة'),
+              content: (
+                <div className="ds-stack-lg">
+                  <DataTable
+                    rows={observed?.settings ?? []}
+                    columns={observedColumns}
+                    getRowId={(r) => `${r.source}:${r.key}`}
+                    searchable
+                    searchPlaceholder={bi(locale, 'Search Postfix or Dovecot parameter', 'ابحث في معاملات Postfix أو Dovecot')}
+                    searchMatcher={(r, q) =>
+                      r.key.toLowerCase().includes(q) ||
+                      r.source.toLowerCase().includes(q) ||
+                      (r.observed?.toLowerCase().includes(q) ?? false)
+                    }
+                    emptyTitle={bi(locale, 'No parameters read', 'لم تُقرأ معاملات')}
+                    emptyDescription={bi(
+                      locale,
+                      'Postfix and Dovecot runtime parameters appear here when the host agent is connected.',
+                      'تظهر معاملات تشغيل Postfix وDovecot هنا عند اتصال وكيل الخادم.',
+                    )}
+                  />
+
+                  <Card>
+                    <CardHeader
+                      title={bi(locale, 'Postfix master.cf listeners', 'مستمعات Postfix master.cf')}
+                      subtitle={
+                        observed
+                          ? bi(
+                              locale,
+                              `Observed ${formatTimestamp(observed.observedAt, locale)}`,
+                              `آخر رصد ${formatTimestamp(observed.observedAt, locale)}`,
+                            )
+                          : undefined
+                      }
+                    />
+                    <CardBody>
+                      <div className="ds-stack-sm">
+                        {(observed?.services ?? []).map((svc) => (
+                          <div key={svc.service} className="ds-split-row">
+                            <div className="ds-stack-xs">
+                              <Bdi>{svc.service}</Bdi>
+                              <span className="ds-text-muted ds-text-xs">
+                                <Bdi>{svc.observed ?? '-'}</Bdi>
+                              </span>
+                            </div>
+                            <StatusBadge
+                              tone={svc.state === 'match' ? 'ok' : svc.state === 'drift' ? 'warn' : 'neutral'}
+                              label={svc.state}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </CardBody>
+                  </Card>
+                </div>
+              ),
+            },
+            {
+              value: 'policy',
+              label: bi(locale, 'Postfix, Dovecot & TLS', 'Postfix وDovecot وTLS'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Core mail server configuration', 'إعدادات خادم البريد الأساسية')}
+                    subtitle={bi(
+                      locale,
+                      'Manage main.cf parameters, Dovecot protocols, DNSBL RBL hosts, and TLS service certificates.',
+                      'إدارة معاملات main.cf وبروتوكولات Dovecot وقوائم الحظر RBL وشهادات TLS.',
+                    )}
+                  />
+                  <CardBody>
+                    <div className="ds-stack-md">
+                      <div className="ds-form-grid">
+                        <Field label={bi(locale, 'Dovecot protocols', 'بروتوكولات Dovecot')}>
+                          {({ id, describedBy }) => (
+                            <Input
+                              id={id}
+                              aria-describedby={describedBy}
+                              technicalLtr
+                              value={dovecotProtocols}
+                              onChange={(e) => setDovecotProtocols(e.target.value)}
+                              placeholder="imap pop3 lmtp sieve"
+                            />
+                          )}
+                        </Field>
+                        <Field label={bi(locale, 'Dovecot minimum TLS', 'أدنى بروتوكول TLS في Dovecot')}>
+                          {({ id, describedBy }) => (
+                            <Select
+                              id={id}
+                              ariaDescribedBy={describedBy}
+                              value={dovecotSslMin || 'TLSv1.2'}
+                              onValueChange={setDovecotSslMin}
+                              options={[
+                                { value: 'TLSv1.2', label: 'TLSv1.2' },
+                                { value: 'TLSv1.3', label: 'TLSv1.3' },
+                                { value: 'TLSv1.1', label: 'TLSv1.1' },
+                              ]}
+                            />
+                          )}
+                        </Field>
+                        <Field label={bi(locale, 'SMTP port 25 certificate', 'شهادة منفذ SMTP 25')}>
+                          {({ id, describedBy }) => (
+                            <Select
+                              id={id}
+                              ariaDescribedBy={describedBy}
+                              value={certSmtp}
+                              onValueChange={setCertSmtp}
+                              options={certOptions}
+                            />
+                          )}
+                        </Field>
+                        <Field label={bi(locale, 'Submission (587) certificate', 'شهادة منفذ Submission 587')}>
+                          {({ id, describedBy }) => (
+                            <Select
+                              id={id}
+                              ariaDescribedBy={describedBy}
+                              value={certSubmission}
+                              onValueChange={setCertSubmission}
+                              options={certOptions}
+                            />
+                          )}
+                        </Field>
+                        <Field label={bi(locale, 'IMAP/POP3 certificate', 'شهادة IMAP/POP3')}>
+                          {({ id, describedBy }) => (
+                            <Select
+                              id={id}
+                              ariaDescribedBy={describedBy}
+                              value={certImap}
+                              onValueChange={setCertImap}
+                              options={certOptions}
+                            />
+                          )}
+                        </Field>
+                      </div>
+
+                      <Field label={bi(locale, 'Managed Postfix main.cf keys (key = value)', 'مفاتيح Postfix main.cf المدارة (key = value)')}>
+                        {({ id, describedBy }) => (
+                          <Textarea
+                            id={id}
+                            aria-describedby={describedBy}
+                            technicalLtr
+                            rows={8}
+                            value={postfixText}
+                            onChange={(e) => setPostfixText(e.target.value)}
+                          />
+                        )}
+                      </Field>
+
+                      <Field label={bi(locale, 'DNSBL / RBL domains (one per line)', 'نطاقات RBL / DNSBL (سطر لكل نطاق)')}>
+                        {({ id, describedBy }) => (
+                          <Textarea
+                            id={id}
+                            aria-describedby={describedBy}
+                            technicalLtr
+                            rows={4}
+                            value={rblText}
+                            onChange={(e) => setRblText(e.target.value)}
+                            placeholder="zen.spamhaus.org"
+                          />
+                        )}
+                      </Field>
+                    </div>
+                  </CardBody>
+                  <CardFooter>
+                    <div className="ds-cluster-sm">
+                      <Button variant="secondary" loading={saving} onClick={() => void handlePreviewServer()}>
+                        {bi(locale, 'Preview diff', 'معاينة الفروقات')}
+                      </Button>
+                      <Button variant="primary" loading={saving} onClick={() => void handleSaveServer()}>
+                        {t('common.save')}
+                      </Button>
+                    </div>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+            {
+              value: 'advanced',
+              label: bi(locale, 'Advanced Postfix', 'إعدادات Postfix المتقدمة'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Advanced main.cf overrides', 'تجاوزات main.cf المتقدمة')}
+                    subtitle={bi(
+                      locale,
+                      'Additional Postfix main.cf directives (one key = value per line). Removing a line restores the Postfix default.',
+                      'توجيهات إضافية في Postfix main.cf (سطر لكل مفتاح = قيمة). إزالة سطر تعيد القيمة الافتراضية.',
+                    )}
+                  />
+                  <CardBody>
+                    <Field label={bi(locale, 'Directives', 'التوجيهات')}>
+                      {({ id, describedBy }) => (
+                        <Textarea
+                          id={id}
+                          aria-describedby={describedBy}
+                          technicalLtr
+                          rows={10}
+                          value={advancedText}
+                          onChange={(e) => setAdvancedText(e.target.value)}
+                          placeholder="maximal_queue_lifetime = 5d"
+                        />
+                      )}
+                    </Field>
+                  </CardBody>
+                  <CardFooter>
+                    <Button variant="primary" loading={saving} onClick={() => void handleSaveAdvanced()}>
+                      {t('common.save')}
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+            {
+              value: 'backups',
+              label: bi(locale, 'Backups & reset', 'النسخ الاحتياطي وإعادة الضبط'),
+              content: (
+                <div className="ds-stack-lg">
+                  <DataTable
+                    rows={backupsRes?.backups ?? []}
+                    columns={backupColumns}
+                    getRowId={(r) => r.id}
+                    toolbarExtra={
+                      <div className="ds-cluster-sm">
+                        <Button variant="secondary" loading={saving} onClick={() => void handleCreateBackup()}>
+                          {bi(locale, 'Create backup', 'إنشاء نسخة احتياطية')}
+                        </Button>
+                        <Button
+                          variant="danger"
+                          onClick={() => setConfirmAction({ kind: 'reset', resetType: 'advanced' })}
+                        >
+                          {bi(locale, 'Reset advanced', 'إعادة ضبط المتقدم')}
+                        </Button>
+                        <Button
+                          variant="danger"
+                          onClick={() => setConfirmAction({ kind: 'reset', resetType: 'full' })}
+                        >
+                          {bi(locale, 'Full reset', 'إعادة ضبط كامل')}
+                        </Button>
+                      </div>
+                    }
+                    emptyTitle={bi(locale, 'No configuration backups', 'لا توجد نسخ احتياطية للإعدادات')}
+                    emptyDescription={bi(
+                      locale,
+                      'Create a snapshot before making major Postfix or Dovecot changes.',
+                      'أنشئ لقطة احتياطية قبل إجراء تغييرات كبيرة على Postfix أو Dovecot.',
+                    )}
+                  />
+                </div>
+              ),
+            },
+          ]}
+        />
+      )}
+
+      <Dialog
+        open={previewChanges !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewChanges(null);
+        }}
+        title={bi(locale, 'Rendered configuration diff', 'معاينة التغييرات المولدة')}
+        footer={
+          <div className="ds-cluster-sm">
+            <Button variant="ghost" onClick={() => setPreviewChanges(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="primary" loading={saving} onClick={() => void handleSaveServer()}>
+              {bi(locale, 'Save & apply', 'حفظ وتطبيق')}
+            </Button>
+          </div>
+        }
+      >
+        {previewChanges && previewChanges.length === 0 ? (
+          <p className="ds-text-muted">
+            {bi(locale, 'No rendered Postfix or Dovecot changes.', 'لا توجد تغييرات في ملفات Postfix أو Dovecot.')}
+          </p>
+        ) : (
+          <div className="ds-stack-sm">
+            {(previewChanges ?? []).map((item, idx) => (
+              <div key={`${item.target}-${item.key}-${idx}`} className="ds-card ds-card-pad-sm ds-stack-xs">
+                <Bdi>{`${item.target}: ${item.key}`}</Bdi>
+                <span className="ds-text-muted ds-text-xs">
+                  <Bdi>{`${item.before ?? '(unset)'} -> ${item.after ?? '(unset)'}`}</Bdi>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmAction(null);
+        }}
+        onConfirm={handleConfirmBackupOrReset}
+        destructive
+        title={
+          confirmAction?.kind === 'restore'
+            ? bi(locale, 'Restore mail policy backup', 'استعادة نسخة احتياطية')
+            : bi(locale, 'Reset mail configuration', 'إعادة ضبط إعدادات البريد')
+        }
+        description={
+          confirmAction?.kind === 'restore'
+            ? bi(
+                locale,
+                `Restore configuration snapshot from ${formatTimestamp(confirmAction.backup.createdAt, locale)}? A safety backup will be recorded first.`,
+                `استعادة لقطة الإعدادات من ${formatTimestamp(confirmAction.backup.createdAt, locale)}؟ سيتم تسجيل نسخة أمان أولاً.`,
+              )
+            : confirmAction?.kind === 'reset'
+              ? bi(
+                  locale,
+                  `Reset ${confirmAction.resetType} mail configuration to defaults? A safety backup will be saved first.`,
+                  `إعادة ضبط إعدادات البريد (${confirmAction.resetType}) إلى القيم الافتراضية؟ سيتم حفظ نسخة أمان أولاً.`,
+                )
+              : ''
+        }
+        confirmLabel={t('common.confirm')}
+      />
+    </div>
+  );
+}

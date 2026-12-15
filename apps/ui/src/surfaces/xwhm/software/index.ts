@@ -1,0 +1,64 @@
+import type { ComponentType } from 'react'
+import { AddonServicesPage, SystemUpdatesPage } from './addon-updates-pages.tsx'
+import { ContainerEnginePage, ContainersPage } from './container-pages.tsx'
+import { DatabaseServersPage, DatabaseTuningPage, PhpMyAdminPage } from './db-admin-pages.tsx'
+import { DatabaseUpgradePage, MongodbPage, RedisPage } from './db-engine-pages.tsx'
+import { DatabaseProcessesPage, DatabaseUsersPage, DatabasesPage } from './db-overview-pages.tsx'
+import { PhpPage } from './php-page.tsx'
+import { ApplicationDeploymentsPage, ApplicationProjectsPage, ComposerPage } from './project-pages.tsx'
+import type { WorkspacePageProps } from './shared.tsx'
+import {
+  AppRuntimesPage,
+  ModuleInstallersPage,
+  SiteSoftwarePage,
+  SoftwareCatalogPage,
+} from './software-center-pages.tsx'
+
+export type { WorkspacePageProps } from './shared.tsx'
+export {
+  AddonServicesPage,
+  AppRuntimesPage,
+  ApplicationDeploymentsPage,
+  ApplicationProjectsPage,
+  ComposerPage,
+  ContainerEnginePage,
+  ContainersPage,
+  DatabaseProcessesPage,
+  DatabaseServersPage,
+  DatabaseTuningPage,
+  DatabaseUpgradePage,
+  DatabaseUsersPage,
+  DatabasesPage,
+  ModuleInstallersPage,
+  MongodbPage,
+  PhpMyAdminPage,
+  PhpPage,
+  RedisPage,
+  SiteSoftwarePage,
+  SoftwareCatalogPage,
+  SystemUpdatesPage,
+}
+
+export const whmDbSoftwarePages: Record<string, ComponentType<WorkspacePageProps>> = {
+  databases: DatabasesPage,
+  'database-users': DatabaseUsersPage,
+  phpmyadmin: PhpMyAdminPage,
+  'database-tuning': DatabaseTuningPage,
+  'database-processes': DatabaseProcessesPage,
+  'database-servers': DatabaseServersPage,
+  'database-upgrade': DatabaseUpgradePage,
+  redis: RedisPage,
+  mongodb: MongodbPage,
+  php: PhpPage,
+  'app-runtimes': AppRuntimesPage,
+  'software-catalog': SoftwareCatalogPage,
+  'site-software': SiteSoftwarePage,
+  'module-installers': ModuleInstallersPage,
+  'addon-services': AddonServicesPage,
+  containers: ContainersPage,
+  'container-engine': ContainerEnginePage,
+  'system-updates': SystemUpdatesPage,
+  'application-deployments': ApplicationDeploymentsPage,
+  'application-projects': ApplicationProjectsPage,
+  composer: ComposerPage,
+}

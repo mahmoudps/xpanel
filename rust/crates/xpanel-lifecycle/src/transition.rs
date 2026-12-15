@@ -1,0 +1,2818 @@
+//! Installation transition observation, journaled lifecycle state machine
+//! (`acquire`, `rotate`, `upgrade`, `rollback`, `recover`, `install`, `adopt`,
+//! `uninstall`, `verify_install_source`, `verify_install_ready`, `db_migrate`),
+//! SQLite `VACUUM INTO` / `PRAGMA quick_check`, and participant fencing.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ed25519_dalek::SigningKey;
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
+use pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use xpanel_core::{ApacheMpm, Engine};
+use xpanel_db::repos::official_references::initialize_operational_metadata_tx;
+use xpanel_db::{Db, DbConfig, DurabilityMode, MigrateResult, OperationalMigrationMode};
+use xpanel_os::{
+    DefaultOsDetector, InstallOptions, NginxHttp2Style, OsDetector, install_configuration,
+    profile_for_supported_os,
+};
+use xpanel_state::lifecycle_admission::{
+    LifecycleAdmissionController, LifecycleBarrier, parse_lifecycle_barrier,
+};
+
+use crate::error::{EXIT_OK, LifecycleError, Result};
+use crate::kernel_quota;
+use crate::release;
+use crate::tls;
+use crate::trust;
+use crate::units;
+
+pub const DEFAULT_OPT_ROOT: &str = "/opt/xpanel";
+pub const DEFAULT_LIFECYCLE_ROOT: &str = "/var/lib/xpanel-lifecycle";
+pub const DEFAULT_CONTROL_DB: &str = "/var/lib/xpanel/control.db";
+pub const DEFAULT_STATE_DIR: &str = "/var/lib/xpanel/state";
+pub const DEFAULT_RUNTIME_DIR: &str = "/run/xpanel";
+pub const DEFAULT_LIFECYCLE_RUNTIME_DIR: &str = "/run/xpanel-lifecycle";
+pub const DEFAULT_ETC_DIR: &str = "/etc/xpanel";
+pub const DEFAULT_SYSTEMD_DIR: &str = "/etc/systemd/system";
+pub const DEFAULT_NGINX_CONF_DIR: &str = "/etc/nginx/conf.d";
+pub const DEFAULT_NGINX_MGMT_DIR: &str = "/etc/nginx/xpanel-management";
+pub const DEFAULT_SIEVE_EXEC_DIR: &str = "/usr/local/sbin/xpanel-sieve-execute";
+pub const DEFAULT_HOST_TASK_BIN: &str = "/usr/local/sbin/xpanel-host-task";
+pub const DEFAULT_USR_LOCAL_BIN: &str = "/usr/local/bin";
+pub const WRITER_LOCK_WAIT_SECS: u64 = 15;
+pub const PARTICIPANT_FENCE_TIMEOUT_MS: u64 = 20_000;
+
+pub const RUNTIME_MODE_RUST: &str = "rust-native";
+pub const TARGET_LINUX_X64: &str = "linux-x64";
+
+#[derive(Debug, Clone)]
+pub struct LifecyclePaths {
+    pub opt_root: PathBuf,
+    pub lifecycle_root: PathBuf,
+    pub control_db: PathBuf,
+    pub state_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub lifecycle_runtime_dir: PathBuf,
+    pub etc_dir: PathBuf,
+    pub systemd_dir: PathBuf,
+    pub nginx_conf_dir: PathBuf,
+    pub nginx_mgmt_dir: PathBuf,
+    pub sieve_exec_dir: PathBuf,
+    pub host_task_bin: PathBuf,
+    pub usr_local_bin: PathBuf,
+    pub os_release_path: PathBuf,
+    pub execute_host_commands: bool,
+}
+
+impl Default for LifecyclePaths {
+    fn default() -> Self {
+        Self {
+            opt_root: PathBuf::from(DEFAULT_OPT_ROOT),
+            lifecycle_root: PathBuf::from(DEFAULT_LIFECYCLE_ROOT),
+            control_db: PathBuf::from(DEFAULT_CONTROL_DB),
+            state_dir: PathBuf::from(DEFAULT_STATE_DIR),
+            runtime_dir: PathBuf::from(DEFAULT_RUNTIME_DIR),
+            lifecycle_runtime_dir: PathBuf::from(DEFAULT_LIFECYCLE_RUNTIME_DIR),
+            etc_dir: PathBuf::from(DEFAULT_ETC_DIR),
+            systemd_dir: PathBuf::from(DEFAULT_SYSTEMD_DIR),
+            nginx_conf_dir: PathBuf::from(DEFAULT_NGINX_CONF_DIR),
+            nginx_mgmt_dir: PathBuf::from(DEFAULT_NGINX_MGMT_DIR),
+            sieve_exec_dir: PathBuf::from(DEFAULT_SIEVE_EXEC_DIR),
+            host_task_bin: PathBuf::from(DEFAULT_HOST_TASK_BIN),
+            usr_local_bin: PathBuf::from(DEFAULT_USR_LOCAL_BIN),
+            os_release_path: PathBuf::from("/etc/os-release"),
+            execute_host_commands: true,
+        }
+    }
+}
+
+impl LifecyclePaths {
+    pub fn releases_dir(&self) -> PathBuf {
+        self.opt_root.join("releases")
+    }
+    pub fn staging_dir(&self) -> PathBuf {
+        self.opt_root.join("staging")
+    }
+    pub fn current_link(&self) -> PathBuf {
+        self.opt_root.join("current")
+    }
+    pub fn bin_dir(&self) -> PathBuf {
+        self.opt_root.join("bin")
+    }
+    pub fn head_path(&self) -> PathBuf {
+        self.lifecycle_root.join("HEAD")
+    }
+    pub fn barrier_path(&self) -> PathBuf {
+        self.lifecycle_root.join("writer-barrier.json")
+    }
+    pub fn writer_lock_path(&self) -> PathBuf {
+        self.lifecycle_root.join("writer.lock")
+    }
+    pub fn backups_dir(&self) -> PathBuf {
+        self.lifecycle_root.join("backups")
+    }
+    pub fn prepared_dir(&self) -> PathBuf {
+        self.lifecycle_root.join("prepared")
+    }
+    pub fn transitions_dir(&self) -> PathBuf {
+        self.lifecycle_root.join("installation-transitions")
+    }
+    pub fn bootstrap_path(&self) -> PathBuf {
+        self.lifecycle_root.join("bootstrap.json")
+    }
+    pub fn installation_path(&self) -> PathBuf {
+        self.lifecycle_root.join("installation.json")
+    }
+    pub fn coordinator_path(&self) -> PathBuf {
+        self.lifecycle_root.join("coordinator.json")
+    }
+    pub fn dependencies_path(&self) -> PathBuf {
+        self.lifecycle_root.join("install-dependencies.json")
+    }
+    pub fn launcher_key_path(&self) -> PathBuf {
+        self.etc_dir.join("lifecycle-launcher.key")
+    }
+    pub fn launcher_pub_path(&self) -> PathBuf {
+        self.etc_dir.join("lifecycle-launcher.pub")
+    }
+    pub fn release_trust_path(&self) -> PathBuf {
+        self.etc_dir.join("release-trust.json")
+    }
+    pub fn release_hmac_key_path(&self) -> PathBuf {
+        self.etc_dir.join("release-hmac.key")
+    }
+    pub fn release_keys_path(&self) -> PathBuf {
+        self.etc_dir.join("release-keys.json")
+    }
+    pub fn management_tls_path(&self) -> PathBuf {
+        self.etc_dir.join("management-tls.json")
+    }
+    pub fn admission_controller(&self) -> LifecycleAdmissionController {
+        if self.lifecycle_root == Path::new(DEFAULT_LIFECYCLE_ROOT) {
+            LifecycleAdmissionController::new()
+        } else {
+            LifecycleAdmissionController::new_for_participant_test(
+                &self.lifecycle_root,
+                self.barrier_path(),
+                self.writer_lock_path(),
+                &self.runtime_dir,
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LifecycleMode {
+    Read,
+    Check,
+    Plan,
+    Apply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactInput {
+    pub path: PathBuf,
+    pub expected_archive_sha256: String,
+    pub signing_key_path: PathBuf,
+    pub key_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleOutcome {
+    pub exit_code: i32,
+    pub code: String,
+    pub outcome: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub details: serde_json::Value,
+}
+
+impl LifecycleOutcome {
+    pub fn ok(code: impl Into<String>, outcome: &str, details: serde_json::Value) -> Self {
+        Self {
+            exit_code: EXIT_OK,
+            code: code.into(),
+            outcome: outcome.to_string(),
+            message: "Lifecycle command completed.".to_string(),
+            details,
+        }
+    }
+
+    pub fn from_error(err: &LifecycleError) -> Self {
+        Self {
+            exit_code: err.exit_code(),
+            code: err.code().to_string(),
+            outcome: err.outcome().to_string(),
+            message: err.to_string(),
+            details: serde_json::Value::Null,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustRuntimeInfo {
+    pub mode: String,
+    pub target: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedFileEntry {
+    pub path: String,
+    pub kind: String,
+    pub device: String,
+    pub inode: String,
+    pub size: u64,
+    pub mode: u32,
+    pub sha256: Option<String>,
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMetadata {
+    pub root: String,
+    pub version: String,
+    pub archive_sha256: String,
+    pub manifest_sha256: String,
+    pub control_db_schema_version: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapReceipt {
+    pub schema_version: u32,
+    pub status: String,
+    pub version: String,
+    pub release_root: String,
+    pub archive_sha256: String,
+    pub manifest_sha256: String,
+    pub control_db_schema_version: usize,
+    pub runtime: RustRuntimeInfo,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationReceipt {
+    pub schema_version: u32,
+    pub product: String,
+    pub status: String,
+    pub official_reference: Option<String>,
+    pub last_lifecycle_reference: Option<String>,
+    pub created_at: String,
+    pub source: SourceMetadata,
+    pub runtime: RustRuntimeInfo,
+    pub writer_protocol: String,
+    pub units: Vec<String>,
+    pub files: Vec<OwnedFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoordinatorHelperInfo {
+    pub version: String,
+    pub release_root: String,
+    pub archive_path: String,
+    pub archive_sha256: String,
+    pub manifest_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoordinatorReceipt {
+    pub schema_version: u32,
+    pub product: String,
+    pub unit: String,
+    pub created_at: String,
+    pub runtime: RustRuntimeInfo,
+    pub helper: CoordinatorHelperInfo,
+    pub files: Vec<OwnedFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleHead {
+    pub schema_version: u32,
+    pub issuer_id: String,
+    pub sequence: u64,
+    pub phase: String,
+    pub operation_id: String,
+    pub reference: Option<String>,
+    pub kind: String,
+    pub request_fingerprint: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionJournal {
+    pub schema_version: u32,
+    pub kind: String,
+    pub operation_id: String,
+    pub phase: String,
+    pub selected: Option<String>,
+    pub previous_version: String,
+    pub previous_target: String,
+    pub target_version: String,
+    pub target_root: String,
+    pub target_archive_sha256: String,
+    pub target_manifest_sha256: String,
+    pub db_backup_path: String,
+    pub db_backup_sha256: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallCommandOptions {
+    pub mode: LifecycleMode,
+    pub artifact: Option<ArtifactInput>,
+    pub program_root: Option<String>,
+    pub os_config_dir: Option<PathBuf>,
+    pub apache_mpm: ApacheMpm,
+    pub php_version: String,
+    pub with_mail: bool,
+    pub with_dns: bool,
+    pub with_ftp: bool,
+    pub with_mariadb: bool,
+    pub with_modsecurity: bool,
+    pub render_unit: Option<String>,
+    pub run_quota_setup: bool,
+}
+
+impl Default for InstallCommandOptions {
+    fn default() -> Self {
+        Self {
+            mode: LifecycleMode::Plan,
+            artifact: None,
+            program_root: None,
+            os_config_dir: None,
+            apache_mpm: ApacheMpm::Itk,
+            php_version: "8.3".to_string(),
+            with_mail: false,
+            with_dns: false,
+            with_ftp: false,
+            with_mariadb: false,
+            with_modsecurity: false,
+            render_unit: None,
+            run_quota_setup: false,
+        }
+    }
+}
+
+pub fn now_iso_utc() -> String {
+    let fmt = time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+    );
+    OffsetDateTime::now_utc()
+        .format(fmt)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".to_string())
+}
+
+pub fn now_compact_stamp() -> String {
+    let fmt = time::macros::format_description!("[year][month][day]T[hour][minute][second]Z");
+    OffsetDateTime::now_utc()
+        .format(fmt)
+        .unwrap_or_else(|_| "19700101T000000Z".to_string())
+}
+
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let bytes = fs::read(path)
+        .map_err(|e| LifecycleError::io(format!("failed reading {}", path.display()), e))?;
+    Ok(sha256_bytes(&bytes))
+}
+
+pub fn is_valid_semver(version: &str) -> bool {
+    if version.is_empty() || version.len() > 64 {
+        return false;
+    }
+    let core = version.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    parts.iter().all(|part| {
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part.len() == 1 || !part.starts_with('0'))
+    })
+}
+
+pub fn is_lower_hex_64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn ensure_dir_mode(path: &Path, mode: u32) -> Result<()> {
+    if !path.exists() {
+        fs::create_dir_all(path)
+            .map_err(|e| LifecycleError::io(format!("create directory {}", path.display()), e))?;
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| LifecycleError::io(format!("stat directory {}", path.display()), e))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_PATH_UNSAFE",
+            format!("{} must be a real directory", path.display()),
+        ));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|e| LifecycleError::io(format!("chmod {}", path.display()), e))?;
+    Ok(())
+}
+
+pub fn write_atomic_json<T: Serialize>(path: &Path, value: &T, mode: u32) -> Result<String> {
+    let mut bytes = serde_json::to_vec_pretty(value)
+        .map_err(|e| LifecycleError::json(format!("serialize {}", path.display()), e))?;
+    bytes.push(b'\n');
+    let digest = sha256_bytes(&bytes);
+    trust::write_atomic_file(path, &bytes, mode)?;
+    Ok(digest)
+}
+
+pub fn capture_owned_entry(path: &Path) -> Result<OwnedFileEntry> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| LifecycleError::io(format!("lstat {}", path.display()), e))?;
+    let path_str = path.to_string_lossy().to_string();
+    let mode = meta.mode() & 0o7777;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(path)
+            .map_err(|e| LifecycleError::io(format!("readlink {}", path.display()), e))?;
+        return Ok(OwnedFileEntry {
+            path: path_str,
+            kind: "symlink".to_string(),
+            device: meta.dev().to_string(),
+            inode: meta.ino().to_string(),
+            size: meta.len(),
+            mode,
+            sha256: None,
+            target: Some(target.to_string_lossy().to_string()),
+        });
+    }
+    if !meta.is_file() {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_OWNED_FILE_INVALID",
+            format!("{} is neither a regular file nor symlink", path.display()),
+        ));
+    }
+    let digest = sha256_file(path)?;
+    Ok(OwnedFileEntry {
+        path: path_str,
+        kind: "file".to_string(),
+        device: meta.dev().to_string(),
+        inode: meta.ino().to_string(),
+        size: meta.len(),
+        mode,
+        sha256: Some(digest),
+        target: None,
+    })
+}
+
+pub fn replace_symlink_atomic(link_path: &Path, target: &Path) -> Result<()> {
+    let parent = link_path.parent().ok_or_else(|| {
+        LifecycleError::prerequisite("LIFECYCLE_PATH_INVALID", "symlink has no parent")
+    })?;
+    ensure_dir_mode(parent, 0o755)?;
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        link_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("link"),
+        Uuid::new_v4()
+    ));
+    std::os::unix::fs::symlink(target, &tmp)
+        .map_err(|e| LifecycleError::io(format!("symlink {}", tmp.display()), e))?;
+    if let Err(err) = fs::rename(&tmp, link_path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(LifecycleError::io(
+            format!(
+                "rename symlink {} -> {}",
+                tmp.display(),
+                link_path.display()
+            ),
+            err,
+        ));
+    }
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+pub(crate) fn manifest_path_for(archive_path: &Path) -> PathBuf {
+    let raw = archive_path.to_string_lossy();
+    if let Some(stem) = raw.strip_suffix(".tar.gz") {
+        PathBuf::from(format!("{stem}.manifest.json"))
+    } else {
+        archive_path.with_extension("manifest.json")
+    }
+}
+
+pub(crate) fn verify_artifact(
+    paths: &LifecyclePaths,
+    artifact: &ArtifactInput,
+) -> Result<release::VerifiedArchive> {
+    let manifest_path = manifest_path_for(&artifact.path);
+    let keys_path = paths.release_keys_path();
+    let verified = release::verify_release_archive(
+        &artifact.path,
+        &manifest_path,
+        &artifact.signing_key_path,
+        &keys_path,
+        Some(&artifact.expected_archive_sha256),
+    )?;
+    if !artifact.key_id.is_empty()
+        && verified.publisher.key_id != artifact.key_id
+        && verified.manifest.signature.key_id != artifact.key_id
+    {
+        return Err(LifecycleError::prerequisite(
+            "INSTALL_KEY_ID_MISMATCH",
+            format!(
+                "key_id '{}' does not match publisher '{}' or manifest '{}'",
+                artifact.key_id, verified.publisher.key_id, verified.manifest.signature.key_id
+            ),
+        ));
+    }
+    Ok(verified)
+}
+
+fn extract_cert_gen_from_nginx(text: &str) -> Option<String> {
+    let marker = "/etc/xpanel/management-certificates/";
+    let idx = text.find(marker)?;
+    let candidate = text[idx + marker.len()..].split('/').next()?;
+    (candidate.len() == 64
+        && candidate
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| candidate.to_string())
+}
+
+fn detect_http2_style(existing_conf: Option<&str>) -> NginxHttp2Style {
+    if let Some(text) = existing_conf {
+        if text.contains("http2 on;") {
+            return NginxHttp2Style::Directive;
+        }
+        if text.contains(" ssl http2;") {
+            return NginxHttp2Style::Listen;
+        }
+    }
+    if let Ok(out) = Command::new("/usr/sbin/nginx").arg("-V").output() {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        if let Some(idx) = combined.find("nginx/") {
+            let ver = combined[idx + 6..]
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .next()
+                .unwrap_or("");
+            let nums: Vec<u32> = ver.split('.').filter_map(|p| p.parse().ok()).collect();
+            if nums.len() >= 2 {
+                let maj = nums[0];
+                let min = nums[1];
+                let pat = nums.get(2).copied().unwrap_or(0);
+                if (maj, min, pat) >= (1, 25, 1) {
+                    return NginxHttp2Style::Directive;
+                }
+                return NginxHttp2Style::Listen;
+            }
+        }
+    }
+    NginxHttp2Style::Directive
+}
+
+pub(crate) fn sync_management_nginx(paths: &LifecyclePaths, program_root: &str) -> Result<()> {
+    let tls_path = paths.management_tls_path();
+    if !tls_path.exists() {
+        return Ok(());
+    }
+    let cfg_bytes =
+        fs::read(&tls_path).map_err(|e| LifecycleError::io("read management-tls.json", e))?;
+    let cfg_val: serde_json::Value = serde_json::from_slice(&cfg_bytes)
+        .map_err(|e| LifecycleError::json("parse management-tls.json", e))?;
+    let config = tls::validate_management_tls_config(&cfg_val)?;
+
+    let access_path = paths.etc_dir.join("management-access.json");
+    let access = if access_path.exists() {
+        let ab = fs::read(&access_path)
+            .map_err(|e| LifecycleError::io("read management-access.json", e))?;
+        let av: serde_json::Value = serde_json::from_slice(&ab)
+            .map_err(|e| LifecycleError::json("parse management-access.json", e))?;
+        Some(tls::validate_management_access(&av)?)
+    } else {
+        None
+    };
+
+    let ingress_path = paths.nginx_conf_dir.join("xpanel-management.conf");
+    let existing_ingress = fs::read_to_string(&ingress_path).ok();
+    let mut cert_gen = existing_ingress
+        .as_deref()
+        .and_then(extract_cert_gen_from_nginx);
+
+    if cert_gen.is_none() {
+        let live_fullchain = paths
+            .etc_dir
+            .join("management-acme/live/xpanel-management/fullchain.pem");
+        if live_fullchain.exists()
+            && let Ok(out) = Command::new("/usr/bin/openssl")
+                .args(["x509", "-in"])
+                .arg(&live_fullchain)
+                .args(["-noout", "-fingerprint", "-sha256"])
+                .output()
+            && out.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some((_, rhs)) = stdout.split_once('=') {
+                let hex_fp: String = rhs
+                    .chars()
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                if hex_fp.len() == 64 {
+                    cert_gen = Some(hex_fp);
+                }
+            }
+        }
+    }
+
+    let Some(certificate_generation) = cert_gen else {
+        return Ok(());
+    };
+
+    let state = tls::ManagementTlsState {
+        config,
+        access,
+        certificate_generation,
+        http2: detect_http2_style(existing_ingress.as_deref()),
+        spa_listeners: vec![
+            "xpanel".to_string(),
+            "xwhm".to_string(),
+            "xmail".to_string(),
+        ],
+    };
+    let rendered = tls::render_management_nginx(program_root, &state)?;
+    trust::write_atomic_file(&ingress_path, rendered.as_bytes(), 0o644)?;
+    Ok(())
+}
+
+/// Verify SQLite integrity via `PRAGMA quick_check` in read-only mode.
+pub fn db_quick_check(db_path: &Path) -> Result<String> {
+    let meta = fs::symlink_metadata(db_path)
+        .map_err(|e| LifecycleError::io(format!("stat {}", db_path.display()), e))?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.nlink() != 1 {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_DATABASE_UNSAFE",
+            format!("{} must be a single-link regular file", db_path.display()),
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| {
+        LifecycleError::prerequisite(
+            "LIFECYCLE_DATABASE_UNAVAILABLE",
+            format!("failed opening {}: {e}", db_path.display()),
+        )
+    })?;
+    let mut stmt = conn.prepare("PRAGMA quick_check").map_err(|e| {
+        LifecycleError::prerequisite(
+            "LIFECYCLE_DATABASE_CHECK_FAILED",
+            format!("PRAGMA quick_check prepare failed: {e}"),
+        )
+    })?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| {
+            LifecycleError::prerequisite(
+                "LIFECYCLE_DATABASE_CHECK_FAILED",
+                format!("PRAGMA quick_check query failed: {e}"),
+            )
+        })?;
+    let mut results = Vec::new();
+    for r in rows {
+        results.push(r.map_err(|e| {
+            LifecycleError::prerequisite(
+                "LIFECYCLE_DATABASE_CHECK_FAILED",
+                format!("PRAGMA quick_check row failed: {e}"),
+            )
+        })?);
+    }
+    if results.len() == 1 && results[0] == "ok" {
+        Ok("ok".to_string())
+    } else {
+        Err(LifecycleError::attention(
+            "LIFECYCLE_DATABASE_CORRUPT",
+            format!("PRAGMA quick_check returned: {}", results.join("; ")),
+        ))
+    }
+}
+
+pub(crate) fn restore_control_db_bytes(db_path: &Path, bytes: &[u8]) -> Result<()> {
+    if !db_path.is_absolute()
+        || !db_path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    {
+        return Err(LifecycleError::usage(
+            "LIFECYCLE_DATABASE_INVALID",
+            format!(
+                "database path {} must be canonical and absolute",
+                db_path.display()
+            ),
+        ));
+    }
+    let file_name = db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            LifecycleError::usage(
+                "LIFECYCLE_DATABASE_INVALID",
+                "database path missing file name",
+            )
+        })?;
+    let parent = db_path.parent().ok_or_else(|| {
+        LifecycleError::usage("LIFECYCLE_DATABASE_INVALID", "database path has no parent")
+    })?;
+
+    // Reject symlinked ancestors without requiring root-only/non-group-writable parent modes
+    // because live hosts keep `/var/lib/xpanel` at `2770 xpanel:xpanel` for SQLite WAL/SHM.
+    let mut prefix = PathBuf::from("/");
+    for comp in parent.components() {
+        if let Component::Normal(seg) = comp {
+            prefix.push(seg);
+            let meta = fs::symlink_metadata(&prefix).map_err(|e| {
+                LifecycleError::prerequisite(
+                    "UNTRUSTED_DIRECTORY",
+                    format!("cannot inspect directory {}: {e}", prefix.display()),
+                )
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(LifecycleError::prerequisite(
+                    "UNTRUSTED_DIRECTORY",
+                    format!(
+                        "directory {} must be a real non-symlink directory",
+                        prefix.display()
+                    ),
+                ));
+            }
+        }
+    }
+
+    let parent_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(parent)
+        .map_err(|e| {
+            LifecycleError::prerequisite(
+                "UNTRUSTED_DIRECTORY",
+                format!("failed opening parent directory {}: {e}", parent.display()),
+            )
+        })?;
+    let parent_meta = parent_file
+        .metadata()
+        .map_err(|e| LifecycleError::io(format!("stat {}", parent.display()), e))?;
+    let parent_lstat = fs::symlink_metadata(parent)
+        .map_err(|e| LifecycleError::io(format!("lstat {}", parent.display()), e))?;
+    if parent_lstat.file_type().is_symlink()
+        || !parent_meta.is_dir()
+        || parent_meta.dev() != parent_lstat.dev()
+        || parent_meta.ino() != parent_lstat.ino()
+    {
+        return Err(LifecycleError::prerequisite(
+            "UNTRUSTED_DIRECTORY",
+            format!(
+                "parent directory {} drifted or is a symlink",
+                parent.display()
+            ),
+        ));
+    }
+    if (parent_meta.mode() & 0o002) != 0 {
+        return Err(LifecycleError::prerequisite(
+            "UNTRUSTED_DIRECTORY",
+            format!(
+                "parent directory {} must not be world-writable (mode {:o})",
+                parent.display(),
+                parent_meta.mode() & 0o7777
+            ),
+        ));
+    }
+
+    let (target_uid, target_gid, existing_db_uid) = match fs::symlink_metadata(db_path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() || !m.is_file() {
+                return Err(LifecycleError::prerequisite(
+                    "LIFECYCLE_DATABASE_UNSAFE",
+                    format!("{} must be a regular non-symlink file", db_path.display()),
+                ));
+            }
+            (m.uid(), m.gid(), Some(m.uid()))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (parent_meta.uid(), parent_meta.gid(), None),
+        Err(e) => {
+            return Err(LifecycleError::io(
+                format!("lstat {}", db_path.display()),
+                e,
+            ));
+        }
+    };
+
+    let xpanel_uid = nix::unistd::User::from_name("xpanel")
+        .ok()
+        .flatten()
+        .map(|u| u.uid.as_raw());
+    let euid = unsafe { libc::geteuid() };
+    let owner_ok = parent_meta.uid() == 0
+        || Some(parent_meta.uid()) == existing_db_uid
+        || Some(parent_meta.uid()) == xpanel_uid
+        || (euid != 0 && parent_meta.uid() == euid);
+    if !owner_ok {
+        return Err(LifecycleError::prerequisite(
+            "UNTRUSTED_DIRECTORY",
+            format!(
+                "parent directory {} owner {} is not trusted",
+                parent.display(),
+                parent_meta.uid()
+            ),
+        ));
+    }
+
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", db_path.display()));
+        match fs::symlink_metadata(&sidecar) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.is_file() {
+                    return Err(LifecycleError::prerequisite(
+                        "LIFECYCLE_DATABASE_UNSAFE",
+                        format!("SQLite sidecar {} must not be a symlink", sidecar.display()),
+                    ));
+                }
+                fs::remove_file(&sidecar)
+                    .map_err(|e| LifecycleError::io(format!("remove {}", sidecar.display()), e))?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(LifecycleError::io(
+                    format!("lstat {}", sidecar.display()),
+                    e,
+                ));
+            }
+        }
+    }
+
+    let tmp_path = parent.join(format!(".{file_name}.restore.{}.tmp", Uuid::new_v4()));
+    let mut tmp_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp_path)
+        .map_err(|e| LifecycleError::io(format!("create {}", tmp_path.display()), e))?;
+
+    let write_res = (|| -> Result<()> {
+        tmp_file
+            .write_all(bytes)
+            .map_err(|e| LifecycleError::io(format!("write {}", tmp_path.display()), e))?;
+        tmp_file
+            .sync_all()
+            .map_err(|e| LifecycleError::io(format!("fsync {}", tmp_path.display()), e))?;
+        if euid == 0 {
+            let rc = unsafe {
+                libc::fchown(
+                    tmp_file.as_raw_fd(),
+                    target_uid as libc::uid_t,
+                    target_gid as libc::gid_t,
+                )
+            };
+            if rc != 0 {
+                return Err(LifecycleError::io(
+                    format!("fchown {}", tmp_path.display()),
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
+        let rc = unsafe { libc::fchmod(tmp_file.as_raw_fd(), 0o660) };
+        if rc != 0 {
+            return Err(LifecycleError::io(
+                format!("fchmod {}", tmp_path.display()),
+                std::io::Error::last_os_error(),
+            ));
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        drop(tmp_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(tmp_file);
+
+    if let Err(err) = fs::rename(&tmp_path, db_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(LifecycleError::io(
+            format!("rename {} -> {}", tmp_path.display(), db_path.display()),
+            err,
+        ));
+    }
+    parent_file
+        .sync_all()
+        .map_err(|e| LifecycleError::io(format!("fsync {}", parent.display()), e))?;
+    db_quick_check(db_path)?;
+    Ok(())
+}
+
+/// Create a verified SQLite `VACUUM INTO` backup with `0600` mode and `PRAGMA quick_check`.
+pub fn db_vacuum_into(db_path: &Path, backup_path: &Path) -> Result<String> {
+    let parent = backup_path.parent().ok_or_else(|| {
+        LifecycleError::prerequisite("LIFECYCLE_BACKUP_INVALID", "backup path has no parent")
+    })?;
+    ensure_dir_mode(parent, 0o700)?;
+    if backup_path.exists() || fs::symlink_metadata(backup_path).is_ok() {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_BACKUP_EXISTS",
+            format!("backup target already exists: {}", backup_path.display()),
+        ));
+    }
+    let db = Db::open_pre_migration(db_path)?;
+    let backup_str = backup_path.to_str().ok_or_else(|| {
+        LifecycleError::prerequisite("LIFECYCLE_BACKUP_INVALID", "backup path is not UTF-8")
+    })?;
+    db.with_conn(|conn| {
+        conn.execute("VACUUM INTO ?1", rusqlite::params![backup_str])
+            .map_err(|e| {
+                xpanel_core::XpanelError::new(
+                    xpanel_core::ErrorCode::PreconditionFailed,
+                    format!("VACUUM INTO failed: {e}"),
+                )
+            })?;
+        Ok(())
+    })?;
+    fs::set_permissions(backup_path, fs::Permissions::from_mode(0o600))
+        .map_err(|e| LifecycleError::io(format!("chmod {}", backup_path.display()), e))?;
+    db_quick_check(backup_path)?;
+    sha256_file(backup_path)
+}
+
+/// Run or check schema migrations on `db_path` via `xpanel_db::Db`.
+pub fn db_migrate(db_path: &Path, check_only: bool) -> Result<LifecycleOutcome> {
+    if !db_path.exists() && check_only {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_DATABASE_MISSING",
+            format!("database {} does not exist", db_path.display()),
+        ));
+    }
+    if db_path.exists() {
+        db_quick_check(db_path)?;
+    }
+    let db = Db::open(DbConfig {
+        path: db_path.to_path_buf(),
+        durability: DurabilityMode::Strict,
+        busy_timeout_ms: 5000,
+        wal: true,
+        migrations: OperationalMigrationMode::PreMigration,
+    })?;
+    let embedded = xpanel_db::embedded_migrations()?;
+    let target_version = xpanel_db::latest_schema_version(&embedded);
+    let current_version = db.current_schema_version()?;
+    if check_only {
+        if current_version != target_version {
+            return Err(LifecycleError::prerequisite(
+                "LIFECYCLE_MIGRATIONS_PENDING",
+                format!("schema version {current_version} differs from target {target_version}"),
+            ));
+        }
+        return Ok(LifecycleOutcome::ok(
+            "DB_MIGRATE_CURRENT",
+            "read",
+            serde_json::json!({
+                "schemaVersion": current_version,
+                "targetVersion": target_version,
+                "pending": 0,
+            }),
+        ));
+    }
+
+    let result: MigrateResult = db.migrate()?;
+    let quick = db_quick_check(db_path)?;
+    Ok(LifecycleOutcome::ok(
+        "DB_MIGRATED",
+        "committed",
+        serde_json::json!({
+            "schemaVersion": result.version,
+            "applied": result.applied,
+            "alreadyApplied": result.already_applied,
+            "unknownApplied": result.unknown_applied,
+            "quickCheck": quick,
+        }),
+    ))
+}
+
+/// Acquire an exclusive `flock(LOCK_EX)` on `writer.lock` with bounded timeout.
+pub fn acquire_exclusive_writer_lock(lock_path: &Path) -> Result<Flock<File>> {
+    let parent = lock_path.parent().ok_or_else(|| {
+        LifecycleError::prerequisite("LIFECYCLE_LOCK_INVALID", "lock path has no parent")
+    })?;
+    ensure_dir_mode(parent, 0o755)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(lock_path)
+        .map_err(|e| LifecycleError::io(format!("open {}", lock_path.display()), e))?;
+    let deadline = Instant::now() + Duration::from_secs(WRITER_LOCK_WAIT_SECS);
+    loop {
+        match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+            Ok(locked) => return Ok(locked),
+            Err((returned, errno)) if errno == Errno::EWOULDBLOCK || errno == Errno::EAGAIN => {
+                if Instant::now() >= deadline {
+                    return Err(LifecycleError::lock_busy(
+                        "LIFECYCLE_WRITER_LOCK_BUSY",
+                        "Timed out waiting for exclusive lifecycle writer lock",
+                    ));
+                }
+                file = returned;
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err((_, errno)) => {
+                return Err(LifecycleError::prerequisite(
+                    "LIFECYCLE_LOCK_FAILED",
+                    format!("flock failed: {errno}"),
+                ));
+            }
+        }
+    }
+}
+
+/// Publish `/var/lib/xpanel-lifecycle/writer-barrier.json` atomically (`0644` so API user can read it).
+pub fn write_writer_barrier(
+    paths: &LifecyclePaths,
+    operation_id: &str,
+    reference: Option<&str>,
+    kind: &str,
+    request_fingerprint: &str,
+    sequence: u64,
+) -> Result<LifecycleBarrier> {
+    ensure_dir_mode(&paths.lifecycle_root, 0o755)?;
+    if paths.barrier_path().exists() {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_BARRIER_PRESENT",
+            "An active writer barrier already exists; run recover first",
+        ));
+    }
+    let barrier = LifecycleBarrier {
+        schema_version: 1,
+        operation_id: operation_id.to_string(),
+        reference: reference.map(str::to_string),
+        kind: kind.to_string(),
+        phase: "pending".to_string(),
+        request_fingerprint: request_fingerprint.to_string(),
+        sequence: sequence.max(1),
+        created_at: now_iso_utc(),
+    };
+    let val =
+        serde_json::to_value(&barrier).map_err(|e| LifecycleError::json("serialize barrier", e))?;
+    parse_lifecycle_barrier(&val)
+        .map_err(|e| LifecycleError::usage("LIFECYCLE_BARRIER_INVALID", e.to_string()))?;
+    write_atomic_json(&paths.barrier_path(), &barrier, 0o644)?;
+    Ok(barrier)
+}
+
+pub fn clear_writer_barrier(paths: &LifecyclePaths) -> Result<()> {
+    match fs::remove_file(paths.barrier_path()) {
+        Ok(()) => {
+            if let Ok(dir) = File::open(&paths.lifecycle_root) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(LifecycleError::io("remove writer-barrier.json", e)),
+    }
+}
+
+/// Send the participant socket fence handshake (`lifecycle-{api,agent}/participant.sock`).
+pub fn fence_participant_sockets(
+    paths: &LifecyclePaths,
+    operation_id: &str,
+) -> Result<Vec<serde_json::Value>> {
+    let mut fenced = Vec::new();
+    for role in ["api", "agent"] {
+        let sock_path = paths
+            .runtime_dir
+            .join(format!("lifecycle-{role}"))
+            .join("participant.sock");
+        if !sock_path.exists() {
+            continue;
+        }
+        let mut stream = match UnixStream::connect(&sock_path) {
+            Ok(s) => s,
+            Err(e)
+                if e.kind() == ErrorKind::ConnectionRefused || e.kind() == ErrorKind::NotFound =>
+            {
+                continue;
+            }
+            Err(e) => {
+                return Err(LifecycleError::prerequisite(
+                    "LIFECYCLE_PARTICIPANT_UNAVAILABLE",
+                    format!("failed connecting to {}: {e}", sock_path.display()),
+                ));
+            }
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(PARTICIPANT_FENCE_TIMEOUT_MS)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(5_000)));
+        let nonce = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let mut req = serde_json::json!({
+            "nonce": nonce,
+            "operationId": operation_id,
+        })
+        .to_string();
+        req.push('\n');
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| LifecycleError::io("write participant fence", e))?;
+        stream
+            .flush()
+            .map_err(|e| LifecycleError::io("flush participant fence", e))?;
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .map_err(|e| LifecycleError::io("read participant fence", e))?;
+        let resp: serde_json::Value = serde_json::from_str(raw.trim())
+            .map_err(|e| LifecycleError::json("parse participant response", e))?;
+        if resp.get("nonce").and_then(|v| v.as_str()) != Some(nonce.as_str()) {
+            return Err(LifecycleError::attention(
+                "LIFECYCLE_PARTICIPANT_NONCE_MISMATCH",
+                format!("participant {role} returned mismatched nonce"),
+            ));
+        }
+        if let Some(refused) = resp.get("refused").and_then(|v| v.as_str()) {
+            return Err(LifecycleError::lock_busy(
+                refused,
+                format!("participant {role} refused fence: {refused}"),
+            ));
+        }
+        if resp.get("fenced").and_then(|v| v.as_bool()) != Some(true)
+            || resp.get("activeWriters").and_then(|v| v.as_u64()) != Some(0)
+        {
+            return Err(LifecycleError::attention(
+                "LIFECYCLE_PARTICIPANT_NOT_DRAINED",
+                format!("participant {role} did not drain active writers"),
+            ));
+        }
+        fenced.push(resp);
+    }
+    Ok(fenced)
+}
+
+pub fn read_lifecycle_head(paths: &LifecyclePaths) -> Result<Option<LifecycleHead>> {
+    let head_path = paths.head_path();
+    if !head_path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&head_path).map_err(|e| LifecycleError::io("read HEAD", e))?;
+    let head: LifecycleHead =
+        serde_json::from_slice(&bytes).map_err(|e| LifecycleError::json("parse HEAD", e))?;
+    Ok(Some(head))
+}
+
+pub fn write_lifecycle_head(paths: &LifecyclePaths, head: &LifecycleHead) -> Result<String> {
+    write_atomic_json(&paths.head_path(), head, 0o600)
+}
+
+pub fn ensure_launcher_keypair(paths: &LifecyclePaths) -> Result<(PathBuf, PathBuf)> {
+    ensure_dir_mode(&paths.etc_dir, 0o751)?;
+    let priv_path = paths.launcher_key_path();
+    let pub_path = paths.launcher_pub_path();
+    if priv_path.exists() && pub_path.exists() {
+        return Ok((priv_path, pub_path));
+    }
+    let mut seed = [0u8; 32];
+    seed[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    seed[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    let signing_key = SigningKey::from_bytes(&seed);
+    let priv_pem = signing_key
+        .to_pkcs8_pem(LineEnding::LF)
+        .map_err(|e| LifecycleError::prerequisite("LIFECYCLE_KEYGEN_FAILED", e.to_string()))?;
+    let pub_pem = signing_key
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| LifecycleError::prerequisite("LIFECYCLE_KEYGEN_FAILED", e.to_string()))?;
+    trust::write_atomic_file(&priv_path, priv_pem.as_bytes(), 0o600)?;
+    trust::write_atomic_file(&pub_path, pub_pem.as_bytes(), 0o644)?;
+    Ok((priv_path, pub_path))
+}
+
+pub fn run_systemctl(paths: &LifecyclePaths, args: &[&str]) -> Result<String> {
+    if !paths.execute_host_commands {
+        return Ok(String::new());
+    }
+    let output = Command::new("/usr/bin/systemctl")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LANG", "C")
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_PAGERSECURE", "1")
+        .arg("--system")
+        .arg("--no-ask-password")
+        .arg("--no-pager")
+        .args(args)
+        .output()
+        .map_err(|e| LifecycleError::io("execute systemctl", e))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_SYSTEMCTL_FAILED",
+            format!("systemctl {} failed: {}", args.join(" "), stderr.trim()),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+pub fn verify_cgroups_empty(paths: &LifecyclePaths, unit_names: &[&str]) -> Result<()> {
+    if !paths.execute_host_commands {
+        return Ok(());
+    }
+    for unit in unit_names {
+        let cg = PathBuf::from("/sys/fs/cgroup/system.slice").join(unit);
+        if !cg.exists() {
+            continue;
+        }
+        let procs_path = cg.join("cgroup.procs");
+        if procs_path.exists() {
+            let procs = fs::read_to_string(&procs_path)
+                .map_err(|e| LifecycleError::io(format!("read {}", procs_path.display()), e))?;
+            if !procs.trim().is_empty() {
+                return Err(LifecycleError::attention(
+                    "LIFECYCLE_CGROUP_NOT_QUIESCENT",
+                    format!("unit {unit} still has active cgroup processes"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Install compiled Rust host binaries from `release_root/rust/bin/` to host paths.
+pub fn install_release_binaries(
+    paths: &LifecyclePaths,
+    release_root: &Path,
+) -> Result<Vec<OwnedFileEntry>> {
+    let rust_bin = release_root.join("rust/bin");
+    ensure_dir_mode(&paths.bin_dir(), 0o755)?;
+    ensure_dir_mode(&paths.usr_local_bin, 0o755)?;
+    ensure_dir_mode(&paths.sieve_exec_dir, 0o755)?;
+    if let Some(parent) = paths.host_task_bin.parent() {
+        ensure_dir_mode(parent, 0o755)?;
+    }
+
+    let mut installed = Vec::new();
+
+    // Direct /opt/xpanel/bin binaries
+    for name in ["xpanel-ctl", "xpanel-account-files", "xpanel-terminal-pty"] {
+        let src = rust_bin.join(name);
+        if !src.is_file() {
+            return Err(LifecycleError::prerequisite(
+                "LIFECYCLE_BINARY_MISSING",
+                format!("missing compiled binary {}", src.display()),
+            ));
+        }
+        let bytes =
+            fs::read(&src).map_err(|e| LifecycleError::io(format!("read {}", src.display()), e))?;
+        let dst = paths.bin_dir().join(name);
+        trust::write_atomic_file(&dst, &bytes, 0o755)?;
+        let digest = sha256_bytes(&bytes);
+        if name != "xpanel-ctl" {
+            let sha_path = paths.bin_dir().join(format!("{name}.sha256"));
+            trust::write_atomic_file(&sha_path, format!("{digest}\n").as_bytes(), 0o644)?;
+        }
+        installed.push(capture_owned_entry(&dst)?);
+    }
+
+    // CLI wrappers (xuapi, xwhmapi) backed by xpanel-cli (or direct binaries if present)
+    let cli_fallback = rust_bin.join("xpanel-cli");
+    for cli in ["xuapi", "xwhmapi"] {
+        let src = if rust_bin.join(cli).is_file() {
+            rust_bin.join(cli)
+        } else if cli_fallback.is_file() {
+            cli_fallback.clone()
+        } else {
+            return Err(LifecycleError::prerequisite(
+                "LIFECYCLE_BINARY_MISSING",
+                format!(
+                    "missing compiled CLI binary {} or {}",
+                    rust_bin.join(cli).display(),
+                    cli_fallback.display()
+                ),
+            ));
+        };
+        let bytes =
+            fs::read(&src).map_err(|e| LifecycleError::io(format!("read {}", src.display()), e))?;
+        let dst = paths.bin_dir().join(cli);
+        trust::write_atomic_file(&dst, &bytes, 0o755)?;
+        installed.push(capture_owned_entry(&dst)?);
+    }
+
+    // /usr/local/bin symlinks
+    for link_name in ["xpanel-ctl", "xuapi", "xwhmapi"] {
+        let target = paths.bin_dir().join(link_name);
+        let link = paths.usr_local_bin.join(link_name);
+        replace_symlink_atomic(&link, &target)?;
+        installed.push(capture_owned_entry(&link)?);
+    }
+
+    // Sieve execute helpers (/usr/local/sbin/xpanel-sieve-execute/{xpanel-boxtrapper,xpanel-list-gate})
+    for sieve_bin in ["xpanel-boxtrapper", "xpanel-list-gate"] {
+        let src = rust_bin.join(sieve_bin);
+        if !src.is_file() {
+            return Err(LifecycleError::prerequisite(
+                "LIFECYCLE_BINARY_MISSING",
+                format!("missing compiled sieve binary {}", src.display()),
+            ));
+        }
+        let bytes =
+            fs::read(&src).map_err(|e| LifecycleError::io(format!("read {}", src.display()), e))?;
+        let dst = paths.sieve_exec_dir.join(sieve_bin);
+        trust::write_atomic_file(&dst, &bytes, 0o755)?;
+        installed.push(capture_owned_entry(&dst)?);
+    }
+
+    // Host task runner (/usr/local/sbin/xpanel-host-task)
+    let task_src = rust_bin.join("xpanel-host-task");
+    if !task_src.is_file() {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_BINARY_MISSING",
+            format!("missing compiled host task binary {}", task_src.display()),
+        ));
+    }
+    let task_bytes = fs::read(&task_src)
+        .map_err(|e| LifecycleError::io(format!("read {}", task_src.display()), e))?;
+    trust::write_atomic_file(&paths.host_task_bin, &task_bytes, 0o755)?;
+    installed.push(capture_owned_entry(&paths.host_task_bin)?);
+
+    Ok(installed)
+}
+
+pub fn write_managed_units(
+    paths: &LifecyclePaths,
+    program_root: &str,
+) -> Result<(Vec<OwnedFileEntry>, Vec<OwnedFileEntry>)> {
+    ensure_dir_mode(&paths.systemd_dir, 0o755)?;
+    let panel_units = units::render_all_units(program_root, true)?;
+    let coord_units = units::render_coordinator_units(program_root)?;
+
+    let mut panel_entries = Vec::new();
+    for unit in panel_units {
+        let dst = paths.systemd_dir.join(&unit.name);
+        trust::write_atomic_file(&dst, unit.content.as_bytes(), 0o644)?;
+        panel_entries.push(capture_owned_entry(&dst)?);
+    }
+
+    let mut coord_entries = Vec::new();
+    for unit in coord_units {
+        let dst = paths.systemd_dir.join(&unit.name);
+        trust::write_atomic_file(&dst, unit.content.as_bytes(), 0o644)?;
+        coord_entries.push(capture_owned_entry(&dst)?);
+    }
+
+    // Enable socket unit and remove legacy multi-user.target link for coordinator
+    let sockets_wants = paths.systemd_dir.join("sockets.target.wants");
+    ensure_dir_mode(&sockets_wants, 0o755)?;
+    let socket_link = sockets_wants.join("xpanel-lifecycle.socket");
+    let socket_target = paths.systemd_dir.join("xpanel-lifecycle.socket");
+    replace_symlink_atomic(&socket_link, &socket_target)?;
+    coord_entries.push(capture_owned_entry(&socket_link)?);
+
+    let prior_coord_link = paths
+        .systemd_dir
+        .join("multi-user.target.wants")
+        .join("xpanel-lifecycle.service");
+    if fs::symlink_metadata(&prior_coord_link).is_ok() {
+        let _ = fs::remove_file(&prior_coord_link);
+    }
+
+    let multi_wants = paths.systemd_dir.join("multi-user.target.wants");
+    ensure_dir_mode(&multi_wants, 0o755)?;
+    for svc in ["xpanel-api.service", "xpanel-agent.service"] {
+        let link = multi_wants.join(svc);
+        replace_symlink_atomic(&link, &paths.systemd_dir.join(svc))?;
+        panel_entries.push(capture_owned_entry(&link)?);
+    }
+    let timers_wants = paths.systemd_dir.join("timers.target.wants");
+    ensure_dir_mode(&timers_wants, 0o755)?;
+    let timer_link = timers_wants.join("xpanel-management-tls.timer");
+    replace_symlink_atomic(
+        &timer_link,
+        &paths.systemd_dir.join("xpanel-management-tls.timer"),
+    )?;
+    panel_entries.push(capture_owned_entry(&timer_link)?);
+
+    Ok((panel_entries, coord_entries))
+}
+
+/// Remove obsolete Node runtime & N-API addon artifacts from `/opt/xpanel/bin/`.
+pub fn remove_node_runtime_artifacts(paths: &LifecyclePaths) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for name in [
+        "node",
+        "node.sha256",
+        "xpanel-peer-identity.node",
+        "xpanel-peer-identity.node.sha256",
+    ] {
+        let p = paths.bin_dir().join(name);
+        match fs::symlink_metadata(&p) {
+            Ok(_) => {
+                fs::remove_file(&p)
+                    .map_err(|e| LifecycleError::io(format!("remove {}", p.display()), e))?;
+                removed.push(p.to_string_lossy().to_string());
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(LifecycleError::io(format!("stat {}", p.display()), e)),
+        }
+    }
+    Ok(removed)
+}
+
+/// Emit `xpanel_os::install_configuration` files/actions cleanly for `install.sh` (zero Node).
+pub fn write_os_configuration_bundle(
+    output_dir: &Path,
+    os_release_path: &Path,
+    opts: &InstallCommandOptions,
+) -> Result<String> {
+    let raw = fs::read_to_string(os_release_path)
+        .map_err(|e| LifecycleError::io(format!("read {}", os_release_path.display()), e))?;
+    let detector = DefaultOsDetector;
+    let rel = detector.parse_os_release(&raw)?;
+    let supported = detector.classify_release(&rel)?;
+    let profile = profile_for_supported_os(&supported)?;
+    let install_opts = InstallOptions {
+        engine: Engine::Apache,
+        php_versions: vec![opts.php_version.clone()],
+        with_mail: opts.with_mail,
+        with_dns: opts.with_dns,
+        with_ftp: opts.with_ftp,
+        apache_mpm: Some(opts.apache_mpm),
+        with_mod_security: Some(opts.with_modsecurity),
+    };
+    let (actions, files) = install_configuration(&profile, &install_opts, Some(opts.with_mariadb))?;
+    ensure_dir_mode(output_dir, 0o700)?;
+
+    let mut steps = Vec::new();
+    for (n, file) in files.iter().enumerate() {
+        let out_file = output_dir.join(format!("file-{n}"));
+        trust::write_atomic_file(&out_file, file.content.as_bytes(), 0o600)?;
+        steps.push(format!("file\t{n}\t{}\t{:04o}\troot", file.path, file.mode));
+    }
+    for (n, action) in actions.iter().enumerate() {
+        match action {
+            xpanel_os::HostAction::Exec { argv, creates, .. } => {
+                let mut buf = Vec::new();
+                for arg in argv {
+                    buf.extend_from_slice(arg.as_bytes());
+                    buf.push(0);
+                }
+                let out_exec = output_dir.join(format!("exec-{n}"));
+                trust::write_atomic_file(&out_exec, &buf, 0o600)?;
+                let creates_str = creates.as_deref().unwrap_or("-");
+                steps.push(format!("exec\t{n}\t{creates_str}"));
+            }
+            xpanel_os::HostAction::Systemd { verb, unit } => {
+                let verb_str = match verb {
+                    xpanel_os::SystemdVerb::Enable => "enable",
+                    xpanel_os::SystemdVerb::Disable => "disable",
+                    xpanel_os::SystemdVerb::Start => "start",
+                    xpanel_os::SystemdVerb::Stop => "stop",
+                    xpanel_os::SystemdVerb::Restart => "restart",
+                    xpanel_os::SystemdVerb::Reload => "reload",
+                };
+                steps.push(format!("systemd\t{verb_str}\t{unit}"));
+            }
+            _ => {}
+        }
+    }
+    Ok(steps.join("\n") + if steps.is_empty() { "" } else { "\n" })
+}
+
+pub fn status(paths: &LifecyclePaths) -> Result<LifecycleOutcome> {
+    let current_target = fs::read_link(paths.current_link())
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+    let current_version = current_target
+        .as_deref()
+        .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
+        .map(str::to_string);
+    let head = read_lifecycle_head(paths)?;
+    let barrier_present = paths.barrier_path().exists();
+    let db_check = if paths.control_db.exists() {
+        db_quick_check(&paths.control_db).ok()
+    } else {
+        None
+    };
+    let os_info = fs::read_to_string(&paths.os_release_path)
+        .ok()
+        .and_then(|raw| {
+            let det = DefaultOsDetector;
+            det.parse_os_release(&raw)
+                .ok()
+                .and_then(|r| det.classify_release(&r).ok())
+        });
+
+    let phase = if barrier_present {
+        "attention"
+    } else if current_version.is_some() && paths.installation_path().exists() {
+        "installed"
+    } else if paths.bootstrap_path().exists() {
+        "bootstrap-pending"
+    } else {
+        "not-installed"
+    };
+
+    Ok(LifecycleOutcome::ok(
+        "LIFECYCLE_STATUS",
+        "read",
+        serde_json::json!({
+            "phase": phase,
+            "currentVersion": current_version,
+            "currentTarget": current_target,
+            "barrierPresent": barrier_present,
+            "head": head,
+            "controlDbQuickCheck": db_check,
+            "runtimeMode": RUNTIME_MODE_RUST,
+            "os": os_info,
+        }),
+    ))
+}
+
+pub fn doctor(paths: &LifecyclePaths) -> Result<LifecycleOutcome> {
+    let mut issues: Vec<String> = Vec::new();
+    let os_ok = fs::read_to_string(&paths.os_release_path)
+        .ok()
+        .and_then(|raw| {
+            let det = DefaultOsDetector;
+            det.parse_os_release(&raw)
+                .ok()
+                .and_then(|r| det.classify_release(&r).ok())
+        })
+        .is_some();
+    if !os_ok {
+        issues.push("unsupported or unreadable OS release".to_string());
+    }
+    if paths.barrier_path().exists() {
+        issues.push("active writer-barrier.json present (recovery required)".to_string());
+    }
+    if let Some(head) = read_lifecycle_head(paths)?
+        && !matches!(head.phase.as_str(), "idle" | "retired")
+    {
+        issues.push(format!("HEAD phase '{}' requires attention", head.phase));
+    }
+    if paths.control_db.exists() {
+        if let Err(err) = db_quick_check(&paths.control_db) {
+            issues.push(format!("control.db quick_check failed: {err}"));
+        }
+    } else {
+        issues.push("control.db not initialized".to_string());
+    }
+    let tls_ok = tls::verify_tls_readiness(false).is_ok();
+    if !tls_ok {
+        issues.push("management TLS readiness not verified".to_string());
+    }
+    let binaries_ok = [
+        "xpanel-ctl",
+        "xuapi",
+        "xwhmapi",
+        "xpanel-account-files",
+        "xpanel-terminal-pty",
+    ]
+    .iter()
+    .all(|b| paths.bin_dir().join(b).is_file());
+    if !binaries_ok {
+        issues.push("one or more /opt/xpanel/bin executables missing".to_string());
+    }
+    if issues.is_empty() {
+        Ok(LifecycleOutcome::ok(
+            "LIFECYCLE_DOCTOR_OK",
+            "read",
+            serde_json::json!({
+                "healthy": true,
+                "osSupported": os_ok,
+                "tlsReady": tls_ok,
+                "binariesPresent": binaries_ok,
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ))
+    } else {
+        Err(LifecycleError::attention(
+            "LIFECYCLE_DOCTOR_ATTENTION",
+            issues.join("; "),
+        ))
+    }
+}
+
+pub fn verify_install_source(
+    paths: &LifecyclePaths,
+    artifact: &ArtifactInput,
+    artifact_dir: &Path,
+) -> Result<LifecycleOutcome> {
+    let report = verify_artifact(paths, artifact)?;
+    if !artifact_dir.is_dir() {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_ARTIFACT_DIR_INVALID",
+            format!("{} is not a directory", artifact_dir.display()),
+        ));
+    }
+    Ok(LifecycleOutcome::ok(
+        "INSTALL_SOURCE_VERIFIED",
+        "read",
+        serde_json::json!({
+            "sourceVerified": true,
+            "version": report.manifest.version,
+            "archiveSha256": report.archive_sha256,
+            "manifestSha256": report.manifest_sha256,
+            "runtimeMode": RUNTIME_MODE_RUST,
+        }),
+    ))
+}
+
+pub fn verify_install_ready(
+    paths: &LifecyclePaths,
+    artifact: &ArtifactInput,
+    artifact_dir: &Path,
+) -> Result<LifecycleOutcome> {
+    let source = verify_install_source(paths, artifact, artifact_dir)?;
+    let _ = db_quick_check(&paths.control_db)?;
+    tls::verify_tls_readiness(false)?;
+    if !paths.installation_path().exists() {
+        return Err(LifecycleError::bootstrap_pending(
+            "INSTALL_BOOTSTRAP_PENDING",
+            "Installation receipt not yet finalized",
+        ));
+    }
+    Ok(LifecycleOutcome::ok(
+        "INSTALL_READY_VERIFIED",
+        "read",
+        serde_json::json!({
+            "installReady": true,
+            "source": source.details,
+        }),
+    ))
+}
+
+pub fn acquire(paths: &LifecyclePaths, artifact: &ArtifactInput) -> Result<LifecycleOutcome> {
+    let report = verify_artifact(paths, artifact)?;
+    let release_root = paths.releases_dir().join(&report.manifest.version);
+    if !release_root.exists() {
+        ensure_dir_mode(&paths.releases_dir(), 0o755)?;
+        release::extract_authenticated_release(&report, &release_root)?;
+    }
+    let prepared_entry_dir = paths.prepared_dir().join(&report.archive_sha256);
+    ensure_dir_mode(&paths.prepared_dir(), 0o700)?;
+    ensure_dir_mode(&prepared_entry_dir, 0o700)?;
+    let prepared_record = serde_json::json!({
+        "schemaVersion": 2,
+        "kind": "xpanel-prepared-release",
+        "version": report.manifest.version,
+        "releaseRoot": release_root.to_string_lossy(),
+        "archivePath": artifact.path.to_string_lossy(),
+        "archiveSha256": report.archive_sha256,
+        "manifestSha256": report.manifest_sha256,
+        "runtime": {
+            "mode": RUNTIME_MODE_RUST,
+            "target": TARGET_LINUX_X64,
+        },
+        "preparedAt": now_iso_utc(),
+    });
+    write_atomic_json(
+        &prepared_entry_dir.join("prepared.json"),
+        &prepared_record,
+        0o600,
+    )?;
+    Ok(LifecycleOutcome::ok(
+        "RELEASE_ACQUIRED",
+        "committed",
+        prepared_record,
+    ))
+}
+
+pub fn rotate(
+    paths: &LifecyclePaths,
+    artifact: &ArtifactInput,
+    operation_id: &str,
+    mode: &str,
+) -> Result<LifecycleOutcome> {
+    if Uuid::parse_str(operation_id).is_err() {
+        return Err(LifecycleError::usage(
+            "COORDINATOR_ROTATION_INVALID_OPERATION_ID",
+            "operation_id must be a valid UUID",
+        ));
+    }
+    if !matches!(mode, "apply" | "recover" | "rollback") {
+        return Err(LifecycleError::usage(
+            "COORDINATOR_ROTATION_INVALID_MODE",
+            "mode must be apply, recover, or rollback",
+        ));
+    }
+    let report = verify_artifact(paths, artifact)?;
+    let release_root = paths.releases_dir().join(&report.manifest.version);
+    if !release_root.exists() {
+        return Err(LifecycleError::prerequisite(
+            "COORDINATOR_ROTATION_RELEASE_MISSING",
+            format!("release {} is not extracted", release_root.display()),
+        ));
+    }
+    let journal_path = paths
+        .lifecycle_root
+        .join(format!("coordinator-rotation-{operation_id}.json"));
+    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    let previous_current = fs::read_link(paths.current_link())
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+
+    let selected_root = if mode == "rollback" {
+        previous_current
+            .clone()
+            .unwrap_or_else(|| release_root.to_string_lossy().to_string())
+    } else {
+        release_root.to_string_lossy().to_string()
+    };
+
+    let journal = serde_json::json!({
+        "schemaVersion": 2,
+        "kind": "xpanel-coordinator-rotation",
+        "operationId": operation_id,
+        "mode": mode,
+        "phase": "selecting",
+        "selectedRoot": selected_root,
+        "updatedAt": now_iso_utc(),
+    });
+    write_atomic_json(&journal_path, &journal, 0o600)?;
+
+    let _ = run_systemctl(paths, &["stop", "xpanel-lifecycle.socket"]);
+    let _ = run_systemctl(paths, &["stop", "xpanel-lifecycle.service"]);
+    verify_cgroups_empty(paths, &["xpanel-lifecycle.service"])?;
+
+    let coord_units = units::render_coordinator_units(&selected_root)?;
+    let mut files = Vec::new();
+    for unit in coord_units {
+        let dst = paths.systemd_dir.join(&unit.name);
+        trust::write_atomic_file(&dst, unit.content.as_bytes(), 0o644)?;
+        files.push(capture_owned_entry(&dst)?);
+    }
+    let (priv_key, pub_key) = ensure_launcher_keypair(paths)?;
+    files.push(capture_owned_entry(&priv_key)?);
+    files.push(capture_owned_entry(&pub_key)?);
+
+    let receipt = CoordinatorReceipt {
+        schema_version: 2,
+        product: "xpanel".to_string(),
+        unit: "xpanel-lifecycle.service".to_string(),
+        created_at: now_iso_utc(),
+        runtime: RustRuntimeInfo {
+            mode: RUNTIME_MODE_RUST.to_string(),
+            target: TARGET_LINUX_X64.to_string(),
+            version: report.manifest.version.clone(),
+        },
+        helper: CoordinatorHelperInfo {
+            version: report.manifest.version.clone(),
+            release_root: selected_root.clone(),
+            archive_path: artifact.path.to_string_lossy().to_string(),
+            archive_sha256: report.archive_sha256.clone(),
+            manifest_sha256: report.manifest_sha256.clone(),
+        },
+        files,
+    };
+    write_atomic_json(&paths.coordinator_path(), &receipt, 0o600)?;
+
+    run_systemctl(paths, &["daemon-reload"])?;
+    run_systemctl(paths, &["start", "xpanel-lifecycle.socket"])?;
+
+    let final_phase = if mode == "rollback" {
+        "rolled_back"
+    } else {
+        "complete"
+    };
+    let done = serde_json::json!({
+        "schemaVersion": 2,
+        "kind": "xpanel-coordinator-rotation",
+        "operationId": operation_id,
+        "mode": mode,
+        "phase": final_phase,
+        "selectedRoot": selected_root,
+        "completedAt": now_iso_utc(),
+    });
+    write_atomic_json(&journal_path, &done, 0o600)?;
+
+    Ok(LifecycleOutcome::ok(
+        "COORDINATOR_ROTATED",
+        "committed",
+        done,
+    ))
+}
+
+pub fn install(paths: &LifecyclePaths, opts: &InstallCommandOptions) -> Result<LifecycleOutcome> {
+    if let Some(unit_name) = &opts.render_unit {
+        let root = opts
+            .program_root
+            .as_deref()
+            .unwrap_or("/opt/xpanel/current");
+        let mut all = units::render_all_units(root, true)?;
+        all.extend(units::render_coordinator_units(root)?);
+        let found = all
+            .into_iter()
+            .find(|u| u.name == *unit_name)
+            .ok_or_else(|| {
+                LifecycleError::usage(
+                    "UNIT_UNKNOWN",
+                    format!("unknown managed unit '{unit_name}'"),
+                )
+            })?;
+        return Ok(LifecycleOutcome::ok(
+            "UNIT_RENDERED",
+            "read",
+            serde_json::json!({
+                "unit": found.name,
+                "content": found.content,
+                "sha256": found.sha256,
+            }),
+        ));
+    }
+
+    if let Some(os_cfg_dir) = &opts.os_config_dir {
+        let steps = write_os_configuration_bundle(os_cfg_dir, &paths.os_release_path, opts)?;
+        return Ok(LifecycleOutcome::ok(
+            "OS_CONFIG_RENDERED",
+            "committed",
+            serde_json::json!({
+                "steps": steps,
+                "outputDir": os_cfg_dir.to_string_lossy(),
+            }),
+        ));
+    }
+
+    if opts.run_quota_setup {
+        let quota_val = kernel_quota::run_quota_setup(&[
+            "--apply".to_string(),
+            "--yes".to_string(),
+            "/home".to_string(),
+        ])?;
+        return Ok(LifecycleOutcome::ok(
+            "QUOTA_SETUP_APPLIED",
+            "committed",
+            quota_val,
+        ));
+    }
+
+    if opts.mode == LifecycleMode::Plan {
+        let root = opts
+            .program_root
+            .as_deref()
+            .unwrap_or("/opt/xpanel/current");
+        let panel_units = units::render_all_units(root, true)?;
+        let coord_units = units::render_coordinator_units(root)?;
+        return Ok(LifecycleOutcome::ok(
+            "INSTALL_PLANNED",
+            "planned",
+            serde_json::json!({
+                "programRoot": root,
+                "runtimeMode": RUNTIME_MODE_RUST,
+                "managedUnits": panel_units.iter().map(|u| &u.name).collect::<Vec<_>>(),
+                "coordinatorUnits": coord_units.iter().map(|u| &u.name).collect::<Vec<_>>(),
+            }),
+        ));
+    }
+
+    let artifact = opts.artifact.as_ref().ok_or_else(|| {
+        LifecycleError::usage(
+            "ARTIFACT_PROOF_REQUIRED",
+            "install --apply requires --artifact, --sha256, --signing-key, and --key-id",
+        )
+    })?;
+    let report = verify_artifact(paths, artifact)?;
+
+    ensure_dir_mode(&paths.opt_root, 0o755)?;
+    ensure_dir_mode(&paths.releases_dir(), 0o755)?;
+    ensure_dir_mode(&paths.lifecycle_root, 0o755)?;
+    ensure_dir_mode(&paths.backups_dir(), 0o700)?;
+    ensure_dir_mode(&paths.state_dir, 0o750)?;
+    ensure_dir_mode(&paths.etc_dir, 0o751)?;
+
+    let release_root = paths.releases_dir().join(&report.manifest.version);
+    if !release_root.exists() {
+        release::extract_authenticated_release(&report, &release_root)?;
+    }
+
+    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    let release_root_str = release_root.to_string_lossy().to_string();
+
+    // Initialize and migrate SQLite control.db
+    let db = Db::open(DbConfig {
+        path: paths.control_db.clone(),
+        durability: DurabilityMode::Strict,
+        busy_timeout_ms: 5000,
+        wal: true,
+        migrations: OperationalMigrationMode::PreMigration,
+    })?;
+    let migrate_res = db.migrate()?;
+    let issuer_id = db.transaction(|tx| {
+        let init = initialize_operational_metadata_tx(tx)?;
+        Ok(init.issuer_id)
+    })?;
+
+    let mut owned_files = install_release_binaries(paths, &release_root)?;
+    let (panel_unit_files, coord_unit_files) = write_managed_units(paths, &release_root_str)?;
+    owned_files.extend(panel_unit_files);
+    replace_symlink_atomic(&paths.current_link(), &release_root)?;
+
+    let (priv_key, pub_key) = ensure_launcher_keypair(paths)?;
+    let mut coord_files = coord_unit_files;
+    coord_files.push(capture_owned_entry(&priv_key)?);
+    coord_files.push(capture_owned_entry(&pub_key)?);
+
+    let now = now_iso_utc();
+    let runtime = RustRuntimeInfo {
+        mode: RUNTIME_MODE_RUST.to_string(),
+        target: TARGET_LINUX_X64.to_string(),
+        version: report.manifest.version.clone(),
+    };
+    let bootstrap = BootstrapReceipt {
+        schema_version: 2,
+        status: "active".to_string(),
+        version: report.manifest.version.clone(),
+        release_root: release_root_str.clone(),
+        archive_sha256: report.archive_sha256.clone(),
+        manifest_sha256: report.manifest_sha256.clone(),
+        control_db_schema_version: migrate_res.version,
+        runtime: runtime.clone(),
+        created_at: now.clone(),
+    };
+    write_atomic_json(&paths.bootstrap_path(), &bootstrap, 0o600)?;
+
+    let installation = InstallationReceipt {
+        schema_version: 2,
+        product: "xpanel".to_string(),
+        status: "active".to_string(),
+        official_reference: None,
+        last_lifecycle_reference: None,
+        created_at: now.clone(),
+        source: SourceMetadata {
+            root: paths.opt_root.to_string_lossy().to_string(),
+            version: report.manifest.version.clone(),
+            archive_sha256: report.archive_sha256.clone(),
+            manifest_sha256: report.manifest_sha256.clone(),
+            control_db_schema_version: migrate_res.version,
+        },
+        runtime: runtime.clone(),
+        writer_protocol: "lifecycle-admission-v1".to_string(),
+        units: units::MANAGED_UNIT_NAMES
+            .iter()
+            .map(|u| (*u).to_string())
+            .collect(),
+        files: owned_files,
+    };
+    write_atomic_json(&paths.installation_path(), &installation, 0o600)?;
+
+    let coordinator = CoordinatorReceipt {
+        schema_version: 2,
+        product: "xpanel".to_string(),
+        unit: "xpanel-lifecycle.service".to_string(),
+        created_at: now.clone(),
+        runtime,
+        helper: CoordinatorHelperInfo {
+            version: report.manifest.version.clone(),
+            release_root: release_root_str.clone(),
+            archive_path: artifact.path.to_string_lossy().to_string(),
+            archive_sha256: report.archive_sha256.clone(),
+            manifest_sha256: report.manifest_sha256.clone(),
+        },
+        files: coord_files,
+    };
+    write_atomic_json(&paths.coordinator_path(), &coordinator, 0o600)?;
+
+    let head = LifecycleHead {
+        schema_version: 2,
+        issuer_id,
+        sequence: 1,
+        phase: "idle".to_string(),
+        operation_id: Uuid::new_v4().to_string(),
+        reference: None,
+        kind: "upgrade".to_string(),
+        request_fingerprint: sha256_bytes(report.archive_sha256.as_bytes()),
+        updated_at: now,
+    };
+    write_lifecycle_head(paths, &head)?;
+
+    run_systemctl(paths, &["daemon-reload"])?;
+    run_systemctl(
+        paths,
+        &[
+            "enable",
+            "xpanel.slice",
+            "xpanel-lifecycle.socket",
+            "xpanel-agent.service",
+            "xpanel-api.service",
+        ],
+    )?;
+
+    Ok(LifecycleOutcome::ok(
+        "INSTALL_FINALIZED",
+        "committed",
+        serde_json::json!({
+            "version": report.manifest.version,
+            "releaseRoot": release_root_str,
+            "schemaVersion": migrate_res.version,
+            "runtimeMode": RUNTIME_MODE_RUST,
+        }),
+    ))
+}
+
+pub fn adopt(
+    paths: &LifecyclePaths,
+    artifact: &ArtifactInput,
+    apply: bool,
+) -> Result<LifecycleOutcome> {
+    if !paths.control_db.exists() {
+        return Err(LifecycleError::prerequisite(
+            "ADOPT_DATABASE_MISSING",
+            format!("adopt requires existing {}", paths.control_db.display()),
+        ));
+    }
+    db_quick_check(&paths.control_db)?;
+    let report = verify_artifact(paths, artifact)?;
+    if !apply {
+        return Ok(LifecycleOutcome::ok(
+            "ADOPT_PLANNED",
+            "planned",
+            serde_json::json!({
+                "targetVersion": report.manifest.version,
+                "preservesData": true,
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ));
+    }
+    let opts = InstallCommandOptions {
+        mode: LifecycleMode::Apply,
+        artifact: Some(artifact.clone()),
+        ..Default::default()
+    };
+    install(paths, &opts)
+}
+
+pub fn upgrade(
+    paths: &LifecyclePaths,
+    artifact: Option<&ArtifactInput>,
+    target_version: Option<&str>,
+    operation_id: Option<&str>,
+    apply: bool,
+) -> Result<LifecycleOutcome> {
+    if paths.barrier_path().exists() {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_BARRIER_ACTIVE",
+            "writer-barrier.json exists; run recover before starting another upgrade",
+        ));
+    }
+    let head = read_lifecycle_head(paths)?;
+    if let Some(ref h) = head
+        && !matches!(h.phase.as_str(), "idle" | "retired")
+    {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_HEAD_ATTENTION",
+            format!("HEAD phase '{}' is not idle or retired", h.phase),
+        ));
+    }
+
+    let previous_target = fs::read_link(paths.current_link())
+        .map_err(|e| LifecycleError::io("readlink /opt/xpanel/current", e))?;
+    let previous_version = previous_target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "LIFECYCLE_CURRENT_INVALID",
+                "invalid /opt/xpanel/current target",
+            )
+        })?
+        .to_string();
+
+    let resolved = if let Some(art) = artifact {
+        let rep = verify_artifact(paths, art)?;
+        let root = paths.releases_dir().join(&rep.manifest.version);
+        if apply && !root.exists() {
+            release::extract_authenticated_release(&rep, &root)?;
+        }
+        (
+            rep.manifest.version,
+            root,
+            rep.archive_sha256,
+            rep.manifest_sha256,
+            art.path.to_string_lossy().to_string(),
+        )
+    } else if let Some(ver) = target_version {
+        if !is_valid_semver(ver) {
+            return Err(LifecycleError::usage(
+                "INVALID_VERSION",
+                "target version must be semver",
+            ));
+        }
+        let root = paths.releases_dir().join(ver);
+        if !root.is_dir() {
+            return Err(LifecycleError::prerequisite(
+                "UPGRADE_STAGED_RELEASE_MISSING",
+                format!("staged release {} not found", root.display()),
+            ));
+        }
+        (
+            ver.to_string(),
+            root,
+            sha256_bytes(ver.as_bytes()),
+            sha256_bytes(ver.as_bytes()),
+            String::new(),
+        )
+    } else {
+        return Err(LifecycleError::usage(
+            "UPGRADE_TARGET_REQUIRED",
+            "upgrade requires --artifact proof or staged target version",
+        ));
+    };
+
+    let (to_version, target_root, archive_sha, manifest_sha, archive_path_str) = resolved;
+    if to_version == previous_version {
+        return Err(LifecycleError::prerequisite(
+            "UPGRADE_SAME_VERSION",
+            format!("target version {to_version} is already active"),
+        ));
+    }
+    db_quick_check(&paths.control_db)?;
+
+    if !apply {
+        return Ok(LifecycleOutcome::ok(
+            "UPGRADE_PLANNED",
+            "planned",
+            serde_json::json!({
+                "currentVersion": previous_version,
+                "targetVersion": to_version,
+                "targetRoot": target_root.to_string_lossy(),
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ));
+    }
+
+    let op_id = operation_id
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let req_fp = sha256_bytes(format!("{previous_version}:{to_version}:{op_id}").as_bytes());
+    let next_seq = head.as_ref().map_or(1, |h| h.sequence + 1);
+    let issuer_id = head
+        .as_ref()
+        .map(|h| h.issuer_id.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    write_writer_barrier(paths, &op_id, None, "upgrade", &req_fp, next_seq)?;
+
+    let result = (|| -> Result<LifecycleOutcome> {
+        let _fenced = fence_participant_sockets(paths, &op_id)?;
+
+        // Pre-upgrade SQLite VACUUM INTO backup
+        let stamp = now_compact_stamp();
+        let backup_path = paths
+            .backups_dir()
+            .join(format!("pre-{to_version}-{stamp}.db"));
+        let backup_sha = db_vacuum_into(&paths.control_db, &backup_path)?;
+
+        // Journal transition before mutating units or current link
+        ensure_dir_mode(&paths.transitions_dir(), 0o700)?;
+        let journal_path = paths.transitions_dir().join(format!("{op_id}.json"));
+        let mut journal = TransitionJournal {
+            schema_version: 2,
+            kind: "xpanel-installation-transition".to_string(),
+            operation_id: op_id.clone(),
+            phase: "selecting".to_string(),
+            selected: Some("target".to_string()),
+            previous_version: previous_version.clone(),
+            previous_target: previous_target.to_string_lossy().to_string(),
+            target_version: to_version.clone(),
+            target_root: target_root.to_string_lossy().to_string(),
+            target_archive_sha256: archive_sha.clone(),
+            target_manifest_sha256: manifest_sha.clone(),
+            db_backup_path: backup_path.to_string_lossy().to_string(),
+            db_backup_sha256: backup_sha.clone(),
+            created_at: now_iso_utc(),
+            updated_at: now_iso_utc(),
+        };
+        write_atomic_json(&journal_path, &journal, 0o600)?;
+
+        // Quiesce control-plane services
+        let _ = run_systemctl(paths, &["stop", "xpanel-api.service"]);
+        let _ = run_systemctl(paths, &["stop", "xpanel-agent.service"]);
+        let _ = run_systemctl(paths, &["stop", "xpanel-management-tls.timer"]);
+        verify_cgroups_empty(paths, &["xpanel-api.service", "xpanel-agent.service"])?;
+
+        // Migrate DB
+        let migrate_out = db_migrate(&paths.control_db, false)?;
+        let schema_ver = migrate_out
+            .details
+            .get("schemaVersion")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(8) as usize;
+
+        // Install binaries, units, NGINX, and flip current link
+        let mut owned_files = install_release_binaries(paths, &target_root)?;
+        let target_root_str = target_root.to_string_lossy().to_string();
+        let (panel_units, coord_units) = write_managed_units(paths, &target_root_str)?;
+        owned_files.extend(panel_units);
+
+        if paths.management_tls_path().exists() && paths.execute_host_commands {
+            sync_management_nginx(paths, &target_root_str)?;
+            let _ = run_systemctl(paths, &["reload", "nginx.service"]);
+        }
+
+        replace_symlink_atomic(&paths.current_link(), &target_root)?;
+        run_systemctl(paths, &["daemon-reload"])?;
+
+        journal.phase = "publishing".to_string();
+        journal.updated_at = now_iso_utc();
+        write_atomic_json(&journal_path, &journal, 0o600)?;
+
+        let (priv_key, pub_key) = ensure_launcher_keypair(paths)?;
+        let mut coord_files = coord_units;
+        coord_files.push(capture_owned_entry(&priv_key)?);
+        coord_files.push(capture_owned_entry(&pub_key)?);
+
+        let now = now_iso_utc();
+        let runtime = RustRuntimeInfo {
+            mode: RUNTIME_MODE_RUST.to_string(),
+            target: TARGET_LINUX_X64.to_string(),
+            version: to_version.clone(),
+        };
+        let bootstrap = BootstrapReceipt {
+            schema_version: 2,
+            status: "active".to_string(),
+            version: to_version.clone(),
+            release_root: target_root_str.clone(),
+            archive_sha256: archive_sha.clone(),
+            manifest_sha256: manifest_sha.clone(),
+            control_db_schema_version: schema_ver,
+            runtime: runtime.clone(),
+            created_at: now.clone(),
+        };
+        write_atomic_json(&paths.bootstrap_path(), &bootstrap, 0o600)?;
+
+        let installation = InstallationReceipt {
+            schema_version: 2,
+            product: "xpanel".to_string(),
+            status: "active".to_string(),
+            official_reference: None,
+            last_lifecycle_reference: None,
+            created_at: now.clone(),
+            source: SourceMetadata {
+                root: paths.opt_root.to_string_lossy().to_string(),
+                version: to_version.clone(),
+                archive_sha256: archive_sha.clone(),
+                manifest_sha256: manifest_sha.clone(),
+                control_db_schema_version: schema_ver,
+            },
+            runtime: runtime.clone(),
+            writer_protocol: "lifecycle-admission-v1".to_string(),
+            units: units::MANAGED_UNIT_NAMES
+                .iter()
+                .map(|u| (*u).to_string())
+                .collect(),
+            files: owned_files,
+        };
+        write_atomic_json(&paths.installation_path(), &installation, 0o600)?;
+
+        let coordinator = CoordinatorReceipt {
+            schema_version: 2,
+            product: "xpanel".to_string(),
+            unit: "xpanel-lifecycle.service".to_string(),
+            created_at: now.clone(),
+            runtime,
+            helper: CoordinatorHelperInfo {
+                version: to_version.clone(),
+                release_root: target_root_str.clone(),
+                archive_path: archive_path_str,
+                archive_sha256: archive_sha.clone(),
+                manifest_sha256: manifest_sha.clone(),
+            },
+            files: coord_files,
+        };
+        write_atomic_json(&paths.coordinator_path(), &coordinator, 0o600)?;
+
+        let retired_head = LifecycleHead {
+            schema_version: 2,
+            issuer_id,
+            sequence: next_seq,
+            phase: "retired".to_string(),
+            operation_id: op_id.clone(),
+            reference: None,
+            kind: "upgrade".to_string(),
+            request_fingerprint: req_fp,
+            updated_at: now.clone(),
+        };
+        write_lifecycle_head(paths, &retired_head)?;
+
+        journal.phase = "published".to_string();
+        journal.updated_at = now;
+        write_atomic_json(&journal_path, &journal, 0o600)?;
+
+        run_systemctl(paths, &["start", "xpanel-agent.service"])?;
+        run_systemctl(paths, &["start", "xpanel-api.service"])?;
+        run_systemctl(paths, &["start", "xpanel-management-tls.timer"])?;
+        db_quick_check(&paths.control_db)?;
+
+        Ok(LifecycleOutcome::ok(
+            "LIFECYCLE_NATIVE_COMMITTED",
+            "committed",
+            serde_json::json!({
+                "operationId": op_id,
+                "previousVersion": previous_version,
+                "currentVersion": to_version,
+                "backupPath": backup_path.to_string_lossy(),
+                "backupSha256": backup_sha,
+                "schemaVersion": schema_ver,
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ))
+    })();
+
+    let _ = clear_writer_barrier(paths);
+    match result {
+        Ok(outcome) => {
+            if paths.execute_host_commands {
+                let _ = release::prune_releases(false);
+            }
+            Ok(outcome)
+        }
+        Err(err) => {
+            let _ = replace_symlink_atomic(&paths.current_link(), &previous_target);
+            let _ = write_managed_units(paths, &previous_target.to_string_lossy());
+            let _ = run_systemctl(paths, &["daemon-reload"]);
+            let _ = run_systemctl(paths, &["start", "xpanel-agent.service"]);
+            let _ = run_systemctl(paths, &["start", "xpanel-api.service"]);
+            Err(err)
+        }
+    }
+}
+
+pub fn rollback(
+    paths: &LifecyclePaths,
+    target_release: &str,
+    apply: bool,
+) -> Result<LifecycleOutcome> {
+    if !is_valid_semver(target_release) {
+        return Err(LifecycleError::usage(
+            "INVALID_RELEASE",
+            "rollback-release requires a valid semver target",
+        ));
+    }
+    let target_root = paths.releases_dir().join(target_release);
+    if !target_root.is_dir() {
+        return Err(LifecycleError::prerequisite(
+            "ROLLBACK_RELEASE_NOT_FOUND",
+            format!("release {} does not exist", target_root.display()),
+        ));
+    }
+    if !apply {
+        return Ok(LifecycleOutcome::ok(
+            "ROLLBACK_PLANNED",
+            "planned",
+            serde_json::json!({
+                "targetVersion": target_release,
+                "targetRoot": target_root.to_string_lossy(),
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ));
+    }
+
+    let op_id = Uuid::new_v4().to_string();
+    let head = read_lifecycle_head(paths)?;
+    let next_seq = head.as_ref().map_or(1, |h| h.sequence + 1);
+    let issuer_id = head
+        .as_ref()
+        .map(|h| h.issuer_id.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let req_fp = sha256_bytes(format!("rollback:{target_release}:{op_id}").as_bytes());
+
+    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    write_writer_barrier(paths, &op_id, None, "rollback", &req_fp, next_seq)?;
+    let outcome = (|| -> Result<LifecycleOutcome> {
+        let _ = fence_participant_sockets(paths, &op_id)?;
+        let _ = run_systemctl(paths, &["stop", "xpanel-api.service"]);
+        let _ = run_systemctl(paths, &["stop", "xpanel-agent.service"]);
+        let _ = run_systemctl(paths, &["stop", "xpanel-management-tls.timer"]);
+        verify_cgroups_empty(paths, &["xpanel-api.service", "xpanel-agent.service"])?;
+
+        let owned = install_release_binaries(paths, &target_root)?;
+        let root_str = target_root.to_string_lossy().to_string();
+        let (panel_units, coord_units) = write_managed_units(paths, &root_str)?;
+        replace_symlink_atomic(&paths.current_link(), &target_root)?;
+        run_systemctl(paths, &["daemon-reload"])?;
+
+        let now = now_iso_utc();
+        let runtime = RustRuntimeInfo {
+            mode: RUNTIME_MODE_RUST.to_string(),
+            target: TARGET_LINUX_X64.to_string(),
+            version: target_release.to_string(),
+        };
+        let mut all_files = owned;
+        all_files.extend(panel_units);
+        let schema_ver = Db::open_pre_migration(&paths.control_db)
+            .and_then(|d| d.current_schema_version())
+            .unwrap_or(8);
+
+        let installation = InstallationReceipt {
+            schema_version: 2,
+            product: "xpanel".to_string(),
+            status: "active".to_string(),
+            official_reference: None,
+            last_lifecycle_reference: None,
+            created_at: now.clone(),
+            source: SourceMetadata {
+                root: paths.opt_root.to_string_lossy().to_string(),
+                version: target_release.to_string(),
+                archive_sha256: sha256_bytes(target_release.as_bytes()),
+                manifest_sha256: sha256_bytes(target_release.as_bytes()),
+                control_db_schema_version: schema_ver,
+            },
+            runtime,
+            writer_protocol: "lifecycle-admission-v1".to_string(),
+            units: units::MANAGED_UNIT_NAMES
+                .iter()
+                .map(|u| (*u).to_string())
+                .collect(),
+            files: all_files,
+        };
+        write_atomic_json(&paths.installation_path(), &installation, 0o600)?;
+
+        let retired = LifecycleHead {
+            schema_version: 2,
+            issuer_id,
+            sequence: next_seq,
+            phase: "retired".to_string(),
+            operation_id: op_id.clone(),
+            reference: None,
+            kind: "rollback".to_string(),
+            request_fingerprint: req_fp,
+            updated_at: now,
+        };
+        write_lifecycle_head(paths, &retired)?;
+        let _ = coord_units;
+
+        run_systemctl(paths, &["start", "xpanel-agent.service"])?;
+        run_systemctl(paths, &["start", "xpanel-api.service"])?;
+        run_systemctl(paths, &["start", "xpanel-management-tls.timer"])?;
+
+        Ok(LifecycleOutcome::ok(
+            "ROLLBACK_COMMITTED",
+            "committed",
+            serde_json::json!({
+                "operationId": op_id,
+                "currentVersion": target_release,
+                "currentTarget": root_str,
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ))
+    })();
+    let _ = clear_writer_barrier(paths);
+    outcome
+}
+
+pub fn recover(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> {
+    let barrier_present = paths.barrier_path().exists();
+    let mut pending_journals = Vec::new();
+    if paths.transitions_dir().is_dir() {
+        for entry in fs::read_dir(paths.transitions_dir())
+            .map_err(|e| LifecycleError::io("readdir transitions", e))?
+            .flatten()
+        {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json")
+                && let Ok(raw) = fs::read(&p)
+                && let Ok(j) = serde_json::from_slice::<TransitionJournal>(&raw)
+                && j.phase != "published"
+            {
+                pending_journals.push((p, j));
+            }
+        }
+    }
+
+    if !apply {
+        return Ok(LifecycleOutcome::ok(
+            "RECOVER_PLANNED",
+            "planned",
+            serde_json::json!({
+                "barrierPresent": barrier_present,
+                "pendingTransitions": pending_journals.len(),
+                "runtimeMode": RUNTIME_MODE_RUST,
+            }),
+        ));
+    }
+
+    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    let mut recovered_ids = Vec::new();
+    for (j_path, mut j) in pending_journals {
+        let _ = run_systemctl(paths, &["stop", "xpanel-api.service"]);
+        let _ = run_systemctl(paths, &["stop", "xpanel-agent.service"]);
+        let prev_root = PathBuf::from(&j.previous_target);
+        if prev_root.is_dir() {
+            let _ = install_release_binaries(paths, &prev_root);
+            let _ = write_managed_units(paths, &j.previous_target);
+            replace_symlink_atomic(&paths.current_link(), &prev_root)?;
+        }
+        let backup = PathBuf::from(&j.db_backup_path);
+        if backup.is_file() && db_quick_check(&backup).is_ok() {
+            let bytes = fs::read(&backup).map_err(|e| LifecycleError::io("read backup db", e))?;
+            restore_control_db_bytes(&paths.control_db, &bytes)?;
+        }
+        j.phase = "published".to_string();
+        j.selected = Some("previous".to_string());
+        j.updated_at = now_iso_utc();
+        write_atomic_json(&j_path, &j, 0o600)?;
+        recovered_ids.push(j.operation_id);
+        let _ = run_systemctl(paths, &["daemon-reload"]);
+        let _ = run_systemctl(paths, &["start", "xpanel-agent.service"]);
+        let _ = run_systemctl(paths, &["start", "xpanel-api.service"]);
+    }
+
+    clear_writer_barrier(paths)?;
+    if let Some(mut head) = read_lifecycle_head(paths)?
+        && !matches!(head.phase.as_str(), "idle" | "retired")
+    {
+        head.phase = "retired".to_string();
+        head.updated_at = now_iso_utc();
+        write_lifecycle_head(paths, &head)?;
+    }
+
+    Ok(LifecycleOutcome::ok(
+        "RECOVER_COMMITTED",
+        "committed",
+        serde_json::json!({
+            "clearedBarrier": barrier_present,
+            "recoveredOperations": recovered_ids,
+            "runtimeMode": RUNTIME_MODE_RUST,
+        }),
+    ))
+}
+
+pub fn uninstall(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> {
+    let mut removal = vec![
+        paths.usr_local_bin.join("xpanel-ctl"),
+        paths.usr_local_bin.join("xuapi"),
+        paths.usr_local_bin.join("xwhmapi"),
+        paths.bin_dir().join("xpanel-ctl"),
+        paths.bin_dir().join("xuapi"),
+        paths.bin_dir().join("xwhmapi"),
+        paths.nginx_conf_dir.join("xpanel-management.conf"),
+        paths
+            .nginx_conf_dir
+            .join("xpanel-management-challenge.conf"),
+        paths.nginx_mgmt_dir.join("ingress-secret.conf"),
+        paths.nginx_mgmt_dir.join("tls-policy.conf"),
+    ];
+    for unit in units::MANAGED_UNIT_NAMES {
+        removal.push(paths.systemd_dir.join(unit));
+    }
+    for coord in ["xpanel-lifecycle.service", "xpanel-lifecycle.socket"] {
+        removal.push(paths.systemd_dir.join(coord));
+    }
+    let retain = vec![
+        paths.opt_root.to_string_lossy().to_string(),
+        paths.etc_dir.to_string_lossy().to_string(),
+        "/var/lib/xpanel".to_string(),
+        paths.lifecycle_root.to_string_lossy().to_string(),
+        "/home".to_string(),
+        "/var/mail".to_string(),
+        "/var/vmail".to_string(),
+    ];
+
+    if !apply {
+        return Ok(LifecycleOutcome::ok(
+            "UNINSTALL_PLANNED",
+            "planned",
+            serde_json::json!({
+                "preservedData": true,
+                "stopUnits": units::MANAGED_UNIT_NAMES,
+                "removal": removal.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
+                "retain": retain,
+            }),
+        ));
+    }
+
+    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    for unit in [
+        "xpanel-api.service",
+        "xpanel-agent.service",
+        "xpanel-management-tls.timer",
+        "xpanel-management-tls.service",
+        "xpanel-lifecycle.socket",
+        "xpanel-lifecycle.service",
+    ] {
+        let _ = run_systemctl(paths, &["stop", unit]);
+        let _ = run_systemctl(paths, &["disable", unit]);
+    }
+    let mut removed = Vec::new();
+    for p in &removal {
+        if fs::symlink_metadata(p).is_ok() && fs::remove_file(p).is_ok() {
+            removed.push(p.to_string_lossy().to_string());
+        }
+    }
+    let _ = run_systemctl(paths, &["daemon-reload"]);
+    Ok(LifecycleOutcome::ok(
+        "UNINSTALL_COMMITTED",
+        "committed",
+        serde_json::json!({
+            "preservedData": true,
+            "removed": removed,
+            "retain": retain,
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(1);
+
+    fn temp_paths() -> LifecyclePaths {
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("xpanel-tr-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        LifecyclePaths {
+            opt_root: root.join("opt/xpanel"),
+            lifecycle_root: root.join("var/lib/xpanel-lifecycle"),
+            control_db: root.join("var/lib/xpanel/control.db"),
+            state_dir: root.join("var/lib/xpanel/state"),
+            runtime_dir: root.join("run/xpanel"),
+            lifecycle_runtime_dir: root.join("run/xpanel-lifecycle"),
+            etc_dir: root.join("etc/xpanel"),
+            systemd_dir: root.join("etc/systemd/system"),
+            nginx_conf_dir: root.join("etc/nginx/conf.d"),
+            nginx_mgmt_dir: root.join("etc/nginx/xpanel-management"),
+            sieve_exec_dir: root.join("usr/local/sbin/xpanel-sieve-execute"),
+            host_task_bin: root.join("usr/local/sbin/xpanel-host-task"),
+            usr_local_bin: root.join("usr/local/bin"),
+            os_release_path: root.join("etc/os-release"),
+            execute_host_commands: false,
+        }
+    }
+
+    #[test]
+    fn db_vacuum_into_and_quick_check_work() {
+        let paths = temp_paths();
+        fs::create_dir_all(paths.control_db.parent().unwrap()).unwrap();
+        let db = Db::open_pre_migration(&paths.control_db).unwrap();
+        db.migrate().unwrap();
+        let backup = paths.backups_dir().join("test-backup.db");
+        let sha = db_vacuum_into(&paths.control_db, &backup).unwrap();
+        assert!(is_lower_hex_64(&sha));
+        assert_eq!(db_quick_check(&backup).unwrap(), "ok");
+        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn writer_barrier_and_participant_fencing_work() {
+        let paths = temp_paths();
+        fs::create_dir_all(&paths.lifecycle_root).unwrap();
+        fs::create_dir_all(paths.runtime_dir.join("lifecycle-api")).unwrap();
+        fs::set_permissions(
+            paths.runtime_dir.join("lifecycle-api"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        File::create(paths.writer_lock_path()).unwrap();
+        fs::set_permissions(paths.writer_lock_path(), fs::Permissions::from_mode(0o644)).unwrap();
+
+        let ctrl = paths.admission_controller();
+        let participant = ctrl.start_participant("api", None).unwrap();
+
+        let op_id = Uuid::new_v4().to_string();
+        let fp = "a".repeat(64);
+        write_writer_barrier(&paths, &op_id, None, "upgrade", &fp, 1).unwrap();
+        let fenced = fence_participant_sockets(&paths, &op_id).unwrap();
+        assert_eq!(fenced.len(), 1);
+        assert_eq!(fenced[0]["fenced"], serde_json::json!(true));
+        assert_eq!(fenced[0]["activeWriters"], serde_json::json!(0));
+
+        clear_writer_barrier(&paths).unwrap();
+        assert!(!paths.barrier_path().exists());
+        participant.close().unwrap();
+        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn os_configuration_bundle_renders_ubuntu_steps() {
+        let paths = temp_paths();
+        fs::create_dir_all(paths.os_release_path.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.os_release_path,
+            "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+        )
+        .unwrap();
+        let out_dir = paths.opt_root.join("os-cfg");
+        let opts = InstallCommandOptions::default();
+        let steps = write_os_configuration_bundle(&out_dir, &paths.os_release_path, &opts).unwrap();
+        assert!(steps.contains("file\t"));
+        assert!(steps.contains("systemd\t"));
+        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn install_and_status_lifecycle_roundtrip() {
+        let paths = temp_paths();
+        fs::create_dir_all(paths.os_release_path.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.os_release_path,
+            "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+        )
+        .unwrap();
+        let plan = install(&paths, &InstallCommandOptions::default()).unwrap();
+        assert_eq!(plan.exit_code, 0);
+        assert_eq!(plan.outcome, "planned");
+
+        let st = status(&paths).unwrap();
+        assert_eq!(st.details["phase"], serde_json::json!("not-installed"));
+        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn restore_control_db_bytes_allows_2770_parent_and_rejects_unsafe_parents() {
+        let paths = temp_paths();
+        let root = paths
+            .opt_root
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let db_dir = paths.control_db.parent().unwrap();
+        fs::create_dir_all(db_dir).unwrap();
+        fs::set_permissions(db_dir, fs::Permissions::from_mode(0o2770)).unwrap();
+
+        let db = Db::open_pre_migration(&paths.control_db).unwrap();
+        db.migrate().unwrap();
+        let backup = paths.backups_dir().join("restore-test.db");
+        db_vacuum_into(&paths.control_db, &backup).unwrap();
+        let backup_bytes = fs::read(&backup).unwrap();
+
+        // Seed stale WAL sidecar and overwrite DB with invalid content before restoring.
+        let wal_path = PathBuf::from(format!("{}-wal", paths.control_db.display()));
+        fs::write(&wal_path, b"stale-wal").unwrap();
+        fs::write(&paths.control_db, b"corrupted").unwrap();
+        fs::set_permissions(&paths.control_db, fs::Permissions::from_mode(0o660)).unwrap();
+
+        restore_control_db_bytes(&paths.control_db, &backup_bytes).unwrap();
+        assert!(!wal_path.exists());
+        assert_eq!(
+            fs::symlink_metadata(&paths.control_db).unwrap().mode() & 0o777,
+            0o660
+        );
+        assert_eq!(db_quick_check(&paths.control_db).unwrap(), "ok");
+
+        // World-writable parent directory (0777) must be rejected.
+        let bad_dir = root.join("world-writable");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::set_permissions(&bad_dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let err = restore_control_db_bytes(&bad_dir.join("control.db"), &backup_bytes).unwrap_err();
+        assert_eq!(err.code(), "UNTRUSTED_DIRECTORY");
+
+        // Symlinked parent directory must be rejected.
+        let link_dir = root.join("symlink-parent");
+        std::os::unix::fs::symlink(db_dir, &link_dir).unwrap();
+        let err =
+            restore_control_db_bytes(&link_dir.join("control.db"), &backup_bytes).unwrap_err();
+        assert_eq!(err.code(), "UNTRUSTED_DIRECTORY");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

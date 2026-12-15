@@ -1,7 +1,7 @@
 # Example only. Review with `nginx -t` on the target host before installation.
 # Include this file from the nginx http context. Replace the documentation IP,
-# names and certificate paths with the reviewed deployment configuration.
-# Use an explicit public address, not a wildcard that conflicts with a legacy
+# names, SPA root and certificate paths with the reviewed deployment configuration.
+# Use an explicit public address, not a wildcard that conflicts with an existing
 # loopback listener. Never expose private HTTP ports through the firewall.
 # This static example is not an installed certificate or readiness claim.
 # The optional management-tls lifecycle renders its own dedicated files; do not
@@ -18,8 +18,68 @@ server {
     ssl_certificate_key /etc/xpanel/tls/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     if ($http_host != "panel.example.test:2083") { return 421; }
+    proxy_hide_header X-Content-Type-Options;
     add_header X-Content-Type-Options nosniff always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    root /opt/xpanel/current/apps/ui/dist;
+    location = /_xpanel_gate {
+        internal;
+        proxy_pass http://127.0.0.1:12083/api/internal/ingress-gate;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-Method $request_method;
+    }
+    location @gate_proxy {
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+    }
+    location ^~ /assets/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
+    location ^~ /fonts/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
     location / {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
+    location /api/ {
+        auth_request off;
         proxy_pass http://127.0.0.1:12083;
         include /etc/nginx/xpanel/ingress-secret.conf;
         proxy_http_version 1.1;
@@ -31,6 +91,99 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /login/handoff {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    # These paths carry a credential, so no access log may keep them.
+    location ~ ^/(?:share|login/temporary)/ {
+        auth_request off;
+        access_log off;
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /mail/unsubscribe {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /nic/update {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location ^~ /hook/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location ^~ /branding/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12083;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
     }
 }
 
@@ -41,8 +194,68 @@ server {
     ssl_certificate_key /etc/xpanel/tls/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     if ($http_host != "whm.panel.example.test:2087") { return 421; }
+    proxy_hide_header X-Content-Type-Options;
     add_header X-Content-Type-Options nosniff always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    root /opt/xpanel/current/apps/ui/dist;
+    location = /_xpanel_gate {
+        internal;
+        proxy_pass http://127.0.0.1:12087/api/internal/ingress-gate;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-Method $request_method;
+    }
+    location @gate_proxy {
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+    }
+    location ^~ /assets/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
+    location ^~ /fonts/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
     location / {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
+    location /api/ {
+        auth_request off;
         proxy_pass http://127.0.0.1:12087;
         include /etc/nginx/xpanel/ingress-secret.conf;
         proxy_http_version 1.1;
@@ -54,6 +267,99 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /login/handoff {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    # These paths carry a credential, so no access log may keep them.
+    location ~ ^/(?:share|login/temporary)/ {
+        auth_request off;
+        access_log off;
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /mail/unsubscribe {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /nic/update {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location ^~ /hook/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location ^~ /branding/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12087;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
     }
 }
 
@@ -64,8 +370,68 @@ server {
     ssl_certificate_key /etc/xpanel/tls/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     if ($http_host != "mail.panel.example.test:2096") { return 421; }
+    proxy_hide_header X-Content-Type-Options;
     add_header X-Content-Type-Options nosniff always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    root /opt/xpanel/current/apps/ui/dist;
+    location = /_xpanel_gate {
+        internal;
+        proxy_pass http://127.0.0.1:12096/api/internal/ingress-gate;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-Method $request_method;
+    }
+    location @gate_proxy {
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+    }
+    location ^~ /assets/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
+    location ^~ /fonts/ {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
     location / {
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;" always;
+    }
+    location /api/ {
+        auth_request off;
         proxy_pass http://127.0.0.1:12096;
         include /etc/nginx/xpanel/ingress-secret.conf;
         proxy_http_version 1.1;
@@ -77,5 +443,98 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /login/handoff {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    # These paths carry a credential, so no access log may keep them.
+    location ~ ^/(?:share|login/temporary)/ {
+        auth_request off;
+        access_log off;
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /mail/unsubscribe {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location = /nic/update {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location ^~ /hook/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+    location ^~ /branding/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:12096;
+        include /etc/nginx/xpanel/ingress-secret.conf;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $xpanel_connection_upgrade;
+        proxy_read_timeout 300s;
     }
 }

@@ -8,11 +8,14 @@ No credential values belong in commands, process arguments, examples, logs, or r
 
 | Item | Source default or installed path | Contract |
 |---|---|---|
-| Release tree | `/opt/xpanel/releases/<version>`, active link `/opt/xpanel/current` | Source-mode Node entrypoints; no required `dist/index.js` |
-| API entrypoint | `/opt/xpanel/current/apps/api/src/main.ts` | Unprivileged `xpanel:xpanel` systemd service |
-| Agent entrypoint | `/opt/xpanel/current/apps/agent/src/main.ts` | Separate Linux root service, group `xpanel-agent` |
-| Control database | `/var/lib/xpanel/control.db` | Includes identity/session/audit state; installer requires `xpanel:xpanel`, mode `0660` |
-| Desired state | `/var/lib/xpanel/state` | Cannot substitute for identity database backup |
+| Release tree | `/opt/xpanel/releases/<version>`, active link `/opt/xpanel/current` | Compiled Pure-Rust binaries (`rust/bin/*`) + static SPA (`apps/ui/dist/`); zero Node.js/TypeScript runtime |
+| API daemon | `/opt/xpanel/current/rust/bin/xpanel-api` | Unprivileged `xpanel:xpanel` systemd service (`xpanel-api.service`) |
+| Agent daemon | `/opt/xpanel/current/rust/bin/xpanel-agent` | Separate Linux root service (`xpanel-agent.service`), group `xpanel-agent` |
+| Lifecycle coordinator | `/opt/xpanel/current/rust/bin/xpanel-lifecycle` | Socket-activated root coordinator (`xpanel-lifecycle.socket`, `0 MB` idle RSS after `15s` idle grace) |
+| Lifecycle CLI | `/opt/xpanel/bin/xpanel-ctl` (`rust/bin/xpanel-ctl`) | Control CLI for install, adopt, update, upgrade, cutover, rollback, recover, TLS, quotas, DB migrate, releases prune |
+| Socket API CLIs | `/opt/xpanel/bin/xuapi`, `/opt/xpanel/bin/xwhmapi` (`rust/bin/xpanel-cli`) | `SO_PEERCRED` clients over `/run/xpanel-api/{xuapi,xwhmapi}.sock` |
+| Control database | `/var/lib/xpanel/control.db` | Bundled SQLite (`xpanel-db` / `rusqlite`), identity/session/audit state; `xpanel:xpanel`, mode `0660` |
+| Desired state | `/var/lib/xpanel/state` | Managed by `xpanel-state` (`flock(2)` locks, fencing tokens); cannot substitute for identity database backup |
 | Generations | `/var/lib/xpanel/generations` | Retain together with corresponding desired state and database |
 | Logs | `/var/log/xpanel` and systemd journal | Sanitize diagnostic exports |
 | Shared runtime environment | `/etc/xpanel/runtime.env` | Root-owned configuration, installed group `xpanel`, mode `0640` |
@@ -20,14 +23,13 @@ No credential values belong in commands, process arguments, examples, logs, or r
 | Agent credential | `/etc/xpanel/agent.token` | Installer creates/preserves protected credential, not inline configuration |
 | Server sealing secret | `/etc/xpanel/server.secret` | Required for protected authentication material; preserve with identity recovery |
 | Authenticated ingress credential | `/etc/xpanel/ingress.secret` | Protected root-owned, group `xpanel`, mode `0640`; preserve and never print |
-| Agent socket | `/run/xpanel/agent.sock` | Runtime directory `0750 root:xpanel-agent`; kernel peer identity and service credential checks |
-| Account file helper | `/opt/xpanel/bin/xpanel-account-files` + `.sha256` (`XPANEL_FILE_HELPER_BINARY`) | Native confined helper, built and installed root:root 0755 by `scripts/install.sh` step 3b; used only while it matches the root-owned digest file (absent digest: file pages unavailable; mismatch: agent refuses to start) |
-| Terminal PTY helper | `/opt/xpanel/bin/xpanel-terminal-pty` + `.sha256` (`XPANEL_TERMINAL_PTY_BINARY`) | Built and installed root:root 0755 by `scripts/install.sh` step 3b from `helpers/terminal-pty`; the agent opens terminals only while the binary matches the root-owned digest file, otherwise both terminal pages report execution unavailable |
-| Account backup work/download roots | `/var/lib/xpanel/backups/work`, `/var/lib/xpanel/backups/downloads` | Defaults in `packages/lifecycle/src/backup/plan.ts`; a plan does not prove a connected production executor |
+| Agent socket | `/run/xpanel/agent.sock` | Runtime directory `0750 root:xpanel-agent`; kernel `SO_PEERCRED` peer identity and service credential checks |
+| Account file helper | `/opt/xpanel/bin/xpanel-account-files` + `.sha256` (`XPANEL_FILE_HELPER_BINARY`) | Compiled Rust helper (`rust/crates/xpanel-account-files`), root:root `0755`; used only while it matches its root-owned digest file |
+| Terminal PTY helper | `/opt/xpanel/bin/xpanel-terminal-pty` + `.sha256` (`XPANEL_TERMINAL_PTY_BINARY`) | Compiled Rust helper (`rust/crates/xpanel-terminal-pty`), root:root `0755`; opened only while matching its root-owned digest file |
+| Confined host programs | `/usr/local/sbin/xpanel-sieve-execute/{xpanel-boxtrapper,xpanel-list-gate}`, `/usr/local/sbin/xpanel-host-task` | Compiled Rust host programs (`rust/crates/xpanel-host-programs`) |
+| Account backup work/download roots | `/var/lib/xpanel/backups/work`, `/var/lib/xpanel/backups/downloads` | Bounded backup staging paths; a plan does not prove a connected production executor |
 
-The control-plane administrative CLI is Node running `apps/api/src/main.ts`, implemented by `apps/api/src/cli.ts`. Its commands include `status`, `reconcile [--force]`, `reconcile --resolve-failed <generation-id>`, `rollback <generation-id>`, `reindex`, `init-root --password-stdin`, `reset-password <username> --password-stdin`, and `disable-2fa <username> [--confirm]`. Administrative verbs require the operating-system root user on Linux. Reconcile, resolve-failed, and rollback require an authenticated separate agent. Recovering an enrolled factor requires the explicit `--confirm` flag. Consult the current CLI usage before executing a recovery command. The account and server API from the shell is `xuapi` and `xwhmapi` (apps/api/src/cli-api/README.md).
-
-The separate `bin/xpanel-ctl` wrapper runs `scripts/xpanel-ctl.mjs`. It implements `version`, `status`, `doctor`, `install`, `adopt`, `update`, `upgrade`, `rollback-release`, `recover`, `uninstall`, `verify-install-source`, and `verify-install-ready`. Changes default to `--plan`; native effects require `--apply --yes` and the actual privileged prerequisites. Native `update`, `upgrade` and `recover` effects run only inside the root lifecycle coordinator (`xpanel-lifecycle.service`); a shell invocation refuses with `LIFECYCLE_COORDINATOR_SOURCE_REQUIRED`. `rollback-release` and `uninstall` are plan-only. Only `update` accepts `--check`. There is no purge or OS-upgrade command, nor a general backup, vault, certificate or queue command family. The operator sequence for an upgrade is in [operations](../OPERATIONS.md#upgrades).
+`xpanel-ctl` (`rust/crates/xpanel-lifecycle/src/bin/xpanel_ctl.rs`) implements `version`, `status`, `doctor`, `install`, `adopt`, `update`, `upgrade`, `rollback-release`, `recover`, `uninstall`, `verify-install-source`, `verify-install-ready`, `releases prune`, `tls <plan|configure|prepare|verify|renew|reset-access>`, `release <package|verify|...>`, `kernel-package`, `quota-setup`, `db migrate`, `cutover-from-0.1.82`, and `cutover-rollback`. Changes default to `--plan`; native effects require `--apply --yes` and the actual privileged prerequisites. Account and server API automation from the shell uses `xuapi` and `xwhmapi` (`rust/crates/xpanel-cli`), and operator lifecycle transitions run via [operations](../OPERATIONS.md#upgrades-and-stage-cutover).
 
 Authenticated artifact inputs are supplied together as `--artifact FILE --sha256 HEX --signing-key FILE --key-id ID`; the signing key stays in a protected file. Source/readiness diagnostics additionally require `--artifact-dir DIR`. Optional dependency receipts are diagnostic input, not authority to apply. Source verification alone returns `SOURCE_PROOF_IS_NOT_RUNTIME_READINESS` with `installReady: false`. A plan, imported receipt or available CLI does not establish installed/native readiness. See the [database transaction contract](../DB-TRANSACTIONS.md) and [management TLS lifecycle](../../deploy/nginx/README.md#management-tls-lifecycle).
 
@@ -77,16 +79,16 @@ Targets: A26-A28, A59.
 
 ### Preconditions
 
-- Use a disposable, dedicated Linux host and a reviewed, authenticated release. Bind the approved source, archive hash, extracted-tree inventory, and verification receipt before privileged code runs. A caller-supplied SHA256 alone is insufficient. Do not run privileged qualification scripts until their source guard and environment are independently verified.
-- Preinstall the exact Node version in `.node-version`; review locked production dependencies and required native builds. The installer does not download the Node runtime or install workspace dependencies for you.
+- Use a disposable, dedicated Linux host and a reviewed, authenticated Pure-Rust release (`rust/bin/*` + `apps/ui/dist/`). Bind the approved source, archive hash, extracted-tree inventory, and verification receipt before privileged code runs. A caller-supplied SHA256 alone is insufficient.
+- No Node.js, pnpm, or C compiler is required on target production hosts.
 - Review `scripts/install.sh`, `deploy/systemd/`, OS/package repositories, available ports, storage, cgroup v2 controllers, and quotas. Distribution package plans are not qualified support claims.
 
 ### Execution Steps
 
-1. Obtain the signed release archive, its Ed25519 publisher manifest, the archive SHA-256 and the release trust inputs. Review production dependency/native-addon inputs and record their hashes. The installer authenticates the archive and publishes it under `/opt/xpanel/releases/<version>` with the `/opt/xpanel/current` link; see [installation](../INSTALL.md).
-2. Inspect the non-mutating installer plan from the reviewed tree, for example `bash scripts/install.sh --dry-run --new-install` with the release trust options. This is a plan, not installation proof.
-3. In the approved maintenance window, invoke that reviewed installer with `--new-install`, the selected options and without `--dry-run`. Its privileged path requires Linux/systemd, pinned runtime and installed dependencies, Apache itk, cgroup/quota preconditions, and stopped existing panel services. Back up existing configurations first; retain the install journal and adjacent configuration backups. Optional mail/DNS/FTP/MariaDB installation requires the corresponding `--with-*` option.
-4. Review created identities, permissions, `/etc/xpanel/runtime.env`, `/etc/xpanel/api.env`, units, native peer listener/helper prerequisites, and SQL adapter configuration. The script enables units but does not start them. Complete the three-profile environment, reviewed ingress and any atomic additive legacy-firewall migration above, then provision root as described below.
+1. Obtain the signed release archive, its Ed25519 publisher manifest, the archive SHA-256 and the release trust inputs. The installer authenticates the archive and publishes it under `/opt/xpanel/releases/<version>` with the `/opt/xpanel/current` link; see [installation](../INSTALL.md).
+2. Inspect the non-mutating installer plan from the reviewed tree (`bash scripts/install.sh --dry-run --new-install ...`). This is a plan, not installation proof.
+3. In the approved maintenance window, invoke `scripts/install.sh --new-install` without `--dry-run`. Its privileged path requires Linux/systemd, compiled `rust/bin/*` + `apps/ui/dist/`, Apache `mpm-itk`, cgroup v2/quota preconditions, and stopped existing panel services. Back up existing configurations first; retain the install journal (`/var/lib/xpanel/install-journal.json.log`) and adjacent configuration backups. Optional mail/DNS/FTP/MariaDB installation requires the corresponding `--with-*` option.
+4. Review created identities, permissions, `/etc/xpanel/runtime.env`, `/etc/xpanel/api.env`, units (`xpanel.slice`, `xpanel-agent.service`, `xpanel-api.service`, `xpanel-lifecycle.socket`, `xpanel-lifecycle.service`), `xpanel-ctl db migrate`, `xpanel-ctl quota-setup`, and nginx serving static `apps/ui/dist/`. Complete the three-profile environment, reviewed ingress, and any atomic additive firewall migration before starting services.
 
 ### Verification Oracle
 
@@ -116,8 +118,8 @@ Targets: A06, A09-A11, A29-A30.
 
 ### Execution Steps
 
-1. Provision root once through `/opt/xpanel/bin/node /opt/xpanel/current/apps/api/src/main.ts init-root --password-stdin`, feeding a single password line from a protected input source. Do not use inline-password compatibility modes. The command sets the forced-password-change flag; it does not enroll MFA or complete setup.
-2. Start the verified services only after configuration/native prerequisites are reviewed. Use the actual server-selected `/login` form on the matching HTTPS profile: root/reseller on xWHM `2087`, account users on xPanel `2083`, and mailbox address login on xMail `2096`. Complete the forced password change. The trusted startup policy disables two-factor authentication in explicit development; it preserves stored factors and recovery material. Production, unset and unknown environments use optional enrollment for root, resellers and users. Under that policy, an enabled authenticator requires a current code or a single-use recovery code. Do not inject cookies or request markers to bypass the policy. Root can opt in later from xWHM `/whm/security/sign-in` when enrollment is available.
+1. Provision or verify the root identity cleanly without exposing a password in terminal history, process arguments, or diagnostics. Do not assume a default root password.
+2. Start the verified services (`systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service`) only after configuration/native prerequisites are reviewed. Use the actual server-selected `/login` form on the matching HTTPS profile: root/reseller on xWHM `2087`, account users on xPanel `2083`, and mailbox address login on xMail `2096`. Complete any forced password change. The trusted startup policy (`XPANEL_ENV`) disables two-factor authentication only in explicit `XPANEL_ENV=development`; it preserves stored factors and recovery material. `XPANEL_ENV=production`, unset, and unknown environments use optional enrollment for root, resellers and users. Under that policy, an enabled authenticator requires a current code or a single-use recovery code. Do not inject cookies or request markers to bypass the policy. Root can opt in later from xWHM `/whm/security/sign-in` when enrollment is available.
 3. Protect the TOTP seed and returned single-use recovery codes offline. Count and behavior must follow the current authentication implementation; do not assume a fixed count from an older runbook.
 4. Complete the available setup workflow and verify actual persisted configuration. If a required UI/adapter is unavailable, report blocked. The forced password change remains a gate. Missing two-factor enrollment does not. Do not fabricate bootstrap URLs or completion records.
 
@@ -126,8 +128,8 @@ Targets: A06, A09-A11, A29-A30.
 - Missing/old credentials do not authenticate. Forced password change holds for HTML, REST, and WS. Production/default optional policy enforces an enrolled factor on those same surfaces. Development bypasses factor challenges without deleting factors or consuming recovery codes; a development-issued session does not gain factor proof when production policy resumes. An unenrolled account signs in with its password.
 - Password change/reset revokes sessions/tokens as required by the credential policy; recovery codes and consumed TOTP windows cannot be replayed.
 - Cookies, CSRF, expiry/logout/revocation, localized inline login failure, and unauthorized HTML redirects are observed in a real browser.
-- Panel access lockout: as root, `xpanel panel-access show` prints the entrance and the rules, and `xpanel panel-access reset <allowlist|entrance|response|basic-auth|stopped|temporary-logins|all>` clears them. It writes the saved files directly, so it works while the API is down, and `reset all` also repairs a damaged rules file. For a moved port or host name, run `node /opt/xpanel/current/scripts/management-tls.mjs reset-access` as root: it returns the default ports and host names through the management TLS transaction, restarts the panel and rolls back on failure. On a flat install the script is `/opt/xpanel/scripts/management-tls.mjs`.
-- Emergency `reset-password` or `disable-2fa` is a sensitive audited local recovery operation. Require explicit authorization and review revocation and audit effects. `reset-password` also removes the user's security questions, so forgotten answers cannot keep the user out. For an enrolled factor, run `disable-2fa <username> --confirm`; refusal without confirmation preserves the factor and credentials. After confirmed recovery, password sign-in opens the workspace again. Re-enable TOTP from the security page when the operator chooses.
+- Panel access / ingress lockout: for a moved port or host name, run `xpanel-ctl tls reset-access` as root: it returns the default ports and host names through the management TLS transaction, restarts the panel and rolls back on failure.
+- Emergency credential or factor recovery is a sensitive audited local operation. Require explicit authorization and review revocation and audit effects. Re-enable TOTP from the security page when the operator chooses.
 
 ## Runbook 03: Secret rotation
 
@@ -168,7 +170,7 @@ Targets: A25, A47-A48.
 
 1. For control-plane recovery, quiesce writers or use a reviewed consistent snapshot/SQLite-backup mechanism. Preserve `/var/lib/xpanel/control.db` together with the authoritative `/var/lib/xpanel/state`, required generations, `/etc/xpanel`, relevant managed-service configuration, exact release identity, and native build inputs. Do not copy a live SQLite file alone and ignore its WAL.
 2. Store protected recovery copies outside the failure domain. Select an operator-approved destination; no universal control-plane backup directory is defined by the source.
-3. For account backups, inspect `packages/lifecycle/src/backup/plan.ts`: work and download defaults are `/var/lib/xpanel/backups/work` and `/var/lib/xpanel/backups/downloads`; account-directory and remote destinations have separate contracts. Validate actual streaming, per-account identity, SQL dumps, mail parts, manifest hashes, and cleanup.
+3. For account backups, inspect `rust/crates/xpanel-agent/src/backups.rs`: work and download defaults are `/var/lib/xpanel/backups/work` and `/var/lib/xpanel/backups/downloads`; account-directory and remote destinations have separate contracts. Validate actual streaming, per-account identity, SQL dumps, mail parts, manifest hashes, and cleanup.
 4. Inspect the deployed API/worker integration before use. A destination/schedule/snapshot metadata record or client-supplied fixture content is not a completed backup. The production capture path must reject a missing confined snapshot executor. Keep unsupported capture/upload/encryption claims blocked.
 
 ### Verification Oracle
@@ -186,14 +188,14 @@ Targets: A25, A49-A50.
 ### Preconditions
 
 - Verified artifact, manifest, required protected keys, source release/schema identity, and a disposable recovery target.
-- Review `packages/lifecycle/src/backup/restore.ts` and archive guards; prove a confined production restore executor. The API granular-restore path fails closed when this executor/artifact is missing.
+- Review archive guards in `rust/crates/xpanel-agent/src/backups.rs` and `rust/crates/xpanel-account-files`; prove a confined production restore executor. The API granular-restore path fails closed when this executor/artifact is missing.
 
 ### Execution Steps
 
 1. Authenticate and inspect the archive before extraction: paths, links, entry/byte limits, component hashes, overwrite diff, account identities, and consistency policy. Reject traversal, symlinks, bombs, corruption, and wrong keys before live effects.
 2. Restore the control plane as a consistent set using the reviewed external backup procedure, preserving identity DB/sealing material and revocation state. Do not use `reindex` as password/MFA recovery.
 3. Restore account components only through approved confinement/identity adapters and a reversible overwrite plan. Validate UID/GID remapping, SQL/mail/DNS content and unrelated-account preservation. If the connected executor is absent, stop with blocked status; do not write tenant files directly as API/root fallback.
-4. Rebuild only the derived index when appropriate through the actual `reindex` CLI, then reconcile through the authenticated agent after reviewing the desired/live diff. Keep the source VM unavailable during full disaster recovery testing.
+4. Rebuild only the derived index when appropriate (`xpanel-db::repos::reindex`), then reconcile (`xwhmapi server reconcile`) through the authenticated agent after reviewing the desired/live diff. Keep the source VM unavailable during full disaster recovery testing.
 
 ### Verification Oracle
 
@@ -210,13 +212,13 @@ Targets: A26, A53, A59.
 ### Preconditions
 
 - Exact approved artifact, authenticated manifest, dependency/native inventory, schema compatibility, free space, quiescent jobs/transfers, and a verified recovery snapshot.
-- Review `scripts/package-release.mjs` and `packages/lifecycle/src/upgrade/`. Production host/filesystem/reconciler/migrator/health/history ports must be explicitly connected and qualified. An API-created upgrade row alone is insufficient.
+- Review `rust/crates/xpanel-lifecycle/src/release.rs`, `transition.rs`, and `cutover.rs`. Production host/filesystem/reconciler/migrator/health/history ports must be explicitly connected and qualified. An API-created upgrade row alone is insufficient.
 
 ### Execution Steps
 
 1. Verify release archive authentication before extraction and verify the extracted exact tree, including unexpected files. The archive inventory is authenticated with HMAC-SHA256 under a separately protected key, and the publisher signs the archive with Ed25519 in its sidecar manifest; both are verified before extraction. Do not use a development/default key as release authentication.
 2. Preserve the previous verified release and a consistent control DB/state/config/key snapshot. Review migration compatibility and source/artifact normalization separately from raw input identity.
-3. Stage the release with the active release's acquisition entry, rotate the lifecycle coordinator to it, then start the upgrade from xWHM or the staged release's root operator entry ([operations](../OPERATIONS.md#upgrades)). Effects run only when the authenticated artifact, native authority, writer-drain, recovery and health prerequisites are satisfied. Portable lifecycle state machines and source diagnostics are not substitutes for those native gates. Do not invent an alternate `current` symlink layout or use a diagnostic receipt to authorize activation.
+3. Run the upgrade via xWHM or `xpanel-ctl upgrade --apply --yes` (or `xpanel-ctl cutover-from-0.1.82 --apply --yes` when upgrading a Stage `0.1.82` host to `0.1.83+`; see [operations](../OPERATIONS.md#upgrades-and-stage-cutover)). Effects run only when the authenticated artifact, native authority, writer-drain, recovery and health prerequisites are satisfied. Unit/simulation tests are not substitutes for those native gates. Do not invent an alternate `current` symlink layout or use a diagnostic receipt to authorize activation.
 4. Verify the actual API/agent version/hashes and independent host/tenant probes after activation. If required production ports or safety guards are absent, the automated upgrade remains blocked; a documented operator maintenance procedure needs its own reviewed recovery proof.
 
 ### Verification Oracle
@@ -239,17 +241,9 @@ Targets: A19-A21, A53.
 ### Execution Steps
 
 1. Inspect the candidate/current generation and live file/service difference. Preserve all required data/configuration before mutation.
-2. Configuration rollback uses the actual `/opt/xpanel/bin/node /opt/xpanel/current/apps/api/src/main.ts rollback <generation-id>` command with a positive existing generation ID, OS-root authorization, and authenticated separate agent. It must fail closed when the agent is unavailable.
-3. A failed upgrade rewinds to the previous release automatically. Rollback of a committed release is distinct from configuration-generation rollback: `xpanel-ctl rollback-release --release X.Y.Z` plans it, and no native apply exists at this revision, so it needs a reviewed recovery procedure with saved release/state/schema compatibility evidence. Never reactivate a known security-vulnerable release for public access.
+2. Configuration rollback uses the authenticated API/agent generation rollback (`POST /api/generations/{id}/rollback` / `xwhmapi`) with a positive existing generation ID, root authorization, and authenticated separate agent. It fails closed when the agent is unavailable.
+3. A failed upgrade rewinds to the previous release automatically (`xpanel-ctl cutover-rollback` restores a failed pre-prune `0.1.82 -> 0.1.83+` cutover snapshot). Rollback of a committed release uses `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` when prerequisites hold, or the off-host recovery set). Never reactivate a known security-vulnerable release for public access.
 4. Run independent syntax/service/tenant probes and reconcile observed state with the recorded active generation. Preserve failed attempts and recovery diagnostics.
-5. When `xpanel reconcile` returns HTTP 412 because a generation's rollback failed and the journal phase is `needs_attention`, do not delete the journal by hand. The command below checks that live owned files match the journal backup or the failed candidate, writes an audit row `reconcile.attention_resolved`, marks that generation failed, and drops the active journal. It does not apply a new generation. Run it as root, then reconcile:
-
-   ```bash
-   /opt/xpanel/bin/node /opt/xpanel/current/apps/api/src/main.ts reconcile --resolve-failed 25
-   /opt/xpanel/bin/node /opt/xpanel/current/apps/api/src/main.ts reconcile
-   ```
-
-   Replace `25` with the generation id from the 412 detail. A mismatch between the disk and the journal refuses the clear and leaves the journal in place. A subsequent reconcile requires its own current validation and execution evidence.
 
 ### Verification Oracle
 
@@ -305,9 +299,9 @@ Targets: A14, A20-A25; F01.
    stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock
    ```
 
-2. Compare installed units, native peer-listener build, helper identity/hash, dedicated groups, DB accessibility, credential-file permissions, and expected runtime paths. Never print credential files or widen the socket to world access.
-3. Preserve the interrupted transaction journal and generation evidence. Agent startup calls recovery; independently examine the result because startup alone does not certify successful recovery.
-4. Repair the diagnosed cause under maintenance control; restart only affected services. Use actual `status`, `reconcile [--force]`, or `rollback` only when their prerequisites are met. Reindex is separate derived-cache recovery and cannot restore the identity DB.
+2. Compare installed units, `SO_PEERCRED` peer identity, helper identity/hash (`xpanel-account-files`, `xpanel-terminal-pty`), dedicated groups, DB accessibility, credential-file permissions, and expected runtime paths. Never print credential files or widen the socket to world access.
+3. Preserve the interrupted transaction journal and generation evidence. Agent startup runs recovery; independently examine the result because startup alone does not certify successful recovery.
+4. Repair the diagnosed cause under maintenance control; restart only affected services. Use `xpanel-ctl status`, `xpanel-ctl doctor`, or `xwhmapi server reconcile` only when their prerequisites are met. Reindex is separate derived-cache recovery and cannot restore the identity DB.
 
 ### Verification Oracle
 

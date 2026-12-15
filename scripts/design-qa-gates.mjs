@@ -6,19 +6,184 @@ import { fileURLToPath } from 'node:url'
 import { injectTestScript, recordCspViolations } from '../tests/browser/csp-violations.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const TOKENS_JSON_PATH = resolve(ROOT, 'apps/web/src/design-system/tokens.json')
+const TOKENS_JSON_PATH = resolve(ROOT, 'apps/ui/src/tokens/tokens.json')
 
 const RATCHET_LIMITS = {
-  notReadMax: 301,
-  notObservedMax: 2,
-  importantMax: 339,
-  inlineStyleMax: 812,
+  notReadMax: 0,
+  notObservedMax: 0,
+  importantMax: 0,
+  inlineStyleMax: 0,
 }
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i
+const PHYSICAL_TAILWIND_CLASS = /(?:^|[\s"'`:!])-?(?:(?:ml|mr|pl|pr|left|right)-(?:[0-9]+(?:\/[0-9]+|\.[0-9]+)?|px|auto|full|\[[^\]]+\])|text-(?:left|right))\b/
+const INLINE_STYLE_RE = /\bstyle\s*=\s*(?:\{\{?|["'])/g
+const CSS_IDENT_RE = /(?:--|\.)([a-zA-Z_-][a-zA-Z0-9_-]*)/g
+const DATA_ATTR_RE = /\bdata-([a-zA-Z0-9_-]+)/g
+const CLASSNAME_ATTR_RE = /\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 const HEX_COLOR_RE = /(?<!&)#[0-9a-fA-F]{3,8}\b/g
-const FORBIDDEN_PLACEHOLDER_RE = /\bNot (?:read|observed)\b/g
-const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|v[0-9]+)(?:$|[_-])/i
+const FORBIDDEN_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot (?:read|observed)\b/gi
+const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot read\b/gi
+const NOT_OBSERVED_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot observed\b/gi
+const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|classic|signature|v[0-9]+)(?:$|[_-])/i
+
+function checkTokenKeys(obj, prefix, findings) {
+  if (!obj || typeof obj !== 'object') return
+  for (const [key, val] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (FORBIDDEN_NAMING_RE.test(key)) {
+      findings.metrics.namingViolations++
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src/tokens/tokens.json', detail: `Forbidden token identifier: ${path}` })
+    }
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      checkTokenKeys(val, path, findings)
+    }
+  }
+}
+
+function tokenKeyToCssVar(key) {
+  return `--${key
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([a-zA-Z])([0-9]+)/g, '$1-$2')
+    .toLowerCase()}`
+}
+
+function parseCssCustomPropsByBlock(cssText) {
+  const blocks = new Map()
+  const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+  let depth = 0
+  let headerStart = 0
+  let bodyStart = -1
+  let currentSelector = ''
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i]
+    if (depth === 0 && ch === ';') {
+      headerStart = i + 1
+    } else if (ch === '{') {
+      if (depth === 0) {
+        currentSelector = clean.slice(headerStart, i).trim().replace(/\s+/g, ' ')
+        bodyStart = i + 1
+      }
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0 && bodyStart >= 0) {
+        if (currentSelector && !currentSelector.startsWith('@')) {
+          const body = clean.slice(bodyStart, i)
+          let props = blocks.get(currentSelector)
+          if (!props) {
+            props = new Map()
+            blocks.set(currentSelector, props)
+          }
+          for (const propMatch of body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+            props.set(propMatch[1].trim(), propMatch[2].trim().replace(/\s+/g, ' '))
+          }
+        }
+        headerStart = i + 1
+        bodyStart = -1
+        currentSelector = ''
+      }
+    }
+  }
+  return blocks
+}
+
+function normalizeCssValue(val) {
+  return String(val).trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function verifyTokensCssParity(tokens, cssText, findings) {
+  const blocks = parseCssCustomPropsByBlock(cssText)
+  const expectedSections = [
+    {
+      selectorMatchers: [':root'],
+      label: ':root (light)',
+      entries: {
+        ...(tokens.colors?.light ?? {}),
+        ...(tokens.colors?.nav?.workspaceLight ?? {}),
+        ...(tokens.colors?.effects?.lightShadow ? { shadow: tokens.colors.effects.lightShadow } : {}),
+        ...(tokens.colors?.effects?.lightScrim ? { scrim: tokens.colors.effects.lightScrim } : {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-theme="dark"]', '[data-theme="dark"]'],
+      label: '[data-theme="dark"]',
+      entries: {
+        ...(tokens.colors?.dark ?? {}),
+        ...(tokens.colors?.nav?.dark ?? {}),
+        ...(tokens.colors?.effects?.darkShadow ? { shadow: tokens.colors.effects.darkShadow } : {}),
+        ...(tokens.colors?.effects?.darkScrim ? { scrim: tokens.colors.effects.darkScrim } : {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-surface="xwhm"]:not([data-theme="dark"])', '[data-surface="xwhm"]'],
+      label: '[data-surface="xwhm"]',
+      entries: {
+        ...(tokens.colors?.surfaces?.xwhmLight ?? {}),
+        ...(tokens.colors?.nav?.xwhmLight ?? {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-surface="xmail"]:not([data-theme="dark"])', '[data-surface="xmail"]'],
+      label: '[data-surface="xmail"]',
+      entries: {
+        focus: tokens.colors?.light?.focus,
+        accent: tokens.colors?.light?.accent,
+        accentFill: tokens.colors?.light?.accentFill,
+        accentFillHover: tokens.colors?.light?.accentFillHover,
+        accentSoft: tokens.colors?.light?.accentSoft,
+        accentLine: tokens.colors?.light?.accentLine,
+        ...(tokens.colors?.nav?.workspaceLight ?? {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-theme="dark"][data-surface="xwhm"]', '[data-theme="dark"][data-surface="xwhm"]'],
+      label: '[data-theme="dark"][data-surface="xwhm"]',
+      entries: {
+        ...(tokens.colors?.surfaces?.xwhmDark ?? {}),
+        ...(tokens.colors?.nav?.xwhmDark ?? {}),
+      },
+    },
+  ]
+
+  for (const section of expectedSections) {
+    const matchedSelector = section.selectorMatchers.find(sel => blocks.has(sel))
+    if (!matchedSelector) {
+      findings.violations.push({
+        gate: 'G6',
+        file: 'apps/ui/src/tokens/tokens.css',
+        detail: `Missing CSS token block for ${section.label}`,
+      })
+      continue
+    }
+    const cssProps = blocks.get(matchedSelector)
+    for (const [key, expectedValue] of Object.entries(section.entries)) {
+      if (expectedValue === undefined) continue
+      const cssVar = tokenKeyToCssVar(key)
+      const actualValue = cssProps.get(cssVar)
+      if (actualValue === undefined) {
+        findings.violations.push({
+          gate: 'G6',
+          file: 'apps/ui/src/tokens/tokens.css',
+          detail: `Missing CSS custom property ${cssVar} in ${section.label}`,
+        })
+      } else if (normalizeCssValue(actualValue) !== normalizeCssValue(expectedValue)) {
+        findings.violations.push({
+          gate: 'G6',
+          file: 'apps/ui/src/tokens/tokens.css',
+          detail: `Token parity mismatch for ${cssVar} in ${section.label}: tokens.json="${expectedValue}" vs tokens.css="${actualValue}"`,
+        })
+      }
+    }
+  }
+}
+
+function stripComments(source) {
+  return source.replace(
+    /`(?:\\[\s\S]|[^`\\])*`|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g,
+    match => (match.startsWith('/') ? '' : match),
+  )
+}
 
 function walkFiles(dir, predicate) {
   if (!existsSync(dir)) return []
@@ -35,7 +200,8 @@ function walkFiles(dir, predicate) {
 export function scanStaticDesignCompliance(options = {}) {
   const root = options.root ? resolve(options.root) : ROOT
   const scope = options.scope ?? 'ratchet'
-  const tokens = JSON.parse(readFileSync(resolve(root, 'apps/web/src/design-system/tokens.json'), 'utf8'))
+  const tokensPath = resolve(root, 'apps/ui/src/tokens/tokens.json')
+  const tokens = JSON.parse(readFileSync(tokensPath, 'utf8'))
 
   const findings = {
     scope,
@@ -53,50 +219,34 @@ export function scanStaticDesignCompliance(options = {}) {
     violations: [],
   }
 
-  const strictRoots = [
-    resolve(root, 'apps/web/src/design-system'),
-    resolve(root, 'apps/web/src/data'),
-    resolve(root, 'apps/web/src/features'),
-  ]
-  const webSrcRoot = resolve(root, 'apps/web/src')
-  const inspectFiles = scope === 'design-system'
-    ? strictRoots.flatMap(dir => walkFiles(dir, (_p, name) => /\.(?:ts|css)$/.test(name) && !name.endsWith('.test.ts')))
-    : walkFiles(webSrcRoot, (_p, name) => /\.(?:ts|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('-fixture.ts'))
+  const uiSrcRoot = resolve(root, 'apps/ui/src')
+  const inspectFiles = walkFiles(
+    uiSrcRoot,
+    (_p, name) => /\.(?:ts|tsx|css)$/.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx'),
+  )
 
   for (const file of inspectFiles) {
     const rel = relative(root, file).replaceAll('\\', '/')
     const text = readFileSync(file, 'utf8')
-    const inStrictZone = rel.startsWith('apps/web/src/design-system/')
-      || rel.startsWith('apps/web/src/data/')
-      || rel.startsWith('apps/web/src/features/')
-    const inV2SurfaceZone = rel.startsWith('apps/web/src/themes/v2/pages/')
-      || rel === 'apps/web/src/themes/v2/tool-card-view.ts'
+    const inStrictZone = rel.startsWith('apps/ui/src/')
 
-    const base = rel.split('/').pop().replace(/\.(?:ts|css|json)$/, '')
+    const base = rel.split('/').pop().replace(/\.(?:tsx|ts|css|json)$/, '')
     if (inStrictZone && FORBIDDEN_NAMING_RE.test(base)) {
       findings.metrics.namingViolations++
       findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden identifier/filename: ${base}` })
     }
 
-    const notRead = (text.match(/\bNot read\b/g) ?? []).length
-    const notObs = (text.match(/\bNot observed\b/g) ?? []).length
+    const cleanText = stripComments(text)
+    const notRead = (cleanText.match(NOT_READ_PLACEHOLDER_RE) ?? []).length
+    const notObs = (cleanText.match(NOT_OBSERVED_PLACEHOLDER_RE) ?? []).length
     const imp = (text.match(/!important/g) ?? []).length
-    const inStyle = (text.match(/\bstyle="/g) ?? []).length
+    const inStyle = (cleanText.match(INLINE_STYLE_RE) ?? []).length
     const rawSec = (text.match(/\$\{[^}]+\}\s+seconds\b/g) ?? []).length
     findings.metrics.notReadCount += notRead
     findings.metrics.notObservedCount += notObs
     findings.metrics.importantCount += imp
     findings.metrics.inlineStyleCount += inStyle
     findings.metrics.rawSecondsConcatCount += rawSec
-
-    if (inV2SurfaceZone) {
-      if (notRead > 0 || notObs > 0) {
-        findings.violations.push({ gate: 'G4', file: rel, detail: `v2 surface contains Not read (${notRead}) / Not observed (${notObs})` })
-      }
-      if (inStyle > 0) {
-        findings.violations.push({ gate: 'G6', file: rel, detail: `v2 surface contains ${inStyle} inline style= attribute(s)` })
-      }
-    }
 
     if (inStrictZone) {
       if (notRead > 0 || notObs > 0) {
@@ -109,21 +259,52 @@ export function scanStaticDesignCompliance(options = {}) {
         findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${imp} !important declaration(s)` })
       }
       if (inStyle > 0) {
-        findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${inStyle} inline style= attribute(s)` })
+        findings.violations.push({ gate: 'G6', file: rel, detail: `Found ${inStyle} inline style attribute(s)` })
       }
-      if (rel !== 'apps/web/src/design-system/styles/tokens.css' && rel !== 'apps/web/src/design-system/tokens.ts') {
+      if (!rel.startsWith('apps/ui/src/tokens/')) {
         const hexMatches = text.match(HEX_COLOR_RE) ?? []
         if (hexMatches.length > 0) {
           findings.metrics.rawHexCount += hexMatches.length
           findings.violations.push({ gate: 'G6', file: rel, detail: `Raw hex colors outside tokens.json: ${hexMatches.slice(0, 5).join(', ')}` })
         }
       }
-      if (rel.endsWith('.css') && PHYSICAL_CSS_PROP.test(text)) {
-        findings.metrics.physicalCssViolations++
-        findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional CSS property detected' })
+      if (rel.endsWith('.css')) {
+        if (PHYSICAL_CSS_PROP.test(cleanText)) {
+          findings.metrics.physicalCssViolations++
+          findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional CSS property detected' })
+        }
+        for (const m of cleanText.matchAll(CSS_IDENT_RE)) {
+          if (FORBIDDEN_NAMING_RE.test(m[1])) {
+            findings.metrics.namingViolations++
+            findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden CSS identifier: ${m[1]}` })
+          }
+        }
+      }
+      if (rel.endsWith('.tsx')) {
+        if (PHYSICAL_TAILWIND_CLASS.test(cleanText)) {
+          findings.metrics.physicalCssViolations++
+          findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional Tailwind class detected' })
+        }
+        for (const m of cleanText.matchAll(CLASSNAME_ATTR_RE)) {
+          const cls = m[1] ?? m[2] ?? ''
+          for (const tok of cls.split(/\s+/).filter(Boolean)) {
+            if (FORBIDDEN_NAMING_RE.test(tok)) {
+              findings.metrics.namingViolations++
+              findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden className identifier: ${tok}` })
+            }
+          }
+        }
+      }
+      for (const m of cleanText.matchAll(DATA_ATTR_RE)) {
+        if (FORBIDDEN_NAMING_RE.test(m[1])) {
+          findings.metrics.namingViolations++
+          findings.violations.push({ gate: 'G6', file: rel, detail: `Forbidden data-* attribute: data-${m[1]}` })
+        }
       }
     }
   }
+
+  checkTokenKeys(tokens, '', findings)
 
   // Gate summaries
   const semanticColorCount = Object.keys(tokens.colors.light).length
@@ -136,76 +317,72 @@ export function scanStaticDesignCompliance(options = {}) {
     && semanticColorCount <= 35
 
   if (!validScales) {
-    findings.violations.push({ gate: 'G6', file: 'apps/web/src/design-system/tokens.json', detail: 'Token scales or semantic color cap violated' })
+    findings.violations.push({ gate: 'G6', file: 'apps/ui/src/tokens/tokens.json', detail: 'Token scales or semantic color cap violated' })
+  }
+
+  const tokensCssPath = resolve(root, 'apps/ui/src/tokens/tokens.css')
+  if (existsSync(tokensCssPath)) {
+    verifyTokensCssParity(tokens, readFileSync(tokensCssPath, 'utf8'), findings)
   }
 
   if (scope === 'strict') {
     if (findings.metrics.notReadCount > 0 || findings.metrics.notObservedCount > 0) {
-      findings.violations.push({ gate: 'G4', file: 'apps/web/src', detail: `Repo Not read/Not observed count non-zero (${findings.metrics.notReadCount}/${findings.metrics.notObservedCount})` })
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Repo Not read/Not observed count non-zero (${findings.metrics.notReadCount}/${findings.metrics.notObservedCount})` })
     }
     if (findings.metrics.importantCount > 0) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `Repo !important count non-zero (${findings.metrics.importantCount})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `Repo !important count non-zero (${findings.metrics.importantCount})` })
     }
     if (findings.metrics.inlineStyleCount > 0) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `Repo inline style= count non-zero (${findings.metrics.inlineStyleCount})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `Repo inline style= count non-zero (${findings.metrics.inlineStyleCount})` })
     }
   } else if (scope === 'ratchet') {
     if (findings.metrics.notReadCount > RATCHET_LIMITS.notReadMax) {
-      findings.violations.push({ gate: 'G4', file: 'apps/web/src', detail: `Not read exceeded ratchet (${findings.metrics.notReadCount} > ${RATCHET_LIMITS.notReadMax})` })
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Not read exceeded ratchet (${findings.metrics.notReadCount} > ${RATCHET_LIMITS.notReadMax})` })
     }
     if (findings.metrics.notObservedCount > RATCHET_LIMITS.notObservedMax) {
-      findings.violations.push({ gate: 'G4', file: 'apps/web/src', detail: `Not observed exceeded ratchet (${findings.metrics.notObservedCount} > ${RATCHET_LIMITS.notObservedMax})` })
+      findings.violations.push({ gate: 'G4', file: 'apps/ui/src', detail: `Not observed exceeded ratchet (${findings.metrics.notObservedCount} > ${RATCHET_LIMITS.notObservedMax})` })
     }
     if (findings.metrics.importantCount > RATCHET_LIMITS.importantMax) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `!important exceeded ratchet (${findings.metrics.importantCount} > ${RATCHET_LIMITS.importantMax})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `!important exceeded ratchet (${findings.metrics.importantCount} > ${RATCHET_LIMITS.importantMax})` })
     }
     if (findings.metrics.inlineStyleCount > RATCHET_LIMITS.inlineStyleMax) {
-      findings.violations.push({ gate: 'G6', file: 'apps/web/src', detail: `style= exceeded ratchet (${findings.metrics.inlineStyleCount} > ${RATCHET_LIMITS.inlineStyleMax})` })
+      findings.violations.push({ gate: 'G6', file: 'apps/ui/src', detail: `style= exceeded ratchet (${findings.metrics.inlineStyleCount} > ${RATCHET_LIMITS.inlineStyleMax})` })
     }
   }
 
-  const navDataPath = resolve(root, 'packages/catalog/src/data/navigation.ts')
-  const navApiPath = resolve(root, 'packages/catalog/src/navigation.ts')
-  if (existsSync(navDataPath) && existsSync(navApiPath)) {
-    const rawNav = readFileSync(navDataPath, 'utf8')
-    const eq = rawNav.indexOf('= [')
-    const parsedNav = eq >= 0 ? JSON.parse(rawNav.slice(eq + 2, rawNav.lastIndexOf(']') + 1)) : []
+  const catalogManifestPath = resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json')
+  if (existsSync(catalogManifestPath)) {
+    const manifest = JSON.parse(readFileSync(catalogManifestPath, 'utf8'))
+    const parsedNav = Array.isArray(manifest.navigation) ? manifest.navigation : []
     const xwhm = parsedNav.find(s => s.surface === 'xwhm')
     const expectedOrder = ['home', 'accounts', 'domains', 'email', 'databases', 'software', 'services', 'security', 'backups', 'monitoring', 'server', 'panel']
     const actualOrder = (xwhm?.sections ?? []).map(s => s.id)
     if (JSON.stringify(actualOrder) !== JSON.stringify(expectedOrder)) {
-      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `xWHM section order/count mismatch: ${actualOrder.join(',')}` })
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `xWHM section order/count mismatch: ${actualOrder.join(',')}` })
     }
+    let canonicalPageCount = 0
     for (const surface of parsedNav) {
       for (const sec of surface.sections) {
         if (sec.pages.length > 12) {
-          findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `${surface.surface}:${sec.id} exceeds 12 pages (${sec.pages.length})` })
+          findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `${surface.surface}:${sec.id} exceeds 12 pages (${sec.pages.length})` })
         }
         for (const page of sec.pages) {
+          canonicalPageCount++
           if (page.id.endsWith('-more') || page.route.endsWith('/more') || page.route.endsWith('/restore-more')) {
-            findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/data/navigation.ts', detail: `Folded -more page still canonical: ${page.route}` })
+            findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Folded -more page still canonical: ${page.route}` })
           }
         }
       }
     }
-    const navApiSrc = readFileSync(navApiPath, 'utf8')
-    if (!navApiSrc.includes('CATALOG_PAGE_DISPOSITIONS')) {
-      findings.violations.push({ gate: 'G1', file: 'packages/catalog/src/navigation.ts', detail: 'Missing CATALOG_PAGE_DISPOSITIONS registry' })
+    if (canonicalPageCount !== 200) {
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 200 canonical pages, found ${canonicalPageCount}` })
     }
-  }
-
-  const pagesRoot = resolve(root, 'apps/web/src/themes/v2/pages')
-  if (existsSync(pagesRoot)) {
-    const pageFiles = walkFiles(pagesRoot, (_p, name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
-    for (const file of pageFiles) {
-      const rel = relative(root, file).replaceAll('\\', '/')
-      const text = readFileSync(file, 'utf8')
-      if (rel === 'apps/web/src/themes/v2/pages/xpanel/home.ts' && /route:\s*'\/home'[^}]*Welcome back/.test(text)) {
-        findings.violations.push({ gate: 'G2', file: rel, detail: '/home pageHeader title drifts from canonical navName ("Home")' })
-      }
-      if (rel === 'apps/web/src/themes/v2/pages/xwhm/overview/index.ts' && /breadcrumb:\s*\[\s*\{\s*label:\s*t\('Home'\)\s*\}\s*,\s*\{\s*label:\s*t\('Dashboard'\)\s*\}\s*\]/.test(text)) {
-        findings.violations.push({ gate: 'G2', file: rel, detail: '/whm pageHeader breadcrumb drifts from canonical navName ("Server dashboard")' })
-      }
+    if (!manifest.pageDispositions || typeof manifest.pageDispositions !== 'object' || Object.keys(manifest.pageDispositions).length === 0) {
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: 'Missing pageDispositions registry' })
+    }
+    const aliasCount = Array.isArray(manifest.aliases) ? manifest.aliases.length : 0
+    if (aliasCount !== 18) {
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 18 registered document aliases, found ${aliasCount}` })
     }
   }
 
@@ -329,6 +506,7 @@ export async function runBrowserGates({
   if (updateBaselines && !baselinesDir) {
     throw new Error('--update-baselines requires --baselines=<dir>')
   }
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= resolve(ROOT, '.tools/playwright-browsers')
   const { chromium } = await import('@playwright/test')
   const { PNG } = await import('pngjs')
   const { default: pixelmatch } = await import('pixelmatch')
@@ -347,7 +525,7 @@ export async function runBrowserGates({
     ),
   )
 
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({ headless: true, executablePath: chromium.executablePath() })
   const report = { baseUrl, checkedAt: new Date().toISOString(), routes: [], failures: [] }
 
   try {
@@ -444,14 +622,28 @@ export async function runBrowserGates({
 
           await injectTestScript(page, axeSource)
           await page.keyboard.press('Tab').catch(() => {})
-          const domAudit = await page.evaluate(async (modeArg) => {
+          let cdpFonts = []
+          try {
+            const cdp = await context.newCDPSession(page)
+            await cdp.send('DOM.enable')
+            await cdp.send('CSS.enable')
+            const doc = await cdp.send('DOM.getDocument', { depth: 1 })
+            const bodyNode = await cdp.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: 'body' })
+            if (bodyNode.nodeId) {
+              const info = await cdp.send('CSS.getPlatformFontsForNode', { nodeId: bodyNode.nodeId })
+              cdpFonts = (info.fonts ?? []).map(f => f.familyName)
+            }
+            await cdp.detach()
+          } catch {}
+
+          const domAudit = await page.evaluate(async ({ modeArg, cdpFontFamilies }) => {
             const bodyText = document.body.innerText ?? ''
             const hasNotRead = /\bNot (?:read|observed)\b|غير مقروء/i.test(bodyText)
             const hasNonAsciiDigits = /[\u0660-\u0669\u06F0-\u06F9]/.test(bodyText)
             const hasRawSeconds = Array.from(document.querySelectorAll('td, dd, [data-ds-metric], [data-ds-duration]'))
               .some(el => /^\d+\s+seconds$/i.test(el.textContent?.trim() ?? ''))
             const hasRawIsoTimestamp = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/.test(bodyText)
-            const rawRouteHeader = Array.from(document.querySelectorAll('.ds-page-head, .v2-page-head'))
+            const rawRouteHeader = Array.from(document.querySelectorAll('.ds-page-head'))
               .some(h => /(?:^|\s)\/(?:whm|home|mail|domains|files|security|software|databases)\b/.test(h.textContent ?? ''))
 
             const html = document.documentElement
@@ -461,23 +653,54 @@ export async function runBrowserGates({
 
             const h1s = Array.from(document.querySelectorAll('h1')).map(el => el.textContent?.trim() ?? '')
             const activeNav = Array.from(document.querySelectorAll('a[aria-current="page"]')).map(el => el.textContent?.trim() ?? '')
-            const crumbs = Array.from(document.querySelectorAll('.ds-page-head__breadcrumbs li:last-child > span:last-child, .v2-crumbs [aria-current="page"]'))
+            const crumbs = Array.from(document.querySelectorAll('.ds-page-head__breadcrumbs li:last-child > span:last-child'))
               .map(el => el.textContent?.trim() ?? '')
 
             const isDesktop = window.innerWidth >= 1200
+            const topbarHeight = document.querySelector('header[data-topbar], .ds-topbar')?.getBoundingClientRect().height ?? 0
             const theadTop = document.querySelector('table thead')?.getBoundingClientRect().top ?? 0
             const firstRowTop = document.querySelector('table tbody tr:not([hidden])')?.getBoundingClientRect().top ?? 0
-            const primaryTop = document.querySelector('[data-ds-wizard], .v2-kpi-row')?.getBoundingClientRect().top ?? 0
+            const primaryTop = document.querySelector('[data-ds-wizard], [data-ds-dashboard]')?.getBoundingClientRect().top ?? 0
+            const emptyBulkBarVisible = Array.from(document.querySelectorAll('[data-bulk-bar]'))
+              .some(bar => {
+                const s = getComputedStyle(bar)
+                const r = bar.getBoundingClientRect()
+                const selected = document.querySelectorAll('input[type="checkbox"][data-row-select]:checked').length
+                return selected === 0 && !bar.hasAttribute('hidden') && s.display !== 'none' && s.visibility !== 'hidden' && r.height > 0
+              })
             const yBudgetViolation = isDesktop && (
-              primaryTop > 0
+              (topbarHeight > 68)
+              || (primaryTop > 0
                 ? primaryTop > 260
-                : ((theadTop > 0 && theadTop > 290) || (firstRowTop > 0 && firstRowTop > 340))
+                : ((theadTop > 0 && theadTop > 290) || (firstRowTop > 0 && firstRowTop > 340)))
             )
 
             const inlineStylesOutsideCharts = Array.from(document.querySelectorAll('main [style]'))
-              .filter(el => !el.closest('.v2-chart, .ds-chart'))
+              .filter(el => !el.closest('.ds-chart, [data-chart-bar]')
+                && !(el.closest('[role="combobox"]') && (el.getAttribute('style') ?? '').trim() === 'pointer-events: none;'))
               .length
-            const arabicFontOk = modeArg.locale !== 'ar' || (html.dir === 'rtl' && /IBM Plex Sans Arabic/i.test(getComputedStyle(document.body).fontFamily))
+            const externalFontOrigins = performance.getEntriesByType('resource')
+              .filter(e => e.initiatorType === 'css' || /\.(?:woff2?|ttf|otf)(?:\?|$)/i.test(e.name))
+              .map(e => {
+                try { return new URL(e.name, location.href).origin } catch { return '' }
+              })
+              .filter(origin => origin && origin !== location.origin)
+            const computedBodyFont = getComputedStyle(document.body).fontFamily
+            const arabicFontOk = modeArg.locale !== 'ar' || (
+              html.dir === 'rtl'
+              && /IBM Plex Sans Arabic/i.test(computedBodyFont)
+              && (!cdpFontFamilies.length || cdpFontFamilies.some(f => /IBM Plex Sans Arabic/i.test(f)))
+              && externalFontOrigins.length === 0
+            )
+            const sameOriginFontOk = externalFontOrigins.length === 0
+            const allowedSpacePx = new Set([0, 4, 8, 12, 16, 24, 32, 48, 64])
+            const spacingOffScale = Array.from(document.querySelectorAll('.ds-card, .ds-form, .ds-field'))
+              .flatMap(el => {
+                const s = getComputedStyle(el)
+                return [s.paddingTop, s.paddingBottom, s.rowGap, s.columnGap]
+                  .map(v => Number.parseFloat(v))
+                  .filter(n => Number.isFinite(n) && n > 0 && !allowedSpacePx.has(Math.round(n)))
+              })
             const badTimestampCount = Array.from(document.querySelectorAll('[data-ds-ts]'))
               .filter(el => {
                 const txt = el.textContent?.trim() ?? ''
@@ -521,7 +744,7 @@ export async function runBrowserGates({
               return rects
             }
             const smallTargets = window.innerWidth <= 500
-              ? Array.from(document.querySelectorAll('button,a.ds-btn,a.v2-btn,.ds-nav-link,[role="tab"],[role="button"],summary,input:not([type="hidden"]),select'))
+              ? Array.from(document.querySelectorAll('button,a.ds-btn,.ds-nav-link,[role="tab"],[role="button"],summary,input:not([type="hidden"]),select'))
                 .map(el => {
                   const s = getComputedStyle(el)
                   const r = el.getBoundingClientRect()
@@ -556,8 +779,11 @@ export async function runBrowserGates({
               hasRawIsoTimestamp,
               rawRouteHeader,
               yBudgetViolation,
+              emptyBulkBarVisible,
               inlineStylesOutsideCharts,
               arabicFontOk,
+              sameOriginFontOk,
+              spacingOffScaleCount: spacingOffScale.length,
               badTimestampCount,
               contradictoryStateCount,
               hasFocusTarget,
@@ -574,19 +800,19 @@ export async function runBrowserGates({
               oversizedTable,
               axeViolations: axeSerious.map(v => `${v.id}:${v.nodes.length}`),
             }
-          }, mode)
+          }, { modeArg: mode, cdpFontFamilies: cdpFonts })
 
           const gates = {
             G1: domAudit.h1s.length === 1 && domAudit.modeMatch,
             G2: domAudit.h1s.length === 1
               && (!domAudit.activeNav.length || domAudit.activeNav.includes(domAudit.h1s[0]))
               && (!domAudit.crumbs.length || domAudit.crumbs.includes(domAudit.h1s[0])),
-            G3: domAudit.h1s.length === 1 && !domAudit.rawRouteHeader && !domAudit.yBudgetViolation,
+            G3: domAudit.h1s.length === 1 && !domAudit.rawRouteHeader && !domAudit.yBudgetViolation && !domAudit.emptyBulkBarVisible,
             G4: !domAudit.hasNotRead,
             G5: !domAudit.hasNonAsciiDigits && !domAudit.hasRawSeconds && !domAudit.hasRawIsoTimestamp,
-            G6: domAudit.inlineStylesOutsideCharts === 0,
+            G6: domAudit.inlineStylesOutsideCharts === 0 && domAudit.spacingOffScaleCount === 0,
             G7: !domAudit.oversizedTable && !domAudit.tooTall,
-            G8: domAudit.arabicFontOk && domAudit.modeMatch,
+            G8: domAudit.arabicFontOk && domAudit.sameOriginFontOk && domAudit.modeMatch,
             G9: domAudit.badTimestampCount === 0,
             G10: domAudit.contradictoryStateCount === 0,
             G11: !domAudit.overflowX && domAudit.smallTargets.length === 0,
@@ -651,8 +877,9 @@ async function main() {
   }
 
   if (args.includes('--browser')) {
-    const baseUrl = flag('url') ?? 'http://127.0.0.1:4100'
+    const explicitUrl = flag('url')
     const routesRaw = flag('routes') ?? '/home,/whm'
+    const routes = routesRaw.split(',').map(s => s.trim()).filter(Boolean)
     const baselinesDir = flag('baselines')
     const outputDir = flag('output')
     const storageState = flag('storage-state')
@@ -664,19 +891,58 @@ async function main() {
       : undefined
     const updateBaselines = args.includes('--update-baselines')
     const strictG16 = !args.includes('--no-strict-g16')
-    const result = await runBrowserGates({
-      baseUrl,
-      routes: routesRaw.split(',').map(s => s.trim()).filter(Boolean),
-      baselinesDir,
-      updateBaselines,
-      outputDir,
-      strictG16,
-      storageState,
-      credentials,
-    })
-    console.log(JSON.stringify({ passed: result.passed, failureCount: result.failures.length, failures: result.failures }, null, 2))
-    if (!result.passed) process.exit(1)
-    return
+
+    if (explicitUrl) {
+      const result = await runBrowserGates({
+        baseUrl: explicitUrl,
+        routes,
+        baselinesDir,
+        updateBaselines,
+        outputDir,
+        strictG16,
+        storageState,
+        credentials,
+      })
+      console.log(JSON.stringify({ passed: result.passed, failureCount: result.failures.length, failures: result.failures }, null, 2))
+      if (!result.passed) process.exit(1)
+      return
+    }
+
+    const { createBrowserFixture } = await import('../tests/browser/fixture.mjs')
+    const fixture = await createBrowserFixture({ rootForcePasswordChange: false })
+    try {
+      const unauthRoutes = routes.filter(r => r === '/login' || r.startsWith('/login/'))
+      const xwhmRoutes = routes.filter(r => r === '/whm' || r.startsWith('/whm/'))
+      const xmailRoutes = routes.filter(r => r === '/mail' || r.startsWith('/mail/'))
+      const xpanelRoutes = routes.filter(r => !unauthRoutes.includes(r) && !xwhmRoutes.includes(r) && !xmailRoutes.includes(r))
+      const batches = [
+        ...(unauthRoutes.length ? [{ baseUrl: fixture.baseUrl, routes: unauthRoutes, credentials: undefined, unauthenticated: true }] : []),
+        ...(xpanelRoutes.length ? [{ baseUrl: fixture.baseUrl, routes: xpanelRoutes, credentials: { username: 'browserowner', password: fixture.ownerPassword } }] : []),
+        ...(xwhmRoutes.length ? [{ baseUrl: fixture.whmBaseUrl, routes: xwhmRoutes, credentials: { username: 'root', password: fixture.rootPassword } }] : []),
+        ...(xmailRoutes.length ? [{ baseUrl: fixture.mailBaseUrl, routes: xmailRoutes, credentials: { username: 'owner@browserowner.test', password: fixture.ownerPassword } }] : []),
+      ]
+      const merged = { passed: true, routes: [], failures: [] }
+      for (const batch of batches) {
+        const res = await runBrowserGates({
+          baseUrl: batch.baseUrl,
+          routes: batch.routes,
+          baselinesDir,
+          updateBaselines,
+          outputDir,
+          strictG16,
+          storageState: batch.unauthenticated ? undefined : storageState,
+          credentials: batch.unauthenticated ? undefined : (credentials ?? batch.credentials),
+        })
+        merged.routes.push(...res.routes)
+        merged.failures.push(...res.failures)
+        if (!res.passed) merged.passed = false
+      }
+      console.log(JSON.stringify({ passed: merged.passed, failureCount: merged.failures.length, failures: merged.failures }, null, 2))
+      if (!merged.passed) process.exit(1)
+      return
+    } finally {
+      await fixture.close()
+    }
   }
 
   console.error('Usage: node scripts/design-qa-gates.mjs --static [--scope=design-system|ratchet|strict] | --browser --url=... --routes=...')

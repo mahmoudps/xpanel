@@ -8,7 +8,7 @@ Please **do not** open a public issue, discussion or pull request for a security
 
 Report it privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**. Include:
 
-- the affected component (for example `packages/render`, the API or the agent) and version or commit,
+- the affected component (for example `xpanel-api`, `xpanel-agent`, `xpanel-os`, `xpanel-account-files` or `apps/ui`) and version or commit,
 - the impact and a minimal way to reproduce it,
 - any suggested fix, if you have one.
 

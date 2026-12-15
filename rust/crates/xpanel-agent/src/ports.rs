@@ -1,0 +1,691 @@
+//! Shared domain models, database ports, and live event contracts for `xpanel-agent`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use xpanel_core::{
+    Account, AccountStatus, ApacheMpm, DomainKind, Engine, Id, Limit, PhpHandler, PlanCaps,
+    Principal, ResourceLimits, Result, SiteType,
+};
+use xpanel_db::{AuditFileRecord, NewAuditEntry};
+use xpanel_state::GenerationStatus;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub fn now_iso_utc() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+pub fn now_iso_millis_utc() -> String {
+    let dt = OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        dt.year(),
+        dt.month() as u8,
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond()
+    )
+}
+
+pub fn now_compact_stamp() -> String {
+    let dt = OffsetDateTime::now_utc();
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        dt.year(),
+        dt.month() as u8,
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrincipalRecord {
+    pub id: Id,
+    pub username: String,
+    pub kind: String,
+    #[serde(default)]
+    pub account_id: Option<Id>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+impl PrincipalRecord {
+    pub fn to_principal(&self) -> Option<Principal> {
+        match self.kind.as_str() {
+            "root" => Some(Principal::Root {
+                id: self.id.clone(),
+                username: self.username.clone(),
+            }),
+            "reseller" => Some(Principal::Reseller {
+                id: self.id.clone(),
+                username: self.username.clone(),
+            }),
+            "user" => Some(Principal::User {
+                id: self.id.clone(),
+                username: self.username.clone(),
+                account_id: self.account_id.clone()?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResellerRecord {
+    pub id: Id,
+    pub username: String,
+    #[serde(default)]
+    pub acl: Vec<String>,
+    #[serde(default)]
+    pub allow_overselling: bool,
+    #[serde(default)]
+    pub limits: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRecord {
+    pub id: Id,
+    pub name: String,
+    pub feature_list_id: Id,
+    pub resources: ResourceLimits,
+    pub caps: PlanCaps,
+    #[serde(default)]
+    pub enforce_bandwidth: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureListRecord {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainPhpConfig {
+    pub handler: PhpHandler,
+    pub version: String,
+    #[serde(default)]
+    pub ini: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainSiteOptions {
+    #[serde(default)]
+    pub isolated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainRecord {
+    pub id: Id,
+    pub account_id: Id,
+    pub name: String,
+    pub kind: DomainKind,
+    #[serde(default)]
+    pub parent_id: Option<Id>,
+    pub doc_root: String,
+    pub site_type: SiteType,
+    #[serde(default)]
+    pub php: Option<DomainPhpConfig>,
+    #[serde(default)]
+    pub ipv4: Option<String>,
+    #[serde(default)]
+    pub ipv6: Option<String>,
+    #[serde(default)]
+    pub site: Option<DomainSiteOptions>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceCapabilities {
+    #[serde(default)]
+    pub email: bool,
+    #[serde(default)]
+    pub ftp: bool,
+    #[serde(default)]
+    pub webdisk: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceUserRecord {
+    pub id: Id,
+    pub account_id: Id,
+    pub login: String,
+    #[serde(default)]
+    pub services: ServiceCapabilities,
+    #[serde(default, alias = "mailboxQuotaMb")]
+    pub mail_quota_mb: Option<Limit>,
+    #[serde(default)]
+    pub password_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseRecord {
+    pub id: Id,
+    pub account_id: Id,
+    pub name: String,
+    pub engine: String,
+    #[serde(default)]
+    pub trashed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseUserRecord {
+    pub id: Id,
+    pub account_id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsRecordEntry {
+    #[serde(default)]
+    pub id: Option<Id>,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub content: String,
+    #[serde(default = "default_ttl")]
+    pub ttl: u32,
+    #[serde(default)]
+    pub priority: Option<u16>,
+}
+
+const fn default_ttl() -> u32 {
+    3600
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsZoneRecord {
+    pub id: Id,
+    #[serde(default)]
+    pub account_id: Option<Id>,
+    pub name: String,
+    #[serde(default)]
+    pub serial: u64,
+    #[serde(default)]
+    pub records: Vec<DnsRecordEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateRecord {
+    pub id: Id,
+    #[serde(default)]
+    pub account_id: Option<Id>,
+    pub names: Vec<String>,
+    pub not_after: String,
+    #[serde(default)]
+    pub cert_path: Option<String>,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    #[serde(default)]
+    pub fingerprint_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronJobRecord {
+    pub id: Id,
+    pub account_id: Id,
+    pub schedule: String,
+    pub command: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub max_runtime_sec: Option<u64>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhpFunctionException {
+    pub account: String,
+    pub functions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSettingsRecord {
+    pub hostname: String,
+    pub engine: Engine,
+    pub apache_mpm: ApacheMpm,
+    #[serde(default = "default_backend_port")]
+    pub backend_port: u16,
+    #[serde(default)]
+    pub php_function_exceptions: Vec<PhpFunctionException>,
+    #[serde(default)]
+    pub ssh: Option<serde_json::Value>,
+    #[serde(default)]
+    pub ftp: Option<serde_json::Value>,
+    #[serde(default)]
+    pub edge: Option<serde_json::Value>,
+}
+
+const fn default_backend_port() -> u16 {
+    8080
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRecord {
+    pub settings: ServerSettingsRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpPoolEntry {
+    pub address: String,
+    pub version: u8,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtendedAccountFields {
+    #[serde(default)]
+    pub limits: Option<AccountOverrides>,
+    #[serde(default)]
+    pub bandwidth_limited_month: Option<String>,
+    #[serde(default)]
+    pub bandwidth_relief_date: Option<String>,
+    #[serde(default)]
+    pub database_remote_access: Option<Vec<RemoteAccessHostEntry>>,
+    #[serde(default)]
+    pub suspend_effects: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountOverrides {
+    #[serde(default)]
+    pub resources: Option<PartialResourceLimits>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialResourceLimits {
+    #[serde(default)]
+    pub disk_mb: Option<Limit>,
+    #[serde(default)]
+    pub bandwidth_mb_month: Option<Limit>,
+    #[serde(default)]
+    pub io_read_bps: Option<Limit>,
+    #[serde(default)]
+    pub io_write_bps: Option<Limit>,
+    #[serde(default)]
+    pub io_read_iops: Option<Limit>,
+    #[serde(default)]
+    pub io_write_iops: Option<Limit>,
+    #[serde(default)]
+    pub memory_mb: Option<Limit>,
+    #[serde(default)]
+    pub max_processes: Option<Limit>,
+    #[serde(default)]
+    pub cpu_percent: Option<Limit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAccessHostEntry {
+    pub host: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRecord {
+    #[serde(flatten)]
+    pub account: Account,
+    #[serde(flatten)]
+    pub extra: ExtendedAccountFields,
+}
+
+impl AccountRecord {
+    pub fn effective_resources(&self, plan: &PlanRecord) -> ResourceLimits {
+        let mut r = plan.resources.clone();
+        if let Some(ov) = self
+            .extra
+            .limits
+            .as_ref()
+            .and_then(|l| l.resources.as_ref())
+        {
+            if let Some(v) = ov.disk_mb {
+                r.disk_mb = v;
+            }
+            if let Some(v) = ov.bandwidth_mb_month {
+                r.bandwidth_mb_month = v;
+            }
+            if let Some(v) = ov.io_read_bps {
+                r.io_read_bps = v;
+            }
+            if let Some(v) = ov.io_write_bps {
+                r.io_write_bps = v;
+            }
+            if let Some(v) = ov.io_read_iops {
+                r.io_read_iops = v;
+            }
+            if let Some(v) = ov.io_write_iops {
+                r.io_write_iops = v;
+            }
+            if let Some(v) = ov.memory_mb {
+                r.memory_mb = v;
+            }
+            if let Some(v) = ov.max_processes {
+                r.max_processes = v;
+            }
+            if let Some(v) = ov.cpu_percent {
+                r.cpu_percent = v;
+            }
+        }
+        r
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateSnapshot {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub checksum: String,
+    #[serde(default)]
+    pub accounts: Vec<AccountRecord>,
+    #[serde(default)]
+    pub plans: Vec<PlanRecord>,
+    #[serde(default)]
+    pub resellers: Vec<ResellerRecord>,
+    #[serde(default)]
+    pub feature_lists: Vec<FeatureListRecord>,
+    #[serde(default)]
+    pub domains: Vec<DomainRecord>,
+    #[serde(default)]
+    pub service_users: Vec<ServiceUserRecord>,
+    #[serde(default)]
+    pub databases: Vec<DatabaseRecord>,
+    #[serde(default)]
+    pub database_users: Vec<DatabaseUserRecord>,
+    #[serde(default)]
+    pub zones: Vec<DnsZoneRecord>,
+    #[serde(default)]
+    pub certificates: Vec<CertificateRecord>,
+    #[serde(default)]
+    pub cron_jobs: Vec<CronJobRecord>,
+    #[serde(default)]
+    pub server: Option<ServerRecord>,
+    #[serde(default)]
+    pub firewall: Option<serde_json::Value>,
+    #[serde(default)]
+    pub ip_pool: Vec<IpPoolEntry>,
+    #[serde(default)]
+    pub mail_routing: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigGenerationRecord {
+    pub id: u64,
+    pub checksum: String,
+    pub status: GenerationStatus,
+    pub actor: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeRecord {
+    pub id: String,
+    pub from_version: String,
+    pub to_version: String,
+    #[serde(default)]
+    pub from_schema_version: Option<u64>,
+    #[serde(default)]
+    pub to_schema_version: Option<u64>,
+    pub status: String,
+    #[serde(default)]
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub actor: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DurableJobRecord {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub reference_code: Option<String>,
+    pub status: String,
+    pub actor: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub attempt: u32,
+    #[serde(default = "default_one")]
+    pub max_attempts: u32,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub request_fingerprint: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub detail: serde_json::Value,
+    #[serde(default)]
+    pub checkpoint: Option<serde_json::Value>,
+    #[serde(default)]
+    pub fencing_token: Option<u64>,
+    #[serde(default)]
+    pub lease_owner: Option<String>,
+    #[serde(default)]
+    pub lease_expires_at: Option<String>,
+    #[serde(default)]
+    pub needs_attention: bool,
+    #[serde(default)]
+    pub cancel_requested: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub failure_class: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+const fn default_one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostMetricsObservation {
+    pub load1: Option<f64>,
+    pub load5: Option<f64>,
+    pub load15: Option<f64>,
+    pub memory_total_bytes: Option<u64>,
+    pub memory_available_bytes: Option<u64>,
+    pub swap_total_bytes: Option<u64>,
+    pub swap_free_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+    pub disk_used_bytes: Option<u64>,
+    pub disk_available_bytes: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub processes: Option<u64>,
+}
+
+impl HostMetricsObservation {
+    pub fn has_any(&self) -> bool {
+        self.load1.is_some()
+            || self.memory_total_bytes.is_some()
+            || self.disk_total_bytes.is_some()
+            || self.cpu_percent.is_some()
+            || self.processes.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveEventScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reseller_id: Option<Id>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveEvent {
+    pub id: Id,
+    pub at: String,
+    pub kind: String,
+    pub scope: LiveEventScope,
+    pub data: serde_json::Value,
+}
+
+/// Abstract operational database port implemented by `JsonAgentDb` (and adaptable to `xpanel-db`).
+pub trait AgentDbPort: Send + Sync {
+    fn get_principal(&self, id: &str) -> BoxFuture<'_, Result<Option<PrincipalRecord>>>;
+    fn latest_active_generation(&self) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>>;
+    fn get_generation(&self, id: u64) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>>;
+    fn list_generations(&self, limit: usize) -> BoxFuture<'_, Result<Vec<ConfigGenerationRecord>>>;
+    fn create_generation(
+        &self,
+        checksum: &str,
+        actor: &str,
+    ) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
+    fn mark_tested(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
+    fn activate_generation(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
+    fn mark_failed(&self, id: u64, error: &str) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
+    fn mark_rolled_back(&self, id: u64) -> BoxFuture<'_, Result<ConfigGenerationRecord>>;
+    fn append_audit(&self, entry: NewAuditEntry) -> BoxFuture<'_, Result<AuditFileRecord>>;
+    fn audit_log_readable(&self) -> BoxFuture<'_, bool>;
+    fn list_upgrades(&self, limit: usize) -> BoxFuture<'_, Result<Vec<UpgradeRecord>>>;
+    fn list_upgrade_audit(&self, limit: usize) -> BoxFuture<'_, Result<Vec<AuditFileRecord>>>;
+    fn record_host_metrics(
+        &self,
+        at: &str,
+        observation: &HostMetricsObservation,
+    ) -> BoxFuture<'_, Result<()>>;
+    fn prune_metrics_history(&self, older_than_iso: &str) -> BoxFuture<'_, Result<()>>;
+    fn record_account_metrics(
+        &self,
+        account_id: &str,
+        at: &str,
+        metrics: &serde_json::Value,
+    ) -> BoxFuture<'_, Result<()>>;
+    fn get_durable_job(&self, id: &str) -> BoxFuture<'_, Result<Option<DurableJobRecord>>>;
+    fn list_durable_jobs(
+        &self,
+        kind_prefix: Option<&str>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<DurableJobRecord>>>;
+    fn enqueue_durable_job(
+        &self,
+        job: DurableJobRecord,
+    ) -> BoxFuture<'_, Result<(DurableJobRecord, bool)>>;
+    fn update_durable_job(&self, job: DurableJobRecord) -> BoxFuture<'_, Result<DurableJobRecord>>;
+    fn host_operation_in_flight(&self) -> BoxFuture<'_, Result<bool>>;
+    fn current_schema_version(&self) -> BoxFuture<'_, Result<usize>>;
+    fn reindex_from_state(&self, snapshot: &StateSnapshot) -> BoxFuture<'_, Result<()>>;
+}
+
+pub fn is_valid_uuid(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok()
+}
+
+pub fn is_valid_username(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 16 {
+        return false;
+    }
+    bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+pub fn is_account_home(home: &str, username: &str) -> bool {
+    if !is_valid_username(username) {
+        return false;
+    }
+    home == format!("/home/{username}")
+        || (home.starts_with('/')
+            && !home.contains("..")
+            && !home.contains('\0')
+            && home.ends_with(&format!("/{username}")))
+}
+
+pub fn is_valid_domain_name(input: &str) -> Result<String> {
+    let trimmed = input.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 253 || !trimmed.contains('.') {
+        return Err(xpanel_core::XpanelError::new(
+            xpanel_core::ErrorCode::Validation,
+            "invalid domain name",
+        ));
+    }
+    for label in trimmed.split('.') {
+        let b = label.as_bytes();
+        if b.is_empty()
+            || b.len() > 63
+            || !b[0].is_ascii_alphanumeric()
+            || !b[b.len() - 1].is_ascii_alphanumeric()
+            || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        {
+            return Err(xpanel_core::XpanelError::new(
+                xpanel_core::ErrorCode::Validation,
+                "invalid domain label",
+            ));
+        }
+    }
+    Ok(trimmed)
+}
+
+pub fn is_active_account_status(status: AccountStatus) -> bool {
+    matches!(status, AccountStatus::Active)
+}

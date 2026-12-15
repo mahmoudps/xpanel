@@ -1,0 +1,330 @@
+import { RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
+import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
+import { ApiError, apiGet } from '../../../lib/api-client.ts'
+import { formatBytes, formatDateTime, formatNumber, formatRate } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { pick } from './i18n.ts'
+import type { MonitoringHistoryRingResponse, TrafficReport, WorkspacePageProps } from './types.ts'
+
+export default function TrafficMonitorPage(props: WorkspacePageProps) {
+  const { title, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t } = useI18n()
+  const [autoRefresh, setAutoRefresh] = useState(false)
+
+  const trafficResource = useApiResource<TrafficReport>(
+    (signal) => apiGet<TrafficReport>('/api/server/monitoring/traffic', { signal }),
+    [],
+  )
+
+  const historyResource = useApiResource<MonitoringHistoryRingResponse>(
+    (signal) => apiGet<MonitoringHistoryRingResponse>('/api/server/monitoring/history?kind=traffic', { signal }),
+    [],
+  )
+
+  useEffect(() => {
+    if (!autoRefresh) return
+    const timer = window.setInterval(() => {
+      trafficResource.reload()
+      historyResource.reload()
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [autoRefresh, historyResource, trafficResource])
+
+  const report = trafficResource.data
+  const samples = historyResource.data?.samples ?? []
+
+  const rxSeries = useMemo(
+    () => samples.map(s => s.rxBps).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+    [samples],
+  )
+  const txSeries = useMemo(
+    () => samples.map(s => s.txBps).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+    [samples],
+  )
+
+  const stats = useMemo<StatItem[]>(() => {
+    const activeIfs = (report?.interfaces.items ?? []).filter(i => i.state === 'read')
+    const totalRx = activeIfs.length > 0 ? activeIfs.reduce((sum, i) => sum + (i.receivedBps ?? 0), 0) : null
+    const totalTx = activeIfs.length > 0 ? activeIfs.reduce((sum, i) => sum + (i.sentBps ?? 0), 0) : null
+    const totalRequests = (report?.http.rows ?? []).reduce((sum, r) => sum + r.requests, 0)
+    const totalErrors = (report?.http.rows ?? []).reduce((sum, r) => sum + r.errors, 0)
+
+    return [
+      {
+        id: 'rx',
+        label: pick(locale, 'Inbound throughput', 'معدل الاستقبال'),
+        value: totalRx !== null ? formatRate(totalRx, locale) : '—',
+        helper: report ? pick(locale, '{n} interfaces', '{n} واجهة').replace('{n}', formatNumber(report.interfaces.items.length, locale)) : undefined,
+        sparkline: rxSeries,
+      },
+      {
+        id: 'tx',
+        label: pick(locale, 'Outbound throughput', 'معدل الإرسال'),
+        value: totalTx !== null ? formatRate(totalTx, locale) : '—',
+        sparkline: txSeries,
+      },
+      {
+        id: 'http-requests',
+        label: pick(locale, 'Recent HTTP requests', 'طلبات HTTP الأخيرة'),
+        value: report ? formatNumber(totalRequests, locale) : '—',
+        helper: report
+          ? pick(locale, '{n} sites sampled', 'تم فحص {n} موقعًا').replace('{n}', formatNumber(report.http.readSites, locale))
+          : undefined,
+      },
+      {
+        id: 'http-errors',
+        label: pick(locale, 'HTTP 4xx/5xx errors', 'أخطاء HTTP 4xx/5xx'),
+        value: report ? formatNumber(totalErrors, locale) : '—',
+        badge: report
+          ? {
+              tone: totalErrors > 0 ? 'warn' : 'ok',
+              label: totalErrors > 0 ? pick(locale, 'Errors seen', 'أخطاء مرصودة') : pick(locale, 'Clean', 'سليم'),
+            }
+          : undefined,
+      },
+    ]
+  }, [locale, report, rxSeries, txSeries])
+
+  const ifColumns = useMemo<DataTableColumn<TrafficReport['interfaces']['items'][number]>[]>(() => [
+    {
+      id: 'name',
+      header: pick(locale, 'Interface', 'الواجهة'),
+      cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.name}</Bdi></span>,
+      sortValue: (row) => row.name,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'state',
+      header: t('common.status'),
+      cell: (row) => (
+        <StatusBadge
+          tone={row.state === 'read' ? 'ok' : 'warn'}
+          label={row.state === 'read' ? t('states.verified') : pick(locale, 'Counter reset', 'إعادة ضبط العداد')}
+        />
+      ),
+      mobileRole: 'metric',
+    },
+    {
+      id: 'rx',
+      header: pick(locale, 'Receive rate', 'سرعة الاستقبال'),
+      numeric: true,
+      cell: (row) => (
+        <span className="tabular-nums text-text">
+          {row.receivedBps !== null ? formatRate(row.receivedBps, locale) : '—'}
+        </span>
+      ),
+      sortValue: (row) => row.receivedBps ?? -1,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'tx',
+      header: pick(locale, 'Transmit rate', 'سرعة الإرسال'),
+      numeric: true,
+      cell: (row) => (
+        <span className="tabular-nums text-text">
+          {row.sentBps !== null ? formatRate(row.sentBps, locale) : '—'}
+        </span>
+      ),
+      sortValue: (row) => row.sentBps ?? -1,
+    },
+  ], [locale, t])
+
+  const siteColumns = useMemo<DataTableColumn<TrafficReport['http']['rows'][number]>[]>(() => [
+    {
+      id: 'domain',
+      header: pick(locale, 'Domain', 'النطاق'),
+      cell: (row) => (
+        <div>
+          <div className="font-mono font-semibold text-text"><Bdi>{row.domain}</Bdi></div>
+          <div className="text-[12px] text-muted font-mono"><Bdi>{row.account}</Bdi></div>
+        </div>
+      ),
+      sortValue: (row) => row.domain,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'requests',
+      header: pick(locale, 'Requests', 'الطلبات'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums">{formatNumber(row.requests, locale)}</span>,
+      sortValue: (row) => row.requests,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'sent',
+      header: pick(locale, 'Sent', 'المرسل'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums">{formatBytes(row.sentBytes, locale)}</span>,
+      sortValue: (row) => row.sentBytes,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'received',
+      header: pick(locale, 'Received', 'المستقبل'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums">{formatBytes(row.receivedBytes, locale)}</span>,
+      sortValue: (row) => row.receivedBytes,
+    },
+    {
+      id: 'errors',
+      header: pick(locale, 'Errors', 'الأخطاء'),
+      numeric: true,
+      cell: (row) => (
+        <StatusBadge tone={row.errors > 0 ? 'warn' : 'neutral'} label={formatNumber(row.errors, locale)} />
+      ),
+      sortValue: (row) => row.errors,
+    },
+  ], [locale])
+
+  const accountColumns = useMemo<DataTableColumn<TrafficReport['http']['accounts'][number]>[]>(() => [
+    {
+      id: 'account',
+      header: pick(locale, 'Account', 'الحساب'),
+      cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.account}</Bdi></span>,
+      sortValue: (row) => row.account,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'requests',
+      header: pick(locale, 'Requests', 'الطلبات'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums">{formatNumber(row.requests, locale)}</span>,
+      sortValue: (row) => row.requests,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'sent',
+      header: pick(locale, 'Sent', 'المرسل'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums">{formatBytes(row.sentBytes, locale)}</span>,
+      sortValue: (row) => row.sentBytes,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'errors',
+      header: pick(locale, 'Errors', 'الأخطاء'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums">{formatNumber(row.errors, locale)}</span>,
+      sortValue: (row) => row.errors,
+    },
+  ], [locale])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={title}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          report?.observedAt ? (
+            <span className="inline-flex items-center gap-2">
+              <StatusBadge
+                tone={report.interfaces.state === 'read' ? 'ok' : report.interfaces.state === 'partial' ? 'warn' : 'neutral'}
+                label={report.interfaces.state}
+              />
+              <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
+                <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>
+              </span>
+            </span>
+          ) : undefined
+        }
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              trafficResource.reload()
+              historyResource.reload()
+            },
+          },
+        ]}
+      />
+
+      {trafficResource.error && (
+        <ErrorState
+          message={trafficResource.error.message}
+          unknownOutcome={trafficResource.error instanceof ApiError ? trafficResource.error.unknownOutcome : false}
+          onRetry={trafficResource.reload}
+        />
+      )}
+
+      {trafficResource.loading && !report ? (
+        <div className="space-y-6" aria-busy="true">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+          </div>
+          <TableSkeleton rows={5} columns={4} />
+        </div>
+      ) : (
+        <>
+          <StatStrip items={stats} />
+
+          <div className="flex items-center justify-end">
+            <Switch
+              checked={autoRefresh}
+              onCheckedChange={setAutoRefresh}
+              label={pick(locale, 'Auto-refresh (10s)', 'تحديث تلقائي (10 ث)')}
+            />
+          </div>
+
+          <Tabs
+            items={[
+              {
+                value: 'interfaces',
+                label: pick(locale, 'Network interfaces', 'واجهات الشبكة'),
+                content: (
+                  <DataTable
+                    rows={report?.interfaces.items ?? []}
+                    columns={ifColumns}
+                    getRowId={(r) => r.name}
+                    getRowLabel={(r) => r.name}
+                    pageSize={25}
+                  />
+                ),
+              },
+              {
+                value: 'sites',
+                label: pick(locale, 'Top domains', 'أعلى النطاقات'),
+                content: (
+                  <DataTable
+                    rows={report?.http.rows ?? []}
+                    columns={siteColumns}
+                    getRowId={(r) => r.domain}
+                    getRowLabel={(r) => `${r.domain} ${r.account}`}
+                    pageSize={25}
+                  />
+                ),
+              },
+              {
+                value: 'accounts',
+                label: pick(locale, 'By account', 'حسب الحساب'),
+                content: (
+                  <DataTable
+                    rows={report?.http.accounts ?? []}
+                    columns={accountColumns}
+                    getRowId={(r) => r.account}
+                    getRowLabel={(r) => r.account}
+                    pageSize={25}
+                  />
+                ),
+              },
+            ]}
+          />
+        </>
+      )}
+    </div>
+  )
+}

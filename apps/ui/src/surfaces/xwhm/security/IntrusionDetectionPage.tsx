@@ -1,0 +1,547 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { RefreshCw, Save, Search, ShieldOff } from 'lucide-react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  DataTable,
+  Dialog,
+  Field,
+  Input,
+  StatusBadge,
+  Switch,
+  Tabs,
+  useToast,
+  type DataTableColumn,
+  type StatusTone,
+} from '../../../components/index.ts'
+import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
+import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
+import type { WorkspacePageProps } from './types.ts'
+
+interface SshAutobanEntry {
+  readonly address: string
+  readonly since: string | null
+  readonly until: string | null
+  readonly reason: string
+  readonly jail: string
+}
+
+interface SshAutobanResponse {
+  readonly state: 'default' | 'saved' | 'invalid'
+  readonly policy: {
+    readonly enabled: boolean
+    readonly failures: number
+    readonly windowMin: number
+    readonly banMin: number
+  } | null
+  readonly revision: string
+  readonly banned: readonly SshAutobanEntry[]
+  readonly source: 'agent' | 'state' | 'not_connected'
+}
+
+interface Fail2banJailView {
+  readonly name: string
+  readonly state: 'read' | 'unavailable'
+  readonly currentlyFailed: number | null
+  readonly totalFailed: number | null
+  readonly currentlyBanned: number | null
+  readonly totalBanned: number | null
+  readonly banned: readonly string[]
+  readonly truncated: boolean
+}
+
+interface IntrusionRead {
+  readonly state: 'read' | 'not_installed' | 'unavailable'
+  readonly observedAt: string
+  readonly jails: readonly Fail2banJailView[]
+  readonly unsupportedJails: number
+  readonly jailsTruncated: boolean
+}
+
+export function IntrusionDetectionPage(props: WorkspacePageProps) {
+  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { pushToast } = useToast()
+
+  const [tab, setTab] = useState<'banned' | 'jails' | 'policy'>('banned')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+
+  const [autoban, setAutoban] = useState<SshAutobanResponse | null>(null)
+  const [intrusion, setIntrusion] = useState<IntrusionRead | null>(null)
+
+  // Policy form
+  const [enabled, setEnabled] = useState(false)
+  const [failures, setFailures] = useState('5')
+  const [windowMin, setWindowMin] = useState('10')
+  const [banMin, setBanMin] = useState('60')
+
+  // Address check / quick unban dialog
+  const [lookupOpen, setLookupOpen] = useState(false)
+  const [lookupIp, setLookupIp] = useState('')
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    const [abRes, f2bRes] = await Promise.allSettled([
+      apiGet<SshAutobanResponse>('/api/server/sec/ssh-autoban'),
+      apiGet<IntrusionRead>('/api/server/security-tools/intrusion'),
+    ])
+    if (abRes.status === 'fulfilled') {
+      setAutoban(abRes.value)
+      if (abRes.value.policy) {
+        setEnabled(abRes.value.policy.enabled)
+        setFailures(String(abRes.value.policy.failures))
+        setWindowMin(String(abRes.value.policy.windowMin))
+        setBanMin(String(abRes.value.policy.banMin))
+      }
+    } else if (f2bRes.status === 'rejected') {
+      setError(abRes.reason)
+    }
+    if (f2bRes.status === 'fulfilled') {
+      setIntrusion(f2bRes.value)
+    } else {
+      setIntrusion(null)
+    }
+    setLoading(false)
+  }, [])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  const handleSavePolicy = async () => {
+    if (!autoban) return
+    setSaving(true)
+    try {
+      const res = await apiPut<SshAutobanResponse & { reconcile?: string }>(
+        '/api/server/sec/ssh-autoban',
+        {
+          expectedRevision: autoban.revision,
+          policy: {
+            enabled,
+            failures: Number(failures),
+            windowMin: Number(windowMin),
+            banMin: Number(banMin),
+          },
+        },
+      )
+      setAutoban(res)
+      const rec = describeReconcile(res.reconcile ?? 'requested', locale)
+      pushToast({
+        tone: rec.tone === 'bad' ? 'warn' : 'ok',
+        title: text('SSH auto-ban policy saved', 'تم حفظ سياسة الحظر التلقائي لـ SSH'),
+        description: rec.label,
+      })
+      await loadData()
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: text('Save failed', 'فشل الحفظ'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleUnban = useCallback(
+    async (address: string, jail = 'sshd') => {
+      setSaving(true)
+      try {
+        await apiPost('/api/server/sec/ssh-autoban/unban', { address, jail })
+        pushToast({
+          tone: 'ok',
+          title: text('Address unbanned', 'تم رفع الحظر عن العنوان'),
+          description: address,
+        })
+        await loadData()
+      } catch (err) {
+        pushToast({
+          tone: 'bad',
+          title: text('Unban failed', 'فشل رفع الحظر'),
+          description: describeApiError(err, locale).message,
+        })
+      } finally {
+        setSaving(false)
+      }
+    },
+    [locale, text, pushToast, loadData],
+  )
+
+  const bannedRows = useMemo<SshAutobanEntry[]>(() => {
+    const map = new Map<string, SshAutobanEntry>()
+    for (const b of autoban?.banned ?? []) {
+      map.set(`${b.jail}:${b.address}`, b)
+    }
+    for (const jail of intrusion?.jails ?? []) {
+      for (const addr of jail.banned) {
+        const key = `${jail.name}:${addr}`
+        if (!map.has(key)) {
+          map.set(key, {
+            address: addr,
+            since: null,
+            until: null,
+            reason: jail.name,
+            jail: jail.name,
+          })
+        }
+      }
+    }
+    return [...map.values()]
+  }, [autoban, intrusion])
+
+  const lookupMatches = useMemo(() => {
+    const needle = lookupIp.trim()
+    if (!needle) return []
+    return bannedRows.filter((r) => r.address === needle || r.address.includes(needle))
+  }, [bannedRows, lookupIp])
+
+  const bannedColumns = useMemo<DataTableColumn<SshAutobanEntry>[]>(
+    () => [
+      {
+        id: 'address',
+        header: text('Blocked IP address', 'عنوان IP المحظور'),
+        sortValue: (row) => row.address,
+        mobileRole: 'primary',
+        cell: (row) => (
+          <span className="font-mono font-semibold text-text">
+            <Bdi>{row.address}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'jail',
+        header: text('Jail / source', 'السجن / المصدر'),
+        sortValue: (row) => row.jail,
+        mobileRole: 'secondary',
+        cell: (row) => <StatusBadge tone="info" label={row.jail} />,
+      },
+      {
+        id: 'until',
+        header: text('Expires', 'ينتهي في'),
+        sortValue: (row) => row.until ?? '',
+        mobileRole: 'metric',
+        cell: (row) =>
+          row.until ? (
+            <span className="text-[13px] text-text-2" data-ds-ts="true">
+              <Bdi>{formatTs(row.until)}</Bdi>
+            </span>
+          ) : (
+            <span className="text-muted">—</span>
+          ),
+      },
+      {
+        id: 'actions',
+        header: text('Actions', 'الإجراءات'),
+        align: 'end',
+        mobileRole: 'actions',
+        cell: (row) => (
+          <div className="flex justify-end">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={saving}
+              leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
+              onClick={() => void handleUnban(row.address, row.jail)}
+            >
+              {text('Unban', 'إلغاء الحظر')}
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [text, formatTs, saving, handleUnban],
+  )
+
+  const jailColumns = useMemo<DataTableColumn<Fail2banJailView>[]>(
+    () => [
+      {
+        id: 'name',
+        header: text('Fail2ban jail', 'سجن Fail2ban'),
+        sortValue: (row) => row.name,
+        mobileRole: 'primary',
+        cell: (row) => (
+          <span className="font-mono font-semibold text-text">
+            <Bdi>{row.name}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'failed',
+        header: text('Failures (current / total)', 'المحاولات الفاشلة (حالي / إجمالي)'),
+        numeric: true,
+        sortValue: (row) => row.currentlyFailed ?? 0,
+        mobileRole: 'secondary',
+        cell: (row) => (
+          <span className="tabular-nums text-text-2">
+            {row.currentlyFailed !== null
+              ? `${formatNum(row.currentlyFailed)} / ${formatNum(row.totalFailed ?? 0)}`
+              : '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'banned',
+        header: text('Banned (current / total)', 'المحظورون (حالي / إجمالي)'),
+        numeric: true,
+        sortValue: (row) => row.currentlyBanned ?? 0,
+        mobileRole: 'metric',
+        cell: (row) => (
+          <span className="tabular-nums font-semibold text-text">
+            {row.currentlyBanned !== null
+              ? `${formatNum(row.currentlyBanned)} / ${formatNum(row.totalBanned ?? 0)}`
+              : '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'state',
+        header: text('Status', 'الحالة'),
+        sortValue: (row) => row.state,
+        cell: (row) => {
+          const tone: StatusTone = row.state === 'read' ? 'ok' : 'warn'
+          return <StatusBadge tone={tone} label={row.state === 'read' ? text('Active', 'نشط') : text('Unavailable', 'غير متاح')} />
+        },
+      },
+    ],
+    [text, formatNum],
+  )
+
+  return (
+    <SecurityPageShell
+      {...props}
+      statusPill={
+        autoban?.policy ? (
+          <StatusBadge
+            tone={autoban.policy.enabled ? 'ok' : 'warn'}
+            label={
+              autoban.policy.enabled
+                ? text('Auto-ban active', 'الحظر التلقائي نشط')
+                : text('Auto-ban disabled', 'الحظر التلقائي معطّل')
+            }
+          />
+        ) : undefined
+      }
+      loading={loading}
+      error={error}
+      onRetry={() => void loadData()}
+      primaryAction={{
+        label: text('Check an address', 'فحص عنوان IP'),
+        icon: <Search className="size-4" aria-hidden="true" />,
+        onClick: () => setLookupOpen(true),
+      }}
+      secondaryActions={[
+        {
+          id: 'refresh',
+          label: text('Refresh', 'تحديث'),
+          icon: <RefreshCw className="size-4" aria-hidden="true" />,
+          onSelect: () => void loadData(),
+        },
+      ]}
+    >
+      <Tabs
+        value={tab}
+        onValueChange={(next) => setTab(next as 'banned' | 'jails' | 'policy')}
+        items={[
+          {
+            value: 'banned',
+            label: text('Banned addresses ({count})', 'العناوين المحظورة ({count})', {
+              count: formatNum(bannedRows.length),
+            }),
+            content: (
+              <DataTable
+                rows={bannedRows}
+                columns={bannedColumns}
+                getRowId={(row) => `${row.jail}-${row.address}`}
+                getRowLabel={(row) => row.address}
+                searchPlaceholder={text('Search banned IPs or jails...', 'ابحث بالعناوين أو السجون...')}
+                searchMatcher={(row, q) =>
+                  row.address.toLowerCase().includes(q) || row.jail.toLowerCase().includes(q)
+                }
+                emptyTitle={text('No addresses currently banned', 'لا توجد عناوين محظورة حاليًا')}
+                emptyDescription={text(
+                  'Addresses blocked by SSH auto-ban or Fail2ban jails appear here.',
+                  'تظهر العناوين المحظورة بواسطة الحظر التلقائي لـ SSH أو Fail2ban هنا.',
+                )}
+              />
+            ),
+          },
+          {
+            value: 'jails',
+            label: text('Fail2ban jails ({count})', 'سجون Fail2ban ({count})', {
+              count: formatNum(intrusion?.jails.length ?? 0),
+            }),
+            content:
+              intrusion && intrusion.state === 'read' ? (
+                <DataTable
+                  rows={intrusion.jails}
+                  columns={jailColumns}
+                  getRowId={(row) => row.name}
+                  getRowLabel={(row) => row.name}
+                  searchPlaceholder={text('Search jails...', 'ابحث في السجون...')}
+                  searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
+                />
+              ) : (
+                <HostNoticeCard
+                  title={
+                    intrusion?.state === 'not_installed'
+                      ? text('Fail2ban not installed on host', 'Fail2ban غير مثبّت على المضيف')
+                      : text('Fail2ban observation unavailable', 'ملاحظة Fail2ban غير متاحة')
+                  }
+                  message={text(
+                    'Kernel SSH auto-ban remains available via nftables; install Fail2ban for multi-service jails.',
+                    'يظل الحظر التلقائي لـ SSH متاحًا عبر nftables؛ ثبّت Fail2ban لدعم السجون المتعددة.',
+                  )}
+                  onRefresh={() => void loadData()}
+                />
+              ),
+          },
+          {
+            value: 'policy',
+            label: text('SSH auto-ban policy', 'سياسة الحظر التلقائي لـ SSH'),
+            content: (
+              <Card>
+                <CardHeader
+                  title={text('SSH brute-force auto-ban', 'الحظر التلقائي لمحاولات SSH الفاشلة')}
+                  subtitle={text(
+                    'Automatically block addresses exceeding failed SSH authentication thresholds.',
+                    'حظر العناوين التي تتجاوز حد محاولات الدخول الفاشلة عبر SSH تلقائيًا.',
+                  )}
+                />
+                <CardBody>
+                  <div className="ds-form max-w-xl">
+                    <Switch
+                      checked={enabled}
+                      onCheckedChange={setEnabled}
+                      label={text('Enable SSH auto-ban', 'تفعيل الحظر التلقائي لـ SSH')}
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <Field label={text('Failure threshold', 'حد المحاولات الفاشلة')}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="number"
+                            min={1}
+                            max={500}
+                            value={failures}
+                            onChange={(e) => setFailures(e.target.value)}
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                      <Field label={text('Detection window (min)', 'نافذة الرصد (دقيقة)')}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={windowMin}
+                            onChange={(e) => setWindowMin(e.target.value)}
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                      <Field label={text('Ban duration (min)', 'مدة الحظر (دقيقة)')}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="number"
+                            min={1}
+                            max={10080}
+                            value={banMin}
+                            onChange={(e) => setBanMin(e.target.value)}
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                    </div>
+                  </div>
+                </CardBody>
+                <CardFooter>
+                  <Button
+                    variant="primary"
+                    leadingIcon={<Save className="size-4" aria-hidden="true" />}
+                    loading={saving}
+                    onClick={() => void handleSavePolicy()}
+                  >
+                    {text('Save policy', 'حفظ السياسة')}
+                  </Button>
+                </CardFooter>
+              </Card>
+            ),
+          },
+        ]}
+      />
+
+      <Dialog
+        open={lookupOpen}
+        onOpenChange={setLookupOpen}
+        title={text('Check an IP address', 'فحص عنوان IP')}
+        description={text(
+          'Search active Fail2ban and SSH auto-ban blocks or submit a direct unban.',
+          'ابحث في الحظر النشط عبر Fail2ban والحظر التلقائي أو أرسل طلب فك حظر مباشر.',
+        )}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setLookupOpen(false)}>
+              {text('Close', 'إغلاق')}
+            </Button>
+            {lookupIp.trim() && (
+              <Button
+                variant="primary"
+                loading={saving}
+                onClick={() => void handleUnban(lookupIp.trim(), 'sshd')}
+              >
+                {text('Unban address', 'إلغاء حظر العنوان')}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div className="ds-form">
+          <Field label={text('IPv4 or IPv6 address', 'عنوان IPv4 أو IPv6')}>
+            {({ id }) => (
+              <Input
+                id={id}
+                value={lookupIp}
+                onChange={(e) => setLookupIp(e.target.value)}
+                placeholder="203.0.113.10"
+                technicalLtr
+                autoFocus
+              />
+            )}
+          </Field>
+          {lookupIp.trim() && (
+            <div className="rounded-control border border-line bg-subtle p-3 text-[13px]">
+              {lookupMatches.length > 0 ? (
+                <div className="space-y-1">
+                  <div className="font-semibold text-bad">
+                    {text('Blocked in {count} active entries:', 'محظور في {count} سجل نشط:', {
+                      count: formatNum(lookupMatches.length),
+                    })}
+                  </div>
+                  {lookupMatches.map((m) => (
+                    <div key={`${m.jail}-${m.address}`} className="font-mono text-text-2">
+                      <Bdi>{`${m.address} (${m.jail})`}</Bdi>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-ok">
+                  {text('Address is not currently listed in active intrusion bans.', 'العنوان غير مدرج حاليًا في قوائم الحظر النشطة.')}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </Dialog>
+    </SecurityPageShell>
+  )
+}

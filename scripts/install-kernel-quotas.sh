@@ -159,8 +159,10 @@ EOF
   [[ ${#matches[@]} == 1 && -f "${matches[0]}" && ! -L "${matches[0]}" ]] || die "The snapshot did not supply exactly one kernel module package."
   [[ "$(stat -c %h -- "${matches[0]}")" == 1 ]] || die "The downloaded package has unexpected hard links."
   payload="$temporary/authenticated.deb"
-  assert_root_file "$SCRIPT_DIR/install-kernel-package.mjs"
-  "$NODE_BIN" "$SCRIPT_DIR/install-kernel-package.mjs" "${matches[0]}" "$payload" "$metadata_sha" "$metadata_bytes"
+  local ctl_bin="${CTL_BIN:-${XPANEL_CTL_BIN:-/opt/xpanel/current/rust/bin/xpanel-ctl}}"
+  if [[ ! -e "$ctl_bin" && -e /opt/xpanel/bin/xpanel-ctl ]]; then ctl_bin=/opt/xpanel/bin/xpanel-ctl; fi
+  assert_root_file "$ctl_bin"
+  "$ctl_bin" kernel-package verify-deb "${matches[0]}" "$payload" "$metadata_sha" "$metadata_bytes"
   downloaded="$(dpkg-deb --show --showformat='${Package}\n${Version}\n${Architecture}\n' -- "$payload")"
   [[ "$downloaded" == "$package"$'\n'"$version"$'\n'"$architecture" ]] || die "The downloaded module package differs from the installed kernel image."
   [[ "$(kernel_quota_image_binding "$release")" == "$image_binding" ]] || die "The installed kernel image changed during package acquisition."
@@ -209,7 +211,7 @@ EOF
       shopt -u nullglob
       [[ ${#matches[@]} == 1 ]] || die "The normal repository did not supply one matching dependency."
       filename="$temporary/dependency-$dep.deb"
-      "$NODE_BIN" "$SCRIPT_DIR/install-kernel-package.mjs" "${matches[0]}" "$filename" "$metadata_sha" "$metadata_bytes"
+      "$ctl_bin" kernel-package verify-deb "${matches[0]}" "$filename" "$metadata_sha" "$metadata_bytes"
       expected_identity="$dep"$'\n'"$candidate"$'\n'"$dep_arch"
       downloaded="$(dpkg-deb --show --showformat='${Package}\n${Version}\n${Architecture}\n' -- "$filename")"
       [[ "$downloaded" == "$expected_identity" ]] || die "The sealed dependency identity differs from its normal repository."
@@ -225,10 +227,10 @@ EOF
   # APT processes local archives separately. Exact named operands keep a partially configured target visible to its dependency check.
   # APT configures an unpacked same-version target. The locked hook first re-unpacks its authenticated archive.
   kernel_quota_apt apt-get "${transaction_options[@]}" -s -qq --no-remove --no-install-recommends "${reinstall[@]}" install "${sealed[@]}" "${selectors[@]}" > "$temporary/simulation.txt"
-  "$NODE_BIN" "$SCRIPT_DIR/install-kernel-package.mjs" --plan "$temporary" "$package" "$version" "$image_sha" "$mode"
+  "$ctl_bin" kernel-package plan "$temporary" "$package" "$version" "$image_sha" "$mode"
   # Use a fixed single executable as the APT v3 hook identity. Bash quoting handles the trusted installer/runtime paths.
   hook="$temporary/plan-hook"
-  printf '#!/bin/bash\nexec %q %q --apply-plan %q %q %q %q %q\n' "$NODE_BIN" "$SCRIPT_DIR/install-kernel-package.mjs" "$temporary" "$package" "$version" "$image_sha" "$mode" > "$hook"
+  printf '#!/bin/bash\nexec %q kernel-package apply-plan %q %q %q %q %q\n' "$ctl_bin" "$temporary" "$package" "$version" "$image_sha" "$mode" > "$hook"
   chmod 0500 "$hook"
   kernel_quota_apt apt-get "${transaction_options[@]}" -o "DPkg::Pre-Install-Pkgs::=$hook" \
     -o "DPkg::Tools::Options::${hook}::Version=3" -o "DPkg::Tools::Options::${hook}::InfoFD=0" \
