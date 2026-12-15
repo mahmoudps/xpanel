@@ -33,6 +33,13 @@ impl Pin {
     /// Re-verify that the pinned descriptor still matches the path's `lstat` identity
     /// and continues to satisfy root-only ownership and write-bit invariants.
     pub fn verify(&self) -> Result<()> {
+        self.verify_with_allowed_gid(None)
+    }
+
+    /// Re-verify that the pinned descriptor still matches the path's `lstat` identity,
+    /// allowing regular files owned by `root:<gid>` (with group-read-only `0o640`-class mode)
+    /// when `allowed_gid == Some(gid)`.
+    pub fn verify_with_allowed_gid(&self, allowed_gid: Option<u32>) -> Result<()> {
         let fd_meta = self.file.metadata().map_err(|err| {
             LifecycleError::prerequisite(
                 "TRUSTED_PIN_STAT_FAILED",
@@ -98,17 +105,26 @@ impl Pin {
         }
 
         if fd_meta.is_file() {
-            if !named_meta.is_file()
-                || fd_meta.uid() != 0
-                || fd_meta.gid() != 0
-                || fd_meta.nlink() != 1
-                || (fd_mode & 0o6022) != 0
-                || named_meta.uid() != 0
-                || named_meta.gid() != 0
-                || named_meta.nlink() != 1
-                || (named_mode & 0o6022) != 0
-                || fd_meta.len() != self.size
-                || named_meta.len() != self.size
+            let fd_fields = FileStatFields::from_metadata(&fd_meta, false);
+            let named_fields =
+                FileStatFields::from_metadata(&named_meta, named_meta.file_type().is_symlink());
+            validate_trusted_file_fields(
+                &self.path,
+                &fd_fields,
+                self.size,
+                allowed_gid,
+                "TRUSTED_FILE_CHANGED",
+            )?;
+            validate_trusted_file_fields(
+                &self.path,
+                &named_fields,
+                self.size,
+                allowed_gid,
+                "TRUSTED_FILE_CHANGED",
+            )?;
+            if fd_fields.gid != named_fields.gid
+                || fd_fields.len != self.size
+                || named_fields.len != self.size
             {
                 return Err(LifecycleError::prerequisite(
                     "TRUSTED_FILE_CHANGED",
@@ -129,6 +145,62 @@ impl Pin {
             ),
         ))
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FileStatFields {
+    is_file: bool,
+    is_symlink: bool,
+    uid: u32,
+    gid: u32,
+    nlink: u64,
+    mode: u32,
+    len: u64,
+}
+
+impl FileStatFields {
+    fn from_metadata(meta: &fs::Metadata, is_symlink: bool) -> Self {
+        Self {
+            is_file: meta.is_file(),
+            is_symlink,
+            uid: meta.uid(),
+            gid: meta.gid(),
+            nlink: meta.nlink(),
+            mode: meta.mode() & 0o7777,
+            len: meta.len(),
+        }
+    }
+}
+
+fn validate_trusted_file_fields(
+    path: &Path,
+    fields: &FileStatFields,
+    max_bytes: u64,
+    allowed_gid: Option<u32>,
+    err_code: &str,
+) -> Result<()> {
+    let gid_ok = match allowed_gid {
+        None => fields.gid == 0,
+        Some(gid) => fields.gid == 0 || fields.gid == gid,
+    };
+    let mode_mask = if fields.gid == 0 { 0o6022 } else { 0o6037 };
+    if !fields.is_file
+        || fields.is_symlink
+        || fields.uid != 0
+        || !gid_ok
+        || fields.nlink != 1
+        || (fields.mode & mode_mask) != 0
+        || fields.len > max_bytes
+    {
+        return Err(LifecycleError::prerequisite(
+            err_code,
+            format!(
+                "file {} must be a root-owned regular file with nlink=1, safe mode, and size <= {max_bytes}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Computes lowercase hex SHA-256 of `bytes`.
@@ -340,6 +412,18 @@ pub fn read_trusted_file_bytes(
     exact_mode: Option<u32>,
     expected_sha256: Option<&str>,
 ) -> Result<(Pin, Vec<u8>)> {
+    verify_trusted_file_with_allowed_gid(path, max_bytes, exact_mode, expected_sha256, None)
+}
+
+/// Open, pin, and read a root-owned regular file with `O_NOFOLLOW`, optionally allowing a
+/// dedicated service reader GID (`root:<gid>`) with group-read-only mode (`(mode & 0o6037) == 0`).
+pub fn verify_trusted_file_with_allowed_gid(
+    path: &Path,
+    max_bytes: u64,
+    exact_mode: Option<u32>,
+    expected_sha256: Option<&str>,
+    allowed_gid: Option<u32>,
+) -> Result<(Pin, Vec<u8>)> {
     validate_canonical_path(path)?;
     if max_bytes > MAX_TRUSTED_FILE_BYTES {
         return Err(LifecycleError::usage(
@@ -393,26 +477,36 @@ pub fn read_trusted_file_bytes(
         )
     })?;
 
-    let mode = before.mode() & 0o7777;
-    if !before.is_file()
-        || !named.is_file()
-        || named.file_type().is_symlink()
-        || before.uid() != 0
-        || before.gid() != 0
-        || before.nlink() != 1
-        || (mode & 0o6022) != 0
-        || before.dev() != named.dev()
+    let before_fields = FileStatFields::from_metadata(&before, false);
+    let named_fields = FileStatFields::from_metadata(&named, named.file_type().is_symlink());
+    validate_trusted_file_fields(
+        path,
+        &before_fields,
+        max_bytes,
+        allowed_gid,
+        "TRUSTED_FILE_REQUIRED",
+    )?;
+    validate_trusted_file_fields(
+        path,
+        &named_fields,
+        max_bytes,
+        allowed_gid,
+        "TRUSTED_FILE_REQUIRED",
+    )?;
+    if before.dev() != named.dev()
         || before.ino() != named.ino()
-        || before.len() > max_bytes
+        || before_fields.gid != named_fields.gid
+        || before_fields.mode != named_fields.mode
     {
         return Err(LifecycleError::prerequisite(
             "TRUSTED_FILE_REQUIRED",
             format!(
-                "file {} must be a root-owned regular file with nlink=1, safe mode, and size <= {max_bytes}",
+                "file {} metadata changed during verification",
                 path.display()
             ),
         ));
     }
+    let mode = before_fields.mode;
 
     if let Some(req_mode) = exact_mode
         && mode != (req_mode & 0o7777)
@@ -492,7 +586,7 @@ pub fn read_trusted_file_bytes(
     for ancestor in &ancestor_pins {
         ancestor.verify()?;
     }
-    pin.verify()?;
+    pin.verify_with_allowed_gid(allowed_gid)?;
 
     Ok((pin, bytes))
 }
@@ -1019,5 +1113,71 @@ mod tests {
         // Unsafe mode rejected.
         let err_unsafe = ensure_trusted_dir(&guard.0.join("bad"), 0o777).unwrap_err();
         assert_eq!(err_unsafe.code(), "TRUSTED_MODE_INVALID");
+    }
+
+    #[test]
+    fn allowed_gid_accepts_group_read_only_0640_and_rejects_default_or_unsafe_modes() {
+        let secret = Path::new("/etc/xpanel/ingress.secret");
+        let base = FileStatFields {
+            is_file: true,
+            is_symlink: false,
+            uid: 0,
+            gid: 998,
+            nlink: 1,
+            mode: 0o640,
+            len: 64,
+        };
+
+        // Non-zero GID fails by default (allowed_gid == None).
+        let default_err =
+            validate_trusted_file_fields(secret, &base, 1024, None, "TRUSTED_FILE_REQUIRED")
+                .unwrap_err();
+        assert_eq!(default_err.code(), "TRUSTED_FILE_REQUIRED");
+
+        // Mismatched allowed_gid fails.
+        let wrong_gid_err =
+            validate_trusted_file_fields(secret, &base, 1024, Some(999), "TRUSTED_FILE_REQUIRED")
+                .unwrap_err();
+        assert_eq!(wrong_gid_err.code(), "TRUSTED_FILE_REQUIRED");
+
+        // Matching allowed_gid with 0o640 succeeds.
+        validate_trusted_file_fields(secret, &base, 1024, Some(998), "TRUSTED_FILE_REQUIRED")
+            .expect("root:<allowed_gid> 0o640 should succeed");
+
+        // Unsafe modes (0o660 group-write, 0o644 world-read, 0o650 group-exec) fail when gid != 0.
+        for bad_mode in [0o660, 0o644, 0o650] {
+            let bad = FileStatFields {
+                mode: bad_mode,
+                ..base
+            };
+            let err = validate_trusted_file_fields(
+                secret,
+                &bad,
+                1024,
+                Some(998),
+                "TRUSTED_FILE_REQUIRED",
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.code(),
+                "TRUSTED_FILE_REQUIRED",
+                "mode {bad_mode:#o} must be rejected when gid != 0"
+            );
+        }
+
+        // Root-owned gid == 0 with 0o644 continues to succeed with default allowed_gid == None.
+        let root_public = FileStatFields {
+            gid: 0,
+            mode: 0o644,
+            ..base
+        };
+        validate_trusted_file_fields(
+            Path::new("/etc/xpanel/release-keys.json"),
+            &root_public,
+            1024,
+            None,
+            "TRUSTED_FILE_REQUIRED",
+        )
+        .expect("root:root 0o644 remains valid under default gid == 0 check");
     }
 }

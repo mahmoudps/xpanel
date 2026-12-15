@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
-use nix::unistd::geteuid;
+use nix::unistd::{Group, geteuid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -796,6 +796,21 @@ fn read_trusted_bytes(path: &Path, max_bytes: u64, exact_mode: Option<u32>) -> R
     read_pinned_bytes(&mut pin, max_bytes)
 }
 
+fn read_ingress_secret_bytes() -> Result<Vec<u8>> {
+    let xpanel_gid = Group::from_name("xpanel")
+        .ok()
+        .flatten()
+        .map(|g| g.gid.as_raw());
+    let (_, bytes) = crate::trust::verify_trusted_file_with_allowed_gid(
+        Path::new(PATH_SECRET),
+        128,
+        None,
+        None,
+        xpanel_gid,
+    )?;
+    Ok(bytes)
+}
+
 fn read_trusted_optional(
     path: &Path,
     max_bytes: u64,
@@ -1173,7 +1188,7 @@ fn render_ingress_secret_conf(secret_bytes: &[u8]) -> Result<String> {
 
 fn ensure_ingress_secret_conf() -> Result<String> {
     verify_trusted_dir(Path::new(PATH_INCLUDE_DIR))?;
-    let secret_bytes = read_trusted_bytes(Path::new(PATH_SECRET), 128, None)?;
+    let secret_bytes = read_ingress_secret_bytes()?;
     let expected_conf = render_ingress_secret_conf(&secret_bytes)?;
     if let Some(existing) =
         read_trusted_optional(Path::new(PATH_INCLUDE_CONF), 16 * 1024, Some(0o600))?
@@ -1778,7 +1793,7 @@ pub fn verify_tls_readiness(verify_application: bool) -> Result<Value> {
         ));
     }
 
-    let secret_bytes = read_trusted_bytes(Path::new(PATH_SECRET), 128, None)?;
+    let secret_bytes = read_ingress_secret_bytes()?;
     let expected_include = render_ingress_secret_conf(&secret_bytes)?;
     let actual_include = read_trusted_bytes(Path::new(PATH_INCLUDE_CONF), 16 * 1024, Some(0o600))?;
     if String::from_utf8_lossy(&actual_include) != expected_include {
