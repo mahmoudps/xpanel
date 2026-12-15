@@ -222,8 +222,9 @@ export async function startNativeUpgradeIpcServer(options?: { idleGraceMs?: numb
           usedJobs.add(request.binding.jobId)
           let begin!: () => void
           const admitted = new Promise<void>(resolve => { begin = resolve })
-          operation = admitted.then(() => runNativeUpgradeCoordinatorBootstrap(request.binding)).catch(() => { claim.attention() }).finally(() => { operation = undefined; idle.schedule() })
-          claim.retainUntil(operation)
+          const work = admitted.then(() => runNativeUpgradeCoordinatorBootstrap(request.binding)).catch(() => { claim.attention() })
+          claim.retainUntil(work)
+          operation = work.finally(() => { operation = undefined; idle.schedule() })
           // Lost ACK is never retried. The existing durable consumer CAS consumes this exact binding once.
           try { socket.end(acknowledgement) } finally { begin() }
         })
@@ -231,18 +232,22 @@ export async function startNativeUpgradeIpcServer(options?: { idleGraceMs?: numb
     })
   })
   server.maxConnections = 8
+  const attachOperatorConnections = () => {
+    operatorServer.on('connection', socket => {
+      idle.onConnectionOpened()
+      socket.once('close', () => idle.onConnectionClosed())
+    })
+  }
   if (activation.activated && activation.fd !== null) {
-    operatorServer = await startNativeRootOperatorServer()
+    operatorServer = await startNativeRootOperatorServer({ onSettled: () => idle.schedule() })
+    attachOperatorConnections()
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen({ fd: activation.fd }, () => { server.off('error', reject); resolve() }) })
   } else {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(NATIVE_UPGRADE_SOCKET, () => { server.off('error', reject); resolve() }) })
     await chmod(NATIVE_UPGRADE_SOCKET, 0o600); await socketIdentity()
-    operatorServer = await startNativeRootOperatorServer()
+    operatorServer = await startNativeRootOperatorServer({ onSettled: () => idle.schedule() })
+    attachOperatorConnections()
   }
-  operatorServer.on('connection', socket => {
-    idle.onConnectionOpened()
-    socket.once('close', () => idle.onConnectionClosed())
-  })
   idle.schedule()
   return { server, operatorServer, close }
 }

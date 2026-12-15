@@ -207,7 +207,7 @@ impl Db {
         };
 
         conn.execute_batch(&format!(
-            "PRAGMA foreign_keys = ON;\nPRAGMA busy_timeout = {};",
+            "PRAGMA foreign_keys = ON;\nPRAGMA busy_timeout = {};\nPRAGMA cache_size = -1024;",
             config.busy_timeout_ms
         ))
         .map_db()?;

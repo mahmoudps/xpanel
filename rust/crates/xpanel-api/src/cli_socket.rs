@@ -7,7 +7,7 @@ use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use axum::Router;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::fd::AsRawFd;
@@ -202,6 +202,7 @@ pub async fn spawn_cli_socket_listener(
                             }
                         });
                         let _ = http1::Builder::new()
+                            .timer(TokioTimer::new())
                             .header_read_timeout(Duration::from_secs(10))
                             .serve_connection(io, svc)
                             .await;
@@ -404,4 +405,89 @@ fn cli_problem(status: StatusCode, code: &str, detail: &str) -> Response<Body> {
         )
         .body(Body::from(body.to_string()))
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use axum::Json;
+    use serde_json::json;
+
+    struct TempSocketDir(PathBuf);
+
+    impl TempSocketDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("xp-cli-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).expect("create temp socket dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TempSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_unix_socket_get_health_returns_200_without_timer_panic() {
+        let temp_dir = TempSocketDir::new();
+        let router = Router::new().route(
+            "/api/health",
+            get(|| async { Json(json!({ "ok": true })) }),
+        );
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        spawn_cli_socket_listener(
+            EntryPoint::Xpanel,
+            temp_dir.path().clone(),
+            "http://127.0.0.1:12083".to_string(),
+            router,
+            shutdown_rx,
+        )
+        .await
+        .expect("spawn cli socket listener");
+
+        let socket_path = temp_dir.path().join("xuapi.sock");
+        let stream = UnixStream::connect(&socket_path)
+            .await
+            .expect("connect to cli unix socket");
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            .await
+            .expect("http1 handshake over unix socket");
+        let conn_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/health")
+            .header("host", "localhost")
+            .header("connection", "close")
+            .body(Body::empty())
+            .expect("build request");
+
+        let resp = sender
+            .send_request(req)
+            .await
+            .expect("GET /api/health should succeed without timer panic");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body_bytes = axum::body::to_bytes(Body::new(resp.into_body()), 4096)
+            .await
+            .expect("read response body");
+        let payload: serde_json::Value =
+            serde_json::from_slice(&body_bytes).expect("parse json response");
+        assert_eq!(payload, json!({ "ok": true }));
+
+        let _ = shutdown_tx.send(true);
+        let _ = conn_task.await;
+        tokio::task::yield_now().await;
+    }
 }

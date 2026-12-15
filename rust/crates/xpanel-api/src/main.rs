@@ -1,20 +1,36 @@
 use std::process::ExitCode;
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    // SAFETY: Configure glibc malloc arenas and trim threshold before spawning threads.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
     tracing_subscriber::fmt::init();
-    let config = match xpanel_api::ApiConfig::from_env() {
-        Ok(cfg) => cfg,
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
         Err(err) => {
-            tracing::error!(error = %err, "xpanel-api failed loading configuration");
+            tracing::error!(error = %err, "xpanel-api failed building tokio runtime");
             return ExitCode::FAILURE;
         }
     };
-    match xpanel_api::run(config).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "xpanel-api exited with error");
-            ExitCode::FAILURE
+    runtime.block_on(async {
+        let config = match xpanel_api::ApiConfig::from_env() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                tracing::error!(error = %err, "xpanel-api failed loading configuration");
+                return ExitCode::FAILURE;
+            }
+        };
+        match xpanel_api::run(config).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                tracing::error!(error = %err, "xpanel-api exited with error");
+                ExitCode::FAILURE
+            }
         }
-    }
+    })
 }

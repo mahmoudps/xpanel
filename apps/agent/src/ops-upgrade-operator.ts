@@ -78,7 +78,7 @@ export async function dispatchPreparedRootOperation(input: { operationId: string
 }
 
 /** Distinct purpose and kernel peer contract from the agent socket; same dedicated coordinator process. */
-export async function startNativeRootOperatorServer() {
+export async function startNativeRootOperatorServer(options?: { readonly onSettled?: () => void }) {
   requireLinuxRoot()
   const initial = await withVerifiedCoordinatorOwnership(observeLauncher), addon = await loadInstalledPeerIdentityAddon()
   if (initial.identity.pid !== process.pid) return refused()
@@ -142,9 +142,9 @@ export async function startNativeRootOperatorServer() {
             identity: { workerId, ...after.identity }, qualification: verifiedQualification, resultDigest, outcome }, pair.privateKey)))
           // The client sends apply as soon as it verifies ready; a read-only observe must not hold the
           // process slot through its trailing ownership checks, or apply is refused as busy.
-          if (request.phase === 'observe') claim.release()
+          if (request.phase === 'observe') { claim.release(); options?.onSettled?.() }
         })
-      }).catch(error => sendRefusal(socket, error)).finally(() => claim.release())
+      }).catch(error => sendRefusal(socket, error)).finally(() => { claim.release(); options?.onSettled?.() })
     })
   })
   server.maxConnections = 4

@@ -394,10 +394,10 @@ impl AgentRpcClient for AgentClient {
                 "tokio runtime is required for AgentRpcClient::forward_json",
             )
         })?;
-        let client = self.clone();
-        let path_owned = path.to_string();
-        tokio::task::block_in_place(move || {
-            handle.block_on(client.call_json(method, &path_owned, None, body))
+        std::thread::scope(|s| {
+            s.spawn(|| handle.block_on(self.call_json(method, path, None, body)))
+                .join()
+                .unwrap_or_else(|_| Err(unavailable()))
         })
     }
 }
