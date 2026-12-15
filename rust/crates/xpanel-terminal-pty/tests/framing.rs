@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use xpanel_core::protocol::{
     PTY_HANGUP_GRACE_MS, PTY_MAX_DIMENSION, PTY_MAX_PAYLOAD, PTY_MAX_PENDING, PTY_MIN_DIMENSION,
@@ -314,17 +314,24 @@ fn binary_valid_input_resize_and_eof_relays_pty_output() {
         .spawn()
         .expect("spawn xpanel-terminal-pty");
 
-    {
-        let mut stdin = child.stdin.take().unwrap();
-        stdin
-            .write_all(&encode_resize_frame(120, 40).unwrap())
-            .unwrap();
-        stdin
-            .write_all(&encode_input_frame(b"hello-pty\n").unwrap())
-            .unwrap();
-        stdin.flush().unwrap();
-        // Dropping stdin closes it and triggers SIGHUP grace / EOF hangup after child exits
-    }
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(&encode_resize_frame(120, 40).unwrap())
+        .unwrap();
+    stdin
+        .write_all(&encode_input_frame(b"hello-pty\n").unwrap())
+        .unwrap();
+    stdin.flush().unwrap();
+
+    // Wait for the shell to finish relaying stdout (closing the PTY slave) before closing stdin.
+    let mut stdout_bytes = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout_bytes)
+        .unwrap();
+    drop(stdin);
 
     let output = child.wait_with_output().unwrap();
     assert_eq!(
@@ -334,7 +341,7 @@ fn binary_valid_input_resize_and_eof_relays_pty_output() {
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     assert!(
         stdout.contains("ECHO:hello-pty"),
         "expected PTY stdout to relay echoed line, got: {stdout:?}"

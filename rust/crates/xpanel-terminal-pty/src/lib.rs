@@ -258,54 +258,59 @@ pub fn run_pty_bridge(config: PtyBridgeConfig) -> Result<i32, BridgeError> {
                 Err(Errno::EINTR) => continue,
                 Ok(0) | Err(_) => {
                     input_open = false;
-                    hangup_at = Some(Instant::now());
-                    let _ = killpg(child, Signal::SIGHUP);
-                    continue;
                 }
                 Ok(got) => {
                     frame_length += got;
-                }
-            }
-
-            loop {
-                let consumed = match decode_frame(&frame[..frame_length]) {
-                    FrameDecodeResult::NeedMore => break,
-                    FrameDecodeResult::ProtocolError => {
-                        protocol_error = true;
+                    loop {
+                        let consumed = match decode_frame(&frame[..frame_length]) {
+                            FrameDecodeResult::NeedMore => break,
+                            FrameDecodeResult::ProtocolError => {
+                                protocol_error = true;
+                                break;
+                            }
+                            FrameDecodeResult::Frame { command, consumed } => {
+                                match command {
+                                    FrameCommand::Input(payload) => {
+                                        if pending_length + payload.len() > PTY_MAX_PENDING {
+                                            protocol_error = true;
+                                            break;
+                                        }
+                                        pending[pending_length..pending_length + payload.len()]
+                                            .copy_from_slice(payload);
+                                        pending_length += payload.len();
+                                    }
+                                    FrameCommand::Resize { cols, rows } => {
+                                        let next = Winsize {
+                                            ws_row: rows,
+                                            ws_col: cols,
+                                            ws_xpixel: 0,
+                                            ws_ypixel: 0,
+                                        };
+                                        unsafe {
+                                            libc::ioctl(
+                                                master.as_raw_fd(),
+                                                libc::TIOCSWINSZ,
+                                                &next,
+                                            );
+                                        }
+                                    }
+                                }
+                                consumed
+                            }
+                        };
+                        frame.copy_within(consumed..frame_length, 0);
+                        frame_length -= consumed;
+                    }
+                    if protocol_error {
                         break;
                     }
-                    FrameDecodeResult::Frame { command, consumed } => {
-                        match command {
-                            FrameCommand::Input(payload) => {
-                                if pending_length + payload.len() > PTY_MAX_PENDING {
-                                    protocol_error = true;
-                                    break;
-                                }
-                                pending[pending_length..pending_length + payload.len()]
-                                    .copy_from_slice(payload);
-                                pending_length += payload.len();
-                            }
-                            FrameCommand::Resize { cols, rows } => {
-                                let next = Winsize {
-                                    ws_row: rows,
-                                    ws_col: cols,
-                                    ws_xpixel: 0,
-                                    ws_ypixel: 0,
-                                };
-                                unsafe {
-                                    libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &next);
-                                }
-                            }
-                        }
-                        consumed
-                    }
-                };
-                frame.copy_within(consumed..frame_length, 0);
-                frame_length -= consumed;
+                }
             }
-            if protocol_error {
-                break;
-            }
+        }
+
+        if !input_open && pending_length == 0 && wait_status.is_none() && hangup_at.is_none() {
+            hangup_at = Some(Instant::now());
+            let _ = killpg(child, Signal::SIGHUP);
         }
 
         if hangup_at.is_some_and(|at| at.elapsed() > hangup_grace) {
