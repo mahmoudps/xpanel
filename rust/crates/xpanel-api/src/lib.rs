@@ -6862,7 +6862,23 @@ fn dispatch_store_mutate(
                 .and_then(Value::as_str)
                 .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
             let name = req_str_param(body, "name", "database user name is required")?.to_owned();
-            let auth_string = req_str_param(body, "password", "password is required")?.to_owned();
+            let raw_pw = req_str_param(body, "password", "password is required")?;
+            let auth_plugin = opt_str_param(body, "authPlugin");
+            let auth_string = match auth_plugin.as_deref() {
+                None | Some("mysql_native_password") => {
+                    if raw_pw.len() == 41
+                        && raw_pw.starts_with('*')
+                        && raw_pw[1..]
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+                    {
+                        raw_pw.to_owned()
+                    } else {
+                        xpanel_os::db::mysql_native_password_hash(raw_pw)?
+                    }
+                }
+                _ => raw_pw.to_owned(),
+            };
             let initial_grant = body
                 .get("initialGrant")
                 .and_then(|v| serde_json::from_value::<DatabaseGrant>(v.clone()).ok());
@@ -6871,7 +6887,7 @@ fn dispatch_store_mutate(
                     account_id: aid.to_owned(),
                     name,
                     auth_string,
-                    auth_plugin: opt_str_param(body, "authPlugin"),
+                    auth_plugin,
                     initial_grant,
                 },
                 &opts,
@@ -6880,8 +6896,16 @@ fn dispatch_store_mutate(
         }
         "database_users.password" => {
             let id = req_str_param(params, "id", "database user id is required")?;
-            let pw = req_str_param(body, "password", "password is required")?;
-            let user = store.update_database_user_password(id, pw, None, &opts)?;
+            let raw_pw = req_str_param(body, "password", "password is required")?;
+            let existing = store
+                .get_database_user(id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "database user not found"))?;
+            let hash = if existing.auth_plugin == "mysql_native_password" {
+                xpanel_os::db::mysql_native_password_hash(raw_pw)?
+            } else {
+                raw_pw.to_owned()
+            };
+            let user = store.update_database_user_password(id, &hash, None, &opts)?;
             Ok(json!({ "databaseUser": xpanel_state::DatabaseUser::from(&user) }))
         }
         "database_users.grant" => {

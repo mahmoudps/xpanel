@@ -3323,6 +3323,48 @@ async fn user_database_create_and_list_users_roundtrip() {
         "GET /api/databases/users: {users_body}"
     );
     assert!(users_body["users"].is_array());
+
+    let db_id = cr_body["database"]["id"].as_str().unwrap().to_owned();
+    let (du_st, du_body) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::POST,
+        "/api/databases/users",
+        &al_cookie,
+        Some(&al_csrf),
+        Some(json!({ "name": "alice_u1", "password": TEST_PASSWORD })),
+    )
+    .await;
+    assert_eq!(du_st, StatusCode::CREATED, "create db user: {du_body}");
+    assert_eq!(du_body["databaseUser"]["name"], json!("alice_u1"));
+    let du_id = du_body["databaseUser"]["id"].as_str().unwrap().to_owned();
+
+    let (pw_st, pw_body) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::POST,
+        &format!("/api/databases/users/{du_id}/password"),
+        &al_cookie,
+        Some(&al_csrf),
+        Some(json!({ "password": "NewDbPassword!99" })),
+    )
+    .await;
+    assert_eq!(pw_st, StatusCode::OK, "rotate db user password: {pw_body}");
+
+    let (gr_st, gr_body) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::POST,
+        &format!("/api/databases/users/{du_id}/grants"),
+        &al_cookie,
+        Some(&al_csrf),
+        Some(json!({
+            "databaseId": db_id,
+            "grants": [{ "databaseId": db_id, "privileges": ["SELECT", "INSERT"] }]
+        })),
+    )
+    .await;
+    assert_eq!(gr_st, StatusCode::OK, "grant db privileges: {gr_body}");
 }
 
 #[tokio::test]

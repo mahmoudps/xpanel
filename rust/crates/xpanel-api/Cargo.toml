@@ -41,5 +41,6 @@ url.workspace = true
 uuid.workspace = true
 xpanel-core.workspace = true
 xpanel-db.workspace = true
+xpanel-os.workspace = true
 xpanel-peer-identity.workspace = true
 xpanel-state.workspace = true

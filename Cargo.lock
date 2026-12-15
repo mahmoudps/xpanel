@@ -2166,6 +2166,7 @@ dependencies = [
  "uuid",
  "xpanel-core",
  "xpanel-db",
+ "xpanel-os",
  "xpanel-peer-identity",
  "xpanel-state",
 ]
