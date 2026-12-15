@@ -888,7 +888,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             id="xmail-mobile-folder"
             value={activeFolder}
             onChange={(e) => selectFolder(e.target.value)}
-            className="ds-input flex-1 min-w-[160px]"
+            className="ds-input flex-1 min-w-0 sm:min-w-[160px]"
           >
             {folderEntries.allTargetFolders.map(item => (
               <option key={item.folder} value={item.folder}>
@@ -1111,7 +1111,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     type="button"
                     aria-pressed={filterMode === key}
                     onClick={() => setFilterMode(key)}
-                    className={`min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-pill text-[12px] leading-[18px] font-medium cursor-pointer transition-colors ${
+                    className={`min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-0 px-2.5 py-1 rounded-pill text-[12px] leading-[18px] font-medium cursor-pointer transition-colors ${
                       filterMode === key
                         ? 'bg-accent-soft text-accent font-semibold border border-accent-line'
                         : 'bg-subtle text-text-2 border border-line hover:text-text'
@@ -1197,10 +1197,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             )}
 
             {/* List Body */}
-            <div className="flex-1 overflow-y-auto max-h-[620px]">
+            <div className="flex-1 overflow-y-auto min-h-[260px] max-h-[620px]">
               {listLoading ? (
-                <div className="p-4 space-y-3" aria-busy="true">
-                  {Array.from({ length: 6 }, (_, i) => (
+                <div className="p-4 space-y-3 min-h-[260px]" aria-busy="true">
+                  {Array.from({ length: 3 }, (_, i) => (
                     <div key={i} className="space-y-2 border-b border-line pb-3">
                       <Skeleton heightClass="h-4" widthClass="w-3/5" />
                       <Skeleton heightClass="h-3.5" widthClass="w-4/5" />
@@ -1209,7 +1209,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   ))}
                 </div>
               ) : listError ? (
-                <div className="p-4">
+                <div className="p-4 min-h-[260px]">
                   <ErrorState
                     unknownOutcome={listError.uncertain}
                     message={listError.message}
@@ -1220,32 +1220,34 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   />
                 </div>
               ) : cappedVisibleMessages.length === 0 ? (
-                <EmptyState
-                  title={
-                    messages.length === 0
-                      ? mailText(locale, 'emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })
-                      : mailText(locale, 'emptyFilterTitle')
-                  }
-                  description={
-                    messages.length === 0
-                      ? mailText(locale, 'emptyFolderBody')
-                      : mailText(locale, 'emptyFilterBody')
-                  }
-                  action={
-                    messages.length > 0 ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setFilterMode('all')
-                          setSearchInput('')
-                        }}
-                      >
-                        {t('common.clearAll')}
-                      </Button>
-                    ) : undefined
-                  }
-                />
+                <div className="min-h-[260px] flex flex-col justify-center">
+                  <EmptyState
+                    title={
+                      messages.length === 0
+                        ? mailText(locale, 'emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })
+                        : mailText(locale, 'emptyFilterTitle')
+                    }
+                    description={
+                      messages.length === 0
+                        ? mailText(locale, 'emptyFolderBody')
+                        : mailText(locale, 'emptyFilterBody')
+                    }
+                    action={
+                      messages.length > 0 ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setFilterMode('all')
+                            setSearchInput('')
+                          }}
+                        >
+                          {t('common.clearAll')}
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </div>
               ) : (
                 <ul className="m-0 p-0 list-none divide-y divide-line" aria-label={mailFolderLabel(activeFolder, locale)}>
                   {cappedVisibleMessages.map((msg) => {

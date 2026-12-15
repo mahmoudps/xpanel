@@ -637,8 +637,9 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
     try {
       const res = await apiGet<PythonProjectsView>('/api/server/application-projects')
       setPyData(res)
-      if (res.accounts.length > 0 && !pyAccount) setPyAccount(res.accounts[0]?.account ?? '')
-      const installed = res.python.filter(p => p.installed)
+      const accounts = res.accounts ?? []
+      if (accounts.length > 0 && !pyAccount) setPyAccount(accounts[0]?.account ?? '')
+      const installed = (res.python ?? []).filter(p => p.installed)
       if (installed.length > 0 && !pyVersion) setPyVersion(installed[0]?.version ?? '')
     } catch {
       setPyData(null)

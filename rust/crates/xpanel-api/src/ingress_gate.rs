@@ -158,6 +158,7 @@ fn has_own_credential(pathname: &str) -> bool {
         pathname,
         "/api/health"
             | "/api/dav/authorize"
+            | "/api/integrations/whmcs"
             | "/api/integrations/whmcs/provision"
             | "/nic/update"
             | "/login/handoff"

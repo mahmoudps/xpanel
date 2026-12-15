@@ -392,9 +392,17 @@ body {
   }
 }
 
+@media (max-width: 500px) {
+  .ds-topbar {
+    padding-inline: var(--ds-space-8);
+    gap: var(--ds-space-8);
+  }
+}
+
 .ds-main {
   flex: 1;
   inline-size: 100%;
+  min-inline-size: 0;
   max-inline-size: var(--ds-max-width);
   margin-inline: auto;
   padding-block: var(--ds-space-16) var(--ds-space-32);

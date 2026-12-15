@@ -265,7 +265,7 @@ export function QuotaMeter({ label, usedLabel, limitLabel, percent, locale, badg
   const fillWidth = percent === null ? 0 : Math.min(100, Math.max(0, percent))
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[14px] leading-[22px] font-medium text-text">{label}</span>
         <div className="flex items-center gap-2 shrink-0">

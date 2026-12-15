@@ -583,7 +583,7 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     if pathname == "/api/handoff/xmail" {
         return ep == EntryPoint::Xpanel && method == "POST";
     }
-    if pathname == "/api/integrations/whmcs/provision" {
+    if pathname == "/api/integrations/whmcs" || pathname == "/api/integrations/whmcs/provision" {
         return ep == EntryPoint::Xwhm && method == "POST";
     }
     if pathname.starts_with("/api/cluster/dns/") {
@@ -939,7 +939,10 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
                 }
                 if let Some((id, op)) = rest.split_once('/')
                     && is_uuid_lower_or_mixed(id)
-                    && matches!(op, "suspend" | "reinstate" | "password-link")
+                    && matches!(
+                        op,
+                        "suspend" | "reinstate" | "password-link" | "revoke-sessions"
+                    )
                 {
                     return method == "POST";
                 }

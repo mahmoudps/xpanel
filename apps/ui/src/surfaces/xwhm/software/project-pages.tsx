@@ -443,8 +443,9 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         ['golang', 'openjdk-17', 'openjdk-21'].includes(c.id),
       )
       setToolchainComponents(tracked)
-      if (!selectedAccount && projectsRes.accounts[0]?.account) {
-        setSelectedAccount(projectsRes.accounts[0].account)
+      const accounts = projectsRes.accounts ?? []
+      if (!selectedAccount && accounts[0]?.account) {
+        setSelectedAccount(accounts[0].account)
       }
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -458,7 +459,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
   }, [loadAll])
 
   const activeAccount = useMemo(
-    () => data?.accounts.find(a => a.account === selectedAccount) ?? data?.accounts[0] ?? null,
+    () => (data?.accounts ?? []).find(a => a.account === selectedAccount) ?? data?.accounts?.[0] ?? null,
     [data, selectedAccount],
   )
 
@@ -685,12 +686,12 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-text">Python</span>
                     <StatusBadge
-                      tone={data.python.some(p => p.installed) ? 'ok' : 'neutral'}
-                      label={formatNumber(data.python.filter(p => p.installed).length, locale)}
+                      tone={(data.python ?? []).some(p => p.installed) ? 'ok' : 'neutral'}
+                      label={formatNumber((data.python ?? []).filter(p => p.installed).length, locale)}
                     />
                   </div>
                   <div className="text-[12px] text-muted">
-                    <Tech>{data.python.filter(p => p.installed).map(p => p.version).join(', ') || '—'}</Tech>
+                    <Tech>{(data.python ?? []).filter(p => p.installed).map(p => p.version).join(', ') || '—'}</Tech>
                   </div>
                 </div>
               </div>
@@ -707,9 +708,9 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                     value={activeAccount?.account ?? ''}
                     onValueChange={setSelectedAccount}
                     placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
-                    options={data.accounts.map(a => ({
+                    options={(data.accounts ?? []).map(a => ({
                       value: a.account,
-                      label: `${a.account} (${formatNumber(a.projects.length, locale)})`,
+                      label: `${a.account} (${formatNumber((a.projects ?? []).length, locale)})`,
                     }))}
                   />
                 )}
@@ -720,7 +721,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           {activeAccount ? (
             <>
               <DataTable
-                rows={activeAccount.projects}
+                rows={activeAccount.projects ?? []}
                 columns={projectColumns}
                 getRowId={p => p.name}
                 getRowLabel={p => p.name}
@@ -732,9 +733,9 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 )}
               />
 
-              {activeAccount.environments.length > 0 && (
+              {(activeAccount.environments ?? []).length > 0 && (
                 <DataTable
-                  rows={activeAccount.environments}
+                  rows={activeAccount.environments ?? []}
                   getRowId={e => `${e.name}-${e.version}`}
                   getRowLabel={e => e.name}
                   searchable={false}

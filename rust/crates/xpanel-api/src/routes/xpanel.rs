@@ -1663,6 +1663,7 @@ async fn team_delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
@@ -1682,11 +1683,16 @@ async fn team_delete(
     state
         .assert_account_features(&caller, &account, &["manage-team"])
         .await?;
+    let parsed = if body.is_empty() {
+        serde_json::Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .store_mutate(
             &caller,
             "team.delete",
-            json!({ "accountId": account.id, "id": id }),
+            json!({ "accountId": account.id, "id": id, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -1697,9 +1703,13 @@ async fn team_member_action(
     Path((id, action)): Path<(String, String)>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id)
-        || !matches!(action.as_str(), "suspend" | "reinstate" | "password-link")
+        || !matches!(
+            action.as_str(),
+            "suspend" | "reinstate" | "password-link" | "revoke-sessions"
+        )
     {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
@@ -1718,11 +1728,16 @@ async fn team_member_action(
     state
         .assert_account_features(&caller, &account, &["manage-team"])
         .await?;
+    let parsed = if body.is_empty() {
+        serde_json::Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .store_mutate(
             &caller,
             &format!("team.{action}"),
-            json!({ "accountId": account.id, "id": id }),
+            json!({ "accountId": account.id, "id": id, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -2073,6 +2088,9 @@ async fn domains_list(
                 "active hosting account owner access is required",
             ));
         }
+        state
+            .assert_account_features(&caller, &account, &["domains"])
+            .await?;
         let ws = state
             .store_read("domains.workspace", json!({ "accountId": account.id }))
             .await?;
@@ -4495,6 +4513,9 @@ async fn databases_list(
         let account = state
             .assert_can_access_account(&caller, account_id, "database.list", true)
             .await?;
+        state
+            .assert_account_features(&caller, &account, &["mysql-databases"])
+            .await?;
         let ws = state
             .store_read(
                 "account.databases",
@@ -4790,9 +4811,16 @@ async fn databases_maintenance(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let acc = state
-        .assert_can_access_account(&caller, &id, "database.maintenance", true)
-        .await?;
+    let acc = assert_database_item_access(
+        &state,
+        &caller,
+        "databases",
+        &id,
+        "database not found",
+        "database.maintenance",
+        &["mysql-databases"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .forward_agent_json(
@@ -4828,6 +4856,11 @@ async fn databases_remote_hosts_get(
     let acc = state
         .assert_can_access_account(&caller, target, "database.remote_hosts", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["mysql-databases"])
+            .await?;
+    }
     let res = state
         .store_read("databases.remote_hosts.get", json!({ "accountId": acc.id }))
         .await?;
@@ -4858,6 +4891,11 @@ async fn databases_remote_hosts_put(
     let acc = state
         .assert_can_access_account(&caller, target, "database.remote_hosts", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["mysql-databases"])
+            .await?;
+    }
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["hosts"], "remote database hosts")?;
     let res = state
@@ -4883,6 +4921,11 @@ async fn databases_account_remote_hosts_get(
     let acc = state
         .assert_can_access_account(&caller, &id, "database.remote_hosts", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["mysql-databases"])
+            .await?;
+    }
     let res = state
         .store_read("databases.remote_hosts.get", json!({ "accountId": acc.id }))
         .await?;
@@ -4903,6 +4946,11 @@ async fn databases_account_remote_hosts_put(
     let acc = state
         .assert_can_access_account(&caller, &id, "database.remote_hosts", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["mysql-databases"])
+            .await?;
+    }
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["hosts"], "remote database hosts")?;
     let res = state
@@ -4977,8 +5025,14 @@ async fn database_users_list(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "hosting account access is required")?;
-    if caller.is_user() {
-        let _ = resolve_scoped_account_for_body(
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["accountId"],
+        "database users accept only accountId",
+    )?;
+    let scoped_aid = if caller.is_user() {
+        ensure_no_query(q.as_deref(), "database users do not accept owner selectors")?;
+        let acct = resolve_scoped_account_for_body(
             &state,
             &caller,
             caller.account_id(),
@@ -4986,24 +5040,24 @@ async fn database_users_list(
             &["mysql-databases"],
         )
         .await?;
-    } else if !caller.is_root() && !caller.is_reseller() {
+        Some(acct.id)
+    } else if let Some(aid) = query.get("accountId") {
+        let acct = state
+            .assert_can_access_account(&caller, aid, "databases.users.read", false)
+            .await?;
+        Some(acct.id)
+    } else if caller.is_root() || caller.is_reseller() {
+        None
+    } else {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,
             "hosting account access is required",
         ));
-    }
-    if caller.is_user() {
-        ensure_no_query(q.as_deref(), "database users do not accept owner selectors")?;
-    }
-    let query = ensure_allowed_single_query(
-        q.as_deref(),
-        &["accountId"],
-        "database users accept only accountId",
-    )?;
+    };
     let res = state
         .store_read(
             "database_users.list",
-            json!({ "caller": caller, "accountId": query.get("accountId") }),
+            json!({ "caller": caller, "accountId": scoped_aid }),
         )
         .await?;
     Ok(json_response(res))
@@ -9862,6 +9916,11 @@ async fn apps_list(
     let acc = state
         .assert_can_access_account(&caller, &account, "apps.manage", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["web-apps"])
+            .await?;
+    }
     let rel = format!("extended/apps/{}.json", acc.id);
     let apps = state
         .read_state_json(&rel)
@@ -9884,6 +9943,11 @@ async fn apps_create(
     let acc = state
         .assert_can_access_account(&caller, &account, "apps.manage", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["web-apps"])
+            .await?;
+    }
     let parsed = parse_json_object(&body)?;
     if let Some(dom) = parsed.get("domain").and_then(Value::as_str) {
         let _ = normalize_domain_name(dom)?;
@@ -9905,6 +9969,11 @@ async fn apps_delete(
     let acc = state
         .assert_can_access_account(&caller, &account, "apps.manage", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["web-apps"])
+            .await?;
+    }
     let rel = format!("extended/apps/{}.json", acc.id);
     let apps = state
         .read_state_json(&rel)
@@ -9943,6 +10012,11 @@ async fn apps_staging_action(
     let acc = state
         .assert_can_access_account(&caller, &account, "apps.manage", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["web-apps"])
+            .await?;
+    }
     let _ = parse_json_object(&body)?;
     let rel = format!("extended/apps/{}.json", acc.id);
     let apps = state
@@ -9976,6 +10050,9 @@ async fn owner_containers_list(
         "containers.manage",
     )
     .await?;
+    state
+        .assert_account_features(&caller, &account, &["account-containers"])
+        .await?;
     let res = state
         .store_read(
             "containers.project",
@@ -9998,6 +10075,11 @@ async fn containers_list(
     let acc = state
         .assert_can_access_account(&caller, &account, "containers.manage", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["account-containers"])
+            .await?;
+    }
     let res = state
         .store_read(
             "containers.project",
@@ -10020,6 +10102,11 @@ async fn cache_get(
     let acc = state
         .assert_can_access_account(&caller, &account, "cache.manage", true)
         .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acc, &["account-cache-services"])
+            .await?;
+    }
     let res = state
         .store_read(
             "cache.project",

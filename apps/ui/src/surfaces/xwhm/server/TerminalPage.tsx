@@ -398,6 +398,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
             <div className="bg-code text-code-text p-3 min-h-[380px]">
               <div
                 ref={containerRef}
+                role="region"
                 dir="ltr"
                 className="w-full min-h-[356px]"
                 aria-label={bi(locale, 'Root terminal viewport', 'نافذة طرفية الخادم')}

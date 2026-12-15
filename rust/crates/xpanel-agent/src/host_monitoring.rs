@@ -1,0 +1,943 @@
+//! Real Linux host monitoring handlers for `/host/monitoring/{disk,history,logs,benchmark*,processes*,traffic}`.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, Result};
+
+use crate::crypto_util::sha256_hex;
+use crate::error::xpanel_err;
+use crate::host_info::{parse_repquota_usage, resolve_home_quota_filesystem};
+use crate::ports::{now_iso_millis_utc, now_iso_utc};
+use crate::routes::AgentAppState;
+use crate::state_store::{atomic_write_json, read_json_if_exists};
+
+fn parse_query_map(query: Option<&str>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(q) = query else { return out };
+    for pair in q.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let mut parts = pair.splitn(2, '=');
+        let k = url_decode(parts.next().unwrap_or(""));
+        let v = url_decode(parts.next().unwrap_or(""));
+        if !k.is_empty() {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
+fn url_decode(s: &str) -> String {
+    let fixed = s.replace('+', " ");
+    let b = fixed.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn first_bin(candidates: &[&str]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| Path::new(p).exists())
+        .map(|p| (*p).to_owned())
+}
+
+pub async fn host_monitoring_disk(state: &AgentAppState) -> Result<Value> {
+    let observed_at = now_iso_millis_utc();
+    let df_bin = first_bin(&["/usr/bin/df", "/bin/df"]);
+    let mut fs_items = Vec::new();
+    let mut fs_state = "unavailable";
+    let mut inodes_state = "unavailable";
+    let mut fs_reason: Option<String> = None;
+
+    if let Some(ref bin) = df_bin {
+        let mut inode_map: HashMap<String, Value> = HashMap::new();
+        if let Ok(ino_res) = state
+            .executor
+            .run_command(&[bin.clone(), "-i".to_owned(), "-P".to_owned()])
+            .await
+            && ino_res.ok
+        {
+            inodes_state = "read";
+            for line in ino_res.stdout.lines().skip(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 6
+                    && let (Ok(total), Ok(used), Ok(free)) = (
+                        cols[1].parse::<u64>(),
+                        cols[2].parse::<u64>(),
+                        cols[3].parse::<u64>(),
+                    )
+                {
+                    inode_map.insert(
+                        cols[5].to_owned(),
+                        json!({ "total": total, "used": used, "free": free }),
+                    );
+                }
+            }
+        }
+
+        match state
+            .executor
+            .run_command(&[
+                bin.clone(),
+                "-B1".to_owned(),
+                "-P".to_owned(),
+                "-T".to_owned(),
+            ])
+            .await
+        {
+            Ok(res) if res.ok => {
+                fs_state = "read";
+                for line in res.stdout.lines().skip(1) {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    if cols.len() < 7 {
+                        continue;
+                    }
+                    let fstype = cols[1];
+                    if matches!(fstype, "tmpfs" | "devtmpfs" | "squashfs" | "overlay") {
+                        continue;
+                    }
+                    let total_b = cols[2].parse::<u64>().unwrap_or(0);
+                    let used_b = cols[3].parse::<u64>().unwrap_or(0);
+                    let avail_b = cols[4].parse::<u64>().unwrap_or(0);
+                    let mount = cols[6];
+                    let inodes = inode_map.get(mount).cloned().unwrap_or(Value::Null);
+                    fs_items.push(json!({
+                        "filesystem": cols[0],
+                        "type": fstype,
+                        "mount": mount,
+                        "totalBytes": total_b,
+                        "usedBytes": used_b,
+                        "availableBytes": avail_b,
+                        "inodes": inodes,
+                    }));
+                }
+            }
+            Ok(res) => {
+                fs_reason = Some(res.stderr.trim().to_owned());
+            }
+            Err(e) => {
+                fs_reason = Some(e.to_string());
+            }
+        }
+    } else {
+        fs_reason = Some("df binary not found".to_owned());
+    }
+
+    let quota_fs = resolve_home_quota_filesystem(&state.executor, "/home")
+        .await
+        .ok();
+    let mut acc_state = "unavailable";
+    let mut acc_items = Vec::new();
+    let mut acc_reason: Option<String> = None;
+
+    if let (Some(rep_bin), Some(mount)) = (
+        first_bin(&["/usr/sbin/repquota", "/sbin/repquota"]),
+        &quota_fs,
+    ) {
+        match state
+            .executor
+            .run_command(&[rep_bin, "-p".to_owned(), "-u".to_owned(), mount.clone()])
+            .await
+        {
+            Ok(res) if res.ok => {
+                if let Some(rows) = parse_repquota_usage(&res.stdout) {
+                    acc_state = "read";
+                    let accounts: HashSet<String> = state
+                        .store
+                        .list_account_records()?
+                        .into_iter()
+                        .map(|a| a.account.username)
+                        .collect();
+                    for row in rows {
+                        if accounts.is_empty() || accounts.contains(&row.username) {
+                            acc_items.push(json!({
+                                "username": row.username,
+                                "usedBytes": row.used_bytes,
+                                "limitBytes": Value::Null,
+                            }));
+                        }
+                    }
+                } else {
+                    acc_reason = Some("repquota output format unsupported".to_owned());
+                }
+            }
+            Ok(res) => {
+                acc_reason = Some(res.stderr.trim().to_owned());
+            }
+            Err(e) => {
+                acc_reason = Some(e.to_string());
+            }
+        }
+    } else {
+        acc_reason = Some("filesystem quota reporting is not enabled on /home".to_owned());
+    }
+
+    Ok(json!({
+        "observedAt": observed_at,
+        "filesystems": {
+            "state": fs_state,
+            "inodes": inodes_state,
+            "reason": fs_reason,
+            "items": fs_items,
+        },
+        "accounts": {
+            "state": acc_state,
+            "source": "repquota",
+            "mount": quota_fs,
+            "reason": acc_reason,
+            "items": acc_items,
+        },
+    }))
+}
+
+fn read_proc_net_dev() -> Vec<(String, u64, u64)> {
+    let Ok(txt) = fs::read_to_string("/proc/net/dev") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in txt.lines().skip(2) {
+        let Some((iface, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = iface.trim();
+        if name == "lo" || name.is_empty() {
+            continue;
+        }
+        let cols: Vec<u64> = rest
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u64>().ok())
+            .collect();
+        if cols.len() >= 9 {
+            out.push((name.to_owned(), cols[0], cols[8]));
+        }
+    }
+    out
+}
+
+fn read_proc_disk_totals() -> (u64, u64, u64) {
+    let Ok(txt) = fs::read_to_string("/proc/diskstats") else {
+        return (0, 0, 0);
+    };
+    let mut r_ops = 0u64;
+    let mut w_ops = 0u64;
+    let mut r_sec = 0u64;
+    let mut w_sec = 0u64;
+    for line in txt.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 10 {
+            let name = cols[2];
+            if name.starts_with("loop") || name.starts_with("ram") {
+                continue;
+            }
+            if name.ends_with(|c: char| c.is_ascii_digit())
+                && !name.starts_with("nvme")
+                && !name.starts_with("mmcblk")
+            {
+                continue;
+            }
+            r_ops = r_ops.saturating_add(cols[3].parse::<u64>().unwrap_or(0));
+            r_sec = r_sec.saturating_add(cols[5].parse::<u64>().unwrap_or(0));
+            w_ops = w_ops.saturating_add(cols[7].parse::<u64>().unwrap_or(0));
+            w_sec = w_sec.saturating_add(cols[9].parse::<u64>().unwrap_or(0));
+        }
+    }
+    (
+        r_sec.saturating_mul(512),
+        w_sec.saturating_mul(512),
+        r_ops.saturating_add(w_ops),
+    )
+}
+
+pub async fn host_monitoring_history(state: &AgentAppState, query: Option<&str>) -> Result<Value> {
+    let q = parse_query_map(query);
+    let kind = match q.get("kind").map(String::as_str).unwrap_or("io") {
+        "traffic" => "traffic",
+        "io" => "io",
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "kind must be io or traffic",
+            ));
+        }
+    };
+    let ring_path = state
+        .store
+        .root_dir()
+        .join("extended")
+        .join("monitoring")
+        .join(format!("history-{kind}.json"));
+    let mut samples: Vec<Value> =
+        read_json_if_exists::<Vec<Value>>(&ring_path)?.unwrap_or_default();
+
+    let observed_at = now_iso_millis_utc();
+    let sample = if kind == "traffic" {
+        let a = read_proc_net_dev();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let b = read_proc_net_dev();
+        let map_a: HashMap<String, (u64, u64)> =
+            a.into_iter().map(|(n, rx, tx)| (n, (rx, tx))).collect();
+        let mut rx_bps = 0u64;
+        let mut tx_bps = 0u64;
+        for (n, rx2, tx2) in b {
+            if let Some((rx1, tx1)) = map_a.get(&n) {
+                if rx2 >= *rx1 {
+                    rx_bps = rx_bps.saturating_add(((rx2 - rx1) as f64 / 0.08) as u64);
+                }
+                if tx2 >= *tx1 {
+                    tx_bps = tx_bps.saturating_add(((tx2 - tx1) as f64 / 0.08) as u64);
+                }
+            }
+        }
+        json!({
+            "observedAt": observed_at,
+            "rxBps": rx_bps,
+            "txBps": tx_bps,
+            "summary": format!("RX {rx_bps} B/s / TX {tx_bps} B/s"),
+        })
+    } else {
+        let (r1, w1, ops1) = read_proc_disk_totals();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let (r2, w2, ops2) = read_proc_disk_totals();
+        let read_bps = ((r2.saturating_sub(r1)) as f64 / 0.08) as u64;
+        let write_bps = ((w2.saturating_sub(w1)) as f64 / 0.08) as u64;
+        let iops = ((ops2.saturating_sub(ops1)) as f64 / 0.08) as u64;
+        json!({
+            "observedAt": observed_at,
+            "readBps": read_bps,
+            "writeBps": write_bps,
+            "iops": iops,
+            "summary": format!("R {read_bps} B/s / W {write_bps} B/s"),
+        })
+    };
+
+    samples.push(sample);
+    if samples.len() > 120 {
+        let drain_count = samples.len() - 120;
+        samples.drain(0..drain_count);
+    }
+    let _ = atomic_write_json(&ring_path, &samples, 0o600);
+
+    Ok(json!({
+        "kind": kind,
+        "capacity": 120,
+        "count": samples.len(),
+        "observedAt": observed_at,
+        "samples": samples,
+    }))
+}
+
+pub async fn host_monitoring_logs(state: &AgentAppState, query: Option<&str>) -> Result<Value> {
+    let q = parse_query_map(query);
+    let unit = q.get("unit").map(String::as_str).unwrap_or("all").trim();
+    if !unit.is_empty()
+        && !unit
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'@'))
+    {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "invalid systemd unit selector",
+        ));
+    }
+    let lines = q
+        .get("lines")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    let priority = q
+        .get("priority")
+        .and_then(|s| s.parse::<u8>().ok())
+        .filter(|p| *p <= 7);
+    let since = q
+        .get("since")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(str::to_owned);
+
+    let observed_at = now_iso_millis_utc();
+    let Some(journal_bin) = first_bin(&["/usr/bin/journalctl", "/bin/journalctl"]) else {
+        return Ok(json!({
+            "state": "unavailable",
+            "unit": unit,
+            "lines": lines,
+            "since": since,
+            "priority": priority,
+            "observedAt": observed_at,
+            "order": "newest-first",
+            "truncated": false,
+            "reason": "journalctl binary not found",
+            "items": [],
+        }));
+    };
+
+    let mut argv = vec![
+        journal_bin,
+        "-o".to_owned(),
+        "json".to_owned(),
+        "--no-pager".to_owned(),
+        "-r".to_owned(),
+        "-n".to_owned(),
+        lines.to_string(),
+    ];
+    if !unit.is_empty() && unit != "all" {
+        argv.push("-u".to_owned());
+        argv.push(unit.to_owned());
+    }
+    if let Some(p) = priority {
+        argv.push("-p".to_owned());
+        argv.push(p.to_string());
+    }
+    if let Some(ref s) = since {
+        argv.push("--since".to_owned());
+        argv.push(s.clone());
+    }
+
+    match state.executor.run_command(&argv).await {
+        Ok(res) if res.ok => {
+            let mut items = Vec::new();
+            for line in res.stdout.lines() {
+                let Ok(v) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let msg_raw = match v.get("MESSAGE") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(other) if !other.is_null() => Some(other.to_string()),
+                    _ => None,
+                };
+                let (message, truncated_msg) = match msg_raw {
+                    Some(m) if m.len() > 2048 => (Some(m[..2048].to_owned()), true),
+                    other => (other, false),
+                };
+                let prio_num = v
+                    .get("PRIORITY")
+                    .and_then(|p| {
+                        p.as_u64()
+                            .or_else(|| p.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    })
+                    .map(|p| p as u8);
+                let pid_num = v.get("_PID").and_then(|p| {
+                    p.as_u64()
+                        .or_else(|| p.as_str().and_then(|s| s.parse::<u64>().ok()))
+                });
+                let ts = v
+                    .get("__REALTIME_TIMESTAMP")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .and_then(|us| {
+                        time::OffsetDateTime::from_unix_timestamp_nanos((us as i128) * 1000).ok()
+                    })
+                    .and_then(|dt| {
+                        dt.format(&time::format_description::well_known::Rfc3339)
+                            .ok()
+                    })
+                    .unwrap_or_else(now_iso_millis_utc);
+                items.push(json!({
+                    "at": ts,
+                    "priority": prio_num,
+                    "unit": v.get("_SYSTEMD_UNIT").or_else(|| v.get("SYSLOG_IDENTIFIER")).and_then(Value::as_str),
+                    "pid": pid_num,
+                    "message": message,
+                    "messageTruncated": truncated_msg,
+                }));
+            }
+            Ok(json!({
+                "state": "read",
+                "unit": unit,
+                "lines": lines,
+                "since": since,
+                "priority": priority,
+                "observedAt": observed_at,
+                "order": "newest-first",
+                "truncated": items.len() >= lines,
+                "items": items,
+            }))
+        }
+        Ok(res) => Ok(json!({
+            "state": "unavailable",
+            "unit": unit,
+            "lines": lines,
+            "since": since,
+            "priority": priority,
+            "observedAt": observed_at,
+            "order": "newest-first",
+            "truncated": false,
+            "reason": res.stderr.trim(),
+            "items": [],
+        })),
+        Err(e) => Ok(json!({
+            "state": "unavailable",
+            "unit": unit,
+            "lines": lines,
+            "since": since,
+            "priority": priority,
+            "observedAt": observed_at,
+            "order": "newest-first",
+            "truncated": false,
+            "reason": e.to_string(),
+            "items": [],
+        })),
+    }
+}
+
+pub async fn host_monitoring_benchmark_get(state: &AgentAppState) -> Result<Value> {
+    let path = state
+        .store
+        .root_dir()
+        .join("extended")
+        .join("monitoring")
+        .join("benchmarks.json");
+    let results: Vec<Value> = read_json_if_exists(&path)?.unwrap_or_default();
+    Ok(json!({
+        "history": {
+            "state": "read",
+            "results": results,
+        },
+        "jobsAvailable": true,
+        "limits": {
+            "cpuSeconds": 5,
+            "diskBytes": 67108864,
+            "maxRuntimeSeconds": 60,
+        },
+        "network": "not_measured",
+    }))
+}
+
+pub async fn host_monitoring_benchmark_job(state: &AgentAppState, body: &Value) -> Result<Value> {
+    if body.get("confirm").and_then(Value::as_str) != Some("RUN") {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "confirm=\"RUN\" is required to start benchmark",
+        ));
+    }
+    let bench_id = uuid::Uuid::new_v4().to_string();
+    let started_at = now_iso_millis_utc();
+
+    let (cpu_bps, write_bps, read_bps, cleanup_ok) =
+        tokio::task::spawn_blocking(move || run_bounded_benchmark(&bench_id))
+            .await
+            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "benchmark task failed"))?;
+
+    let finished_at = now_iso_millis_utc();
+    let result = json!({
+        "startedAt": started_at,
+        "finishedAt": finished_at,
+        "state": "measured",
+        "cpuBytesPerSecond": cpu_bps,
+        "diskWriteBytesPerSecond": write_bps,
+        "diskReadBytesPerSecond": read_bps,
+        "cleanup": if cleanup_ok { "verified" } else { "unknown" },
+        "network": "not_measured",
+    });
+
+    let path = state
+        .store
+        .root_dir()
+        .join("extended")
+        .join("monitoring")
+        .join("benchmarks.json");
+    let mut results: Vec<Value> = read_json_if_exists(&path)?.unwrap_or_default();
+    results.insert(0, result);
+    if results.len() > 25 {
+        results.truncate(25);
+    }
+    atomic_write_json(&path, &results, 0o600)?;
+
+    Ok(json!({
+        "job": {
+            "id": format!("bench-{}", now_iso_utc()),
+            "kind": "monitoring.benchmark",
+            "status": "succeeded",
+        }
+    }))
+}
+
+fn run_bounded_benchmark(id: &str) -> (u64, u64, u64, bool) {
+    let block = vec![0xA5u8; 1024 * 1024];
+    let cpu_start = Instant::now();
+    let mut cpu_bytes = 0u64;
+    let mut last_hex = String::new();
+    while cpu_start.elapsed() < Duration::from_millis(250) {
+        last_hex = sha256_hex(&block);
+        cpu_bytes = cpu_bytes.saturating_add(block.len() as u64);
+    }
+    let _ = last_hex;
+    let cpu_secs = cpu_start.elapsed().as_secs_f64().max(0.001);
+    let cpu_bps = (cpu_bytes as f64 / cpu_secs) as u64;
+
+    let tmp_path = std::env::temp_dir().join(format!("xpanel-bench-{id}.tmp"));
+    let total_disk_bytes = 16usize * 1024 * 1024;
+    let w_start = Instant::now();
+    let mut write_ok = false;
+    if let Ok(mut f) = File::create(&tmp_path) {
+        write_ok = true;
+        for _ in 0..16 {
+            if f.write_all(&block).is_err() {
+                write_ok = false;
+                break;
+            }
+        }
+        let _ = f.sync_all();
+    }
+    let w_secs = w_start.elapsed().as_secs_f64().max(0.001);
+    let write_bps = if write_ok {
+        (total_disk_bytes as f64 / w_secs) as u64
+    } else {
+        0
+    };
+
+    let r_start = Instant::now();
+    let mut r_bytes = 0u64;
+    if let Ok(mut f) = File::open(&tmp_path) {
+        let mut buf = vec![0u8; 1024 * 1024];
+        while let Ok(n) = f.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            r_bytes = r_bytes.saturating_add(n as u64);
+        }
+    }
+    let r_secs = r_start.elapsed().as_secs_f64().max(0.001);
+    let read_bps = (r_bytes as f64 / r_secs) as u64;
+
+    let _ = fs::remove_file(&tmp_path);
+    let cleanup_ok = !tmp_path.exists();
+    (cpu_bps, write_bps, read_bps, cleanup_ok)
+}
+
+fn classify_protection(pid: u32, ppid: u32, uid: u32, comm: &str) -> Option<&'static str> {
+    if pid <= 1 {
+        return Some("init");
+    }
+    if ppid == 2 || pid == 2 || (comm.starts_with('[') && comm.ends_with(']')) {
+        return Some("kernel");
+    }
+    if comm.contains("xpanel-agent") || comm.contains("xpanel-lifecyc") {
+        return Some("agent");
+    }
+    if comm.contains("xpanel-api") || comm == "nginx" || comm == "caddy" || comm == "systemd" {
+        return Some("panel");
+    }
+    if uid == 0 {
+        return Some("root");
+    }
+    None
+}
+
+pub async fn host_monitoring_processes(state: &AgentAppState) -> Result<Value> {
+    let observed_at = now_iso_millis_utc();
+    let Some(ps_bin) = first_bin(&["/usr/bin/ps", "/bin/ps"]) else {
+        return Ok(json!({
+            "state": "unavailable",
+            "observedAt": observed_at,
+            "total": 0,
+            "truncated": false,
+            "items": [],
+            "accounts": [],
+            "reason": "ps binary not found",
+        }));
+    };
+
+    let account_users: HashSet<String> = state
+        .store
+        .list_account_records()?
+        .into_iter()
+        .map(|a| a.account.username)
+        .collect();
+
+    let res = state
+        .executor
+        .run_command(&[
+            ps_bin,
+            "-eo".to_owned(),
+            "pid=,ppid=,uid=,user:32=,pcpu=,pmem=,rss=,etimes=,stat=,comm=".to_owned(),
+            "--sort=-pcpu,-rss".to_owned(),
+        ])
+        .await?;
+
+    if !res.ok {
+        return Ok(json!({
+            "state": "unavailable",
+            "observedAt": observed_at,
+            "total": 0,
+            "truncated": false,
+            "items": [],
+            "accounts": [],
+            "reason": res.stderr.trim(),
+        }));
+    }
+
+    let mut items = Vec::new();
+    let mut by_acc: BTreeMap<String, (usize, f64, u64)> = BTreeMap::new();
+    let mut total = 0usize;
+
+    for line in res.stdout.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let Ok(pid) = cols[0].parse::<u32>() else {
+            continue;
+        };
+        let ppid = cols[1].parse::<u32>().unwrap_or(0);
+        let uid = cols[2].parse::<u32>().unwrap_or(0);
+        let user = cols[3];
+        let cpu_pct = cols[4].parse::<f64>().unwrap_or(0.0);
+        let mem_pct = cols[5].parse::<f64>().unwrap_or(0.0);
+        let rss_bytes = cols[6].parse::<u64>().unwrap_or(0).saturating_mul(1024);
+        let elapsed = cols[7].parse::<u64>().unwrap_or(0);
+        let stat = cols[8];
+        let comm = cols[9];
+
+        total += 1;
+        let hosted_acc = account_users.contains(user).then(|| user.to_owned());
+        if let Some(ref acc_name) = hosted_acc {
+            let entry = by_acc.entry(acc_name.clone()).or_insert((0, 0.0, 0));
+            entry.0 += 1;
+            entry.1 += cpu_pct;
+            entry.2 = entry.2.saturating_add(rss_bytes);
+        }
+
+        if items.len() < 300 {
+            let protection = classify_protection(pid, ppid, uid, comm);
+            items.push(json!({
+                "pid": pid,
+                "ppid": ppid,
+                "uid": uid,
+                "user": user,
+                "cpuPercent": cpu_pct,
+                "memoryPercent": mem_pct,
+                "rssBytes": rss_bytes,
+                "elapsedSeconds": elapsed,
+                "startedAt": observed_at,
+                "stat": stat,
+                "comm": comm,
+                "account": hosted_acc,
+                "protection": protection,
+            }));
+        }
+    }
+
+    let accounts: Vec<Value> = by_acc
+        .into_iter()
+        .map(|(username, (processes, cpu_percent, rss_bytes))| {
+            json!({
+                "username": username,
+                "processes": processes,
+                "cpuPercent": cpu_percent,
+                "rssBytes": rss_bytes,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "state": "read",
+        "observedAt": observed_at,
+        "total": total,
+        "truncated": total > 300,
+        "items": items,
+        "accounts": accounts,
+    }))
+}
+
+pub async fn host_monitoring_process_signal(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let pid = body
+        .get("pid")
+        .and_then(Value::as_u64)
+        .map(|p| p as u32)
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "pid is required"))?;
+    let sig_name = body
+        .get("signal")
+        .and_then(Value::as_str)
+        .unwrap_or("TERM")
+        .to_ascii_uppercase();
+    let sig = match sig_name.as_str() {
+        "TERM" | "SIGTERM" => libc::SIGTERM,
+        "KILL" | "SIGKILL" => libc::SIGKILL,
+        "HUP" | "SIGHUP" => libc::SIGHUP,
+        _ => return Err(xpanel_err(ErrorCode::Validation, "unsupported signal")),
+    };
+    if pid <= 1 {
+        return Err(xpanel_err(ErrorCode::Forbidden, "cannot signal init/PID 1"));
+    }
+    let procs = host_monitoring_processes(state).await?;
+    if let Some(target) = procs
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("pid").and_then(Value::as_u64) == Some(pid as u64))
+        })
+        && target.get("protection").and_then(Value::as_str).is_some()
+    {
+        return Err(xpanel_err(
+            ErrorCode::Forbidden,
+            "cannot signal protected root/panel/kernel process",
+        ));
+    }
+
+    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!("signal delivery failed: {err}"),
+        ));
+    }
+    Ok(json!({ "state": "confirmed", "pid": pid, "signal": sig_name }))
+}
+
+pub async fn host_monitoring_kill_user(state: &AgentAppState, body: &Value) -> Result<Value> {
+    if body.get("killConfirmed").and_then(Value::as_bool) != Some(true) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "killConfirmed=true is required",
+        ));
+    }
+    let username = body
+        .get("username")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "username is required"))?;
+    let acc = state
+        .store
+        .get_account_by_username(username)?
+        .ok_or_else(|| xpanel_err(ErrorCode::Forbidden, "target must be a hosted account"))?;
+    if acc.account.uid < 1000 {
+        return Err(xpanel_err(ErrorCode::Forbidden, "cannot signal system UID"));
+    }
+
+    let procs = host_monitoring_processes(state).await?;
+    let mut signalled = 0usize;
+    if let Some(arr) = procs.get("items").and_then(Value::as_array) {
+        for p in arr {
+            if p.get("uid").and_then(Value::as_u64) == Some(acc.account.uid as u64)
+                && p.get("protection").is_none_or(Value::is_null)
+                && let Some(pid) = p.get("pid").and_then(Value::as_u64)
+                && pid > 1
+            {
+                let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+                if rc == 0 {
+                    signalled += 1;
+                }
+            }
+        }
+    }
+    Ok(json!({ "state": "confirmed", "username": username, "signalled": signalled }))
+}
+
+pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
+    let observed_at = now_iso_millis_utc();
+    let sample_a = read_proc_net_dev();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let sample_b = read_proc_net_dev();
+    let map_a: HashMap<String, (u64, u64)> = sample_a
+        .into_iter()
+        .map(|(n, rx, tx)| (n, (rx, tx)))
+        .collect();
+
+    let mut if_items = Vec::new();
+    for (name, rx2, tx2) in sample_b {
+        if let Some((rx1, tx1)) = map_a.get(&name) {
+            if rx2 >= *rx1 && tx2 >= *tx1 {
+                if_items.push(json!({
+                    "name": name,
+                    "state": "read",
+                    "receivedBps": ((rx2 - rx1) as f64 / 0.1) as u64,
+                    "sentBps": ((tx2 - tx1) as f64 / 0.1) as u64,
+                }));
+            } else {
+                if_items.push(json!({
+                    "name": name,
+                    "state": "counter_reset",
+                    "receivedBps": Value::Null,
+                    "sentBps": Value::Null,
+                }));
+            }
+        }
+    }
+
+    let bw = state.bandwidth.report().await.unwrap_or_else(|_| json!({}));
+    let rows: Vec<Value> = bw
+        .get("domains")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| {
+            json!({
+                "domain": d.get("domain").and_then(Value::as_str).unwrap_or(""),
+                "account": d.get("account").and_then(Value::as_str).unwrap_or(""),
+                "requests": d.get("requests").and_then(Value::as_u64).unwrap_or(0),
+                "receivedBytes": d.get("rxBytes").and_then(Value::as_u64).unwrap_or(0),
+                "sentBytes": d.get("txBytes").or_else(|| d.get("bytes")).and_then(Value::as_u64).unwrap_or(0),
+                "errors": d.get("errors").and_then(Value::as_u64).unwrap_or(0),
+            })
+        })
+        .collect();
+    let accounts: Vec<Value> = bw
+        .get("accounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| {
+            json!({
+                "account": a.get("username").or_else(|| a.get("account")).and_then(Value::as_str).unwrap_or(""),
+                "requests": a.get("requests").and_then(Value::as_u64).unwrap_or(0),
+                "receivedBytes": a.get("rxBytes").and_then(Value::as_u64).unwrap_or(0),
+                "sentBytes": a.get("usedBytes").or_else(|| a.get("bytes")).and_then(Value::as_u64).unwrap_or(0),
+                "errors": a.get("errors").and_then(Value::as_u64).unwrap_or(0),
+            })
+        })
+        .collect();
+
+    let if_state = if if_items.is_empty() {
+        "unavailable"
+    } else {
+        "read"
+    };
+    Ok(json!({
+        "scope": "server",
+        "observedAt": observed_at,
+        "interfaces": {
+            "state": if_state,
+            "intervalMs": 100,
+            "skipped": 0,
+            "items": if_items,
+        },
+        "http": {
+            "state": if rows.is_empty() && accounts.is_empty() { "unavailable" } else { "read" },
+            "rows": rows,
+            "accounts": accounts,
+            "readSites": 0,
+            "omittedRows": 0,
+            "omittedSites": 0,
+            "unavailableSites": 0,
+            "skippedLines": 0,
+            "truncated": false,
+        },
+    }))
+}

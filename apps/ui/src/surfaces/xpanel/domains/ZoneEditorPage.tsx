@@ -51,10 +51,11 @@ function isValidIpv6(value: string): boolean {
   }
 }
 
-function serializeRecords(records: readonly DnsRecordItem[]): Record<string, unknown>[] {
+function serializeRecords(records: readonly DnsRecordItem[], zoneName: string): Record<string, unknown>[] {
   return records.map(record => {
     const row: Record<string, unknown> = {
       id: record.id,
+      zone: record.zone || zoneName,
       name: record.name,
       type: record.type,
       ttl: record.ttl,
@@ -149,7 +150,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     const res = await apiPut<{ zone: DnsZoneItem; revision: string }>(
       `/api/dns/zones/${encodeURIComponent(zoneName)}`,
       {
-        records: serializeRecords(nextRecords),
+        records: serializeRecords(nextRecords, zoneName),
         expectedZoneRevision: expectedRevision,
       },
     )

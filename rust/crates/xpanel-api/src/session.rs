@@ -469,7 +469,7 @@ pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
     if pathname == "/api/mail/filters" || pathname.starts_with("/api/mail/filters/") {
         return true;
     }
-    if method == "GET" && pathname == "/api/auth/me" {
+    if method == "GET" && (pathname == "/api/auth/me" || pathname == "/api/ws") {
         return true;
     }
     if matches!(
@@ -610,10 +610,18 @@ pub fn assert_team_request_allowed(
             || pathname.starts_with("/api/account/collaboration")
             || pathname == "/api/account/calendars-contacts/connection"
             || pathname.starts_with("/api/account/mailx/collections")
+            || pathname.contains("/htaccess")
         {
             return Err(deny());
         }
         return Ok(());
+    }
+
+    if pathname == "/api/service-users" || pathname.starts_with("/api/service-users/") {
+        if team.roles.contains(&TeamRole::Email) || team.roles.contains(&TeamRole::Web) {
+            return Ok(());
+        }
+        return Err(deny());
     }
 
     let route_group = if pathname.starts_with("/api/databases")

@@ -511,6 +511,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
                 <div className="space-y-3">
                   <div
                     ref={containerRef}
+                    role="region"
                     dir="ltr"
                     aria-label={tr(locale, 'Terminal viewport', 'منفذ الطرفية')}
                     className="min-h-[360px] h-[55vh] w-full rounded-control border border-line bg-code p-3 text-code-text overflow-hidden"

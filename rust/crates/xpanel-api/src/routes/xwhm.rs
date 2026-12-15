@@ -8314,6 +8314,32 @@ async fn root_password_put(
     Ok(json_response(res))
 }
 
+fn is_store_sec_path(path: &str) -> bool {
+    matches!(
+        path,
+        "waf"
+            | "waf/sites"
+            | "flood"
+            | "flood/reset"
+            | "compiler"
+            | "compiler-access"
+            | "panel-access"
+            | "sign-in"
+            | "sign-in-policy"
+            | "sign-in/lockouts"
+            | "sign-in/unlock"
+            | "external-auth"
+            | "security-questions"
+    ) || path.starts_with("external-auth/links/")
+}
+
+fn sec_client_addr(meta: &Option<Extension<RequestMeta>>) -> Value {
+    meta.as_ref()
+        .and_then(|m| m.remote_addr)
+        .map(|ip| Value::String(ip.to_string()))
+        .unwrap_or(Value::Null)
+}
+
 async fn server_sec_get(
     State(state): State<AppState>,
     Path(rest): Path<String>,
@@ -8335,14 +8361,17 @@ async fn server_sec_get(
         .filter(|s| !s.is_empty())
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
-    if matches!(
-        rest.as_str(),
-        "waf" | "waf/sites" | "flood" | "compiler" | "panel-access" | "sign-in-policy"
-    ) {
+    if is_store_sec_path(&rest) {
         let res = state
             .store_read(
                 "server.sec.dispatch",
-                json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+                json!({
+                    "caller": caller,
+                    "method": "GET",
+                    "path": rest,
+                    "query": q.unwrap_or_default(),
+                    "clientAddr": sec_client_addr(&meta),
+                }),
             )
             .await?;
         return Ok(json_response(res));
@@ -8386,15 +8415,18 @@ async fn server_sec_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    if matches!(
-        rest.as_str(),
-        "waf" | "waf/sites" | "flood" | "compiler" | "panel-access" | "sign-in-policy"
-    ) {
+    if is_store_sec_path(&rest) {
         let res = state
             .store_mutate(
                 &caller,
                 "server.sec.dispatch",
-                json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
+                json!({
+                    "caller": caller,
+                    "method": "POST",
+                    "path": rest,
+                    "body": parsed,
+                    "clientAddr": sec_client_addr(&meta),
+                }),
             )
             .await?;
         return Ok(json_response(res));
@@ -8432,15 +8464,18 @@ async fn server_sec_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    if matches!(
-        rest.as_str(),
-        "waf" | "waf/sites" | "flood" | "compiler" | "panel-access" | "sign-in-policy"
-    ) {
+    if is_store_sec_path(&rest) {
         let res = state
             .store_mutate(
                 &caller,
                 "server.sec.dispatch",
-                json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
+                json!({
+                    "caller": caller,
+                    "method": "PUT",
+                    "path": rest,
+                    "body": parsed,
+                    "clientAddr": sec_client_addr(&meta),
+                }),
             )
             .await?;
         return Ok(json_response(res));
@@ -8453,7 +8488,7 @@ async fn server_sec_put(
     let res = state
         .forward_agent_json(
             Some(&caller),
-            Method::POST,
+            Method::PUT,
             &agent_path,
             Some(Value::Object(parsed)),
         )
@@ -8476,12 +8511,28 @@ async fn server_sec_delete(
         "server.sec.write",
     )
     .await?;
+    if is_store_sec_path(&rest) {
+        let res = state
+            .store_mutate(
+                &caller,
+                "server.sec.dispatch",
+                json!({
+                    "caller": caller,
+                    "method": "DELETE",
+                    "path": rest,
+                    "clientAddr": sec_client_addr(&meta),
+                }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let agent_path = if let Some(sub) = rest.strip_prefix("security-tools/") {
+        format!("/host/security-tools/{sub}")
+    } else {
+        format!("/host/security-tools/{rest}")
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.sec.dispatch",
-            json!({ "caller": caller, "method": "DELETE", "path": rest }),
-        )
+        .forward_agent_json(Some(&caller), Method::DELETE, &agent_path, None)
         .await?;
     Ok(json_response(res))
 }
@@ -9056,14 +9107,17 @@ async fn server_monitoring_get(
     )
     .await?;
     if rest == "performance" {
+        let query_str = q.unwrap_or_default();
         let res = state
             .db_op(
                 Some(&caller),
                 "metrics.host_performance",
-                json!({ "query": q.unwrap_or_default() }),
+                json!({ "query": query_str }),
             )
             .await?;
-        return Ok(json_response(res));
+        let formatted =
+            crate::workspace_views::build_monitoring_performance_history(&res, &query_str);
+        return Ok(json_response(formatted));
     }
     let suffix = q
         .as_deref()

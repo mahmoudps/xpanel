@@ -777,26 +777,30 @@ pub async fn build_host_info(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
 ) -> Result<serde_json::Value> {
-    let load_text = executor.read_file("/proc/loadavg").await?.ok_or_else(|| {
+    let df_root_args = [
+        "/usr/bin/df".to_string(),
+        "-B1".to_string(),
+        "-P".to_string(),
+        "/".to_string(),
+    ];
+    let (load_res, mem_res, df_root_res) = tokio::join!(
+        executor.read_file("/proc/loadavg"),
+        executor.read_file("/proc/meminfo"),
+        executor.run_command(&df_root_args),
+    );
+    let load_text = load_res?.ok_or_else(|| {
         xpanel_err(
             ErrorCode::PreconditionFailed,
             "host measurements could not be read",
         )
     })?;
-    let mem_text = executor.read_file("/proc/meminfo").await?.ok_or_else(|| {
+    let mem_text = mem_res?.ok_or_else(|| {
         xpanel_err(
             ErrorCode::PreconditionFailed,
             "host measurements could not be read",
         )
     })?;
-    let df_root = executor
-        .run_command(&[
-            "/usr/bin/df".to_string(),
-            "-B1".to_string(),
-            "-P".to_string(),
-            "/".to_string(),
-        ])
-        .await?;
+    let df_root = df_root_res?;
     if !df_root.ok {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -807,19 +811,27 @@ pub async fn build_host_info(
     let memory = parse_meminfo(&mem_text)?;
     let disk = parse_df(&df_root.stdout)?;
 
-    let (disks, disk_coverage) = read_host_disk_inventory(executor).await;
-    let identity = read_host_identity(executor, store).await;
-    let config_checks = read_host_config_checks(executor).await;
+    let home_df_args = [
+        "/usr/bin/df".to_string(),
+        "-B1".to_string(),
+        "-P".to_string(),
+        "/home".to_string(),
+    ];
+    let inode_df_args = [
+        "/usr/bin/df".to_string(),
+        "-P".to_string(),
+        "-i".to_string(),
+        "/home".to_string(),
+    ];
+    let ((disks, disk_coverage), identity, config_checks, home_df, inode_df) = tokio::join!(
+        read_host_disk_inventory(executor),
+        read_host_identity(executor, store),
+        read_host_config_checks(executor),
+        executor.run_command(&home_df_args),
+        executor.run_command(&inode_df_args),
+    );
 
     let mut home_on_root = false;
-    let home_df = executor
-        .run_command(&[
-            "/usr/bin/df".to_string(),
-            "-B1".to_string(),
-            "-P".to_string(),
-            "/home".to_string(),
-        ])
-        .await;
     if let Ok(res) = home_df
         && res.ok
         && let Ok(parsed) = parse_df(&res.stdout)
@@ -828,14 +840,6 @@ pub async fn build_host_info(
     }
 
     let mut inodes: Option<HostInodes> = None;
-    let inode_df = executor
-        .run_command(&[
-            "/usr/bin/df".to_string(),
-            "-P".to_string(),
-            "-i".to_string(),
-            "/home".to_string(),
-        ])
-        .await;
     if let Ok(res) = inode_df
         && res.ok
         && let Ok(parsed) = parse_df_inodes(&res.stdout)
@@ -1085,32 +1089,37 @@ async fn read_host_identity(
 
 async fn read_host_config_checks(executor: &LinuxHostExecutor) -> serde_json::Value {
     let at = now_iso_utc();
+    let nginx_fut = async {
+        for bin in ["/usr/sbin/nginx", "/usr/bin/nginx"] {
+            if Path::new(bin).exists()
+                && let Ok(res) = executor
+                    .run_command(&[bin.to_string(), "-t".to_string()])
+                    .await
+            {
+                return Some(serde_json::json!({ "ok": res.ok, "at": at }));
+            }
+        }
+        None
+    };
+    let apache_fut = async {
+        for bin in ["/usr/sbin/apachectl", "/usr/sbin/apache2ctl"] {
+            if Path::new(bin).exists()
+                && let Ok(res) = executor
+                    .run_command(&[bin.to_string(), "configtest".to_string()])
+                    .await
+            {
+                return Some(serde_json::json!({ "ok": res.ok, "at": at }));
+            }
+        }
+        None
+    };
+    let (nginx_res, apache_res) = tokio::join!(nginx_fut, apache_fut);
     let mut map = serde_json::Map::new();
-    for bin in ["/usr/sbin/nginx", "/usr/bin/nginx"] {
-        if Path::new(bin).exists()
-            && let Ok(res) = executor
-                .run_command(&[bin.to_string(), "-t".to_string()])
-                .await
-        {
-            map.insert(
-                "nginx".into(),
-                serde_json::json!({ "ok": res.ok, "at": at }),
-            );
-            break;
-        }
+    if let Some(v) = nginx_res {
+        map.insert("nginx".into(), v);
     }
-    for bin in ["/usr/sbin/apachectl", "/usr/sbin/apache2ctl"] {
-        if Path::new(bin).exists()
-            && let Ok(res) = executor
-                .run_command(&[bin.to_string(), "configtest".to_string()])
-                .await
-        {
-            map.insert(
-                "apache".into(),
-                serde_json::json!({ "ok": res.ok, "at": at }),
-            );
-            break;
-        }
+    if let Some(v) = apache_res {
+        map.insert("apache".into(), v);
     }
     serde_json::Value::Object(map)
 }
@@ -1159,8 +1168,7 @@ const HOST_SERVICES: &[(&str, &str, &[&str])] = &[
 const SUPPORTED_PHP_VERSIONS: &[&str] = &["8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4"];
 
 pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<HostServiceStatus>> {
-    let mut rows = Vec::new();
-    for &(id, label, units) in HOST_SERVICES {
+    let service_futs = HOST_SERVICES.iter().map(|&(id, label, units)| async move {
         let mut chosen = HostServiceStatus {
             id: id.to_string(),
             label: label.to_string(),
@@ -1214,10 +1222,17 @@ pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<Host
                 "unchecked".to_string()
             };
         }
-        rows.push(chosen);
-    }
+        Ok::<HostServiceStatus, xpanel_core::XpanelError>(chosen)
+    });
 
-    let fpm_rows = read_fpm_version_rows(executor).await;
+    let (service_results, fpm_rows) = tokio::join!(
+        futures::future::join_all(service_futs),
+        read_fpm_version_rows(executor),
+    );
+    let mut rows = Vec::with_capacity(service_results.len() + fpm_rows.len());
+    for item in service_results {
+        rows.push(item?);
+    }
     if let Some(apache_idx) = rows.iter().position(|r| r.id == "apache") {
         let mut tail = rows.split_off(apache_idx + 1);
         rows.extend(fpm_rows);
@@ -1229,27 +1244,27 @@ pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<Host
 }
 
 async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceStatus> {
-    let units_res = executor
-        .run_command(&[
-            "/usr/bin/systemctl".to_string(),
-            "list-units".to_string(),
-            "--type=service".to_string(),
-            "--all".to_string(),
-            "--plain".to_string(),
-            "--no-legend".to_string(),
-            "--no-pager".to_string(),
-        ])
-        .await;
-    let files_res = executor
-        .run_command(&[
-            "/usr/bin/systemctl".to_string(),
-            "list-unit-files".to_string(),
-            "--type=service".to_string(),
-            "--plain".to_string(),
-            "--no-legend".to_string(),
-            "--no-pager".to_string(),
-        ])
-        .await;
+    let units_args = [
+        "/usr/bin/systemctl".to_string(),
+        "list-units".to_string(),
+        "--type=service".to_string(),
+        "--all".to_string(),
+        "--plain".to_string(),
+        "--no-legend".to_string(),
+        "--no-pager".to_string(),
+    ];
+    let files_args = [
+        "/usr/bin/systemctl".to_string(),
+        "list-unit-files".to_string(),
+        "--type=service".to_string(),
+        "--plain".to_string(),
+        "--no-legend".to_string(),
+        "--no-pager".to_string(),
+    ];
+    let (units_res, files_res) = tokio::join!(
+        executor.run_command(&units_args),
+        executor.run_command(&files_args),
+    );
     let (Ok(u), Ok(f)) = (units_res, files_res) else {
         return vec![HostServiceStatus {
             id: "php-fpm".to_string(),
@@ -2642,19 +2657,110 @@ pub async fn read_server_limits(
             Some(p) => compare_account_limits(acc, p, slice.as_ref(), disk_kb),
             None => (Vec::new(), true),
         };
+        let eff = plan.map(|p| acc.effective_resources(p));
+        let make_row = |id: &str, lim: Option<Limit>, gap_key: &str, measured: bool| {
+            let limit_val = match lim {
+                Some(Limit::Unlimited) => serde_json::json!("unlimited"),
+                Some(Limit::Bounded(n)) => serde_json::json!(n),
+                None => serde_json::Value::Null,
+            };
+            let enforcement = if !measured {
+                "unavailable"
+            } else if gaps.contains(&gap_key) {
+                "drift"
+            } else {
+                "match"
+            };
+            serde_json::json!({
+                "id": id,
+                "limit": limit_val,
+                "enforced": serde_json::Value::Null,
+                "enforcement": enforcement,
+                "usage": serde_json::Value::Null,
+                "percent": serde_json::Value::Null,
+                "usageState": if matches!(lim, Some(Limit::Unlimited)) { "unlimited" } else { "unavailable" },
+            })
+        };
+        let slice_ok = slice.is_some();
+        let disk_ok = disk_kb.is_some();
+        let limit_rows = vec![
+            make_row("cpu", eff.as_ref().map(|r| r.cpu_percent), "cpu", slice_ok),
+            make_row(
+                "memory",
+                eff.as_ref().map(|r| r.memory_mb),
+                "memory",
+                slice_ok,
+            ),
+            make_row(
+                "processes",
+                eff.as_ref().map(|r| r.max_processes),
+                "pids",
+                slice_ok,
+            ),
+            make_row(
+                "io-read-bps",
+                eff.as_ref().map(|r| r.io_read_bps),
+                "io",
+                slice_ok,
+            ),
+            make_row(
+                "io-write-bps",
+                eff.as_ref().map(|r| r.io_write_bps),
+                "io",
+                slice_ok,
+            ),
+            make_row(
+                "io-read-iops",
+                eff.as_ref().map(|r| r.io_read_iops),
+                "io",
+                slice_ok,
+            ),
+            make_row(
+                "io-write-iops",
+                eff.as_ref().map(|r| r.io_write_iops),
+                "io",
+                slice_ok,
+            ),
+            make_row("disk", eff.as_ref().map(|r| r.disk_mb), "disk", disk_ok),
+        ];
+        let drift_count = limit_rows
+            .iter()
+            .filter(|r| r.get("enforcement").and_then(|v| v.as_str()) == Some("drift"))
+            .count();
+        let unavail_count = limit_rows
+            .iter()
+            .filter(|r| r.get("enforcement").and_then(|v| v.as_str()) == Some("unavailable"))
+            .count();
+        let status_str = match acc.account.status {
+            AccountStatus::Active => "active",
+            AccountStatus::Suspended => "suspended",
+            AccountStatus::Terminating => "terminating",
+        };
         rows.push(serde_json::json!({
             "accountId": acc.account.id,
             "username": acc.account.username,
             "uid": acc.account.uid,
-            "status": if unavail { "unavailable" } else if !gaps.is_empty() { "gaps" } else { "verified" },
+            "status": status_str,
+            "plan": plan.map(|p| p.name.clone()),
+            "slice": if slice_ok { "read" } else { "unavailable" },
+            "quota": if disk_ok { "read" } else { "unavailable" },
+            "high": 0,
+            "drift": drift_count,
+            "unavailable": unavail_count,
+            "rows": limit_rows,
             "gaps": gaps,
-            "slice": slice,
-            "diskQuotaHardKb": disk_kb,
+            "summaryStatus": if unavail { "unavailable" } else if !gaps.is_empty() { "gaps" } else { "verified" },
         }));
     }
+    let observed = now_iso_millis_utc();
     Ok(serde_json::json!({
-        "observedAt": now_iso_millis_utc(),
+        "observedAt": observed,
+        "host": "read",
+        "highPercent": 85,
+        "sample": { "state": "read", "observedAt": observed, "reason": serde_json::Value::Null },
         "accounts": rows,
+        "pending": [],
+        "truncated": false,
     }))
 }
 

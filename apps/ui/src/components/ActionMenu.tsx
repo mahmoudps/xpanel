@@ -42,7 +42,7 @@ export function ActionMenu({ items, label, trigger, align = 'end' }: ActionMenuP
         <DropdownMenu.Content
           align={align}
           sideOffset={6}
-          className="z-50 min-w-48 rounded-card border border-line bg-surface p-1.5 shadow-[var(--shadow)]"
+          className="z-[110] min-w-48 rounded-card border border-line bg-surface p-1.5 shadow-[var(--shadow)]"
         >
           {items.map(item => (
             <DropdownMenu.Item

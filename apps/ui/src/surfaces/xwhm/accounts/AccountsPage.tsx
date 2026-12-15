@@ -354,7 +354,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           <button
             type="button"
             onClick={() => openEditor(row)}
-            className="font-mono font-semibold text-accent hover:underline cursor-pointer text-start"
+            className="font-mono font-semibold text-accent hover:underline cursor-pointer text-start min-h-[44px] sm:min-h-0 inline-flex items-center"
           >
             <Bdi>{row.username}</Bdi>
           </button>

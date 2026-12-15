@@ -1176,6 +1176,7 @@ pub enum DnsRecordType {
 #[serde(rename_all = "camelCase")]
 pub struct DnsRecord {
     pub id: Id,
+    #[serde(default)]
     pub zone: String,
     pub name: String,
     pub r#type: DnsRecordType,

@@ -104,6 +104,8 @@ pub struct PlanRecord {
     pub caps: PlanCaps,
     #[serde(default)]
     pub enforce_bandwidth: bool,
+    #[serde(default)]
+    pub shell: Option<xpanel_core::ShellAccess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -434,7 +434,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
             || row.groups.some(g => g.toLowerCase().includes(q))
           }
           toolbarExtra={
-            <div className="flex items-center gap-2 min-w-[200px]">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 sm:min-w-[200px]">
               <Select
                 value={scopeFilter}
                 onValueChange={setScopeFilter}

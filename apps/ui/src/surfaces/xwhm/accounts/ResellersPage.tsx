@@ -233,7 +233,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
           <button
             type="button"
             onClick={() => openEditDrawer(r)}
-            className="font-mono font-semibold text-accent hover:underline cursor-pointer text-start"
+            className="font-mono font-semibold text-accent hover:underline cursor-pointer text-start min-h-[44px] sm:min-h-0 inline-flex items-center"
           >
             <Bdi>{r.username}</Bdi>
           </button>
