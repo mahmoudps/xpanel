@@ -1048,18 +1048,18 @@ pub fn redact_inline_secrets(s: &str) -> String {
     static ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
 
     let pem_re = PEM_RE.get_or_init(|| {
-        Regex::new(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)")
+        Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)")
             .expect("valid pem re")
     });
     let url_re = URL_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^\s/?#]*@").expect("valid url userinfo re")
+        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#]*@").expect("valid url userinfo re")
     });
     let auth_re = AUTH_RE.get_or_init(|| {
         Regex::new(r"(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{16,}")
             .expect("valid auth scheme re")
     });
     let assign_re = ASSIGN_RE.get_or_init(|| {
-        Regex::new(r##"(?i)([A-Za-z0-9_.-]{0,40}(?:pass|pwd|secret|token|apikey|api_key|api-key|access_key|private_key)[A-Za-z0-9_.-]{0,40}["']?\s{0,8}[=:]\s{0,8})("[^"]{0,1024}"|'[^']{0,1024}'|[^\s"'&;,)}\]]{1,1024})"##)
+        Regex::new(r##"(?i)([A-Za-z0-9_.-]*(?:pass|pwd|secret|token|apikey|api_key|api-key|access_key|private_key)[A-Za-z0-9_.-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'&;,)}\]]+)"##)
             .expect("valid assign re")
     });
 

@@ -34,22 +34,6 @@ static REDACT_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static URL_USERINFO_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^\s/?#]*@").unwrap());
-static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)",
-    )
-    .unwrap()
-});
-static AUTH_SCHEME_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{16,}").unwrap());
-static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)([A-Za-z0-9_.-]{0,40}(?:pass|pwd|secret|token|apikey|api_key|api-key|access_key|private_key)[A-Za-z0-9_.-]{0,40}["']?\s{0,8}[=:]\s{0,8})("[^"]{0,1024}"|'[^']{0,1024}'|[^\s"'&;,)}\]]{1,1024})"#,
-    )
-    .unwrap()
-});
 
 pub fn format_iso_ms(dt: OffsetDateTime) -> String {
     let utc = dt.to_offset(UtcOffset::UTC);
@@ -340,12 +324,7 @@ pub fn clean_string(s: &str, max: usize) -> String {
 }
 
 pub fn redact_inline_secrets(s: &str) -> String {
-    let step1 = PEM_PRIVATE_KEY_RE.replace_all(s, REDACTED);
-    let step2 = URL_USERINFO_RE.replace_all(&step1, format!("$1{REDACTED}@"));
-    let step3 = AUTH_SCHEME_RE.replace_all(&step2, format!("$1 {REDACTED}"));
-    ASSIGNMENT_RE
-        .replace_all(&step3, format!("$1{REDACTED}"))
-        .into_owned()
+    xpanel_core::audit::redact_inline_secrets(s)
 }
 
 fn clean_value(s: &str, max: usize) -> String {
