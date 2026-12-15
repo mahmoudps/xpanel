@@ -2611,6 +2611,25 @@ mod tests {
                 .any(|a| matches!(a, HostAction::EnsureUser { name, .. } if name == "bob"))
         );
         assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { engine, statements } if engine == "mariadb" && statements.iter().any(|s| s.contains("alice_app")) && statements.iter().any(|s| s.contains("alice_u")))));
+        for test in &compiled.tests {
+            crate::executor::LinuxHostExecutor::validate_argv(&test.argv).unwrap_or_else(|e| {
+                panic!(
+                    "compiled config test {} has invalid argv {:?}: {e}",
+                    test.name, test.argv
+                )
+            });
+        }
+        for action in compiled
+            .pre_actions
+            .iter()
+            .chain(compiled.post_actions.iter())
+        {
+            if let HostAction::Exec { argv, .. } = action {
+                crate::executor::LinuxHostExecutor::validate_argv(argv).unwrap_or_else(|e| {
+                    panic!("compiled HostAction::Exec has invalid argv {argv:?}: {e}")
+                });
+            }
+        }
         let manifest = build_generation_manifest(
             1,
             "s",
