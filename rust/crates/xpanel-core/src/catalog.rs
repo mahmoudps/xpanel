@@ -12,6 +12,10 @@ use time::format_description::well_known::Rfc3339;
 
 const EMBEDDED_CATALOG_MANIFEST_JSON: &str = include_str!("catalog_manifest.json");
 
+pub const fn embedded_manifest_json() -> &'static str {
+    EMBEDDED_CATALOG_MANIFEST_JSON
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Surface {

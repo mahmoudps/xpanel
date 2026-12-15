@@ -118,11 +118,10 @@ change the project's prelaunch readiness decision.
 
 ## Management TLS lifecycle
 
-`scripts/management-tls.mjs` provides a separate, guarded management-ingress
-lifecycle. First inspect a plan using the pinned Node runtime:
+`/opt/xpanel/bin/xpanel-ctl tls` (`rust/crates/xpanel-lifecycle/src/tls.rs`) provides a separate, guarded management-ingress lifecycle. First inspect a plan:
 
 ```sh
-node /opt/xpanel/scripts/management-tls.mjs plan \
+/opt/xpanel/bin/xpanel-ctl tls plan \
   --management-hostname=panel.example.test \
   --management-address=192.0.2.10 \
   --acme-email=admin@example.test --accept-acme-terms
@@ -133,8 +132,9 @@ network reachability and certificate authority terms before running effects.
 Repeat `--management-address` for additional reviewed addresses. `plan` reports
 configuration and origins without provisioning them. `configure` accepts the
 same arguments; `prepare`, `renew` and `verify` load the protected configuration
-and accept no additional options. All four effect/verification phases require
-Linux root, trusted files and the installed pinned Node version.
+and accept no additional options (`reset-access` restores default ports and host
+names). All effect and verification phases require Linux root and trusted files
+with zero Node.js dependencies.
 
 Configuration is `/etc/xpanel/management-tls.json`; lifecycle state is
 `/var/lib/xpanel-management-tls`, and the dedicated ACME scope is
@@ -145,8 +145,8 @@ from the manually reviewed generic example above; do not activate both layouts
 without checking ownership, listeners and configuration conflicts.
 
 `prepare` can contact the CA, write owned configuration, start or reload nginx,
-and enable the renewal timer. It still reports application bootstrap pending:
-it does not provision an application identity or establish tenant readiness.
+and enable `xpanel-management-tls.timer`. It still reports application bootstrap
+pending: it does not provision an application identity or establish tenant readiness.
 `verify` observes the configured ingress; authenticated application behavior,
 real firewall policy and native hosting services require separate acceptance.
 
@@ -155,4 +155,4 @@ directory as durable uncertainty barriers. They can indicate a child or
 configuration transition whose effects have not been resolved. Preserve the
 files and inspect the corresponding process, owned configuration and recovery
 evidence. Removing a barrier, killing a timer, or retrying a command does not
-prove quiescence. The CLI refuses another transition while these barriers exist.
+prove quiescence. `xpanel-ctl tls` refuses another transition while these barriers exist.

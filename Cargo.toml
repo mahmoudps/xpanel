@@ -78,10 +78,10 @@ idna = "1.1.0"
 url = "2.5.9"
 regex = "1.13.2"
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 panic = "abort"
 lto = true
 strip = "symbols"

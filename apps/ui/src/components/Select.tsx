@@ -21,6 +21,26 @@ export interface SelectProps {
   readonly className?: string
 }
 
+const EMPTY_SELECT_VALUE = '__xpanel_select_empty__'
+
+export function toRadixSelectValue(value: string): string {
+  return value === '' ? EMPTY_SELECT_VALUE : value
+}
+
+export function fromRadixSelectValue(value: string): string {
+  return value === EMPTY_SELECT_VALUE ? '' : value
+}
+
+export function resolveRadixSelectRootValue(
+  value: string,
+  options: readonly SelectOption[],
+): string {
+  if (value === '') {
+    return options.some(opt => opt.value === '') ? EMPTY_SELECT_VALUE : ''
+  }
+  return value
+}
+
 export function Select({
   id,
   value,
@@ -34,9 +54,15 @@ export function Select({
   className = '',
 }: SelectProps) {
   const { dir } = useI18n()
+  const rootValue = resolveRadixSelectRootValue(value, options)
 
   return (
-    <RadixSelect.Root value={value} onValueChange={onValueChange} dir={dir} disabled={disabled}>
+    <RadixSelect.Root
+      value={rootValue}
+      onValueChange={next => onValueChange(fromRadixSelectValue(next))}
+      dir={dir}
+      disabled={disabled}
+    >
       <RadixSelect.Trigger
         id={id}
         aria-label={ariaLabel}
@@ -54,19 +80,22 @@ export function Select({
           className="z-50 min-w-[var(--radix-select-trigger-width)] max-h-64 overflow-y-auto rounded-card border border-line bg-surface p-1 shadow-[var(--shadow)]"
         >
           <RadixSelect.Viewport>
-            {options.map(opt => (
-              <RadixSelect.Item
-                key={opt.value}
-                value={opt.value}
-                disabled={opt.disabled}
-                className="relative flex items-center justify-between gap-2 rounded-control px-3 py-2 text-[14px] leading-[22px] text-text cursor-pointer select-none outline-none data-[highlighted]:bg-subtle data-[state=checked]:font-semibold data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed"
-              >
-                <RadixSelect.ItemText>{opt.label}</RadixSelect.ItemText>
-                <RadixSelect.ItemIndicator className="text-accent shrink-0">
-                  <Check className="size-4" aria-hidden="true" />
-                </RadixSelect.ItemIndicator>
-              </RadixSelect.Item>
-            ))}
+            {options.map((opt) => {
+              const itemValue = toRadixSelectValue(opt.value)
+              return (
+                <RadixSelect.Item
+                  key={itemValue}
+                  value={itemValue}
+                  disabled={opt.disabled}
+                  className="relative flex items-center justify-between gap-2 rounded-control px-3 py-2 text-[14px] leading-[22px] text-text cursor-pointer select-none outline-none data-[highlighted]:bg-subtle data-[state=checked]:font-semibold data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed"
+                >
+                  <RadixSelect.ItemText>{opt.label}</RadixSelect.ItemText>
+                  <RadixSelect.ItemIndicator className="text-accent shrink-0">
+                    <Check className="size-4" aria-hidden="true" />
+                  </RadixSelect.ItemIndicator>
+                </RadixSelect.Item>
+              )
+            })}
           </RadixSelect.Viewport>
         </RadixSelect.Content>
       </RadixSelect.Portal>

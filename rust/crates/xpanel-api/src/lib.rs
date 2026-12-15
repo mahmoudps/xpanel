@@ -110,24 +110,77 @@ use terminal_ws::{
 };
 use ws::{LiveEventHub, handle_ws_upgrade_from_routes};
 
-const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
-const CATALOG_MANIFEST_JSON: &str = include_str!("../../xpanel-core/src/catalog_manifest.json");
-
-#[derive(Debug, Clone)]
-pub struct CatalogRegistry {
-    tools: Vec<Value>,
+tokio::task_local! {
+    pub static LISTENER_ENTRY_POINT: EntryPoint;
 }
+
+const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct CatalogRegistry;
 
 impl CatalogRegistry {
     pub fn load() -> Self {
-        let parsed: Value =
-            serde_json::from_str(CATALOG_MANIFEST_JSON).unwrap_or_else(|_| json!({ "tools": [] }));
-        let tools = parsed
+        Self
+    }
+
+    pub fn catalog_list(&self) -> Vec<Value> {
+        let parsed: Value = serde_json::from_str(xpanel_core::catalog::embedded_manifest_json())
+            .unwrap_or_else(|_| json!({ "tools": [] }));
+        parsed
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_default();
-        Self { tools }
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct OriginSet {
+    public_origin: Option<String>,
+    target_origin: Option<String>,
+    issuer_origin: Option<String>,
+    allowed_origins: Vec<String>,
+}
+
+impl OriginSet {
+    fn from_config(config: &ApiConfig, entry_point: Option<EntryPoint>) -> Self {
+        let (public_origin, target_origin, issuer_origin, allowed_origins) =
+            compute_origin_fields(config, entry_point);
+        Self {
+            public_origin,
+            target_origin,
+            issuer_origin,
+            allowed_origins,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct OriginRegistry {
+    xpanel: OriginSet,
+    xwhm: OriginSet,
+    xmail: OriginSet,
+    fallback: OriginSet,
+}
+
+impl OriginRegistry {
+    fn from_config(config: &ApiConfig, fallback_ep: Option<EntryPoint>) -> Self {
+        Self {
+            xpanel: OriginSet::from_config(config, Some(EntryPoint::Xpanel)),
+            xwhm: OriginSet::from_config(config, Some(EntryPoint::Xwhm)),
+            xmail: OriginSet::from_config(config, Some(EntryPoint::Xmail)),
+            fallback: OriginSet::from_config(config, fallback_ep),
+        }
+    }
+
+    fn get(&self, ep: Option<EntryPoint>) -> &OriginSet {
+        match ep {
+            Some(EntryPoint::Xpanel) => &self.xpanel,
+            Some(EntryPoint::Xwhm) => &self.xwhm,
+            Some(EntryPoint::Xmail) => &self.xmail,
+            None => &self.fallback,
+        }
     }
 }
 
@@ -208,10 +261,7 @@ pub struct AppState {
     pub catalog: Arc<CatalogRegistry>,
     server_secret_val: Arc<String>,
     ingress_secret_val: Arc<Option<String>>,
-    public_origin_val: Arc<Option<String>>,
-    target_origin_val: Arc<Option<String>>,
-    issuer_origin_val: Arc<Option<String>>,
-    allowed_origins_val: Arc<Vec<String>>,
+    origins: Arc<OriginRegistry>,
     trusted_proxies_set: Arc<HashSet<String>>,
 }
 
@@ -225,8 +275,7 @@ impl AppState {
         server_secret: String,
         ingress_secret: Option<String>,
     ) -> Self {
-        let (public_origin, target_origin, issuer_origin, allowed_origins) =
-            compute_origin_fields(&config, entry_point);
+        let origins = Arc::new(OriginRegistry::from_config(&config, entry_point));
         let trusted_proxies_set: HashSet<String> = config
             .trusted_proxy_addresses
             .iter()
@@ -248,17 +297,12 @@ impl AppState {
             catalog: Arc::new(CatalogRegistry::load()),
             server_secret_val: Arc::new(server_secret),
             ingress_secret_val: Arc::new(ingress_secret),
-            public_origin_val: Arc::new(public_origin),
-            target_origin_val: Arc::new(target_origin),
-            issuer_origin_val: Arc::new(issuer_origin),
-            allowed_origins_val: Arc::new(allowed_origins),
+            origins,
             trusted_proxies_set: Arc::new(trusted_proxies_set),
         }
     }
 
     pub fn with_entry_point(&self, entry_point: EntryPoint) -> Self {
-        let (public_origin, target_origin, issuer_origin, allowed_origins) =
-            compute_origin_fields(&self.config, Some(entry_point));
         Self {
             config: self.config.clone(),
             entry_point: Some(entry_point),
@@ -274,10 +318,7 @@ impl AppState {
             catalog: self.catalog.clone(),
             server_secret_val: self.server_secret_val.clone(),
             ingress_secret_val: self.ingress_secret_val.clone(),
-            public_origin_val: Arc::new(public_origin),
-            target_origin_val: Arc::new(target_origin),
-            issuer_origin_val: Arc::new(issuer_origin),
-            allowed_origins_val: Arc::new(allowed_origins),
+            origins: self.origins.clone(),
             trusted_proxies_set: self.trusted_proxies_set.clone(),
         }
     }
@@ -299,12 +340,16 @@ impl AppState {
         self.ingress_secret_val.as_deref()
     }
 
+    fn active_origins(&self) -> &OriginSet {
+        self.origins.get(self.entry_point())
+    }
+
     pub fn target_origin(&self) -> Option<&str> {
-        self.target_origin_val.as_deref()
+        self.active_origins().target_origin.as_deref()
     }
 
     pub fn issuer_origin(&self) -> Option<&str> {
-        self.issuer_origin_val.as_deref()
+        self.active_origins().issuer_origin.as_deref()
     }
 
     pub fn require_ingress_secret(&self) -> bool {
@@ -316,7 +361,7 @@ impl AppState {
     }
 
     pub fn allowed_origins_slice(&self) -> &[String] {
-        self.allowed_origins_val.as_slice()
+        self.active_origins().allowed_origins.as_slice()
     }
 
     pub fn require_db(&self) -> std::result::Result<Arc<Db>, ApiError> {
@@ -331,11 +376,14 @@ impl AppState {
     // ---- Methods expected directly by `routes/mod.rs` & handlers -----------
 
     pub fn entry_point(&self) -> Option<EntryPoint> {
-        self.entry_point
+        LISTENER_ENTRY_POINT
+            .try_with(|ep| *ep)
+            .ok()
+            .or(self.entry_point)
     }
 
     pub fn public_origin(&self) -> Option<&str> {
-        self.public_origin_val.as_deref()
+        self.active_origins().public_origin.as_deref()
     }
 
     pub fn mfa_mode(&self) -> &str {
@@ -562,7 +610,8 @@ impl AppState {
         opts: AuthCheckOptions,
     ) -> std::result::Result<CallerContext, ApiError> {
         let path = uri.path();
-        if let Some(ep) = self.entry_point
+        let entry_point = self.entry_point();
+        if let Some(ep) = entry_point
             && !entry_point_allows_api_route(ep, path, method.as_str())
         {
             return Err(ApiError::unchanged(
@@ -606,7 +655,7 @@ impl AppState {
         {
             let is_basic = auth_hdr.to_ascii_lowercase().starts_with("basic ");
             if !is_basic {
-                if self.entry_point == Some(EntryPoint::Xmail) {
+                if entry_point == Some(EntryPoint::Xmail) {
                     return Err(ApiError::unchanged(
                         ErrorCode::Unauthenticated,
                         "API tokens are unavailable on xMail",
@@ -668,7 +717,7 @@ impl AppState {
                         ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
                     })?;
 
-                if let Some(ep) = self.entry_point
+                if let Some(ep) = entry_point
                     && !entry_point_admits_principal(ep, rec.kind.as_str(), &rec.username)
                 {
                     return Err(ApiError::unchanged(
@@ -708,15 +757,12 @@ impl AppState {
 
         // 3. Session cookie authentication (Principal session, Mailbox session, or Team session).
         let secure_cookies = self.use_secure_cookies(headers, meta.is_tls, meta.cli_peer.is_some());
-        let session_token = extract_session_token_from_headers_with_secure(
-            headers,
-            self.entry_point,
-            secure_cookies,
-        )
-        .ok_or_else(|| {
-            ApiError::unchanged(ErrorCode::Unauthenticated, "authentication required")
-        })?;
-        let token_hash = session_token_hash(&session_token, self.entry_point);
+        let session_token =
+            extract_session_token_from_headers_with_secure(headers, entry_point, secure_cookies)
+                .ok_or_else(|| {
+                    ApiError::unchanged(ErrorCode::Unauthenticated, "authentication required")
+                })?;
+        let token_hash = session_token_hash(&session_token, entry_point);
         let limits = self.session_limits_sync();
 
         let db_c = db.clone();
@@ -758,7 +804,7 @@ impl AppState {
                     ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
                 })?;
 
-            if let Some(ep) = self.entry_point
+            if let Some(ep) = entry_point
                 && !entry_point_admits_principal(ep, rec.kind.as_str(), &rec.username)
             {
                 return Err(ApiError::unchanged(
@@ -837,7 +883,7 @@ impl AppState {
                 Some(&session_token),
                 headers,
                 self.server_secret(),
-                self.entry_point,
+                entry_point,
                 opts,
             )?;
 
@@ -900,7 +946,7 @@ impl AppState {
         }
 
         // 4. Fallback: Team session on xPanel.
-        if self.entry_point.is_some() && self.entry_point != Some(EntryPoint::Xpanel) {
+        if entry_point.is_some() && entry_point != Some(EntryPoint::Xpanel) {
             return Err(ApiError::unchanged(
                 ErrorCode::Unauthenticated,
                 "authentication required",
@@ -980,7 +1026,7 @@ impl AppState {
             Some(&session_token),
             headers,
             self.server_secret(),
-            self.entry_point,
+            entry_point,
             opts,
         )?;
         if opts.touch_session {
@@ -1015,7 +1061,7 @@ impl AppState {
         &self,
         peer: &cli_socket::CliPeer,
     ) -> std::result::Result<CallerContext, ApiError> {
-        let ep = self.entry_point.ok_or_else(|| {
+        let ep = self.entry_point().ok_or_else(|| {
             ApiError::unchanged(
                 ErrorCode::Forbidden,
                 "the command-line API is unavailable on this entry point",
@@ -1555,7 +1601,7 @@ impl AppState {
                 "mailbox principals cannot read panel catalog",
             ));
         }
-        let mut items = self.catalog.tools.clone();
+        let mut items = self.catalog.catalog_list();
 
         if let Some(ref team) = caller.team {
             items.retain(|t| {
@@ -1565,7 +1611,7 @@ impl AppState {
                 let root_only = t.get("rootOnly").and_then(Value::as_bool).unwrap_or(false);
                 surface == "xpanel" && !root_only && team_roles_allow_tool(&team.roles, id, grp)
             });
-        } else if let Some(ep) = self.entry_point {
+        } else if let Some(ep) = self.entry_point() {
             let want_surface = entry_point_name(ep);
             items.retain(|t| t.get("surface").and_then(Value::as_str) == Some(want_surface));
         }
@@ -9013,7 +9059,7 @@ async fn inject_meta_and_security_headers(
         });
     }
 
-    if let Some(ep) = state.entry_point
+    if let Some(ep) = state.entry_point()
         && path_str != "/api/health"
         && path_str != "/api/internal/ingress-gate"
     {
@@ -9056,14 +9102,93 @@ async fn inject_meta_and_security_headers(
     resp
 }
 
+#[derive(Clone)]
+struct EntryPointService<S> {
+    inner: S,
+    entry_point: EntryPoint,
+}
+
+impl<S, Req> tower::Service<Req> for EntryPointService<S>
+where
+    S: tower::Service<Req> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+    Req: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<Self::Response, Self::Error>>
+                + Send,
+        >,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Req) -> Self::Future {
+        let mut svc = self.inner.clone();
+        std::mem::swap(&mut self.inner, &mut svc);
+        let ep = self.entry_point;
+        Box::pin(LISTENER_ENTRY_POINT.scope(ep, async move { svc.call(req).await }))
+    }
+}
+
+#[derive(Clone)]
+struct EntryPointMakeService<M> {
+    inner: M,
+    entry_point: EntryPoint,
+}
+
+impl<M, T> tower::Service<T> for EntryPointMakeService<M>
+where
+    M: tower::Service<T>,
+    M::Future: Send + 'static,
+    M::Response: Send + 'static,
+    M::Error: Send + 'static,
+{
+    type Response = EntryPointService<M::Response>;
+    type Error = M::Error;
+    type Future = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<Self::Response, Self::Error>>
+                + Send,
+        >,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, target: T) -> Self::Future {
+        let fut = self.inner.call(target);
+        let ep = self.entry_point;
+        Box::pin(async move {
+            let svc = fut.await?;
+            Ok(EntryPointService {
+                inner: svc,
+                entry_point: ep,
+            })
+        })
+    }
+}
+
 pub fn build_router(state: AppState) -> Router {
-    routes::router()
+    let inner = routes::router().with_state(state.clone());
+    Router::new()
+        .fallback_service(inner)
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            state,
             inject_meta_and_security_headers,
         ))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES))
-        .with_state(state)
 }
 
 pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
@@ -9184,6 +9309,10 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     db.migrate()?;
     xpanel_db::repos::official_references::initialize_operational_metadata(&db)?;
     db.mark_migrations_completed();
+    let _ = db.with_conn(|conn| {
+        let _ = conn.execute_batch("PRAGMA shrink_memory;");
+        Ok(())
+    });
     let store = Arc::new(StateStore::new(StateStoreConfig {
         root: config.state_root.clone(),
         state_gid: None,
@@ -9208,6 +9337,23 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         .clone()
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
 
+    let shared_make_svc =
+        build_router(base_state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let cli_svc = if config.enable_cli_sockets {
+        use tower::ServiceExt as _;
+        Some(
+            match shared_make_svc
+                .clone()
+                .oneshot(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+            {
+                Ok(svc) => svc,
+                Err(infallible) => match infallible {},
+            },
+        )
+    } else {
+        None
+    };
     let mut seen_ports = HashSet::new();
     let mut handles = Vec::new();
     for binding in &config.listeners {
@@ -9217,10 +9363,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
                 "duplicate listener port in configuration",
             ));
         }
-        let listener_state = base_state.with_entry_point(binding.entry_point);
-        let router = build_router(listener_state.clone());
 
-        if config.enable_cli_sockets
+        if let Some(ref cli_router) = cli_svc
             && matches!(binding.entry_point, EntryPoint::Xpanel | EntryPoint::Xwhm)
         {
             let origin = binding
@@ -9231,7 +9375,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
                 binding.entry_point,
                 config.cli_socket_dir.clone(),
                 origin,
-                router.clone(),
+                cli_router.clone(),
                 shutdown_rx.clone(),
             )
             .await?;
@@ -9253,9 +9397,14 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
             addr = %binding.addr,
             "xpanel-api HTTP listener ready"
         );
+        let make_svc = shared_make_svc.clone();
+        let entry_point = binding.entry_point;
         let mut rx = shutdown_rx.clone();
         handles.push(tokio::spawn(async move {
-            let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+            let svc = EntryPointMakeService {
+                inner: make_svc,
+                entry_point,
+            };
             let _ = axum::serve(listener, svc)
                 .with_graceful_shutdown(async move {
                     let _ = rx.changed().await;
@@ -9263,6 +9412,34 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
                 .await;
         }));
     }
+    drop(cli_svc);
+    drop(shared_make_svc);
+
+    // SAFETY: Return freed startup heap pages back to the OS promptly.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    let mut trim_rx = shutdown_rx.clone();
+    handles.push(tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    // SAFETY: Periodically release idle allocator pages back to the OS.
+                    unsafe {
+                        libc::malloc_trim(0);
+                    }
+                }
+                _ = trim_rx.changed() => {
+                    if *trim_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    }));
 
     #[cfg(unix)]
     {

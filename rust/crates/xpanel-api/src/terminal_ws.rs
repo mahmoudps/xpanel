@@ -475,9 +475,17 @@ async fn handle_terminal_ws_upgrade_inner(
             .into_response();
     };
 
+    let ep = state.entry_point();
     ws.max_message_size(TERMINAL_MAX_FRAME_BYTES)
         .max_frame_size(TERMINAL_MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| run_terminal_ws(socket, state, headers, meta, identity, origin))
+        .on_upgrade(move |socket| async move {
+            let fut = run_terminal_ws(socket, state, headers, meta, identity, origin);
+            if let Some(ep) = ep {
+                crate::LISTENER_ENTRY_POINT.scope(ep, fut).await;
+            } else {
+                fut.await;
+            }
+        })
 }
 
 async fn authenticate_terminal_identity(
@@ -513,7 +521,7 @@ async fn authenticate_terminal_identity(
     {
         return None;
     }
-    if let Some(ep) = state.entry_point
+    if let Some(ep) = state.entry_point()
         && !entry_point_admits_principal(ep, caller.kind_str(), caller.username())
     {
         return None;

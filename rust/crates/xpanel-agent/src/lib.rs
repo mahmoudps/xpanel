@@ -333,6 +333,31 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }
     });
 
+    // Background heap trim loop to return transient allocations back to Linux
+    let mut trim_shutdown = shutdown_rx.clone();
+    let trim_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(15),
+        );
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    // SAFETY: Periodic glibc heap trim frees unused pages back to the kernel.
+                    unsafe {
+                        libc::malloc_trim(0);
+                    }
+                }
+                _ = trim_shutdown.changed() => {
+                    if *trim_shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     // OS shutdown signals (SIGINT / SIGTERM)
     let sig_tx = shutdown_tx.clone();
     tokio::spawn(async move {
@@ -342,6 +367,10 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     });
 
     let router = build_router(state);
+    // SAFETY: Trim startup/DB migration allocations before serving requests.
+    unsafe {
+        libc::malloc_trim(0);
+    }
     let serve_res = serve_unix_listener(
         &config.socket_path,
         socket_gid,
@@ -355,6 +384,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     terminal.close_all().await;
     let _ = metrics_task.await;
     let _ = term_task.await;
+    let _ = trim_task.await;
     drop(_participant_handle);
     serve_res
 }
@@ -384,12 +414,18 @@ async fn try_enter_writer_async(
     }
 }
 
+pub(crate) fn allow_dev_os_override_permitted(euid: u32, env_val: Option<&str>) -> bool {
+    euid != 0 && env_val == Some("1")
+}
+
 fn detect_supported_os() -> Result<SupportedOs> {
     match xpanel_os::os_release::read_os_release() {
         Ok(rel) => match DefaultOsDetector.classify_release(&rel) {
             Ok(os) => Ok(os),
             Err(err) => {
-                if std::env::var("XPANEL_ALLOW_DEV_OS").as_deref() == Ok("1") {
+                let euid = unsafe { libc::geteuid() };
+                let allow_dev_os = std::env::var("XPANEL_ALLOW_DEV_OS").ok();
+                if allow_dev_os_override_permitted(euid, allow_dev_os.as_deref()) {
                     tracing::warn!(error = %err, "allowing non-matrix OS due to XPANEL_ALLOW_DEV_OS=1");
                     Ok(SupportedOs {
                         family: OsFamily::Debian,
@@ -484,5 +520,20 @@ async fn wait_for_shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allow_dev_os_override_permitted;
+
+    #[test]
+    fn dev_os_override_denied_for_root_and_requires_explicit_one() {
+        assert!(!allow_dev_os_override_permitted(0, Some("1")));
+        assert!(!allow_dev_os_override_permitted(0, None));
+        assert!(!allow_dev_os_override_permitted(1000, None));
+        assert!(!allow_dev_os_override_permitted(1000, Some("0")));
+        assert!(!allow_dev_os_override_permitted(1000, Some("true")));
+        assert!(allow_dev_os_override_permitted(1000, Some("1")));
     }
 }

@@ -1,8 +1,6 @@
 //! CLI UNIX domain socket listeners (`/run/xpanel-api/{xuapi,xwhmapi}.sock`)
-//! supporting `SO_PEERCRED` peer UID resolution and `x-xpanel-act-as`
-//! (`apps/api/src/cli-api/socket.ts`).
+//! supporting `SO_PEERCRED` peer UID resolution and `x-xpanel-act-as`.
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use hyper::server::conn::http1;
@@ -124,13 +122,21 @@ pub fn read_socket_peer_cred(stream: &UnixStream) -> Result<KernelPeerCredential
     })
 }
 
-pub async fn spawn_cli_socket_listener(
+pub async fn spawn_cli_socket_listener<S>(
     entry_point: EntryPoint,
     socket_dir: PathBuf,
     origin: String,
-    router: Router,
+    router: S,
     mut shutdown: watch::Receiver<bool>,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>, Error = std::convert::Infallible>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send + 'static,
+{
     let Some(command) = cli_command_for(entry_point) else {
         return Ok(());
     };
@@ -207,7 +213,12 @@ pub async fn spawn_cli_socket_listener(
                             let uid_map = uid_map.clone();
                             let origin = origin_clone.clone();
                             async move {
-                                handle_cli_http(req, router, cred.uid, &origin, uid_map).await
+                                crate::LISTENER_ENTRY_POINT
+                                    .scope(
+                                        entry_point,
+                                        handle_cli_http(req, router, cred.uid, &origin, uid_map),
+                                    )
+                                    .await
                             }
                         });
                         let _ = http1::Builder::new()
@@ -226,13 +237,19 @@ pub async fn spawn_cli_socket_listener(
     Ok(())
 }
 
-async fn handle_cli_http(
+async fn handle_cli_http<S>(
     req: hyper::Request<hyper::body::Incoming>,
-    router: Router,
+    router: S,
     uid: u32,
     origin: &str,
     in_flight: Arc<Mutex<HashMap<u32, usize>>>,
-) -> std::result::Result<Response<Body>, std::convert::Infallible> {
+) -> std::result::Result<Response<Body>, std::convert::Infallible>
+where
+    S: tower::Service<Request<Body>, Response = Response<Body>, Error = std::convert::Infallible>
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+{
     let path_and_query = req
         .uri()
         .path_and_query()
@@ -422,6 +439,7 @@ fn cli_problem(status: StatusCode, code: &str, detail: &str) -> Response<Body> {
 mod tests {
     use super::*;
     use axum::Json;
+    use axum::Router;
     use axum::routing::get;
     use serde_json::json;
 

@@ -663,7 +663,12 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/transfers/source/accounts/{username}/package/{id}/{artifact}",
             get(transfers_source_package_artifact_handler),
-        )
+        );
+    let buffered_inner = buffered_routes
+        .fallback(fallback_not_found)
+        .with_state(state.clone());
+    let buffered = Router::new()
+        .fallback_service(buffered_inner)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             writer_admission_middleware,
@@ -685,10 +690,8 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(host_container_log_stream_handler),
         );
 
-    Router::new()
-        .merge(buffered_routes)
-        .merge(streaming_routes)
-        .fallback(fallback_not_found)
+    streaming_routes
+        .fallback_service(buffered)
         .with_state(state)
 }
 

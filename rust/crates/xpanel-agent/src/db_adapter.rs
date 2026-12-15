@@ -44,6 +44,7 @@ impl SqliteAgentDb {
         apply_sqlite_memory_pragmas(&db)?;
         let _ = db.migrate()?;
         let _ = official_references::initialize_operational_metadata(&db)?;
+        shrink_sqlite_memory(&db);
         sync_sqlite_sidecar_permissions(db_path, sidecar_owner);
         let audit_log_path = std::env::var("XPANEL_AUDIT_LOG_PATH")
             .ok()
@@ -745,7 +746,7 @@ impl AgentDbPort for SqliteAgentDb {
 
 fn apply_sqlite_memory_pragmas(db: &Db) -> Result<()> {
     db.with_conn(|conn| {
-        conn.execute_batch("PRAGMA cache_size = -1024; PRAGMA mmap_size = 0;")
+        conn.execute_batch("PRAGMA cache_size = -1024; PRAGMA mmap_size = 0; PRAGMA shrink_memory;")
             .map_err(|e| {
                 xpanel_err(
                     ErrorCode::PreconditionFailed,
@@ -753,6 +754,17 @@ fn apply_sqlite_memory_pragmas(db: &Db) -> Result<()> {
                 )
             })
     })
+}
+
+fn shrink_sqlite_memory(db: &Db) {
+    let _ = db.with_conn(|conn| {
+        conn.execute_batch("PRAGMA shrink_memory;").map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("failed shrinking SQLite memory: {e}"),
+            )
+        })
+    });
 }
 
 #[cfg(test)]

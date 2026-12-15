@@ -14,13 +14,17 @@ fn first_non_empty_env(names: &[&str]) -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
-    // SAFETY: Configure glibc malloc arenas and trim threshold before spawning threads.
+    // SAFETY: Configure glibc malloc arenas, mmap threshold, and trim threshold before spawning threads.
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 16 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 16 * 1024);
     }
     tracing_subscriber::fmt::init();
     let runtime = match tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(16)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
+        .thread_stack_size(512 * 1024)
         .enable_all()
         .build()
     {

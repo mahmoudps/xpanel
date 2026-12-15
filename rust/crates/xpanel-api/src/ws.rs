@@ -628,10 +628,16 @@ async fn handle_ws_upgrade_inner(
         }
     };
 
+    let ep = state.entry_point();
     ws.max_message_size(WS_MAX_FRAME_BYTES)
         .max_frame_size(WS_MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| {
-            run_ws_session(socket, state, headers, meta, query, initial_subscriber)
+        .on_upgrade(move |socket| async move {
+            let fut = run_ws_session(socket, state, headers, meta, query, initial_subscriber);
+            if let Some(ep) = ep {
+                crate::LISTENER_ENTRY_POINT.scope(ep, fut).await;
+            } else {
+                fut.await;
+            }
         })
 }
 
@@ -655,7 +661,7 @@ async fn authenticate_ws_subscriber(
     }
     if state.config.require_secure_cookies
         && !state.is_verified_https_with_meta(headers, meta.is_tls, meta.cli_peer.is_some())
-        && (state.entry_point.is_some()
+        && (state.entry_point().is_some()
             || (!state.config.secure_cookies && !headers.contains_key("authorization")))
     {
         return Ok(None);
@@ -690,7 +696,7 @@ async fn authenticate_ws_subscriber(
     let mailbox_identity = caller.is_mailbox
         || (caller.kind_str() == "user" && is_mailbox_principal_username(caller.username()));
 
-    if mailbox_identity || state.entry_point == Some(xpanel_core::EntryPoint::Xmail) {
+    if mailbox_identity || state.entry_point() == Some(xpanel_core::EntryPoint::Xmail) {
         let mailbox = caller
             .mailbox
             .clone()

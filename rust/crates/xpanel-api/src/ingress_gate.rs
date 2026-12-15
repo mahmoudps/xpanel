@@ -487,7 +487,7 @@ async fn handle_ingress_gate(state: &AppState, headers: &HeaderMap) -> Result<Re
     {
         return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
     }
-    if state.entry_point.is_some()
+    if state.entry_point().is_some()
         && state.config.require_secure_cookies
         && !state.is_verified_https(headers)
     {

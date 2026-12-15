@@ -3200,8 +3200,8 @@ pub const DEFAULT_MFA_RUNTIME_POLICY: MfaRuntimePolicy = MfaRuntimePolicy {
     mode: MfaRuntimeMode::Optional,
 };
 
-pub fn resolve_mfa_runtime_policy(node_environment: Option<&str>) -> MfaRuntimePolicy {
-    if node_environment == Some("development") {
+pub fn resolve_mfa_runtime_policy(runtime_environment: Option<&str>) -> MfaRuntimePolicy {
+    if runtime_environment == Some("development") {
         MfaRuntimePolicy {
             mode: MfaRuntimeMode::Disabled,
         }

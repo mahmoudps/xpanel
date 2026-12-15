@@ -41,6 +41,143 @@ function checkTokenKeys(obj, prefix, findings) {
   }
 }
 
+function tokenKeyToCssVar(key) {
+  return `--${key
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([a-zA-Z])([0-9]+)/g, '$1-$2')
+    .toLowerCase()}`
+}
+
+function parseCssCustomPropsByBlock(cssText) {
+  const blocks = new Map()
+  const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+  let depth = 0
+  let headerStart = 0
+  let bodyStart = -1
+  let currentSelector = ''
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i]
+    if (depth === 0 && ch === ';') {
+      headerStart = i + 1
+    } else if (ch === '{') {
+      if (depth === 0) {
+        currentSelector = clean.slice(headerStart, i).trim().replace(/\s+/g, ' ')
+        bodyStart = i + 1
+      }
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0 && bodyStart >= 0) {
+        if (currentSelector && !currentSelector.startsWith('@')) {
+          const body = clean.slice(bodyStart, i)
+          let props = blocks.get(currentSelector)
+          if (!props) {
+            props = new Map()
+            blocks.set(currentSelector, props)
+          }
+          for (const propMatch of body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+            props.set(propMatch[1].trim(), propMatch[2].trim().replace(/\s+/g, ' '))
+          }
+        }
+        headerStart = i + 1
+        bodyStart = -1
+        currentSelector = ''
+      }
+    }
+  }
+  return blocks
+}
+
+function normalizeCssValue(val) {
+  return String(val).trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function verifyTokensCssParity(tokens, cssText, findings) {
+  const blocks = parseCssCustomPropsByBlock(cssText)
+  const expectedSections = [
+    {
+      selectorMatchers: [':root'],
+      label: ':root (light)',
+      entries: {
+        ...(tokens.colors?.light ?? {}),
+        ...(tokens.colors?.nav?.workspaceLight ?? {}),
+        ...(tokens.colors?.effects?.lightShadow ? { shadow: tokens.colors.effects.lightShadow } : {}),
+        ...(tokens.colors?.effects?.lightScrim ? { scrim: tokens.colors.effects.lightScrim } : {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-theme="dark"]', '[data-theme="dark"]'],
+      label: '[data-theme="dark"]',
+      entries: {
+        ...(tokens.colors?.dark ?? {}),
+        ...(tokens.colors?.nav?.dark ?? {}),
+        ...(tokens.colors?.effects?.darkShadow ? { shadow: tokens.colors.effects.darkShadow } : {}),
+        ...(tokens.colors?.effects?.darkScrim ? { scrim: tokens.colors.effects.darkScrim } : {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-surface="xwhm"]:not([data-theme="dark"])', '[data-surface="xwhm"]'],
+      label: '[data-surface="xwhm"]',
+      entries: {
+        ...(tokens.colors?.surfaces?.xwhmLight ?? {}),
+        ...(tokens.colors?.nav?.xwhmLight ?? {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-surface="xmail"]:not([data-theme="dark"])', '[data-surface="xmail"]'],
+      label: '[data-surface="xmail"]',
+      entries: {
+        focus: tokens.colors?.light?.focus,
+        accent: tokens.colors?.light?.accent,
+        accentFill: tokens.colors?.light?.accentFill,
+        accentFillHover: tokens.colors?.light?.accentFillHover,
+        accentSoft: tokens.colors?.light?.accentSoft,
+        accentLine: tokens.colors?.light?.accentLine,
+        ...(tokens.colors?.nav?.workspaceLight ?? {}),
+      },
+    },
+    {
+      selectorMatchers: ['html[data-theme="dark"][data-surface="xwhm"]', '[data-theme="dark"][data-surface="xwhm"]'],
+      label: '[data-theme="dark"][data-surface="xwhm"]',
+      entries: {
+        ...(tokens.colors?.surfaces?.xwhmDark ?? {}),
+        ...(tokens.colors?.nav?.xwhmDark ?? {}),
+      },
+    },
+  ]
+
+  for (const section of expectedSections) {
+    const matchedSelector = section.selectorMatchers.find(sel => blocks.has(sel))
+    if (!matchedSelector) {
+      findings.violations.push({
+        gate: 'G6',
+        file: 'apps/ui/src/tokens/tokens.css',
+        detail: `Missing CSS token block for ${section.label}`,
+      })
+      continue
+    }
+    const cssProps = blocks.get(matchedSelector)
+    for (const [key, expectedValue] of Object.entries(section.entries)) {
+      if (expectedValue === undefined) continue
+      const cssVar = tokenKeyToCssVar(key)
+      const actualValue = cssProps.get(cssVar)
+      if (actualValue === undefined) {
+        findings.violations.push({
+          gate: 'G6',
+          file: 'apps/ui/src/tokens/tokens.css',
+          detail: `Missing CSS custom property ${cssVar} in ${section.label}`,
+        })
+      } else if (normalizeCssValue(actualValue) !== normalizeCssValue(expectedValue)) {
+        findings.violations.push({
+          gate: 'G6',
+          file: 'apps/ui/src/tokens/tokens.css',
+          detail: `Token parity mismatch for ${cssVar} in ${section.label}: tokens.json="${expectedValue}" vs tokens.css="${actualValue}"`,
+        })
+      }
+    }
+  }
+}
+
 function stripComments(source) {
   return source.replace(
     /`(?:\\[\s\S]|[^`\\])*`|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g,
@@ -181,6 +318,11 @@ export function scanStaticDesignCompliance(options = {}) {
 
   if (!validScales) {
     findings.violations.push({ gate: 'G6', file: 'apps/ui/src/tokens/tokens.json', detail: 'Token scales or semantic color cap violated' })
+  }
+
+  const tokensCssPath = resolve(root, 'apps/ui/src/tokens/tokens.css')
+  if (existsSync(tokensCssPath)) {
+    verifyTokensCssParity(tokens, readFileSync(tokensCssPath, 'utf8'), findings)
   }
 
   if (scope === 'strict') {
