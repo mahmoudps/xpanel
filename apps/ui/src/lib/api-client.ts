@@ -1,0 +1,191 @@
+export interface ApiFieldError {
+  readonly field: string
+  readonly code?: string
+  readonly message?: string
+}
+
+export interface ApiErrorDetail {
+  readonly code?: string
+  readonly error?: string
+  readonly message?: string
+  readonly unknownOutcome?: boolean
+  readonly verificationRequired?: boolean
+  readonly stateChanged?: boolean
+  readonly mfaRequired?: boolean
+  readonly lockedOut?: boolean
+  readonly lockedUntil?: string
+  readonly reason?: string
+  readonly fields?: readonly ApiFieldError[]
+}
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly unknownOutcome: boolean
+  readonly verificationRequired: boolean
+  readonly stateChanged: boolean
+  readonly mfaRequired: boolean
+  readonly lockedOut: boolean
+  readonly lockedUntil: string | null
+  readonly reason: string | null
+  readonly fields: readonly ApiFieldError[]
+
+  constructor(status: number, message: string, detail: ApiErrorDetail = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = detail.code ?? detail.error ?? `HTTP_${status}`
+    this.unknownOutcome = detail.unknownOutcome === true || status === 503
+    this.verificationRequired = detail.verificationRequired === true
+    this.stateChanged = detail.stateChanged === true
+    this.mfaRequired = detail.mfaRequired === true
+    this.lockedOut = detail.lockedOut === true
+    this.lockedUntil = typeof detail.lockedUntil === 'string' ? detail.lockedUntil : null
+    this.reason = typeof detail.reason === 'string' ? detail.reason : null
+    this.fields = Array.isArray(detail.fields) ? detail.fields : []
+  }
+}
+
+let csrfToken: string | null = null
+let unauthorizedListener: (() => void) | null = null
+let listenerMismatchListener: ((message: string) => void) | null = null
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token
+}
+
+export function getCsrfToken(): string | null {
+  return csrfToken
+}
+
+export function onUnauthorizedSession(listener: () => void): () => void {
+  unauthorizedListener = listener
+  return () => {
+    if (unauthorizedListener === listener) unauthorizedListener = null
+  }
+}
+
+export function onListenerMismatch(listener: (message: string) => void): () => void {
+  listenerMismatchListener = listener
+  return () => {
+    if (listenerMismatchListener === listener) listenerMismatchListener = null
+  }
+}
+
+export interface ApiRequestOptions {
+  readonly method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  readonly body?: unknown
+  readonly signal?: AbortSignal
+  readonly headers?: Readonly<Record<string, string>>
+  /** Set true on passive auth bootstrap probes so 401 does not trigger session-expired redirect. */
+  readonly silentAuth?: boolean
+}
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+async function parseErrorBody(response: Response): Promise<ApiErrorDetail> {
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json') && !contentType.includes('application/problem+json')) {
+    return {}
+  }
+  try {
+    const data: unknown = await response.json()
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      return data as ApiErrorDetail
+    }
+  } catch {
+    return {}
+  }
+  return {}
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const method = options.method ?? 'GET'
+  const isMutation = MUTATING_METHODS.has(method)
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(options.headers ?? {}),
+  }
+
+  let bodyPayload: BodyInit | undefined
+  if (options.body !== undefined) {
+    if (options.body instanceof FormData || typeof options.body === 'string' || options.body instanceof Blob) {
+      bodyPayload = options.body
+    } else {
+      headers['Content-Type'] = 'application/json'
+      bodyPayload = JSON.stringify(options.body)
+    }
+  }
+
+  if (isMutation && csrfToken) {
+    headers['X-XPanel-CSRF'] = csrfToken
+  }
+
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: bodyPayload,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: options.signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw error
+    }
+    throw new ApiError(0, 'Network connection interrupted before verification completed.', {
+      code: 'NETWORK_ERROR',
+      unknownOutcome: isMutation,
+      verificationRequired: isMutation,
+    })
+  }
+
+  if (!response.ok) {
+    const detail = await parseErrorBody(response)
+    const message = detail.message || response.statusText || `Request failed (${response.status})`
+
+    if (response.status === 401 && !options.silentAuth) {
+      unauthorizedListener?.()
+    }
+    if (response.status === 421) {
+      listenerMismatchListener?.(message)
+    }
+
+    throw new ApiError(response.status, message, detail)
+  }
+
+  if (response.status === 204) {
+    return undefined as T
+  }
+
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return (await response.text()) as unknown as T
+  }
+
+  const payload = (await response.json()) as T
+  if (payload && typeof payload === 'object' && 'csrfToken' in payload) {
+    const nextToken = (payload as { csrfToken?: unknown }).csrfToken
+    if (typeof nextToken === 'string' && nextToken.length > 0) {
+      csrfToken = nextToken
+    }
+  }
+  return payload
+}
+
+export const apiGet = <T>(path: string, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
+  apiRequest<T>(path, { ...opts, method: 'GET' })
+
+export const apiPost = <T>(path: string, body?: unknown, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
+  apiRequest<T>(path, { ...opts, method: 'POST', body })
+
+export const apiPut = <T>(path: string, body?: unknown, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
+  apiRequest<T>(path, { ...opts, method: 'PUT', body })
+
+export const apiPatch = <T>(path: string, body?: unknown, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
+  apiRequest<T>(path, { ...opts, method: 'PATCH', body })
+
+export const apiDelete = <T>(path: string, body?: unknown, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
+  apiRequest<T>(path, { ...opts, method: 'DELETE', body })

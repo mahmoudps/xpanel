@@ -1,0 +1,47 @@
+import type { ComponentType } from 'react'
+import { AccountIsolationPage } from './AccountIsolationPage.tsx'
+import { AntivirusPage } from './AntivirusPage.tsx'
+import { ConfigHealthPage } from './ConfigHealthPage.tsx'
+import { DefaultIndexPage } from './DefaultIndexPage.tsx'
+import { DnsServerPage } from './DnsServerPage.tsx'
+import { FirewallPage } from './FirewallPage.tsx'
+import { FloodProtectionPage } from './FloodProtectionPage.tsx'
+import { FtpLogAnalysisPage } from './FtpLogAnalysisPage.tsx'
+import { FtpServerPage } from './FtpServerPage.tsx'
+import { IntrusionDetectionPage } from './IntrusionDetectionPage.tsx'
+import { NginxProxyPage } from './NginxProxyPage.tsx'
+import { PanelAccessPage } from './PanelAccessPage.tsx'
+import { SecurityAdvisorPage } from './SecurityAdvisorPage.tsx'
+import { ServiceCertificatesPage } from './ServiceCertificatesPage.tsx'
+import { ServicesPage } from './ServicesPage.tsx'
+import { SignInPage } from './SignInPage.tsx'
+import { SshPage } from './SshPage.tsx'
+import type { WorkspacePageProps } from './types.ts'
+import { WafPage } from './WafPage.tsx'
+import { WebServerPage } from './WebServerPage.tsx'
+
+export type { WorkspacePageProps } from './types.ts'
+
+export const whmServiceSecurityPages: Record<string, ComponentType<WorkspacePageProps>> = {
+  // Services (9)
+  services: ServicesPage,
+  'web-server': WebServerPage,
+  'config-health': ConfigHealthPage,
+  'ftp-server': FtpServerPage,
+  'dns-server': DnsServerPage,
+  'service-certificates': ServiceCertificatesPage,
+  'ftp-log-analysis': FtpLogAnalysisPage,
+  'default-index': DefaultIndexPage,
+  'nginx-proxy': NginxProxyPage,
+  // Security (10)
+  'security-advisor': SecurityAdvisorPage,
+  firewall: FirewallPage,
+  'intrusion-detection': IntrusionDetectionPage,
+  'flood-protection': FloodProtectionPage,
+  waf: WafPage,
+  'account-isolation': AccountIsolationPage,
+  antivirus: AntivirusPage,
+  ssh: SshPage,
+  'panel-access': PanelAccessPage,
+  'sign-in': SignInPage,
+}

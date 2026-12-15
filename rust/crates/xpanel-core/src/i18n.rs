@@ -1,0 +1,1205 @@
+//! Bilingual (`en` / `ar`) i18n runtime, GNU gettext PO parser/validator,
+//! and ICU MessageFormat parser & formatter with CLDR plural rules and ASCII-digit enforcement.
+
+use crate::display::normalize_ascii_digits;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+pub const CONTEXT_SEPARATOR: char = '\u{0004}';
+pub const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+const REPORTED_PROBLEMS: usize = 20;
+
+const EMBEDDED_BACKEND_AR_JSON: &str = include_str!("backend_ar.json");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocaleDirection {
+    Ltr,
+    Rtl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Locale {
+    En,
+    Ar,
+}
+
+impl Locale {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Ar => "ar",
+        }
+    }
+
+    pub const fn dir(self) -> LocaleDirection {
+        match self {
+            Self::En => LocaleDirection::Ltr,
+            Self::Ar => LocaleDirection::Rtl,
+        }
+    }
+
+    pub const fn info(self) -> &'static LocaleInfo {
+        match self {
+            Self::En => &LOCALES[0],
+            Self::Ar => &LOCALES[1],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocaleInfo {
+    pub tag: &'static str,
+    pub name: &'static str,
+    pub native_name: &'static str,
+    pub dir: LocaleDirection,
+    pub script: &'static str,
+}
+
+pub const LOCALES: [LocaleInfo; 2] = [
+    LocaleInfo {
+        tag: "en",
+        name: "English",
+        native_name: "English",
+        dir: LocaleDirection::Ltr,
+        script: "Latn",
+    },
+    LocaleInfo {
+        tag: "ar",
+        name: "Arabic",
+        native_name: "العربية",
+        dir: LocaleDirection::Rtl,
+        script: "Arab",
+    },
+];
+
+pub const SOURCE_LOCALE: Locale = Locale::En;
+
+/// RFC 4647 section 3.4 lookup: longest supported prefix of a language range.
+pub fn lookup_locale(range: &str) -> Option<Locale> {
+    let mut candidate = range.trim().to_ascii_lowercase();
+    while !candidate.is_empty() {
+        match candidate.as_str() {
+            "en" => return Some(Locale::En),
+            "ar" => return Some(Locale::Ar),
+            _ => {}
+        }
+        let cut = candidate.rfind('-')?;
+        candidate.truncate(cut);
+        // A trailing singleton (such as "x" or "u") never stands alone.
+        let bytes = candidate.as_bytes();
+        if bytes.len() >= 2
+            && bytes[bytes.len() - 2] == b'-'
+            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        {
+            candidate.truncate(bytes.len() - 2);
+        }
+    }
+    None
+}
+
+/// Parses an `Accept-Language` header into ranges ordered by descending quality (RFC 9110 §12.5.4).
+pub fn parse_accept_language(header: Option<&str>) -> Vec<String> {
+    let Some(raw) = header else {
+        return Vec::new();
+    };
+    #[derive(Clone)]
+    struct Item {
+        range: String,
+        quality: f64,
+        index: usize,
+    }
+    let mut items: Vec<Item> = raw
+        .split(',')
+        .enumerate()
+        .filter_map(|(index, part)| {
+            let mut segments = part.trim().split(';');
+            let range = segments.next().unwrap_or("").trim().to_string();
+            if range.is_empty() || range == "*" {
+                return None;
+            }
+            let mut quality = 1.0f64;
+            for param in segments {
+                let p = param.trim();
+                if p.len() >= 2 && p[..2].eq_ignore_ascii_case("q=") {
+                    quality = p[2..].parse::<f64>().unwrap_or(0.0);
+                    if !quality.is_finite() {
+                        quality = 0.0;
+                    }
+                    break;
+                }
+            }
+            if quality <= 0.0 {
+                return None;
+            }
+            Some(Item {
+                range,
+                quality,
+                index,
+            })
+        })
+        .collect();
+
+    items.sort_by(|a, b| {
+        b.quality
+            .partial_cmp(&a.quality)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.index.cmp(&b.index))
+    });
+    items.into_iter().map(|i| i.range).collect()
+}
+
+pub fn negotiate_locale(requested: Option<&str>, accept_language: Option<&str>) -> Locale {
+    if let Some(req) = requested
+        && let Some(matched) = lookup_locale(req)
+    {
+        return matched;
+    }
+    for range in parse_accept_language(accept_language) {
+        if let Some(matched) = lookup_locale(&range) {
+            return matched;
+        }
+    }
+    SOURCE_LOCALE
+}
+
+pub fn catalog_key(id: &str, context: Option<&str>) -> String {
+    match context {
+        Some(ctx) if !ctx.is_empty() => format!("{ctx}{CONTEXT_SEPARATOR}{id}"),
+        _ => id.to_string(),
+    }
+}
+
+pub fn msgctxt(context: &str, message: &str) -> String {
+    catalog_key(message, Some(context))
+}
+
+pub fn source_message(message: &str) -> &str {
+    match message.find(CONTEXT_SEPARATOR) {
+        Some(idx) => &message[idx + CONTEXT_SEPARATOR.len_utf8()..],
+        None => message,
+    }
+}
+
+// ---- PO Catalog Parser & Formatter ----------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoEntry {
+    pub context: Option<String>,
+    pub id: String,
+    pub translation: String,
+    pub comments: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoCatalog {
+    pub header: BTreeMap<String, String>,
+    pub entries: Vec<PoEntry>,
+}
+
+fn po_unescape(value: &str, line: usize) -> Result<String, String> {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let next = chars
+            .next()
+            .ok_or_else(|| format!("Trailing backslash in PO on line {line}"))?;
+        match next {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            other => return Err(format!("Invalid PO escape \\{other} on line {line}")),
+        }
+    }
+    Ok(out)
+}
+
+fn po_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn parse_po(text: &str) -> Result<PoCatalog, String> {
+    #[derive(Clone, Copy)]
+    enum Field {
+        Context,
+        Id,
+        Translation,
+    }
+
+    let keyword_re = Regex::new(r#"^(msgctxt|msgid|msgstr|msgid_plural|msgstr\[\d+\])\s+"(.*)"$"#)
+        .expect("valid po keyword regex");
+    let cont_re = Regex::new(r#"^"(.*)"$"#).expect("valid po cont regex");
+
+    let mut entries = Vec::new();
+    let mut header = BTreeMap::new();
+    let mut comments: Vec<String> = Vec::new();
+    let mut context: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut translation: Option<String> = None;
+    let mut field: Option<Field> = None;
+    let mut keys = BTreeSet::new();
+
+    let flush = |line: usize,
+                 comments: &mut Vec<String>,
+                 context: &mut Option<String>,
+                 id: &mut Option<String>,
+                 translation: &mut Option<String>,
+                 field: &mut Option<Field>,
+                 header: &mut BTreeMap<String, String>,
+                 entries: &mut Vec<PoEntry>,
+                 keys: &mut BTreeSet<String>|
+     -> Result<(), String> {
+        let Some(entry_id) = id.take() else {
+            if context.is_some() {
+                return Err(format!("PO msgctxt without msgid before line {line}"));
+            }
+            return Ok(());
+        };
+        let entry_translation = translation
+            .take()
+            .ok_or_else(|| format!("PO msgid without msgstr before line {line}"))?;
+        let entry_context = context.take();
+        let entry_comments = std::mem::take(comments);
+        *field = None;
+
+        if entry_id.is_empty() && entry_context.is_none() {
+            header.clear();
+            for row in entry_translation.split('\n').filter(|r| !r.is_empty()) {
+                if let Some(colon) = row.find(':') {
+                    header.insert(
+                        row[..colon].trim().to_string(),
+                        row[colon + 1..].trim().to_string(),
+                    );
+                }
+            }
+        } else {
+            let key = catalog_key(&entry_id, entry_context.as_deref());
+            if !keys.insert(key.clone()) {
+                return Err(format!("Duplicate PO message before line {line}: {key}"));
+            }
+            entries.push(PoEntry {
+                context: entry_context,
+                id: entry_id,
+                translation: entry_translation,
+                comments: entry_comments,
+            });
+        }
+        Ok(())
+    };
+
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    for (idx, raw) in lines.iter().enumerate() {
+        let number = idx + 1;
+        let line = raw.trim();
+        if line.is_empty() {
+            flush(
+                number,
+                &mut comments,
+                &mut context,
+                &mut id,
+                &mut translation,
+                &mut field,
+                &mut header,
+                &mut entries,
+                &mut keys,
+            )?;
+            continue;
+        }
+        if line.starts_with('#') {
+            if id.is_some() {
+                flush(
+                    number,
+                    &mut comments,
+                    &mut context,
+                    &mut id,
+                    &mut translation,
+                    &mut field,
+                    &mut header,
+                    &mut entries,
+                    &mut keys,
+                )?;
+            }
+            comments.push(line.to_string());
+            continue;
+        }
+        if let Some(caps) = keyword_re.captures(line) {
+            let name = &caps[1];
+            let value = &caps[2];
+            if name != "msgctxt" && name != "msgid" && name != "msgstr" {
+                return Err(format!(
+                    "PO {name} on line {number} is not supported; write plurals as ICU messages"
+                ));
+            }
+            if name != "msgstr" && id.is_some() {
+                flush(
+                    number,
+                    &mut comments,
+                    &mut context,
+                    &mut id,
+                    &mut translation,
+                    &mut field,
+                    &mut header,
+                    &mut entries,
+                    &mut keys,
+                )?;
+            }
+            let decoded = po_unescape(value, number)?;
+            match name {
+                "msgctxt" => {
+                    field = Some(Field::Context);
+                    context = Some(decoded);
+                }
+                "msgid" => {
+                    field = Some(Field::Id);
+                    id = Some(decoded);
+                }
+                "msgstr" => {
+                    field = Some(Field::Translation);
+                    translation = Some(decoded);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Some(caps) = cont_re.captures(line)
+            && let Some(active_field) = field
+        {
+            let decoded = po_unescape(&caps[1], number)?;
+            match active_field {
+                Field::Context => {
+                    let s = context.get_or_insert_with(String::new);
+                    s.push_str(&decoded);
+                }
+                Field::Id => {
+                    let s = id.get_or_insert_with(String::new);
+                    s.push_str(&decoded);
+                }
+                Field::Translation => {
+                    let s = translation.get_or_insert_with(String::new);
+                    s.push_str(&decoded);
+                }
+            }
+            continue;
+        }
+        return Err(format!("Invalid PO line {number}: {raw}"));
+    }
+
+    flush(
+        lines.len() + 1,
+        &mut comments,
+        &mut context,
+        &mut id,
+        &mut translation,
+        &mut field,
+        &mut header,
+        &mut entries,
+        &mut keys,
+    )?;
+
+    Ok(PoCatalog { header, entries })
+}
+
+pub fn format_po(catalog: &PoCatalog) -> String {
+    let mut blocks = Vec::with_capacity(catalog.entries.len() + 1);
+    let mut head = vec!["msgid \"\"".to_string(), "msgstr \"\"".to_string()];
+    for (name, value) in &catalog.header {
+        head.push(format!("\"{}\"", po_escape(&format!("{name}: {value}\n"))));
+    }
+    blocks.push(head.join("\n"));
+
+    for entry in &catalog.entries {
+        let mut lines = Vec::new();
+        for c in &entry.comments {
+            lines.push(c.clone());
+        }
+        if let Some(ctx) = &entry.context {
+            lines.push(format!("msgctxt \"{}\"", po_escape(ctx)));
+        }
+        lines.push(format!("msgid \"{}\"", po_escape(&entry.id)));
+        lines.push(format!("msgstr \"{}\"", po_escape(&entry.translation)));
+        blocks.push(lines.join("\n"));
+    }
+
+    let mut out = blocks.join("\n\n");
+    out.push('\n');
+    out
+}
+
+pub fn catalog_from_entries(entries: &[PoEntry]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for entry in entries {
+        if !entry.translation.is_empty() {
+            map.insert(
+                catalog_key(&entry.id, entry.context.as_deref()),
+                entry.translation.clone(),
+            );
+        }
+    }
+    map
+}
+
+// ---- ICU MessageFormat Subset ---------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MessageNode {
+    Text(String),
+    Arg(String),
+    Pound,
+    Plural {
+        name: String,
+        offset: i64,
+        options: BTreeMap<String, Vec<MessageNode>>,
+    },
+    Select {
+        name: String,
+        options: BTreeMap<String, Vec<MessageNode>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MessageValue {
+    Str(String),
+    Int(i64),
+    Float(f64),
+}
+
+impl MessageValue {
+    pub fn as_display_string(&self) -> String {
+        match self {
+            Self::Str(s) => s.clone(),
+            Self::Int(n) => n.to_string(),
+            Self::Float(f) => {
+                if !f.is_finite() {
+                    "0".to_string()
+                } else if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
+                    format!("{}", *f as i64)
+                } else {
+                    format!("{f}")
+                }
+            }
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Int(n) => Some(*n as f64),
+            Self::Float(f) => f.is_finite().then_some(*f),
+            Self::Str(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        }
+    }
+}
+
+impl From<&str> for MessageValue {
+    fn from(value: &str) -> Self {
+        Self::Str(value.to_string())
+    }
+}
+
+impl From<String> for MessageValue {
+    fn from(value: String) -> Self {
+        Self::Str(value)
+    }
+}
+
+impl From<i64> for MessageValue {
+    fn from(value: i64) -> Self {
+        Self::Int(value)
+    }
+}
+
+impl From<usize> for MessageValue {
+    fn from(value: usize) -> Self {
+        Self::Int(value as i64)
+    }
+}
+
+impl From<u64> for MessageValue {
+    fn from(value: u64) -> Self {
+        Self::Int(value as i64)
+    }
+}
+
+impl From<f64> for MessageValue {
+    fn from(value: f64) -> Self {
+        Self::Float(value)
+    }
+}
+
+struct MessageParser<'a> {
+    chars: Vec<char>,
+    index: usize,
+    source: &'a str,
+}
+
+impl<'a> MessageParser<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            chars: source.chars().collect(),
+            index: 0,
+            source,
+        }
+    }
+
+    fn err(&self, reason: &str) -> String {
+        format!(
+            "Invalid message at {}: {reason} in \"{}\"",
+            self.index, self.source
+        )
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.index).copied()
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(c) = self.peek() {
+            if c.is_whitespace() {
+                self.index += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn expect(&mut self, ch: char) -> Result<(), String> {
+        self.skip_space();
+        if self.peek() != Some(ch) {
+            return Err(self.err(&format!("expected {ch}")));
+        }
+        self.index += 1;
+        Ok(())
+    }
+
+    fn word(&mut self) -> Result<String, String> {
+        self.skip_space();
+        let start = self.index;
+        while let Some(c) = self.peek() {
+            if c.is_whitespace() || c == ',' || c == '{' || c == '}' {
+                break;
+            }
+            self.index += 1;
+        }
+        if self.index == start {
+            return Err(self.err("expected a name"));
+        }
+        Ok(self.chars[start..self.index].iter().collect())
+    }
+
+    fn quoted(&mut self, in_plural: bool) -> String {
+        let next = self.chars.get(self.index + 1).copied();
+        if next == Some('\'') {
+            self.index += 2;
+            return "'".to_string();
+        }
+        if next != Some('{') && next != Some('}') && !(in_plural && next == Some('#')) {
+            self.index += 1;
+            return "'".to_string();
+        }
+        let mut value = String::new();
+        self.index += 1;
+        while self.index < self.chars.len() {
+            let c = self.chars[self.index];
+            if c == '\'' {
+                if self.chars.get(self.index + 1).copied() == Some('\'') {
+                    value.push('\'');
+                    self.index += 2;
+                    continue;
+                }
+                self.index += 1;
+                return value;
+            }
+            value.push(c);
+            self.index += 1;
+        }
+        value
+    }
+
+    fn nodes(&mut self, nested: bool, in_plural: bool) -> Result<Vec<MessageNode>, String> {
+        let mut out = Vec::new();
+        let mut text = String::new();
+        while self.index < self.chars.len() {
+            let c = self.chars[self.index];
+            if c == '}' {
+                if !nested {
+                    return Err(self.err("unbalanced }"));
+                }
+                break;
+            }
+            if c == '{' {
+                if !text.is_empty() {
+                    out.push(MessageNode::Text(std::mem::take(&mut text)));
+                }
+                out.push(self.argument()?);
+                continue;
+            }
+            if c == '#' && in_plural {
+                if !text.is_empty() {
+                    out.push(MessageNode::Text(std::mem::take(&mut text)));
+                }
+                out.push(MessageNode::Pound);
+                self.index += 1;
+                continue;
+            }
+            if c == '\'' {
+                text.push_str(&self.quoted(in_plural));
+                continue;
+            }
+            text.push(c);
+            self.index += 1;
+        }
+        if !text.is_empty() {
+            out.push(MessageNode::Text(text));
+        }
+        Ok(out)
+    }
+
+    fn argument(&mut self) -> Result<MessageNode, String> {
+        self.expect('{')?;
+        let name = self.word()?;
+        self.skip_space();
+        if self.peek() == Some('}') {
+            self.index += 1;
+            return Ok(MessageNode::Arg(name));
+        }
+        self.expect(',')?;
+        let kind = self.word()?;
+        if kind != "plural" && kind != "select" {
+            return Err(self.err(&format!("unsupported type {kind}")));
+        }
+        self.expect(',')?;
+        let mut offset = 0i64;
+        let mut options = BTreeMap::new();
+        loop {
+            self.skip_space();
+            let Some(c) = self.peek() else {
+                return Err(self.err("unterminated argument"));
+            };
+            if c == '}' {
+                self.index += 1;
+                break;
+            }
+            let key = self.word()?;
+            if kind == "plural"
+                && let Some(raw_off) = key.strip_prefix("offset:")
+            {
+                offset = raw_off
+                    .parse::<i64>()
+                    .map_err(|_| self.err("invalid plural offset"))?;
+                continue;
+            }
+            self.expect('{')?;
+            let branch = self.nodes(true, kind == "plural")?;
+            self.expect('}')?;
+            options.insert(key, branch);
+        }
+        if !options.contains_key("other") {
+            return Err(self.err(&format!("{kind} needs an other option")));
+        }
+        if kind == "plural" {
+            Ok(MessageNode::Plural {
+                name,
+                offset,
+                options,
+            })
+        } else {
+            Ok(MessageNode::Select { name, options })
+        }
+    }
+}
+
+pub fn parse_message(source: &str) -> Result<Vec<MessageNode>, String> {
+    let mut parser = MessageParser::new(source);
+    let result = parser.nodes(false, false)?;
+    if parser.index < parser.chars.len() {
+        return Err(parser.err("unexpected }"));
+    }
+    Ok(result)
+}
+
+fn cldr_plural_category(locale: Locale, value: f64) -> &'static str {
+    let abs = value.abs();
+    if abs.fract() != 0.0 || !abs.is_finite() {
+        return "other";
+    }
+    let n = abs as u64;
+    match locale {
+        Locale::En => {
+            if n == 1 && value >= 0.0 {
+                "one"
+            } else {
+                "other"
+            }
+        }
+        Locale::Ar => {
+            if value < 0.0 {
+                return "other";
+            }
+            match n {
+                0 => "zero",
+                1 => "one",
+                2 => "two",
+                _ => {
+                    let mod100 = n % 100;
+                    if (3..=10).contains(&mod100) {
+                        "few"
+                    } else if (11..=99).contains(&mod100) {
+                        "many"
+                    } else {
+                        "other"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn format_count(count: f64) -> String {
+    if !count.is_finite() {
+        return "0".to_string();
+    }
+    let normalized = if count == 0.0 { 0.0 } else { count };
+    if normalized.fract() == 0.0 && normalized >= i64::MIN as f64 && normalized <= i64::MAX as f64 {
+        format!("{}", normalized as i64)
+    } else {
+        format!("{normalized}")
+    }
+}
+
+fn render_nodes(
+    nodes: &[MessageNode],
+    locale: Locale,
+    values: &BTreeMap<String, MessageValue>,
+    count: Option<f64>,
+) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        match node {
+            MessageNode::Text(t) => out.push_str(t),
+            MessageNode::Pound => match count {
+                Some(c) => out.push_str(&format_count(c)),
+                None => out.push('#'),
+            },
+            MessageNode::Arg(name) => match values.get(name) {
+                Some(v) => out.push_str(&v.as_display_string()),
+                None => {
+                    out.push('{');
+                    out.push_str(name);
+                    out.push('}');
+                }
+            },
+            MessageNode::Select { name, options } => {
+                let key = values
+                    .get(name)
+                    .map(MessageValue::as_display_string)
+                    .unwrap_or_else(|| "other".to_string());
+                let branch = options
+                    .get(&key)
+                    .or_else(|| options.get("other"))
+                    .expect("other branch guaranteed");
+                out.push_str(&render_nodes(branch, locale, values, count));
+            }
+            MessageNode::Plural {
+                name,
+                offset,
+                options,
+            } => {
+                let Some(raw) = values.get(name).and_then(MessageValue::as_f64) else {
+                    let branch = options.get("other").expect("other branch guaranteed");
+                    out.push_str(&render_nodes(branch, locale, values, count));
+                    continue;
+                };
+                let exact_key =
+                    if raw.fract() == 0.0 && raw >= i64::MIN as f64 && raw <= i64::MAX as f64 {
+                        format!("={}", raw as i64)
+                    } else {
+                        format!("={raw}")
+                    };
+                let adjusted = raw - (*offset as f64);
+                let cat = cldr_plural_category(locale, adjusted);
+                let branch = options
+                    .get(&exact_key)
+                    .or_else(|| options.get(cat))
+                    .or_else(|| options.get("other"))
+                    .expect("other branch guaranteed");
+                out.push_str(&render_nodes(branch, locale, values, Some(adjusted)));
+            }
+        }
+    }
+    out
+}
+
+pub fn format_message(
+    source: &str,
+    locale: Locale,
+    values: &BTreeMap<String, MessageValue>,
+) -> Result<String, String> {
+    if !source.contains('{') && !source.contains('}') && !source.contains('\'') {
+        return Ok(source.to_string());
+    }
+    let tree = parse_message(source)?;
+    Ok(render_nodes(&tree, locale, values, None))
+}
+
+pub fn message_arguments(source: &str) -> Result<BTreeSet<String>, String> {
+    fn walk(nodes: &[MessageNode], names: &mut BTreeSet<String>) {
+        for node in nodes {
+            match node {
+                MessageNode::Arg(name) => {
+                    names.insert(name.clone());
+                }
+                MessageNode::Plural { name, options, .. }
+                | MessageNode::Select { name, options } => {
+                    names.insert(name.clone());
+                    for branch in options.values() {
+                        walk(branch, names);
+                    }
+                }
+                MessageNode::Text(_) | MessageNode::Pound => {}
+            }
+        }
+    }
+    let tree = parse_message(source)?;
+    let mut names = BTreeSet::new();
+    walk(&tree, &mut names);
+    Ok(names)
+}
+
+pub fn escape_message_text(text: &str) -> String {
+    if !text.contains('{') && !text.contains('}') && !text.contains("''") {
+        return text.to_string();
+    }
+    let doubled = text.replace('\'', "''");
+    static BRACE_RUN: OnceLock<Regex> = OnceLock::new();
+    let re = BRACE_RUN.get_or_init(|| Regex::new(r"[{}]+").expect("valid brace regex"));
+    re.replace_all(&doubled, "'$0'").into_owned()
+}
+
+// ---- Embedded Backend Catalog & Translator --------------------------------------------------
+
+fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
+    static CATALOG: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(EMBEDDED_BACKEND_AR_JSON)
+            .expect("embedded backend_ar.json must be valid JSON")
+    })
+}
+
+pub struct Translator<'a> {
+    locale: Locale,
+    catalog: Option<&'a BTreeMap<String, String>>,
+    owned_catalog: Option<BTreeMap<String, String>>,
+}
+
+impl<'a> Translator<'a> {
+    pub fn embedded(locale: Locale) -> Self {
+        match locale {
+            Locale::En => Self {
+                locale,
+                catalog: None,
+                owned_catalog: None,
+            },
+            Locale::Ar => Self {
+                locale,
+                catalog: Some(embedded_ar_catalog()),
+                owned_catalog: None,
+            },
+        }
+    }
+
+    pub fn from_catalog(locale: Locale, catalog: BTreeMap<String, String>) -> Self {
+        Self {
+            locale,
+            catalog: None,
+            owned_catalog: Some(catalog),
+        }
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    fn lookup(&self, key: &str) -> Option<&str> {
+        if let Some(cat) = self.catalog {
+            return cat.get(key).map(String::as_str);
+        }
+        if let Some(cat) = &self.owned_catalog {
+            return cat.get(key).map(String::as_str);
+        }
+        None
+    }
+
+    pub fn t(&self, message: &str) -> String {
+        let empty = BTreeMap::new();
+        self.t_with(message, &empty)
+    }
+
+    pub fn t_with(&self, message: &str, values: &BTreeMap<String, MessageValue>) -> String {
+        let translation = self.lookup(message);
+        let source = translation.unwrap_or_else(|| source_message(message));
+        let rendered =
+            format_message(source, self.locale, values).unwrap_or_else(|_| source.to_string());
+        normalize_ascii_digits(&rendered)
+    }
+}
+
+pub fn translator(locale: Locale) -> Translator<'static> {
+    Translator::embedded(locale)
+}
+
+// ---- Catalog Upload Validation --------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogProblem {
+    pub field: String,
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msgid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msgctxt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogValidation {
+    pub entries: Vec<PoEntry>,
+    pub problems: Vec<CatalogProblem>,
+    pub problem_count: usize,
+}
+
+fn has_non_ascii_digits(s: &str) -> bool {
+    s.chars().any(|ch| {
+        let code = ch as u32;
+        (0x0660..=0x0669).contains(&code)
+            || (0x06f0..=0x06f9).contains(&code)
+            || (!ch.is_ascii_digit()
+                && ch.is_numeric()
+                && ch.is_alphanumeric()
+                && matches!(
+                    code,
+                    0x07c0..=0x07c9 | 0x0966..=0x096f | 0x09e6..=0x09ef | 0x0a66..=0x0a6f
+                ))
+    })
+}
+
+fn entry_lines(text: &str, expected_count: usize) -> Option<Vec<usize>> {
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let mut out = Vec::new();
+    for (idx, raw) in lines.iter().enumerate() {
+        let line = raw.trim();
+        if !line.starts_with("msgid ") && !line.starts_with("msgid\t") {
+            continue;
+        }
+        let previous = idx
+            .checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let next = lines.get(idx + 1).map(|s| s.trim()).unwrap_or("");
+        if line == "msgid \"\""
+            && (next.starts_with("msgstr ") || next.starts_with("msgstr\t"))
+            && !previous.starts_with("msgctxt")
+            && !previous.starts_with('"')
+        {
+            continue;
+        }
+        out.push(idx + 1);
+    }
+    if out.len() == expected_count {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+pub fn validate_locale_catalog(
+    locale: Locale,
+    text: &str,
+    shipped: &PoCatalog,
+) -> CatalogValidation {
+    let refuse = |field: &str, code: &str, line: Option<usize>| CatalogValidation {
+        entries: Vec::new(),
+        problems: vec![CatalogProblem {
+            field: field.to_string(),
+            code: code.to_string(),
+            line,
+            msgid: None,
+            msgctxt: None,
+        }],
+        problem_count: 1,
+    };
+
+    if locale == SOURCE_LOCALE {
+        return refuse("catalog", "source_locale", None);
+    }
+    if text.len() > MAX_CATALOG_BYTES {
+        return refuse("catalog", "too_large", None);
+    }
+    if text.contains('\u{FFFD}') {
+        return refuse("catalog", "encoding", None);
+    }
+    let catalog = match parse_po(text) {
+        Ok(c) => c,
+        Err(msg) => {
+            let line = msg
+                .split("line ")
+                .nth(1)
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|n| n.parse::<usize>().ok());
+            return refuse("catalog", "syntax", line);
+        }
+    };
+    if let Some(content_type) = catalog.header.get("Content-Type")
+        && let Some(pos) = content_type.to_ascii_lowercase().find("charset=")
+    {
+        let charset = content_type[pos + 8..]
+            .split([';', ' ', '\t'])
+            .next()
+            .unwrap_or("");
+        if !charset.eq_ignore_ascii_case("utf-8") {
+            return refuse("catalog", "encoding", None);
+        }
+    }
+    if catalog.header.get("Language").map(String::as_str) != Some(locale.as_str()) {
+        return refuse("Language", "language_mismatch", None);
+    }
+    if catalog.entries.is_empty() {
+        return refuse("catalog", "empty", None);
+    }
+
+    let known: BTreeSet<String> = shipped
+        .entries
+        .iter()
+        .map(|e| catalog_key(&e.id, e.context.as_deref()))
+        .collect();
+    let lines = entry_lines(text, catalog.entries.len());
+    let mut problems = Vec::new();
+    let mut problem_count = 0usize;
+
+    for (idx, entry) in catalog.entries.iter().enumerate() {
+        let mut push_problem = |code: &str| {
+            let current = problem_count;
+            problem_count += 1;
+            if current < REPORTED_PROBLEMS {
+                problems.push(CatalogProblem {
+                    field: "msgstr".to_string(),
+                    code: code.to_string(),
+                    line: lines.as_ref().and_then(|ls| ls.get(idx).copied()),
+                    msgid: Some(entry.id.chars().take(200).collect()),
+                    msgctxt: entry
+                        .context
+                        .as_ref()
+                        .map(|c| c.chars().take(200).collect()),
+                });
+            }
+        };
+
+        let key = catalog_key(&entry.id, entry.context.as_deref());
+        if !known.contains(&key) {
+            push_problem("unknown_message");
+            continue;
+        }
+        if entry.translation.is_empty() {
+            continue;
+        }
+        match (
+            message_arguments(&entry.id),
+            message_arguments(&entry.translation),
+        ) {
+            (Ok(src), Ok(dst)) => {
+                if src != dst {
+                    push_problem("placeholder_mismatch");
+                    continue;
+                }
+            }
+            _ => {
+                push_problem("invalid_message");
+                continue;
+            }
+        }
+        if has_non_ascii_digits(&entry.translation) {
+            push_problem("non_ascii_digits");
+        }
+    }
+
+    CatalogValidation {
+        entries: if problem_count == 0 {
+            catalog.entries
+        } else {
+            Vec::new()
+        },
+        problems,
+        problem_count,
+    }
+}
+
+/// Wraps technical values in LRI/PDI (`\u{2066}...\u{2069}`) when formatting into an RTL locale.
+pub fn isolate_client_values(
+    locale: Locale,
+    values: &BTreeMap<String, MessageValue>,
+) -> BTreeMap<String, MessageValue> {
+    if locale.dir() != LocaleDirection::Rtl {
+        return values.clone();
+    }
+    static TECH_RE: OnceLock<Regex> = OnceLock::new();
+    static NUM_RE: OnceLock<Regex> = OnceLock::new();
+    let tech_re = TECH_RE.get_or_init(|| Regex::new(r"[A-Za-z0-9/~@._:-]").expect("valid tech re"));
+    let num_re = NUM_RE.get_or_init(|| Regex::new(r"^-?\d+(?:\.\d+)?$").expect("valid num re"));
+
+    values
+        .iter()
+        .map(|(k, v)| {
+            let new_val = match v {
+                MessageValue::Str(s) => {
+                    let starts_isolate = s.starts_with('\u{2066}')
+                        || s.starts_with('\u{2067}')
+                        || s.starts_with('\u{2068}');
+                    let has_rtl_script = s.chars().any(|c| {
+                        let code = c as u32;
+                        (0x0590..=0x08ff).contains(&code)
+                            || (0xfb1d..=0xfdff).contains(&code)
+                            || (0xfe70..=0xfeff).contains(&code)
+                    });
+                    if !starts_isolate
+                        && !has_rtl_script
+                        && tech_re.is_match(s)
+                        && !num_re.is_match(s)
+                    {
+                        MessageValue::Str(format!("\u{2066}{s}\u{2069}"))
+                    } else {
+                        MessageValue::Str(s.clone())
+                    }
+                }
+                other => other.clone(),
+            };
+            (k.clone(), new_val)
+        })
+        .collect()
+}

@@ -1,0 +1,466 @@
+import { RefreshCw, Save, Shield } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import {
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  ErrorState,
+  Field,
+  Input,
+  LiveReadState,
+  PageHeader,
+  Skeleton,
+  StatusBadge,
+  Switch,
+  Tabs,
+  useToast,
+} from '../../../components/index.ts'
+import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import {
+  bi,
+  extractErrorInfo,
+  formatTimestamp,
+  parseCommaOrLineList,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+interface PanelSettingsData {
+  readonly offlineMode: boolean
+  readonly offlineMessage: string
+  readonly developerMode: boolean
+  readonly liveUpdates: boolean
+  readonly reverseProxyAllowedHosts: readonly string[]
+}
+
+interface PanelSettingsResponse {
+  readonly state: string
+  readonly settings: PanelSettingsData
+  readonly updatedAt: string | null
+  readonly revision: string
+}
+
+interface PanelTlsResponse {
+  readonly revision: string
+  readonly saved: boolean
+  readonly policy: {
+    readonly protocols: readonly string[]
+    readonly ciphers: string
+  }
+}
+
+interface TweakSettingDef {
+  readonly key: string
+  readonly label?: string
+  readonly description?: string
+  readonly type?: string
+}
+
+interface TweakSettingsResponse {
+  readonly state: string
+  readonly revision: string
+  readonly values: Record<string, unknown>
+  readonly definitions?: readonly TweakSettingDef[] | Record<string, Omit<TweakSettingDef, 'key'>>
+}
+
+export default function PanelSettingsPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [panelData, setPanelData] = useState<PanelSettingsResponse | null>(null)
+  const [tlsData, setTlsData] = useState<PanelTlsResponse | null>(null)
+  const [tweakData, setTweakData] = useState<TweakSettingsResponse | null>(null)
+
+  const [offlineMode, setOfflineMode] = useState(false)
+  const [offlineMessage, setOfflineMessage] = useState('')
+  const [developerMode, setDeveloperMode] = useState(false)
+  const [liveUpdates, setLiveUpdates] = useState(true)
+  const [proxyHostsText, setProxyHostsText] = useState('')
+
+  const [tls12, setTls12] = useState(true)
+  const [tls13, setTls13] = useState(true)
+  const [ciphers, setCiphers] = useState('HIGH:!aNULL:!MD5')
+
+  const [tweakValues, setTweakValues] = useState<Record<string, unknown>>({})
+
+  const [savingPanel, setSavingPanel] = useState(false)
+  const [savingTls, setSavingTls] = useState(false)
+  const [savingTweaks, setSavingTweaks] = useState(false)
+
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [panelRes, tlsRes, tweakRes] = await Promise.all([
+        apiGet<PanelSettingsResponse>('/api/server/panel/settings'),
+        apiGet<PanelTlsResponse>('/api/server/panel-tls').catch(() => null),
+        apiGet<TweakSettingsResponse>('/api/server/tweak-settings').catch(() => null),
+      ])
+      setPanelData(panelRes)
+      setTlsData(tlsRes)
+      setTweakData(tweakRes)
+
+      setOfflineMode(panelRes.settings.offlineMode)
+      setOfflineMessage(panelRes.settings.offlineMessage)
+      setDeveloperMode(panelRes.settings.developerMode)
+      setLiveUpdates(panelRes.settings.liveUpdates)
+      setProxyHostsText(panelRes.settings.reverseProxyAllowedHosts.join('\n'))
+
+      if (tlsRes?.policy) {
+        setTls12(tlsRes.policy.protocols.includes('TLSv1.2'))
+        setTls13(tlsRes.policy.protocols.includes('TLSv1.3'))
+        setCiphers(tlsRes.policy.ciphers)
+      }
+      if (tweakRes?.values) {
+        setTweakValues({ ...tweakRes.values })
+      }
+    } catch (err) {
+      setError(extractErrorInfo(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleSavePanel = async () => {
+    if (!panelData) return
+    setSavingPanel(true)
+    try {
+      const res = await apiPut<PanelSettingsResponse>('/api/server/panel/settings', {
+        offlineMode,
+        offlineMessage: offlineMessage.trim(),
+        developerMode,
+        liveUpdates,
+        reverseProxyAllowedHosts: parseCommaOrLineList(proxyHostsText),
+        expectedRevision: panelData.revision,
+      })
+      setPanelData(res)
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Panel settings saved', 'تم حفظ إعدادات اللوحة'),
+      })
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Failed to save panel settings', 'تعذر حفظ إعدادات اللوحة'),
+        description: parsed.message,
+      })
+    } finally {
+      setSavingPanel(false)
+    }
+  }
+
+  const handleSaveTls = async () => {
+    if (!tlsData) return
+    const protocols: string[] = []
+    if (tls12) protocols.push('TLSv1.2')
+    if (tls13) protocols.push('TLSv1.3')
+    if (protocols.length === 0) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Enable at least one TLS protocol', 'يجب تفعيل بروتوكول TLS واحد على الأقل'),
+      })
+      return
+    }
+    setSavingTls(true)
+    try {
+      const res = await apiPut<PanelTlsResponse>('/api/server/panel-tls', {
+        protocols,
+        ciphers: ciphers.trim(),
+        expectedRevision: tlsData.revision,
+      })
+      setTlsData(res)
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Panel TLS policy saved', 'تم حفظ سياسة TLS للوحة'),
+      })
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Failed to save TLS policy', 'تعذر حفظ سياسة TLS'),
+        description: parsed.message,
+      })
+    } finally {
+      setSavingTls(false)
+    }
+  }
+
+  const handleSaveTweaks = async () => {
+    if (!tweakData) return
+    setSavingTweaks(true)
+    try {
+      const res = await apiPut<TweakSettingsResponse>('/api/server/tweak-settings', {
+        values: tweakValues,
+        expectedRevision: tweakData.revision,
+      })
+      setTweakData(res)
+      setTweakValues({ ...res.values })
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'System tweak settings saved', 'تم حفظ إعدادات الضبط المتقدمة'),
+      })
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Failed to save tweak settings', 'تعذر حفظ إعدادات الضبط'),
+        description: parsed.message,
+      })
+    } finally {
+      setSavingTweaks(false)
+    }
+  }
+
+  const tweakEntries = Object.entries(tweakValues)
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        primaryAction={{
+          label: bi(locale, 'Save panel settings', 'حفظ إعدادات اللوحة'),
+          icon: <Save className="size-4" />,
+          onClick: () => void handleSavePanel(),
+          disabled: loading || savingPanel || !panelData,
+        }}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => void loadAll(),
+          },
+        ]}
+      />
+
+      {loading ? (
+        <Skeleton heightClass="h-60" />
+      ) : error ? (
+        <ErrorState
+          message={error.message}
+          unknownOutcome={error.unknownOutcome}
+          onRetry={() => void loadAll()}
+        />
+      ) : (
+        <Tabs
+          defaultValue="general"
+          items={[
+            {
+              value: 'general',
+              label: bi(locale, 'General & runtime', 'الإعدادات العامة والتشغيل'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Control panel behavior', 'سلوك لوحة التحكم')}
+                    subtitle={bi(
+                      locale,
+                      `Last updated: ${formatTimestamp(panelData?.updatedAt, locale)}`,
+                      `آخر تحديث: ${formatTimestamp(panelData?.updatedAt, locale)}`,
+                    )}
+                    actions={
+                      <StatusBadge
+                        tone={offlineMode ? 'warn' : 'ok'}
+                        label={offlineMode ? bi(locale, 'Maintenance mode', 'وضع الصيانة') : bi(locale, 'Online', 'متاح')}
+                      />
+                    }
+                  />
+                  <CardBody className="ds-form">
+                    <Switch
+                      checked={offlineMode}
+                      onCheckedChange={setOfflineMode}
+                      label={bi(locale, 'Offline maintenance mode', 'وضع الصيانة دون اتصال')}
+                      description={bi(
+                        locale,
+                        'Display a maintenance notice to user and webmail sessions while administrators remain active.',
+                        'يعرض إشعار صيانة لجلسات المستخدمين والبريد مع بقاء جلسات المسؤول نشطة.',
+                      )}
+                    />
+
+                    <Field label={bi(locale, 'Maintenance notice message', 'رسالة إشعار الصيانة')}>
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          value={offlineMessage}
+                          onChange={(e) => setOfflineMessage(e.target.value)}
+                        />
+                      )}
+                    </Field>
+
+                    <Switch
+                      checked={liveUpdates}
+                      onCheckedChange={setLiveUpdates}
+                      label={bi(locale, 'Live WebSocket telemetry updates', 'التحديثات المباشرة عبر WebSocket')}
+                    />
+
+                    <Switch
+                      checked={developerMode}
+                      onCheckedChange={setDeveloperMode}
+                      label={bi(locale, 'Developer tools & diagnostics', 'أدوات المطورين والتشخيص')}
+                    />
+
+                    <Field
+                      label={bi(locale, 'Allowed reverse proxy host headers (one per line)', 'ترويسات المضيف المسموحة للوكيل العكسي')}
+                      hint={bi(
+                        locale,
+                        'Hostnames permitted when serving xPanel/xWHM behind an upstream reverse proxy.',
+                        'أسماء المضيفين المسموح بها عند تشغيل اللوحة خلف وكيل عكسي.',
+                      )}
+                    >
+                      {({ id }) => (
+                        <textarea
+                          id={id}
+                          rows={4}
+                          dir="ltr"
+                          value={proxyHostsText}
+                          onChange={(e) => setProxyHostsText(e.target.value)}
+                          className="ds-input font-mono"
+                        />
+                      )}
+                    </Field>
+                  </CardBody>
+                  <CardFooter>
+                    <Button
+                      variant="primary"
+                      leadingIcon={<Save className="size-4" />}
+                      loading={savingPanel}
+                      onClick={() => void handleSavePanel()}
+                    >
+                      {bi(locale, 'Save panel settings', 'حفظ إعدادات اللوحة')}
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+            {
+              value: 'tls',
+              label: bi(locale, 'Panel TLS policy', 'سياسة TLS للوحة'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Control plane TLS protocols & ciphers', 'بروتوكولات وتشفير TLS للوحة')}
+                    actions={<Shield className="size-4 text-text-2" />}
+                  />
+                  <CardBody className="ds-form">
+                    <Switch
+                      checked={tls12}
+                      onCheckedChange={setTls12}
+                      label="TLSv1.2"
+                    />
+                    <Switch
+                      checked={tls13}
+                      onCheckedChange={setTls13}
+                      label="TLSv1.3"
+                    />
+                    <Field
+                      label={bi(locale, 'OpenSSL cipher list', 'قائمة تشفير OpenSSL')}
+                      hint={bi(locale, 'Example: HIGH:!aNULL:!MD5', 'مثال: HIGH:!aNULL:!MD5')}
+                    >
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          technicalLtr
+                          value={ciphers}
+                          onChange={(e) => setCiphers(e.target.value)}
+                        />
+                      )}
+                    </Field>
+                  </CardBody>
+                  <CardFooter>
+                    <Button
+                      variant="primary"
+                      leadingIcon={<Save className="size-4" />}
+                      loading={savingTls}
+                      disabled={!tlsData}
+                      onClick={() => void handleSaveTls()}
+                    >
+                      {bi(locale, 'Save TLS policy', 'حفظ سياسة TLS')}
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+            {
+              value: 'tweaks',
+              label: bi(locale, 'System tweak settings', 'إعدادات الضبط'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Server & panel tweak parameters', 'معاملات الضبط المتقدمة')}
+                    subtitle={bi(
+                      locale,
+                      'Tune panel session limits, mailbox behavior, and resource defaults.',
+                      'اضبط حدود الجلسات وسلوك البريد والإعدادات الافتراضية للموارد.',
+                    )}
+                  />
+                  <CardBody className="ds-form">
+                    {tweakEntries.length === 0 ? (
+                      <p className="text-[14px] text-text-2">
+                        {bi(locale, 'No adjustable tweak entries returned.', 'لم يتم إرجاع معاملات ضبط قابلة للتعديل.')}
+                      </p>
+                    ) : (
+                      tweakEntries.map(([key, val]) => {
+                        if (typeof val === 'boolean') {
+                          return (
+                            <Switch
+                              key={key}
+                              checked={val}
+                              onCheckedChange={(checked) =>
+                                setTweakValues((prev) => ({ ...prev, [key]: checked }))
+                              }
+                              label={key}
+                            />
+                          )
+                        }
+                        return (
+                          <Field key={key} label={key}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                technicalLtr
+                                type={typeof val === 'number' ? 'number' : 'text'}
+                                value={String(val ?? '')}
+                                onChange={(e) => {
+                                  const raw = e.target.value
+                                  setTweakValues((prev) => ({
+                                    ...prev,
+                                    [key]: typeof val === 'number' ? Number(raw || 0) : raw,
+                                  }))
+                                }}
+                              />
+                            )}
+                          </Field>
+                        )
+                      })
+                    )}
+                  </CardBody>
+                  <CardFooter>
+                    <Button
+                      variant="primary"
+                      leadingIcon={<Save className="size-4" />}
+                      loading={savingTweaks}
+                      disabled={!tweakData || tweakEntries.length === 0}
+                      onClick={() => void handleSaveTweaks()}
+                    >
+                      {bi(locale, 'Save tweak settings', 'حفظ إعدادات الضبط')}
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+          ]}
+        />
+      )}
+    </div>
+  )
+}

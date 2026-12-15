@@ -1,0 +1,18 @@
+[package]
+name = "xpanel-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core domain types, validation contracts, error codes, and helper wire protocols for xPanel."
+
+[dependencies]
+idna.workspace = true
+ipnet.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+url.workspace = true

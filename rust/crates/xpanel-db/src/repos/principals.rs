@@ -1,0 +1,928 @@
+use crate::NewAuditEntry;
+use crate::client::Db;
+use crate::errors::{SqliteResultExt, fail_precondition, fail_validation};
+use crate::repos::api_tokens::revoke_all_api_tokens_for_principal_tx;
+use crate::repos::audit::append_audit_tx;
+use crate::repos::sessions::{
+    revoke_all_sessions_for_principal_tx, revoke_other_sessions_for_principal_tx,
+};
+use crate::repos::util::must_exist;
+use crate::validation::{
+    assert_argon2_hash, assert_id, assert_id_or_null, assert_iso_date, assert_principal_username,
+    assert_sha256_hex, format_iso_ms, is_uuid, now_iso, parse_iso_ms,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use time::Duration;
+use uuid::Uuid;
+use xpanel_core::{Id, Result};
+
+pub const SESSION_IDLE_TIMEOUT_MS: i64 = 30 * 60_000;
+pub const SESSION_ABSOLUTE_TIMEOUT_MS: i64 = 24 * 60 * 60_000;
+pub const TOTP_ENROLLMENT_TTL_MS: i64 = 5 * 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrincipalKind {
+    Root,
+    Reseller,
+    User,
+}
+
+impl PrincipalKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::Reseller => "reseller",
+            Self::User => "user",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrincipalRecord {
+    pub id: Id,
+    pub kind: PrincipalKind,
+    pub username: String,
+    pub password_hash: String,
+    pub force_password_change: bool,
+    pub totp_secret_enc: Option<Vec<u8>>,
+    pub totp_enabled: bool,
+    pub totp_recovery_hashes: Vec<String>,
+    pub totp_last_step: Option<u64>,
+    pub account_id: Option<Id>,
+    pub disabled: bool,
+    pub last_login_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatePrincipalInput {
+    pub id: Option<Id>,
+    pub kind: PrincipalKind,
+    pub username: String,
+    pub password_hash: String,
+    pub force_password_change: Option<bool>,
+    pub account_id: Option<Id>,
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountAccessRevocationResult {
+    pub principal_ids: Vec<Id>,
+    pub revoked_sessions: usize,
+    pub revoked_api_tokens: usize,
+    pub removed_totp_enrollments: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordChangeForSessionInput {
+    pub principal_id: Id,
+    pub session_id: Id,
+    pub expected_password_hash: String,
+    pub new_password_hash: String,
+    pub expected_totp_enabled: bool,
+    pub expected_sealed_secret: Option<Vec<u8>>,
+    pub expected_force_password_change: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingTotpEnrollment {
+    pub enrollment_id: Id,
+    pub sealed_secret: Vec<u8>,
+    pub recovery_hashes: Vec<String>,
+    pub expires_at: String,
+}
+
+const PRINCIPAL_COLS: &str = "id, kind, username, password_hash, force_password_change, password_changed_at, totp_secret_enc, totp_enabled_at, totp_recovery_hashes, totp_last_step, account_id, disabled, last_login_at, created_at, updated_at";
+
+fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PrincipalRecord> {
+    let kind_str: String = row.get(1)?;
+    let kind = match kind_str.as_str() {
+        "root" => PrincipalKind::Root,
+        "reseller" => PrincipalKind::Reseller,
+        _ => PrincipalKind::User,
+    };
+    let force: i64 = row.get(4)?;
+    let totp_secret_enc: Option<Vec<u8>> = row.get(6)?;
+    let totp_enabled_at: Option<String> = row.get(7)?;
+    let rec_json: String = row.get(8)?;
+    let totp_last_step: Option<i64> = row.get(9)?;
+    let disabled: i64 = row.get(11)?;
+
+    Ok(PrincipalRecord {
+        id: row.get(0)?,
+        kind,
+        username: row.get(2)?,
+        password_hash: row.get(3)?,
+        force_password_change: force != 0,
+        totp_secret_enc,
+        totp_enabled: totp_enabled_at.is_some(),
+        totp_recovery_hashes: serde_json::from_str(&rec_json).unwrap_or_default(),
+        totp_last_step: totp_last_step.and_then(|v| u64::try_from(v).ok()),
+        account_id: row.get(10)?,
+        disabled: disabled != 0,
+        last_login_at: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+    })
+}
+
+fn enrollment_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingTotpEnrollment> {
+    let rec_json: String = row.get(2)?;
+    Ok(PendingTotpEnrollment {
+        enrollment_id: row.get(0)?,
+        sealed_secret: row.get(1)?,
+        recovery_hashes: serde_json::from_str(&rec_json).unwrap_or_default(),
+        expires_at: row.get(3)?,
+    })
+}
+
+fn assert_sealed_totp_secret(sealed: &[u8]) -> Result<()> {
+    if sealed.len() < 16 || sealed.len() > 1024 {
+        Err(fail_validation("sealed TOTP secret must be 16..1024 bytes"))
+    } else {
+        Ok(())
+    }
+}
+
+fn enrollment_session_bounds(now: &str) -> Result<(String, String, String)> {
+    let dt = parse_iso_ms(now, "now")?;
+    let idle = format_iso_ms(dt - Duration::milliseconds(SESSION_IDLE_TIMEOUT_MS));
+    let abs = format_iso_ms(dt - Duration::milliseconds(SESSION_ABSOLUTE_TIMEOUT_MS));
+    Ok((format_iso_ms(dt), idle, abs))
+}
+
+fn active_enrollment_session(
+    conn: &Connection,
+    principal_id: &str,
+    session_id: &str,
+    now: &str,
+    expected_password_hash: &str,
+) -> Result<bool> {
+    let (at, idle, abs) = enrollment_session_bounds(now)?;
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT s.id FROM sessions s JOIN principals p ON p.id = s.principal_id
+             WHERE s.id = ?1 AND s.principal_id = ?2 AND s.revoked_at IS NULL
+               AND s.expires_at > ?3 AND p.disabled = 0 AND s.last_seen_at > ?4 AND s.created_at > ?5
+               AND p.password_hash = ?6",
+            params![session_id, principal_id, at, idle, abs, expected_password_hash],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_db()?;
+    Ok(found.is_some())
+}
+
+pub fn create_principal(db: &Db, input: &CreatePrincipalInput) -> Result<PrincipalRecord> {
+    let id = match input.id.as_deref() {
+        Some(raw) => assert_id(raw, "id")?,
+        None => Uuid::new_v4().to_string(),
+    };
+    let username = assert_principal_username(&input.username)?;
+    let password_hash = assert_argon2_hash(&input.password_hash)?;
+    let force_password_change = input
+        .force_password_change
+        .unwrap_or(input.kind == PrincipalKind::Root);
+    let account_id = assert_id_or_null(input.account_id.as_deref(), "accountId")?;
+    if input.kind == PrincipalKind::User && account_id.is_none() {
+        return Err(fail_validation("user principal requires accountId"));
+    }
+    if input.kind != PrincipalKind::User && account_id.is_some() {
+        return Err(fail_validation(format!(
+            "{} principal must not have accountId",
+            input.kind.as_str()
+        )));
+    }
+    let now = now_iso();
+
+    db.transaction(|tx| {
+        tx.query_row(
+            &format!(
+                "INSERT INTO principals (
+                   id, kind, username, password_hash, force_password_change,
+                   password_changed_at, account_id, disabled, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 RETURNING {PRINCIPAL_COLS}"
+            ),
+            params![
+                id,
+                input.kind.as_str(),
+                username,
+                password_hash,
+                if force_password_change { 1i64 } else { 0i64 },
+                now,
+                account_id,
+                if input.disabled { 1i64 } else { 0i64 },
+                now,
+                now,
+            ],
+            from_row,
+        )
+        .map_db()
+    })
+}
+
+pub fn create_root_principal(
+    db: &Db,
+    id: Option<Id>,
+    username: &str,
+    password_hash: &str,
+    force_password_change: Option<bool>,
+) -> Result<PrincipalRecord> {
+    create_principal(
+        db,
+        &CreatePrincipalInput {
+            id,
+            kind: PrincipalKind::Root,
+            username: username.to_string(),
+            password_hash: password_hash.to_string(),
+            force_password_change: Some(force_password_change.unwrap_or(true)),
+            account_id: None,
+            disabled: false,
+        },
+    )
+}
+
+pub fn create_reseller_principal(
+    db: &Db,
+    id: Option<Id>,
+    username: &str,
+    password_hash: &str,
+    force_password_change: Option<bool>,
+    disabled: bool,
+) -> Result<PrincipalRecord> {
+    create_principal(
+        db,
+        &CreatePrincipalInput {
+            id,
+            kind: PrincipalKind::Reseller,
+            username: username.to_string(),
+            password_hash: password_hash.to_string(),
+            force_password_change: Some(force_password_change.unwrap_or(false)),
+            account_id: None,
+            disabled,
+        },
+    )
+}
+
+pub fn create_user_principal(
+    db: &Db,
+    id: Option<Id>,
+    username: &str,
+    password_hash: &str,
+    account_id: &str,
+    force_password_change: Option<bool>,
+    disabled: bool,
+) -> Result<PrincipalRecord> {
+    create_principal(
+        db,
+        &CreatePrincipalInput {
+            id,
+            kind: PrincipalKind::User,
+            username: username.to_string(),
+            password_hash: password_hash.to_string(),
+            force_password_change: Some(force_password_change.unwrap_or(false)),
+            account_id: Some(account_id.to_string()),
+            disabled,
+        },
+    )
+}
+
+pub fn get_principal_tx(conn: &Connection, id: &str) -> Result<Option<PrincipalRecord>> {
+    if !is_uuid(id) {
+        return Ok(None);
+    }
+    conn.query_row(
+        &format!("SELECT {PRINCIPAL_COLS} FROM principals WHERE id = ?1"),
+        params![id.to_ascii_lowercase()],
+        from_row,
+    )
+    .optional()
+    .map_db()
+}
+
+pub fn get_principal(db: &Db, id: &str) -> Result<Option<PrincipalRecord>> {
+    if !is_uuid(id) {
+        return Ok(None);
+    }
+    db.with_conn(|conn| get_principal_tx(conn, id))
+}
+
+pub fn find_principal_by_username(db: &Db, username: &str) -> Result<Option<PrincipalRecord>> {
+    if username.is_empty() || username.len() > 64 {
+        return Ok(None);
+    }
+    let lower = username.to_ascii_lowercase();
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT {PRINCIPAL_COLS} FROM principals WHERE lower(username) = ?1"),
+            params![lower],
+            from_row,
+        )
+        .optional()
+        .map_db()
+    })
+}
+
+pub fn find_principal_by_account_id(db: &Db, account_id: &str) -> Result<Option<PrincipalRecord>> {
+    if !is_uuid(account_id) {
+        return Ok(None);
+    }
+    let aid = account_id.to_ascii_lowercase();
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT {PRINCIPAL_COLS} FROM principals WHERE account_id = ?1"),
+            params![aid],
+            from_row,
+        )
+        .optional()
+        .map_db()
+    })
+}
+
+pub fn revoke_account_sessions_and_tokens(
+    db: &Db,
+    account_id: &str,
+) -> Result<AccountAccessRevocationResult> {
+    let aid = assert_id(account_id, "accountId")?;
+    db.transaction(|tx| {
+        let mut principal_ids = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare("SELECT id FROM principals WHERE account_id = ?1 ORDER BY id")
+                .map_db()?;
+            let rows = stmt
+                .query_map(params![aid], |r| r.get::<_, String>(0))
+                .map_db()?;
+            for r in rows {
+                principal_ids.push(r.map_db()?);
+            }
+        }
+        if principal_ids.is_empty() {
+            return Ok(AccountAccessRevocationResult {
+                principal_ids,
+                revoked_sessions: 0,
+                revoked_api_tokens: 0,
+                removed_totp_enrollments: 0,
+            });
+        }
+        let now = now_iso();
+        let removed_totp_enrollments = tx
+            .execute(
+                "DELETE FROM totp_enrollments WHERE principal_id IN (SELECT id FROM principals WHERE account_id = ?1)",
+                params![aid],
+            )
+            .map_db()?;
+        let revoked_sessions = tx
+            .execute(
+                "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL AND principal_id IN (SELECT id FROM principals WHERE account_id = ?2)",
+                params![now, aid],
+            )
+            .map_db()?;
+        let revoked_api_tokens = tx
+            .execute(
+                "UPDATE api_tokens SET revoked_at = ?1 WHERE revoked_at IS NULL AND principal_id IN (SELECT id FROM principals WHERE account_id = ?2)",
+                params![now, aid],
+            )
+            .map_db()?;
+        Ok(AccountAccessRevocationResult {
+            principal_ids,
+            revoked_sessions,
+            revoked_api_tokens,
+            removed_totp_enrollments,
+        })
+    })
+}
+
+pub fn set_password_hash(
+    db: &Db,
+    id: &str,
+    password_hash: &str,
+    force_change: bool,
+    clear_lockout: bool,
+    audit: Option<&NewAuditEntry>,
+) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    let hash = assert_argon2_hash(password_hash)?;
+    let now = now_iso();
+    db.transaction(|tx| {
+        let username: Option<String> = tx
+            .query_row(
+                "UPDATE principals
+                 SET password_hash = ?1, force_password_change = ?2, password_changed_at = ?3, updated_at = ?4
+                 WHERE id = ?5
+                 RETURNING username",
+                params![hash, if force_change { 1i64 } else { 0i64 }, now, now, pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        let uname = must_exist(username, "principal", id)?.to_ascii_lowercase();
+        tx.execute(
+            "DELETE FROM totp_enrollments WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
+        revoke_all_sessions_for_principal_tx(tx, &pid)?;
+        revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
+        if clear_lockout {
+            tx.execute(
+                "DELETE FROM login_failure_counters WHERE subject_kind = 'username' AND subject_value = ?1",
+                params![uname],
+            )
+            .map_db()?;
+            tx.execute(
+                "DELETE FROM lockouts WHERE lower(username) = ?1",
+                params![uname],
+            )
+            .map_db()?;
+        }
+        if let Some(entry) = audit {
+            append_audit_tx(tx, entry)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn change_password_for_session(db: &Db, input: &PasswordChangeForSessionInput) -> Result<bool> {
+    let pid = assert_id(&input.principal_id, "principalId")?;
+    let sid = assert_id(&input.session_id, "sessionId")?;
+    let expected_hash = assert_argon2_hash(&input.expected_password_hash)?;
+    let replacement = assert_argon2_hash(&input.new_password_hash)?;
+    match (input.expected_totp_enabled, &input.expected_sealed_secret) {
+        (true, Some(sec)) => assert_sealed_totp_secret(sec)?,
+        (false, None) => {}
+        _ => {
+            return Err(fail_validation(
+                "expected MFA state and sealed key must agree",
+            ));
+        }
+    }
+    let now = now_iso();
+    let (_, idle_after, created_after) = enrollment_session_bounds(&now)?;
+
+    db.transaction(|tx| {
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals SET password_hash = ?1, force_password_change = 0,
+                   password_changed_at = ?2, updated_at = ?2
+                 WHERE id = ?3 AND disabled = 0 AND password_hash = ?4 AND force_password_change = ?5
+                   AND (totp_enabled_at IS NOT NULL) = ?6 AND totp_secret_enc IS ?7
+                   AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = ?8 AND s.principal_id = principals.id
+                     AND s.revoked_at IS NULL AND s.expires_at > ?2 AND s.last_seen_at > ?9 AND s.created_at > ?10
+                     AND (principals.totp_enabled_at IS NULL OR s.mfa_verified = 1))
+                 RETURNING id",
+                params![
+                    replacement,
+                    now,
+                    pid,
+                    expected_hash,
+                    if input.expected_force_password_change { 1i64 } else { 0i64 },
+                    if input.expected_totp_enabled { 1i64 } else { 0i64 },
+                    input.expected_sealed_secret,
+                    sid,
+                    idle_after,
+                    created_after,
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        if updated.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM totp_enrollments WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
+        revoke_all_sessions_for_principal_tx(tx, &pid)?;
+        revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
+        Ok(true)
+    })
+}
+
+pub fn set_totp_secret(
+    db: &Db,
+    id: &str,
+    sealed: Option<&[u8]>,
+    recovery_hashes: &[String],
+    clear_lockout: bool,
+    audit: Option<&NewAuditEntry>,
+) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    if let Some(sec) = sealed {
+        assert_sealed_totp_secret(sec)?;
+    }
+    if recovery_hashes.len() > 32 {
+        return Err(fail_validation("at most 32 recovery hashes are supported"));
+    }
+    let hashes: Vec<String> = if sealed.is_some() {
+        let mut set = BTreeSet::new();
+        for h in recovery_hashes {
+            set.insert(assert_sha256_hex(h, "recoveryHash")?);
+        }
+        set.into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    let hashes_json = serde_json::to_string(&hashes).unwrap_or_else(|_| "[]".to_string());
+    let now = now_iso();
+    let enabled_at = sealed.map(|_| now.as_str());
+
+    db.transaction(|tx| {
+        let username: Option<String> = tx
+            .query_row(
+                "UPDATE principals
+                 SET totp_last_step = CASE WHEN ?1 IS NOT NULL AND totp_secret_enc = ?1 THEN totp_last_step ELSE NULL END,
+                     totp_secret_enc = ?1, totp_enabled_at = ?2, totp_recovery_hashes = ?3, updated_at = ?4
+                 WHERE id = ?5
+                 RETURNING username",
+                params![sealed, enabled_at, hashes_json, now, pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        let uname = must_exist(username, "principal", id)?.to_ascii_lowercase();
+        tx.execute(
+            "DELETE FROM totp_enrollments WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
+        revoke_all_sessions_for_principal_tx(tx, &pid)?;
+        revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
+        if clear_lockout {
+            tx.execute(
+                "DELETE FROM login_failure_counters WHERE subject_kind = 'username' AND subject_value = ?1",
+                params![uname],
+            )
+            .map_db()?;
+            tx.execute(
+                "DELETE FROM lockouts WHERE lower(username) = ?1",
+                params![uname],
+            )
+            .map_db()?;
+        }
+        if let Some(entry) = audit {
+            append_audit_tx(tx, entry)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn consume_totp_step(
+    db: &Db,
+    principal_id: &str,
+    step: u64,
+    expected_sealed_secret: &[u8],
+) -> Result<bool> {
+    let pid = assert_id(principal_id, "principalId")?;
+    if step > 9_007_199_254_740_991 {
+        return Err(fail_validation(
+            "TOTP step must be a non-negative safe integer",
+        ));
+    }
+    assert_sealed_totp_secret(expected_sealed_secret)?;
+    let now = now_iso();
+    db.transaction(|tx| {
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals SET totp_last_step = ?1, updated_at = ?2
+                 WHERE id = ?3 AND disabled = 0 AND totp_enabled_at IS NOT NULL AND totp_secret_enc = ?4
+                   AND (totp_last_step IS NULL OR totp_last_step < ?1)
+                 RETURNING id",
+                params![step as i64, now, pid, expected_sealed_secret],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        Ok(updated.is_some())
+    })
+}
+
+pub fn start_totp_enrollment(
+    db: &Db,
+    principal_id: &str,
+    session_id: &str,
+    sealed_secret: &[u8],
+    recovery_hashes: &[String],
+    expected_password_hash: &str,
+    now: Option<&str>,
+) -> Result<PendingTotpEnrollment> {
+    let pid = assert_id(principal_id, "principalId")?;
+    let sid = assert_id(session_id, "sessionId")?;
+    let expected_pw = assert_argon2_hash(expected_password_hash)?;
+    assert_sealed_totp_secret(sealed_secret)?;
+    if recovery_hashes.len() > 32 {
+        return Err(fail_validation("at most 32 recovery hashes are supported"));
+    }
+    let mut set = BTreeSet::new();
+    for h in recovery_hashes {
+        set.insert(assert_sha256_hex(h, "recoveryHash")?);
+    }
+    let hashes: Vec<String> = set.into_iter().collect();
+    let hashes_json = serde_json::to_string(&hashes).unwrap_or_else(|_| "[]".to_string());
+    let at = match now {
+        Some(n) => assert_iso_date(n, "now")?,
+        None => now_iso(),
+    };
+    let at_dt = parse_iso_ms(&at, "now")?;
+    let expires_at = format_iso_ms(at_dt + Duration::milliseconds(TOTP_ENROLLMENT_TTL_MS));
+    let enrollment_id = Uuid::new_v4().to_string();
+
+    db.transaction(|tx| {
+        if !active_enrollment_session(tx, &pid, &sid, &at, &expected_pw)? {
+            return Err(fail_precondition(
+                "TOTP enrollment requires an active session belonging to the principal",
+            ));
+        }
+        tx.query_row(
+            "INSERT INTO totp_enrollments (principal_id, enrollment_id, session_id, sealed_secret, recovery_hashes, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (principal_id) DO UPDATE SET
+               enrollment_id = excluded.enrollment_id,
+               session_id = excluded.session_id,
+               sealed_secret = excluded.sealed_secret,
+               recovery_hashes = excluded.recovery_hashes,
+               created_at = excluded.created_at,
+               expires_at = excluded.expires_at
+             RETURNING enrollment_id, sealed_secret, recovery_hashes, expires_at",
+            params![pid, enrollment_id, sid, sealed_secret, hashes_json, at, expires_at],
+            enrollment_from_row,
+        )
+        .map_db()
+    })
+}
+
+fn get_pending_totp_enrollment_tx(
+    conn: &Connection,
+    principal_id: &str,
+    session_id: &str,
+    now: &str,
+) -> Result<Option<PendingTotpEnrollment>> {
+    let pid = assert_id(principal_id, "principalId")?;
+    let sid = assert_id(session_id, "sessionId")?;
+    let (at, idle, abs) = enrollment_session_bounds(now)?;
+    conn.query_row(
+        "SELECT e.enrollment_id, e.sealed_secret, e.recovery_hashes, e.expires_at
+         FROM totp_enrollments e
+         JOIN sessions s ON s.id = e.session_id AND s.principal_id = e.principal_id
+         JOIN principals p ON p.id = e.principal_id
+         WHERE e.principal_id = ?1 AND e.session_id = ?2 AND e.expires_at > ?3
+           AND s.revoked_at IS NULL AND s.expires_at > ?3 AND p.disabled = 0
+           AND s.last_seen_at > ?4 AND s.created_at > ?5",
+        params![pid, sid, at, idle, abs],
+        enrollment_from_row,
+    )
+    .optional()
+    .map_db()
+}
+
+pub fn get_pending_totp_enrollment(
+    db: &Db,
+    principal_id: &str,
+    session_id: &str,
+    now: Option<&str>,
+) -> Result<Option<PendingTotpEnrollment>> {
+    let at = match now {
+        Some(n) => assert_iso_date(n, "now")?,
+        None => now_iso(),
+    };
+    db.with_conn(|conn| get_pending_totp_enrollment_tx(conn, principal_id, session_id, &at))
+}
+
+pub fn complete_totp_enrollment(
+    db: &Db,
+    principal_id: &str,
+    session_id: &str,
+    enrollment_id: &str,
+    step: u64,
+    now: Option<&str>,
+) -> Result<bool> {
+    let pid = assert_id(principal_id, "principalId")?;
+    let sid = assert_id(session_id, "sessionId")?;
+    let eid = assert_id(enrollment_id, "enrollmentId")?;
+    if step > 9_007_199_254_740_991 {
+        return Err(fail_validation(
+            "TOTP step must be a non-negative safe integer",
+        ));
+    }
+    let at = match now {
+        Some(n) => assert_iso_date(n, "now")?,
+        None => now_iso(),
+    };
+    db.transaction(|tx| {
+        let Some(pending) = get_pending_totp_enrollment_tx(tx, &pid, &sid, &at)? else {
+            return Ok(false);
+        };
+        if pending.enrollment_id != eid {
+            return Ok(false);
+        }
+        let hashes_json =
+            serde_json::to_string(&pending.recovery_hashes).unwrap_or_else(|_| "[]".to_string());
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals SET totp_secret_enc = ?1, totp_enabled_at = ?2,
+                   totp_recovery_hashes = ?3, totp_last_step = ?4, updated_at = ?2
+                 WHERE id = ?5 AND disabled = 0 RETURNING id",
+                params![pending.sealed_secret, at, hashes_json, step as i64, pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        if updated.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM totp_enrollments WHERE principal_id = ?1 AND enrollment_id = ?2",
+            params![pid, eid],
+        )
+        .map_db()?;
+        revoke_other_sessions_for_principal_tx(tx, &pid, &sid)?;
+        revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
+        tx.execute(
+            "UPDATE sessions SET mfa_verified = 1, last_seen_at = ?1 WHERE id = ?2",
+            params![at, sid],
+        )
+        .map_db()?;
+        Ok(true)
+    })
+}
+
+pub fn disable_totp_for_session(
+    db: &Db,
+    principal_id: &str,
+    session_id: &str,
+    expected_sealed_secret: &[u8],
+    expected_password_hash: &str,
+) -> Result<bool> {
+    let pid = assert_id(principal_id, "principalId")?;
+    let sid = assert_id(session_id, "sessionId")?;
+    let expected_pw = assert_argon2_hash(expected_password_hash)?;
+    assert_sealed_totp_secret(expected_sealed_secret)?;
+    let now = now_iso();
+
+    db.transaction(|tx| {
+        if !active_enrollment_session(tx, &pid, &sid, &now, &expected_pw)? {
+            return Ok(false);
+        }
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals SET totp_secret_enc = NULL, totp_enabled_at = NULL,
+                   totp_recovery_hashes = '[]', totp_last_step = NULL, updated_at = ?1
+                 WHERE id = ?2 AND totp_secret_enc = ?3 AND disabled = 0 RETURNING id",
+                params![now, pid, expected_sealed_secret],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        if updated.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM totp_enrollments WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
+        revoke_other_sessions_for_principal_tx(tx, &pid, &sid)?;
+        revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
+        Ok(true)
+    })
+}
+
+pub fn consume_recovery_hash(
+    db: &Db,
+    id: &str,
+    hash: &str,
+    expected_sealed_secret: Option<&[u8]>,
+) -> Result<bool> {
+    let pid = assert_id(id, "id")?;
+    let target = assert_sha256_hex(hash, "recoveryHash")?;
+    if let Some(sec) = expected_sealed_secret {
+        assert_sealed_totp_secret(sec)?;
+    }
+
+    db.transaction(|tx| {
+        let Some(current) = get_principal_tx(tx, &pid)? else {
+            return Ok(false);
+        };
+        if current.disabled || !current.totp_enabled {
+            return Ok(false);
+        }
+        let Some(ref secret_enc) = current.totp_secret_enc else {
+            return Ok(false);
+        };
+        if let Some(expected) = expected_sealed_secret
+            && secret_enc.as_slice() != expected
+        {
+            return Ok(false);
+        }
+        if !current.totp_recovery_hashes.contains(&target) {
+            return Ok(false);
+        }
+        let remaining: Vec<&String> = current
+            .totp_recovery_hashes
+            .iter()
+            .filter(|h| *h != &target)
+            .collect();
+        let current_json = serde_json::to_string(&current.totp_recovery_hashes)
+            .unwrap_or_else(|_| "[]".to_string());
+        let remaining_json =
+            serde_json::to_string(&remaining).unwrap_or_else(|_| "[]".to_string());
+        let now = now_iso();
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals
+                 SET totp_recovery_hashes = ?1, updated_at = ?2
+                 WHERE id = ?3 AND disabled = 0 AND totp_enabled_at IS NOT NULL AND totp_recovery_hashes = ?4
+                 RETURNING id",
+                params![remaining_json, now, pid, current_json],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        Ok(updated.is_some())
+    })
+}
+
+pub fn record_login(db: &Db, id: &str) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    let now = now_iso();
+    db.transaction(|tx| {
+        tx.execute(
+            "UPDATE principals SET last_login_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![now, now, pid],
+        )
+        .map_db()?;
+        Ok(())
+    })
+}
+
+pub fn set_principal_force_password_change(db: &Db, id: &str, force: bool) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    let now = now_iso();
+    db.transaction(|tx| {
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals SET force_password_change = ?1, updated_at = ?2 WHERE id = ?3 RETURNING id",
+                params![if force { 1i64 } else { 0i64 }, now, pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        must_exist(updated, "principal", id)?;
+        if force {
+            revoke_all_sessions_for_principal_tx(tx, &pid)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn set_principal_disabled(db: &Db, id: &str, disabled: bool) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    let now = now_iso();
+    db.transaction(|tx| {
+        let updated: Option<String> = tx
+            .query_row(
+                "UPDATE principals SET disabled = ?1, updated_at = ?2 WHERE id = ?3 RETURNING id",
+                params![if disabled { 1i64 } else { 0i64 }, now, pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        must_exist(updated, "principal", id)?;
+        if disabled {
+            tx.execute(
+                "DELETE FROM totp_enrollments WHERE principal_id = ?1",
+                params![pid],
+            )
+            .map_db()?;
+            revoke_all_sessions_for_principal_tx(tx, &pid)?;
+            revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn delete_principal(db: &Db, id: &str) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    db.transaction(|tx| {
+        let deleted: Option<String> = tx
+            .query_row(
+                "DELETE FROM principals WHERE id = ?1 RETURNING id",
+                params![pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_db()?;
+        must_exist(deleted, "principal", id)?;
+        Ok(())
+    })
+}

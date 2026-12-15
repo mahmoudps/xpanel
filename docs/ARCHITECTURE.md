@@ -4,47 +4,54 @@ xPanel has three user surfaces: xPanel for account owners, xWHM for root and res
 
 ## Workspace and process boundaries
 
-The workspace contains 7 libraries and 3 applications:
+The architecture is a single Pure-Rust workspace (`Cargo.toml`, 12 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 
-| Module | Responsibility |
+| Crate / Module | Responsibility |
 |---|---|
-| `packages/core` | Domain types, validation rules, limits, errors and host-action contracts |
-| `packages/catalog` | Tool definitions, feature/ACL metadata, translations and evidence-based delivery assessment |
-| `packages/os` | Distribution profiles and installation plans |
-| `packages/render` | Pure configuration renderers |
-| `packages/state` | Desired-state files, schemas, atomic operations and generation snapshots |
-| `packages/db` | SQLite identity, security, operational repositories and derived indexes |
-| `packages/lifecycle` | Backup/restore, archive import, transfer and upgrade orchestration through injected ports |
-| `apps/api` | HTTP validation, authentication, authorization, orchestration and WebSocket transport |
-| `apps/agent` | Privileged daemon, reconciliation, executors, service adapters and confined account-file execution |
-| `apps/web` | Server-rendered HTML, styles, translations and browser clients |
+| `xpanel-core` | Pure domain types, validation rules, limits, errors, authorization policy, bilingual backend i18n, audit labels, telemetry types, and embedded `catalog_manifest.json` |
+| `xpanel-os` | Distribution profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`, EL10 plans), pure service configuration renderers, and validators |
+| `xpanel-state` | Desired-state JSON files (`/var/lib/xpanel/state`), atomic file operations, `flock(2)` writer fencing, write-intent journals, generation snapshots, and lifecycle admission |
+| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, expand-only migrations (`0001..0008`), and derived indexes |
+| `xpanel-peer-identity` | Linux `SO_PEERCRED` kernel peer-credential verification over `AF_UNIX` sockets |
+| `xpanel-account-files` | Confined tenant account file operations binary (`rust/bin/xpanel-account-files`) |
+| `xpanel-terminal-pty` | Confined terminal PTY helper binary (`rust/bin/xpanel-terminal-pty`) |
+| `xpanel-host-programs` | Confined host execution binaries (`rust/bin/xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`) |
+| `xpanel-api` | Unprivileged HTTP/WS/CLI-socket daemon (`rust/bin/xpanel-api`): validation, authentication, authorization, orchestration, ingress gate, and WebSocket transport |
+| `xpanel-agent` | Privileged root daemon (`rust/bin/xpanel-agent`): reconciliation, executors, service adapters, and confined helper dispatch |
+| `xpanel-cli` | Local socket API client (`rust/bin/xpanel-cli`, installed as `xuapi` and `xwhmapi`) over `/run/xpanel-api/{xuapi,xwhmapi}.sock` |
+| `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas, upgrades, and `0.1.82 -> 0.1.83+` cutover |
+| `apps/ui/` | React + TypeScript + Tailwind CSS v4 frontend compiled at build time into static `apps/ui/dist/` and served directly by nginx |
 
 ```mermaid
 flowchart LR
   browser[Browser: xPanel / xWHM / xMail]
-  api[Unprivileged API and HTML renderer]
+  ingress[nginx TLS ingress 2083 / 2087 / 2096 + static apps/ui/dist]
+  api[xpanel-api: unprivileged Rust daemon]
   state[(Desired configuration files)]
   db[(SQLite control database)]
-  agent[Privileged agent]
-  host[Host identities, files and services]
-  browser <-->|HTTP and authenticated WebSocket| api
+  agent[xpanel-agent: privileged Rust daemon]
+  lifecycle[xpanel-lifecycle: socket-activated coordinator]
+  host[Host identities, files, services, Rust helpers]
+  browser <-->|HTTPS + WebSocket| ingress
+  ingress -->|auth_request /_xpanel_gate + /api/ + WS| api
   api --> state
   api --> db
-  api <-->|Protected local IPC| agent
+  api <-->|Protected AF_UNIX socket + SO_PEERCRED| agent
   agent --> state
   agent --> db
+  agent <-->|upgrade.sock| lifecycle
   agent --> host
 ```
 
-Rules and renderers remain pure. The API owns request authority and application orchestration; it must not construct a privileged executor or run host commands. The agent revalidates requests and uses explicit host capabilities. Shared contracts or imports are not permission to bypass that process boundary.
+Rules and renderers in `xpanel-core` and `xpanel-os` remain pure. `xpanel-api` owns request authority and application orchestration; it must not construct a privileged executor or run host commands. `xpanel-agent` revalidates requests and uses explicit host capabilities. Shared crate imports are not permission to bypass that process boundary.
 
-The current web implementation renders HTML in the API process and adds browser clients for login, navigation and live updates. It is not a separate frontend SSR service, and it is not currently an entirely static UI served by Nginx.
+The frontend is a static SPA (`apps/ui/dist/`) served directly by nginx behind `auth_request /_xpanel_gate`, with `/api/` and WebSocket channels proxied to `xpanel-api` (`127.0.0.1:12083/12087/12096`). There is no server-side HTML renderer or Node.js process in production.
 
-The shared UI contract uses IBM Plex Sans for English interface text and brands and IBM Plex Sans Arabic for Arabic interface text, including ordinary navigation. Monospace is confined to technical content. Caption, label, body, card-heading and page-heading roles use a consistent hierarchy with shared spacing and independent 44px interaction targets; see [standards](STANDARDS.md). Rendered layouts still require browser verification at supported widths and directions.
+The shared UI contract in [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) uses self-hosted `IBM Plex Sans` for English interface text, `IBM Plex Sans Arabic` for Arabic interface text, and `IBM Plex Mono` for technical content and dedicated wordmarks. Caption, label, body, card-heading and page-heading roles use a consistent hierarchy with shared spacing and independent `>= 44px` mobile interaction targets; see [STANDARDS.md](STANDARDS.md). Rendered layouts require automated browser verification at supported widths and directions.
 
 ### Immutable application profiles
 
-The executable API entrypoint creates three immutable applications in one unprivileged process, sharing one SQLite handle, state store and privileged-agent client. Each application owns a separate loopback HTTP listener and a fixed server-selected surface:
+The `xpanel-api` executable creates three immutable application profiles in one unprivileged Rust process, sharing one SQLite handle (`xpanel-db`), state store (`xpanel-state`) and privileged-agent client. Each application owns a separate loopback HTTP listener and a fixed server-selected surface:
 
 | Profile | Public HTTPS port | Private HTTP port | Interactive role | Home |
 |---|---|---|---|---|
@@ -78,7 +85,7 @@ Reduced-motion CSS disables transitions and animations instead of merely shorten
 
 ## Authority and storage
 
-- **Desired hosting configuration:** entity files under `/var/lib/xpanel/state/`, including accounts, domains, plans, resellers and server settings. `packages/state` supplies schemas, atomic file operations and generation storage.
+- **Desired hosting configuration:** entity files under `/var/lib/xpanel/state/`, including accounts, domains, plans, resellers and server settings. `xpanel-state` supplies schemas, atomic file operations, `flock(2)` writer fencing, and generation storage.
 - **Identity and security authority:** SQLite at `/var/lib/xpanel/control.db` holds principals, password hashes, MFA/enrollment state, sessions, API-token hashes and revocations. These cannot be reconstructed by reindexing desired-state files.
 - **Operational records and derived indexes:** jobs, metrics, audit records and searchable views share the control database but have distinct retention and recovery needs.
 - **Generated service configuration:** the reconciler derives host configuration from desired state. Live files and service observations can drift independently and must be checked.
@@ -97,7 +104,7 @@ Customer databases are separate from the panel's SQLite database. The PowerDNS c
 
 Authentication uses Argon2id password verification, persistent sessions, MFA state, recovery controls and hashed scoped API tokens. The policy layer checks principal kind, explicit scope, reseller ACL, account ownership and feature availability. HTML must enforce authority before hydrating hosting state.
 
-For explicit interactive profiles, the listener selects the audience; URL parameters, request headers and requested landing pages cannot select it. Secure session cookie names are distinct, but cookie names/paths alone cannot isolate browser ports. Stored session credential hashes and derived CSRF values also bind the audience. Exact HTTPS origins, required mutation Origin checks, role admission and per-profile HTTP/WebSocket route confinement supplement ordinary ownership/ACL checks. Bearer API tokens do not authenticate these interactive profiles or HTML documents. The local command-line API (`xuapi`, `xwhmapi`) reaches the xPanel and xWHM application instances through Unix sockets under `/run/xpanel-api`; the caller is the kernel SO_PEERCRED UID of the connection, the sockets accept no cookies or tokens, and every call then takes the normal authorization path (apps/api/src/cli-api/README.md). On xMail, only a mailbox-address login is accepted; it verifies mailbox credentials through the mail transport and stores a sealed mailbox session. Inbox reads, moves, removal and sending open that session and recheck current account/service policy; a control-plane login alone cannot supply mailbox authority. These source contracts do not qualify installed SMTP/IMAP services or delivery.
+For explicit interactive profiles, the listener selects the audience; URL parameters, request headers and requested landing pages cannot select it. Secure session cookie names are distinct, but cookie names/paths alone cannot isolate browser ports. Stored session credential hashes and derived CSRF values also bind the audience. Exact HTTPS origins, required mutation Origin checks, role admission and per-profile HTTP/WebSocket route confinement supplement ordinary ownership/ACL checks. Bearer API tokens do not authenticate these interactive profiles or UI gates. The local command-line API (`xuapi`, `xwhmapi`, implemented by `xpanel-cli`) reaches the xPanel and xWHM application instances through Unix sockets under `/run/xpanel-api/{xuapi,xwhmapi}.sock`; the caller is the kernel `SO_PEERCRED` UID of the connection, the sockets accept no cookies or tokens, and every call then takes the normal authorization path. On xMail, only a mailbox-address login is accepted; it verifies mailbox credentials through the mail transport and stores a sealed mailbox session. Inbox reads, moves, removal and sending open that session and recheck current account/service policy; a control-plane login alone cannot supply mailbox authority. These source contracts do not qualify installed SMTP/IMAP services or delivery.
 
 WebSocket connections require authenticated, scoped authority, origin/IP policy and continued validity. Session revocation or account changes must affect existing connections as well as future HTTP requests. A trusted socket connection does not itself authorize an arbitrary account operation.
 
@@ -131,14 +138,14 @@ Backups must consistently bind desired state, control-database identity/security
 
 Transfers require durable leases, checkpoints, idempotent retries and a recoverable cutover. Startup recovery can alter state; replacing application files is not a complete rollback procedure.
 
-Installed releases live side by side under `/opt/xpanel/releases/<version>`, and `/opt/xpanel/current` names the active one. The installer and every later acquisition authenticate the archive inventory and the publisher's Ed25519 signature before extraction, then install production dependencies offline with a pinned package manager. Native upgrade and recovery run only inside the root lifecycle coordinator (`xpanel-lifecycle.service`), which is rotated to the target release before an upgrade. The upgrade machine (`packages/lifecycle/src/upgrade/machine.ts`) runs the preflight, drains writers under lifecycle admission, snapshots state, applies expand-only migrations, switches the link, reconciles and passes a health gate. A failure after the switch rewinds the release link, state files, index and units from the receipt-verified snapshot and re-runs the health checks. See [operations](OPERATIONS.md).
+Installed releases live side by side under `/opt/xpanel/releases/<version>`, and `/opt/xpanel/current` names the active one. Releases ship compiled `rust/bin/*` executables, static `apps/ui/dist/` assets, and `deploy/systemd/` units—zero runtime dependencies are installed on target hosts. The installer and every later acquisition authenticate the archive inventory (HMAC-SHA256) and the publisher's Ed25519 signature before extraction. Native upgrade and recovery run inside the socket-activated root lifecycle coordinator (`xpanel-lifecycle.socket` / `xpanel-lifecycle.service`, `0 MB` idle RSS). The transition engine (`xpanel-lifecycle::transition` and `xpanel-lifecycle::cutover` for `0.1.82 -> 0.1.83+`) runs the preflight, drains writers under lifecycle admission, snapshots state, applies expand-only migrations, switches the link, reconciles, and passes a health gate. A failure after the switch rewinds the release link, state files, index and units from the receipt-verified snapshot and re-runs the health checks. See [operations](OPERATIONS.md).
 
 ## Delivery and release boundaries
 
-The catalog assessor uses `researched`, `implemented`, `integrated`, `verified` and `out-of-scope` states. Production tool navigation admits only qualifying verified capabilities. Source/artifact identity, environment, acceptance criteria and outcomes must match; a test name or fixture page cannot promote delivery.
+The catalog assessor (`xpanel-core::catalog`) uses `researched`, `implemented`, `integrated`, `verified` and `out-of-scope` states. Production tool navigation admits only qualifying verified capabilities. Source/artifact identity, environment, acceptance criteria and outcomes must match; a test name or fixture page cannot promote delivery.
 
-The read-only workspace fallback can display the signed-in identity and a bounded whitelist of authorized account/plan fields without qualifying hosting tools. It does not render unfiltered provider payloads or imply service health. Navigation definitions and synthetic fixture pages are not production feature delivery. The delivery evidence lives in `packages/catalog/src/data/delivery.ts`, which the qualification aggregator renders from verified evidence bundles; see [qualification](decisions/qualification.md).
+The read-only workspace fallback can display the signed-in identity and a bounded whitelist of authorized account/plan fields without qualifying hosting tools. It does not render unfiltered provider payloads or imply service health. Navigation definitions and synthetic fixture pages are not production feature delivery. The catalog metadata and baseline qualification data live in `rust/crates/xpanel-core/src/catalog_manifest.json`, while live host admission stays bound per release artifact; see [qualification](decisions/qualification.md).
 
-Release packaging selects runtime inputs explicitly, rejects credentials and unsafe archive entries, checks runtime module closure, and records manifests and dependency provenance. The archive inventory carries an HMAC-SHA256 manifest, and a publisher build adds an Ed25519-signed sidecar manifest beside the archive ([release publisher](../scripts/release-publisher.md)). Reference material and development dependencies do not belong in the production artifact. Archive verification, native build provenance, installation and live service acceptance are separate steps.
+Release packaging (`xpanel-ctl release package`) selects runtime inputs explicitly (`rust/bin/*`, `apps/ui/dist/`, `deploy/systemd/`, `scripts/install.sh`), rejects credentials and unsafe archive entries, verifies the runtime manifest, and records provenance. The archive inventory carries an HMAC-SHA256 manifest, and a publisher build adds an Ed25519-signed sidecar manifest beside the archive. Reference material and development dependencies (`node_modules`, `target/`) never enter the production artifact. Archive verification, native build provenance, installation and live service acceptance are separate steps.
 
 See [testing](TESTING.md) and the [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) for the evidence required before these architectural contracts become production claims.

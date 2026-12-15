@@ -10,12 +10,12 @@ The product's upgrade and rollback functions require their own acceptance. Repos
 
 ## Architecture and authority
 
-- Domain rules in `packages/core` and renderers in `packages/render` remain pure. Keep platform names and distribution behavior in `packages/os`.
-- The API validates requests, enforces authority and orchestrates desired state. Privileged host execution belongs to `apps/agent` through explicit contracts; no local executor fallback in the API.
-- Use `packages/state` for desired hosting configuration and `packages/db` for authoritative identity/security, durable operational data and derived indexes. Reindexing must never pretend to restore credentials, MFA or revocations.
-- Lifecycle orchestration uses injected ports. Every production entry point must supply real implementations and report unavailable execution explicitly.
-- Import the authoritative schema, type, constant or rule. Do not copy validation logic or derive trust from client-supplied ownership, role, path or identifier fields.
-- Make cross-process claims, leases, UID allocation and state/identity changes durable and crash-safe. A process-local mutex or single-file rename does not prove a complete transaction.
+- Domain rules in `xpanel-core` and pure configuration renderers/profiles in `xpanel-os` remain pure.
+- `xpanel-api` validates requests, enforces authority and orchestrates desired state. Privileged host execution belongs to `xpanel-agent` through explicit contracts over `/run/xpanel/agent.sock`; no local executor fallback in the API.
+- Use `xpanel-state` for desired hosting configuration (`/var/lib/xpanel/state`) and `xpanel-db` for authoritative identity/security, durable operational data and derived indexes (`/var/lib/xpanel/control.db`). Reindexing must never pretend to restore credentials, MFA or revocations.
+- Lifecycle orchestration (`xpanel-lifecycle`) uses explicit ports and socket activation (`xpanel-lifecycle.socket`). Production entry points must supply real implementations and report unavailable execution explicitly.
+- Import the authoritative schema, type, constant or rule from its defining crate (`xpanel-core`) or design-system token source (`apps/ui/src/tokens/tokens.json`). Do not copy validation logic or derive trust from client-supplied ownership, role, path or identifier fields.
+- Make cross-process claims, `flock(2)` leases, UID allocation and state/identity changes durable and crash-safe. A process-local mutex or single-file rename does not prove a complete transaction.
 
 The [authorization matrix](planning/authorization-route-matrix.json) and [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) must remain consistent with actual callers and tests.
 
@@ -25,12 +25,13 @@ The control plane targets a 1 vCPU / 1 GB server. These are acceptance budgets, 
 
 | Component | Target |
 |---|---|
-| API | At most 60 MB idle RSS and less than 0.5% idle CPU |
-| Agent | At most 50 MB idle RSS and less than 0.5% idle CPU |
-| Browser | At most 200 KB gzip initial JavaScript and 60 KB gzip per route chunk |
+| `xpanel-api` | At most 60 MB idle RSS and less than 0.5% idle CPU |
+| `xpanel-agent` | At most 50 MB idle RSS and less than 0.5% idle CPU |
+| `xpanel-lifecycle` | `0 MB` idle RSS (socket-activated via `xpanel-lifecycle.socket`, exits cleanly after `15s` idle grace) |
+| Browser (`apps/ui/dist/`) | At most 200 KB gzip initial JavaScript, 60 KB gzip per lazy route chunk (excluding isolated `terminal-vendor`), and 40 KB gzip CSS |
 | Panel installation | At most 200 MB, excluding distribution hosting services |
 
-SQLite memory belongs to the processes that use it and must be included in their measurements. The current UI is server-rendered inside the API, with inline assets and browser clients; measure the actual document and assets rather than assuming a static frontend or existing route splitting.
+SQLite memory (`rusqlite` bundled SQLite) belongs to the processes that use it and must be included in their measurements. Static `apps/ui/dist/` assets are served directly by nginx and validated at build time with `pnpm --filter @xpanel/ui check:bundle`.
 
 - Bound concurrency, queues, list sizes, cache entries, command runtime and WebSocket buffering.
 - Stream archives, logs, uploads and downloads; prove peak memory and cancellation for large inputs.
@@ -41,10 +42,9 @@ SQLite memory belongs to the processes that use it and must be included in their
 
 ## Code and dependencies
 
-- Use the exact versions in [.node-version](../.node-version), [package.json](../package.json) and [pnpm-lock.yaml](../pnpm-lock.yaml). Follow the [runtime policy](decisions/runtime.md).
-- TypeScript runs through Node native type stripping. Use explicit `.ts` imports and `import type`; avoid unsupported emit-dependent syntax.
-- Use English identifiers, comments, technical documentation and source strings. Translate user-facing text through shared catalogs.
-- Name files, modules, exports, classes, functions and attributes after their domain role using standard engineering terms. Never introduce versioned identifiers (`v0`, `v1`, `v2`, `v3`) during prelaunch or subjective marketing adjectives (`smart`, `hero`, `legacy`, `super`, `magic`). Avoid patch-on-patch shims; fix root causes cleanly inside the canonical layer.
+- Use the exact Rust toolchain in [rust-toolchain.toml](../rust-toolchain.toml) (`1.100.1`, Edition `2024`, [Cargo.toml](../Cargo.toml), [Cargo.lock](../Cargo.lock)) for backend/lifecycle/helper binaries, and Node/pnpm ([.node-version](../.node-version), [package.json](../package.json), [pnpm-lock.yaml](../pnpm-lock.yaml)) for `apps/ui/` builds and browser/QA gates. Follow the [runtime policy](decisions/runtime.md) and keep production servers completely free of Node.js/TypeScript runtime dependencies.
+- Use English identifiers, comments, technical documentation and source strings. Translate user-facing text through shared catalogs (`apps/ui/src/lib/locales/{en,ar}.json` and `xpanel-core/src/i18n.rs`).
+- Name files, modules, exports, classes, functions and attributes after their domain role using standard engineering terms. Never introduce versioned identifiers (`v0`-`v9`), retired theme layer names, or subjective marketing adjectives (`smart`, `hero`, `legacy`, `super`, `magic`) during prelaunch. Avoid patch-on-patch shims; fix root causes cleanly inside the canonical layer.
 - Keep errors stable and typed. Preserve denial and failure distinctions without exposing internal paths, commands, secrets or raw backend errors.
 - Prefer small functions and existing platform features. Explain non-obvious constraints and tradeoffs in comments.
 - Ship complete behavior and remove dead or replaced paths. Do not substitute placeholder data, fake success or swallowed errors for a missing implementation.
@@ -60,7 +60,7 @@ SQLite memory belongs to the processes that use it and must be included in their
 - Preserve Argon2id, session lifetime controls, CSRF, persistent lockout, MFA and atomic credential/session/token revocation. Production root authentication must meet its accepted MFA policy.
 - Never place secrets in source, URLs, browser assets, logs or audit details. Redaction must cover nested structures and failure paths.
 - Treat proxy headers as untrusted unless the ingress is authenticated and the exact public Host/origin matches the immutable listener profile. Preserve audience-bound session credential hashes and CSRF, role/route confinement and required mutation Origin checks. Secure cookie names alone do not isolate ports; Bearer tokens must not authenticate the interactive UI profiles. Qualify public TLS, backend exposure and renewal behavior on the actual deployment.
-- Reserve public management ports `2083/2087/2096` and private loopback listeners `12083/12087/12096` from tenant forwards, proxy upstreams and web backends. A legacy firewall/API environment needs an explicit reviewed additive migration; no background auto-opening or silent environment replacement is permitted.
+- Reserve public management ports `2083/2087/2096` and private loopback listeners `12083/12087/12096` from tenant forwards, proxy upstreams and web backends. A prior `2087`-only firewall/API environment needs an explicit reviewed additive migration or `xpanel-ctl cutover-from-0.1.82`; no background auto-opening or silent environment replacement is permitted.
 - Audit intent and outcome durably. Prove failure behavior under disk exhaustion, crash and recovery; an optional log path or successful DB insert is not an end-to-end append-only guarantee.
 
 ## Protocol and quality targets
@@ -91,36 +91,23 @@ See [TESTING.md](TESTING.md) for executable commands.
 
 ## UI and internationalization
 
-- Translate through the shared catalogs, not inline language pairs. Supported languages come from one registry (`packages/core/src/i18n/locales.ts`: BCP 47 tag, endonym, direction, ISO 15924 script). UI copy is written once as English source text in ICU MessageFormat (`{name}`, `plural`, `select`) and translated in gettext PO catalogs (`apps/web/src/locales/<tag>.po`; catalog names in `packages/catalog/src/locales/<tag>.po`), with `msgctxt` where one source text needs different translations. Server code uses `translator(locale)`; browser bindings use the page translator `xpT`; stored messages are marked with `msgid`/`msgctxt`. Direction, script-specific typography and language switchers derive from the registry, never from a comparison with a language code. A page's language is `?lang=` when it names a supported locale, then the saved preference, then `Accept-Language` (RFC 4647 lookup), then English. Adding a language means a registry entry and its PO files; `node scripts/i18n-catalog.mjs pot` writes the template and `check` reports missing or unused messages.
+[DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) is the sole design reference for `xPanel` (`:2083`), `xWHM` (`:2087`), and `xMail` (`:2096`).
+
+- Translate through the shared catalogs, not inline language pairs. Supported languages in the SPA (`apps/ui/src/lib/i18n.tsx`) use JSON message catalogs (`apps/ui/src/lib/locales/{en,ar}.json`), and backend messages use `xpanel-core/src/i18n.rs` (`backend_ar.json`). `DEFAULT_OFFERED_LOCALES` declares each locale's BCP 47 tag, endonym, direction (`ltr`/`rtl`), and ISO 15924 script. A page's language is `?lang=` when it names a supported locale, then saved `localStorage` (`xpanel_ui_locale`), then `navigator.language`, then English. `node scripts/i18n-catalog.mjs check` verifies EN/AR key parity, non-empty Arabic strings, ASCII `0-9` digits, placeholder parity, and static UI key coverage.
 - Support English and Arabic as maintained locales with appropriate direction and logical layout. Keep all displayed digits ASCII `0-9`, including dates, references, percentages and interpolated values.
 - Align values directly beneath their labels on the same field edge. Isolate LTR values inside Arabic fields without moving them to the opposite edge. Measure actual browser geometry on desktop and mobile; extend the same contract to print and exported documents.
 - Use meaningful labels, accessible names, visible focus, keyboard navigation, contrast and touch targets of at least 44 px where required by the interface contract.
 - Dialogs and modal navigation must manage focus, Escape, Tab/Shift+Tab loops, background interaction and focus return. Test native disclosure controls and collapsed content. Reduced-motion styles must make a modal visible before focus entry; disable transitions and animations rather than leaving a tiny visibility-transition window.
 - Show loading, empty, unavailable, error and no-permission states truthfully. Confirm consequential actions and display server-reported outcomes. Keep dedicated login screens compact, with the essential form visible on small screens and a server-selected surface identity.
 - Preserve selected language, theme, density and authorized account context through document navigation, Back/Forward and reload. Test focus return across the `959/960px` shell breakpoint, keyboard shortcuts, long-form scroll and reduced-motion behavior. Laboratory timing samples do not establish production INP or capacity.
-- Page search lists all currently available authorized destinations, with localized filtering, a clear no-match state, Arrow Up/Down selection and Enter navigation. It does not execute arbitrary commands, invent actions or add unavailable capabilities. Keep its list scroll bounded and retain native editing inside inputs and textareas.
+- Page search (`Ctrl+K`) lists all currently available authorized destinations and actions, with localized filtering, a clear no-match state, Arrow Up/Down selection and Enter navigation. It never invents unauthorized actions or unavailable capabilities. Keep its list scroll bounded and retain native editing inside inputs and textareas.
 - Mail rendering must distinguish observations from usable operations. Keep Send disabled and non-submitting until the production delivery contract is connected and qualified; an inbox layout alone does not establish mailbox authentication, SMTP or IMAP.
 - Never invent account context, generation numbers, references or successful service outcomes in the browser. User-facing public references must come from their authoritative persisted allocator.
-- Product pages load fonts and assets from the panel's own origin only: no font CDN, preconnect or other external origin. The IBM Plex files ship unmodified under `apps/web/src/vendor/plex/` with their license. Observe loaded font faces and network failures during acceptance.
+- Product pages load fonts and assets from the panel's own origin only (`/fonts/plex/*.woff2` and `/assets/*`): no font CDN, preconnect or other external origin. The IBM Plex `.woff2` files ship unmodified with their license. Observe loaded font faces and network failures during acceptance.
 
 ### Typography and spacing roles
 
-Use IBM Plex Sans for English interface text and IBM Plex Sans Arabic for Arabic interface text. Noto Sans Arabic remains an allowed fallback face, not the Arabic UI face. Keep ordinary navigation, labels, buttons, headings and values in the interface family. The sign-in xPanel, xWHM and xMail wordmarks and the reference mail header wordmark use IBM Plex Mono. This explicit wordmark exception does not extend to ordinary interface text or headings. Otherwise reserve IBM Plex Mono for code, commands, file paths and technical identifiers; tabular numbers do not by themselves require a monospace family.
-
-| Role | Font size | Latin line height | Arabic line height |
-|---|---|---|---|
-| Caption | 13px | 20px | 22px |
-| Label | 14px | 22px | 24px |
-| Body and ordinary controls | 16px | 24px | 26px |
-| Card heading | 18px | 28px | 30px |
-| Page heading | 26px | 34px | 36px |
-| Mobile input | 16px | 24px | 24px |
-
-Arabic uses additional vertical room for its glyphs; Latin and Arabic line heights are not identical. The dedicated wordmarks retain their product typography; their Mono exception does not change the proportional font or line-height requirements for ordinary interface text and headings.
-
-The primary layout rhythm uses 8px between a label and its value, 16px between fields, 24px between groups or within desktop cards, and 32px between larger sections. Phone cards use 16px padding. Utility icon spacing is separate from form/group rhythm. Generic controls retain at least 44px height; login inputs use 48px.
-
-Keep the 44px minimum interaction target independently of the text line height. Use shared field/card/section spacing roles and consistent alignment; do not compensate for inconsistent typography with isolated offsets or unrelated gaps. Verify computed font family, loaded font faces, role sizes, line heights, logical edges and clipping in the actual browser. Defined roles are a contract, not a claim that every screen has passed visual acceptance.
+Use IBM Plex Sans for English interface text, IBM Plex Sans Arabic for Arabic interface text, and IBM Plex Mono for code, commands, file paths, technical identifiers, and dedicated wordmarks (ending in `sans-serif` fallback so embedded Arabic text stays connected). See [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) for the exact 7-step type scale (`12..32px`), Latin vs Arabic line-heights, spacing rhythm (`8px` label-to-value, `16px` sibling fields / phone card padding, `24px` groups / desktop card padding, `32px` sections), `44px` minimum interaction targets, and `48px` login inputs.
 
 ### First-screen content density and above-the-fold budget
 

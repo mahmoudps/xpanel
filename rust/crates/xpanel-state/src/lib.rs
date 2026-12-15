@@ -1,0 +1,127 @@
+//! Atomic desired-state JSON store (`/var/lib/xpanel/state/`), writer locking,
+//! and generation snapshot/rollback contracts.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use xpanel_core::{Account, Result};
+
+pub const DEFAULT_STATE_ROOT: &str = "/var/lib/xpanel/state";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GenerationStatus {
+    Pending,
+    Tested,
+    Active,
+    Superseded,
+    Failed,
+    #[serde(rename = "rolled_back")]
+    RolledBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllocatedReferenceRecord {
+    pub r#ref: String,
+    pub kind: String,
+    pub sequence: u64,
+    pub entity_id: Option<String>,
+    pub allocated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateAuthorityMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_lease_id: Option<String>,
+    pub revision: u64,
+    pub fencing_token: u64,
+    pub updated_at: String,
+    pub references: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocated_references: Option<BTreeMap<String, AllocatedReferenceRecord>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriterLockHolder {
+    pub pid: u32,
+    pub fencing_token: u64,
+    pub acquired_at: String,
+    pub lease_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutationOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fencing_token: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateStoreConfig {
+    pub root: PathBuf,
+    pub state_gid: Option<u32>,
+}
+
+impl Default for StateStoreConfig {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::from(DEFAULT_STATE_ROOT),
+            state_gid: None,
+        }
+    }
+}
+
+/// Exclusive writer-lock lease protecting desired-state and audit mutations.
+pub trait WriterLease {
+    fn fencing_token(&self) -> u64;
+    fn lease_id(&self) -> &str;
+    fn assert_stable(&self) -> Result<()>;
+    fn release(self) -> Result<()>;
+}
+
+/// Desired-state JSON repository & generation lifecycle contract.
+pub trait DesiredStateStore {
+    fn root(&self) -> &Path;
+    fn read_authority_metadata(&self) -> Result<StateAuthorityMetadata>;
+    fn list_accounts(&self) -> Result<Vec<Account>>;
+    fn read_account(&self, username: &str) -> Result<Option<Account>>;
+    fn snapshot_generation(&self, generation_id: &str) -> Result<()>;
+    fn rollback_generation(&self, generation_id: &str, opts: &MutationOptions) -> Result<()>;
+}
+
+pub mod atomic;
+pub mod extended;
+pub mod generation;
+pub mod lifecycle_admission;
+pub mod lock;
+pub mod store;
+pub mod types;
+pub mod validate;
+
+pub use atomic::{
+    atomic_remove, atomic_remove_checked, atomic_write_bytes, atomic_write_json,
+    atomic_write_json_checked, claim_state_ownership, confined_state_path, ensure_state_dir,
+    epoch_iso_utc, format_iso_utc, fsync_dir, list_json_files, list_subdirs, lookup_passwd_owner,
+    now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
+    read_text_if_exists, sha256_hex,
+};
+pub use extended::ExtendedFeaturesStore;
+pub use generation::{
+    ROLLBACK_CONFIRMATION_PREFIX, assert_generation_rollback_preconditions,
+    build_generation_rollback_admission, compute_generation_desired_state, detect_config_drift,
+    generation_source_checksum, generation_source_is_linked, list_generation_ids,
+    parse_generation_id, parse_generation_rollback_request, read_applied_generation,
+    read_drift_report, read_generation_manifest, read_generation_snapshot,
+    read_validated_generation_snapshot, record_applied_generation, restore_snapshot_with_lock,
+    save_drift_report, save_generation_manifest, save_generation_snapshot, validate_snapshot,
+};
+pub use lock::{
+    FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,
+};
+pub use store::StateStore;
+pub use types::*;

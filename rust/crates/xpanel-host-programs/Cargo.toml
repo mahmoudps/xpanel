@@ -1,0 +1,37 @@
+[package]
+name = "xpanel-host-programs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Host-side compiled Rust programs for BoxTrapper, mailing list gate, and host tasks."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xpanel-boxtrapper"
+path = "src/bin/xpanel_boxtrapper.rs"
+
+[[bin]]
+name = "xpanel-list-gate"
+path = "src/bin/xpanel_list_gate.rs"
+
+[[bin]]
+name = "xpanel-host-task"
+path = "src/bin/xpanel_host_task.rs"
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+libc.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio.workspace = true
+url.workspace = true

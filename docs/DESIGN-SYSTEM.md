@@ -1,0 +1,136 @@
+# xPanel Design System
+
+**Scope:** `xPanel` (`:2083`), `xWHM` (`:2087`), `xMail` (`:2096`), authentication, status, and unavailable screens (`apps/ui/`).  
+**Authority:** Sole design specification for xPanel UI. Supersedes all prior portal design drafts and retired theme documents.
+
+---
+
+## 1. Design Philosophy & Portal Identity
+
+xPanel delivers cPanel/WHM-grade operational clarity with restrained, high-contrast precision. All three portals share one unified token vocabulary, component library, and responsive shell, while Light Mode introduces subtle rail and accent differentiation:
+
+| Portal | Port | Light Mode Sidebar | Primary Accent / Active Indicator | Layout Posture |
+|---|---|---|---|---|
+| **xPanel** | `:2083` | Crisp white (`#FFFFFF`, border `#E2E8F0`) | `#0A6A5F` (active soft `#E1F2EE`) | Account dashboard (My Sites, quick actions, quotas) + focused tool workspaces |
+| **xWHM** | `:2087` | Deep navy/obsidian rail (`#0A1830`, border `#1C355E`) | `#1A51C2` content accent; `#4FE0C2` / `#6EA0FF` rail active & focus | Server administration overview, dense tables, progressive wizards |
+| **xMail** | `:2096` | Crisp white (`#FFFFFF`, border `#E2E8F0`) | `#0A6A5F` (active soft `#E1F2EE`) | Dedicated 3-pane mail workbench (Folders, Message List, Reader/Composer) |
+
+In **Dark Mode** (`[data-theme="dark"]`), all three portals converge onto unified deep obsidian/navy surfaces (`--bg: #090D16`, `--surface: #111827`, `--nav: #070B13`) with `>= 4.5:1` WCAG 2.2 AA contrast preserved on every semantic pair.
+
+---
+
+## 2. Color Tokens (`<= 35` Semantic Roles)
+
+All colors derive from one canonical `apps/ui/src/tokens/tokens.json` source and compile into `apps/ui/src/tokens/tokens.css`. Raw hex literals, `!important`, and inline `style=` attributes (except dynamic chart bar widths) are forbidden in UI code.
+
+| Category | CSS Custom Property | Light Mode | Dark Mode | Role |
+|---|---|---|---|---|
+| **Surfaces (4)** | `--bg` | `#F4F6FA` | `#090D16` | Page canvas |
+| | `--surface` | `#FFFFFF` | `#111827` | Cards, sticky topbar, modals |
+| | `--subtle` | `#F8FAFC` | `#161F31` | Table headers, hover/elevated fills |
+| | `--sunken` | `#EEF2F6` | `#0D1321` | Disabled inputs, recessed wells |
+| **Text (3)** | `--text` | `#0B1220` | `#F1F5F9` | Primary headings & body copy |
+| | `--text-2` | `#334155` | `#CBD5E1` | Secondary labels & table metadata |
+| | `--muted` | `#526074` | `#94A3B8` | Captions, hints, secondary timestamps |
+| **Lines & Focus (3)** | `--line` | `#E2E8F0` | `#1E293B` | Card & table hairline borders |
+| | `--line-strong` | `#64748B` | `#64748B` | Input borders, emphasized dividers |
+| | `--focus` | `#0A6A5F` (xPanel/xMail) / `#1A51C2` (xWHM) | `#4FE0C2` (xPanel/xMail) / `#7EB0FF` (xWHM) | `2px` solid focus ring + `2px` offset |
+| **Accent (6)** | `--accent` | `#0A6A5F` (xPanel/xMail) / `#1A51C2` (xWHM) | `#4FE0C2` (xPanel/xMail) / `#7EB0FF` (xWHM) | Accent text & active icon |
+| | `--accent-fill` | `#0A6A5F` (xPanel/xMail) / `#1A51C2` (xWHM) | `#0D7369` (xPanel/xMail) / `#1D4ED8` (xWHM) | Primary button fill |
+| | `--accent-fill-hover` | `#075249` (xPanel/xMail) / `#14409E` (xWHM) | `#0A5D55` (xPanel/xMail) / `#1E40AF` (xWHM) | Primary button hover fill |
+| | `--accent-soft` | `#E1F2EE` (xPanel/xMail) / `#EFF5FF` (xWHM) | `rgba(79, 224, 194, 0.14)` / `rgba(126, 176, 255, 0.14)` | Active row, selected chip, pill bg |
+| | `--accent-line` | `#9BD2C6` (xPanel/xMail) / `#BFDBFE` (xWHM) | `rgba(79, 224, 194, 0.34)` / `rgba(126, 176, 255, 0.32)` | Active border & pill stroke |
+| | `--on-accent` | `#FFFFFF` | `#FFFFFF` | Text/icons on `--accent-fill` |
+| **Status (12)** | `--ok`, `--ok-soft`, `--ok-line` | `#047857`, `#ECFDF5`, `#A7F3D0` | `#34D399`, `rgba(52, 211, 153, 0.14)`, `rgba(52, 211, 153, 0.34)` | Healthy, active, succeeded |
+| | `--warn`, `--warn-soft`, `--warn-line` | `#9A4506`, `#FFFBEB`, `#FDE68A` | `#FBBF24`, `rgba(251, 191, 36, 0.14)`, `rgba(251, 191, 36, 0.34)` | Warning, pending, host-gated |
+| | `--bad`, `--bad-soft`, `--bad-line` | `#B91C1C`, `#FEF2F2`, `#FECACA` | `#F87171`, `rgba(248, 113, 113, 0.14)`, `rgba(248, 113, 113, 0.34)` | Error, failed, destructive |
+| | `--info`, `--info-soft`, `--info-line` | `#1A51C2`, `#EFF5FF`, `#BFDBFE` | `#7EB0FF`, `rgba(126, 176, 255, 0.14)`, `rgba(126, 176, 255, 0.32)` | Informational & in-progress |
+| **Code & Chart (4)** | `--code`, `--code-text`, `--code-muted`, `--chart-2` | `#0B1220`, `#E2E8F0`, `#94A3B8`, `#B45309` | `#060A12`, `#E2E8F0`, `#94A3B8`, `#2DD4BF` | Code blocks, terminal, secondary series |
+| **Nav Rail (3 core)** | `--nav`, `--nav-2`, `--nav-line` | `#FFFFFF`, `#F1F5F9`, `#E2E8F0` (xPanel/xMail) / `#0A1830`, `#132647`, `#1C355E` (xWHM) | `#070B13`, `#131C2E`, `#1E293B` | Rail background, hover, divider |
+
+All foreground/background combinations must maintain `>= 4.5:1` contrast (normal text) and `>= 3:1` (large text and UI boundaries).
+
+---
+
+## 3. Typography & Internationalization
+
+### 3.1 Self-Hosted Font Families
+Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external CDNs or preconnects):
+- **English (`lang="en"`, `dir="ltr"`):** `'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif`
+- **Arabic (`lang="ar"`, `dir="rtl"`):** `'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif`
+- **Code, Paths, IDs & Wordmarks:** `'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif` (always ends in `sans-serif` so embedded Arabic characters remain connected).
+
+### 3.2 7-Step Type Scale & Locale Line-Heights
+
+| Role | Size / Weight | EN Line-Height | AR Line-Height | Usage |
+|---|---|---|---|---|
+| Micro / Table Header | `12px` / `600` | `18px` | `20px` | Table `thead`, status pills, shortcut hints |
+| Caption / Helper | `13px` / `400` | `20px` | `22px` | Field help, secondary metadata, timestamps |
+| Admin Body & Controls | `14px` / `400`–`600` | `22px` | `24px` | Table cells, inputs, buttons, sidebar links |
+| Prose & Mobile Input | `16px` / `400` | `24px` (`1.5`) | `26px` (`1.65`) | Descriptions, banners, mobile touch inputs (prevents iOS zoom) |
+| Section / Card Heading (`h2`) | `20px` / `600` | `26px` (`1.25`) | `28px` (`1.35`) | Section and card titles |
+| Page Title (`h1`) | `26px` / `700` | `34px` | `36px` | Sticky header `h1` (matches sidebar & breadcrumb leaf) |
+| KPI / Auth Code Display | `32px` / `700` | `38px` | `40px` | Primary stat strip metrics & status codes |
+
+### 3.3 Digits, Alignment & Bidi Isolation
+- **ASCII Digits Only:** Every rendered number, date, percentage, quota, count, and identifier uses ASCII `0-9` with `font-variant-numeric: tabular-nums`.
+- **Technical Isolation:** Wrap domains, emails, IPs, paths, usernames, systemd units, and formatted timestamps in `<bdi dir="ltr">`.
+- **Field-Value Alignment:** Labels sit directly above controls/values (`8px` gap) aligned on the inline-start edge; LTR values inside RTL forms keep their inline-start placement without flipping to the opposite side.
+- **Logical CSS Only:** Use `margin-inline`, `padding-inline`, `inset-inline-start`, `border-inline-start`, and `text-align: start/end`. Physical `left`/`right` properties are prohibited.
+
+---
+
+## 4. Grid, Spacing, Density & First-Screen Y-Budget
+
+### 4.1 Spacing & Radius Scales
+- **Spacing Scale (`px`):** `4, 8, 12, 16, 24, 32, 48, 64` only.
+  - `8px`: label-to-control / label-to-value
+  - `16px`: sibling form fields, toolbar controls, mobile card padding
+  - `24px`: desktop card padding, sibling content groups, field-group-to-actions
+  - `32px`: major section gaps
+- **Corner Radii:** `8px` (`--radius-control`), `12px` (`--radius-card`), `999px` (`--radius-pill`).
+
+### 4.2 Layout Grid & Chrome
+- **Grid:** `12`-column CSS grid with `24px` desktop gutter (`16px` mobile), `1280px` max content width.
+- **Sidebar:** `264px` expanded, `72px` collapsed (`data-sidebar-collapsed="true"`), drawer overlay below `960px`.
+- **Topbar:** `64px` compact sticky desktop header containing navigation trigger (mobile), Quick Search (`Ctrl+K`), live WebSocket status dot, server/account context, locale/theme controls, and user menu.
+- **Density Modes:** `comfortable` (default) and `compact` (`[data-density="compact"]`).
+- **Touch Targets:** `>= 44x44px` effective hit target on mobile (`>= 48px` height on auth inputs).
+
+### 4.3 Above-the-Fold Y-Budget (`1440x900`)
+- **Single-Band Page Header:** Breadcrumb + `h1` + status pill + 1 primary CTA + secondary `ActionMenu`. Never repeat `h1` inside a nested card heading above the workspace, and never stack static informational banners above primary KPIs or tables.
+- **Y-Budget Thresholds:**
+  - List / Table pages: table `thead` top `y <= 290px`, first visible data row top `y <= 340px`.
+  - Dashboards, Wizards & Focused Workspaces: primary workspace (KPI strip, active wizard step, file/mail list) `y <= 260px`.
+- **Pagination & Bulk Selection:** Default `<= 25` rows per page. Place `Select all` inside the table header column; render the contextual bulk bar **only when `>= 1` row is selected** (`0 selected` occupies `0px`).
+
+---
+
+## 5. Component Primitives & Motion
+
+### 5.1 Core Primitives
+- **Actions:** `Button` (`primary`, `secondary`, `ghost`, `danger`), `ActionMenu`, `Toast` (with `Undo` action).
+- **Data:** `DataTable` (sticky header, sortable columns, attached single-row filter/search toolbar, `<= 25` rows pagination, responsive 2-column phone rows), `StatusBadge` (`ok`, `warn`, `bad`, `info`), `StatStrip`, `Sparkline`, `EmptyState` (actionable), `ErrorState` (with `Retry`), `Skeleton` (dimension-locked to prevent layout shift).
+- **Forms:** `Field` (label + control + inline error + help), `Input`, `Select`, `Combobox`, `Switch`, `CronBuilder` (human-readable EN/AR schedule summary + raw cron toggle).
+- **Overlays & Flows:** `Dialog` / `ConfirmDialog` (explicit target confirmation, Escape + focus return), `Drawer` (for `<= 5`-field edits), `Wizard` (single active step visible + summary rail, `300ms` debounced preflight, dry-run change plan, live WebSocket job progress), `CommandPalette` (`Ctrl+K` / `Cmd+K` executing authorized actions and navigation).
+
+### 5.2 Motion Tokens
+- `--dur-press: 120ms` (press feedback)
+- `--dur-menu: 160ms` (menus, popovers, subtle card hover)
+- `--dur-overlay: 200ms` (dialogs, drawers)
+- `--ease-out: cubic-bezier(0.2, 0.8, 0.2, 1)`
+- `@media (prefers-reduced-motion: reduce)` collapses all transition/animation durations to `0ms` without `!important`. Keep `CLS < 0.05`.
+
+---
+
+## 6. Automated Quality Gates Contract
+
+Every UI and design-system change must pass:
+1. **`pnpm --filter @xpanel/ui typecheck`:** Strict TypeScript checking (`exit 0`).
+2. **Static Design & i18n Gates (`node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check`):** Zero raw hex outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths), zero forbidden prelaunch identifiers, EN/AR key parity with ASCII `0-9` digits, and 100% route parity between `apps/ui/src/surfaces/` and `rust/crates/xpanel-core/src/catalog_manifest.json` (`200` canonical + `18` aliases).
+3. **Bundle Size Gate (`pnpm --filter @xpanel/ui build` && `pnpm --filter @xpanel/ui check:bundle`):** Initial JS `<= 200 KB` gzip, per-route lazy chunk `<= 60 KB` gzip (excluding the isolated `@xterm/*` terminal vendor chunk), CSS `<= 40 KB` gzip.
+4. **Automated Browser Gate (`node scripts/design-qa-gates.mjs --browser` & `node tests/ui/playwright-spa-smoke.mjs --rust`):** Across `en`/`ar` × `light`/`dark` × `desktop (1440x900)` / `mobile (390x844)`:
+   - `axe-core` WCAG 2.2 AA (`0` serious/critical violations, visible focus, Escape/focus-return)
+   - Same-origin CDP font check (`IBM Plex Sans` / `IBM Plex Sans Arabic` loaded, zero external CDN requests)
+   - RTL/LTR directionality, zero non-ASCII digits, `8/16/24/32` spacing alignment, `>= 44x44px` mobile hit targets, zero horizontal overflow
+   - Above-the-fold Y-budget (`thead <= 290px`, first row `<= 340px`, dashboard/wizard `<= 260px`), `CLS < 0.05`, `<= 1` `/api/auth/me` per load, `0` console/page/CSP errors.

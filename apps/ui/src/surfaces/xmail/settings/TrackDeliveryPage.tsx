@@ -1,0 +1,351 @@
+import { Eye, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Drawer } from '../../../components/Drawer.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
+import { apiGet } from '../../../lib/api-client.ts'
+import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
+import {
+  bi,
+  formatApiError,
+  KeyValueRow,
+  SettingsLoadError,
+  SettingsTableLoading,
+  TechnicalValue,
+  useXmailPageMeta,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued'
+
+interface MailboxDeliveryRecipient {
+  readonly address: string
+  readonly status: string
+  readonly dsn: string | null
+  readonly relay: string | null
+  readonly response: string | null
+  readonly at: string
+  readonly attempts: number
+}
+
+interface MailboxDeliveryEvent {
+  readonly at: string
+  readonly kind: string
+  readonly status?: string
+  readonly dsn?: string | null
+}
+
+interface MailboxDeliveryMessage {
+  readonly queueId: string
+  readonly role: 'sender' | 'recipient' | 'both'
+  readonly firstSeen: string
+  readonly lastSeen: string
+  readonly sender: string | null
+  readonly size: number | null
+  readonly status: DeliveryStatus
+  readonly dsn: string | null
+  readonly spamScore: number | null
+  readonly recipients: readonly MailboxDeliveryRecipient[]
+  readonly otherRecipients: number
+  readonly events: readonly MailboxDeliveryEvent[]
+  readonly eventsOmitted: number
+}
+
+interface TrackDeliveryResponse {
+  readonly scope: 'mailbox'
+  readonly mailbox: string
+  readonly state: 'read' | 'unavailable'
+  readonly reason?: string
+  readonly observedAt: string
+  readonly window: { readonly since: string; readonly until: string }
+  readonly complete: boolean
+  readonly messages: readonly MailboxDeliveryMessage[]
+  readonly omittedMessages: number
+}
+
+function windowParams(hours: number): string {
+  const untilMs = Math.floor(Date.now() / 1000) * 1000
+  const sinceMs = untilMs - hours * 3_600_000
+  const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`
+  return new URLSearchParams({ since: iso(sinceMs), until: iso(untilMs) }).toString()
+}
+
+function statusTone(status: DeliveryStatus): StatusTone {
+  if (status === 'sent') return 'ok'
+  if (status === 'deferred' || status === 'queued') return 'warn'
+  return 'bad'
+}
+
+export function TrackDeliveryPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
+
+  const [windowHours, setWindowHours] = useState<'24' | '72' | '168'>('24')
+  const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all')
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [data, setData] = useState<TrackDeliveryResponse | null>(null)
+  const [selectedRow, setSelectedRow] = useState<MailboxDeliveryMessage | null>(null)
+
+  const loadDelivery = useCallback(async (hours: string) => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const qs = hours === '24' ? '' : `?${windowParams(Number(hours))}`
+      const res = await apiGet<TrackDeliveryResponse>(`/api/webmail/track-delivery${qs}`)
+      setData(res)
+    } catch (err) {
+      setLoadError(formatApiError(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void loadDelivery(windowHours)
+  }, [loadDelivery, windowHours])
+
+  const filteredMessages = useMemo(() => {
+    const list = data?.messages ?? []
+    if (statusFilter === 'all') return list
+    return list.filter(m => m.status === statusFilter)
+  }, [data, statusFilter])
+
+  const columns = useMemo<DataTableColumn<MailboxDeliveryMessage>[]>(() => [
+    {
+      id: 'queueId',
+      header: bi(locale, 'Queue ID & sender', 'معرّف الطابور والمرسل'),
+      mobileRole: 'primary',
+      sortValue: row => row.queueId,
+      cell: row => (
+        <div className="space-y-0.5">
+          <Bdi className="font-mono text-[13px] leading-[20px] font-medium text-text">{row.queueId}</Bdi>
+          <div className="text-[12px] leading-[18px] text-muted">
+            <Bdi>{row.sender ?? '—'}</Bdi>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'role',
+      header: bi(locale, 'Direction', 'الاتجاه'),
+      mobileRole: 'secondary',
+      sortValue: row => row.role,
+      cell: row => (
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {row.role === 'sender'
+            ? bi(locale, 'Outbound', 'صادر')
+            : row.role === 'recipient'
+              ? bi(locale, 'Inbound', 'وارد')
+              : bi(locale, 'Self', 'ذاتي')}
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: t('common.status'),
+      mobileRole: 'metric',
+      sortValue: row => row.status,
+      cell: row => (
+        <div className="inline-flex items-center gap-2">
+          <StatusBadge tone={statusTone(row.status)} label={row.status} />
+          {row.dsn && <Bdi className="font-mono text-[12px] text-muted">{row.dsn}</Bdi>}
+        </div>
+      ),
+    },
+    {
+      id: 'lastSeen',
+      header: bi(locale, 'Last event', 'آخر حدث'),
+      sortValue: row => row.lastSeen,
+      cell: row => (
+        <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">
+          {formatDateTime(row.lastSeen, locale)}
+        </Bdi>
+      ),
+    },
+    {
+      id: 'actions',
+      header: t('common.details'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Eye className="size-3.5" />}
+          onClick={() => setSelectedRow(row)}
+        >
+          {t('common.details')}
+        </Button>
+      ),
+    },
+  ], [locale, t])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          data ? (
+            <StatusBadge
+              tone={data.state === 'unavailable' ? 'warn' : data.complete ? 'ok' : 'info'}
+              label={
+                data.state === 'unavailable'
+                  ? bi(locale, 'Host log unavailable', 'سجل الخادم غير متاح')
+                  : data.complete
+                    ? t('states.verified')
+                    : bi(locale, 'Partial window', 'نطاق جزئي')
+              }
+            />
+          ) : undefined
+        }
+        primaryAction={{
+          label: t('common.refresh'),
+          icon: <RefreshCw className="size-4" />,
+          disabled: loading,
+          onClick: () => {
+            void loadDelivery(windowHours)
+          },
+        }}
+      />
+
+      {loading ? (
+        <SettingsTableLoading rows={5} columns={5} />
+      ) : loadError ? (
+        <SettingsLoadError error={loadError} onRetry={() => { void loadDelivery(windowHours) }} />
+      ) : data && data.state === 'unavailable' ? (
+        <ErrorState
+          title={bi(locale, 'Delivery log unavailable', 'سجل التسليم غير متاح')}
+          message={data.reason ?? bi(locale, 'The mail delivery journal is unavailable on this host.', 'سجل تسليم البريد غير متاح على هذا الخادم.')}
+          onRetry={() => {
+            void loadDelivery(windowHours)
+          }}
+        />
+      ) : data ? (
+        <DataTable
+          rows={filteredMessages}
+          columns={columns}
+          getRowId={row => `${row.queueId}-${row.firstSeen}`}
+          getRowLabel={row => row.queueId}
+          searchable
+          searchPlaceholder={bi(locale, 'Search queue ID, sender, DSN...', 'ابحث بمعرّف الطابور أو المرسل أو DSN...')}
+          searchMatcher={(row, q) =>
+            row.queueId.toLowerCase().includes(q)
+            || (row.sender ?? '').toLowerCase().includes(q)
+            || (row.dsn ?? '').toLowerCase().includes(q)
+            || row.status.toLowerCase().includes(q)
+            || row.recipients.some(r => (r.response ?? '').toLowerCase().includes(q))
+          }
+          toolbarExtra={
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
+                value={windowHours}
+                onValueChange={val => setWindowHours(val as '24' | '72' | '168')}
+                options={[
+                  { value: '24', label: bi(locale, 'Last 24 hours', 'آخر 24 ساعة') },
+                  { value: '72', label: bi(locale, 'Last 3 days', 'آخر 3 أيام') },
+                  { value: '168', label: bi(locale, 'Last 7 days', 'آخر 7 أيام') },
+                ]}
+              />
+              <Select
+                ariaLabel={t('common.status')}
+                value={statusFilter}
+                onValueChange={val => setStatusFilter(val as 'all' | DeliveryStatus)}
+                options={[
+                  { value: 'all', label: t('common.all') },
+                  { value: 'sent', label: 'sent' },
+                  { value: 'deferred', label: 'deferred' },
+                  { value: 'bounced', label: 'bounced' },
+                  { value: 'rejected', label: 'rejected' },
+                  { value: 'queued', label: 'queued' },
+                  { value: 'expired', label: 'expired' },
+                ]}
+              />
+            </div>
+          }
+          emptyTitle={bi(locale, 'No delivery events in this window', 'لا توجد أحداث تسليم في هذا النطاق')}
+          emptyDescription={bi(
+            locale,
+            'No Postfix journal entries matched your mailbox during the selected period.',
+            'لم تطابق أي سجلات تسليم صندوق بريدك خلال الفترة المحددة.',
+          )}
+        />
+      ) : null}
+
+      <Drawer
+        open={Boolean(selectedRow)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedRow(null)
+        }}
+        title={bi(locale, 'Delivery trace', 'تتبع التسليم')}
+        description={selectedRow?.queueId}
+      >
+        {selectedRow && (
+          <div className="space-y-6">
+            <div>
+              <KeyValueRow label={bi(locale, 'Queue ID', 'معرّف الطابور')} value={<TechnicalValue value={selectedRow.queueId} />} />
+              <KeyValueRow label={bi(locale, 'Sender', 'المرسل')} value={<TechnicalValue value={selectedRow.sender} />} />
+              <KeyValueRow
+                label={t('common.status')}
+                value={<StatusBadge tone={statusTone(selectedRow.status)} label={selectedRow.status} />}
+              />
+              <KeyValueRow label="DSN" value={<TechnicalValue value={selectedRow.dsn} />} />
+              <KeyValueRow
+                label={bi(locale, 'Message size', 'حجم الرسالة')}
+                value={selectedRow.size !== null ? formatBytes(selectedRow.size, locale) : '—'}
+              />
+            </div>
+
+            {selectedRow.recipients.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                  {bi(locale, 'Delivery details', 'تفاصيل التسليم')}
+                </h3>
+                {selectedRow.recipients.map((rec, idx) => (
+                  <div key={idx} className="rounded-control border border-line bg-subtle p-3 space-y-1 text-[13px] leading-[20px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <Bdi className="font-mono text-text">{rec.address}</Bdi>
+                      <StatusBadge tone={rec.status === 'sent' ? 'ok' : 'warn'} label={rec.status} />
+                    </div>
+                    {rec.relay && (
+                      <div className="text-muted">
+                        {bi(locale, 'Relay:', 'الممرر:')} <Bdi className="font-mono">{rec.relay}</Bdi>
+                      </div>
+                    )}
+                    {rec.response && (
+                      <div className="text-text-2 break-words">
+                        <Bdi className="font-mono text-[12px]">{rec.response}</Bdi>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {selectedRow.events.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                  {bi(locale, 'Journal timeline', 'الجدول الزمني')}
+                </h3>
+                <ul className="m-0 p-0 list-none divide-y divide-line">
+                  {selectedRow.events.map((ev, idx) => (
+                    <li key={idx} className="py-2 flex items-center justify-between gap-2 text-[13px] leading-[20px]">
+                      <span className="font-medium text-text">{ev.kind}{ev.status ? ` (${ev.status})` : ''}</span>
+                      <Bdi className="text-muted tabular-nums">{formatDateTime(ev.at, locale)}</Bdi>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
+    </div>
+  )
+}

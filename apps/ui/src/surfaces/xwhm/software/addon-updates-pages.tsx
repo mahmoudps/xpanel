@@ -1,0 +1,720 @@
+import { Play, RefreshCw, RotateCw, ShieldCheck, Square } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
+import { Button } from '../../../components/Button.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Field } from '../../../components/Field.tsx'
+import { Input } from '../../../components/Input.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { TableSkeleton } from '../../../components/Skeleton.tsx'
+import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
+import { useToast } from '../../../components/Toast.tsx'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { formatNumber } from '../../../lib/formatters.ts'
+import type { CapabilityState } from '../../../lib/types.ts'
+import {
+  ApiErrorBanner,
+  JobReceiptBanner,
+  parseApiFailure,
+  ServiceStateBadge,
+  stateTone,
+  Tech,
+  TimestampCell,
+  useWhmPageMeta,
+  type ParsedApiFailure,
+  type WorkspacePageProps,
+} from './shared.tsx'
+import { bi, biTpl } from './shared.tsx'
+
+type AddonServiceId = 'memcached' | 'rabbitmq' | 'elasticsearch' | 'opensearch'
+
+interface AddonServiceRow {
+  readonly id: AddonServiceId
+  readonly unit: string
+  readonly componentId: string | null
+  readonly state: 'read' | 'unavailable'
+  readonly load: string | null
+  readonly active: string | null
+  readonly sub: string | null
+  readonly boot: string | null
+  readonly revision: string | null
+}
+
+interface AddonServicesView {
+  readonly state: 'read' | 'unavailable'
+  readonly reason: string | null
+  readonly observedAt: string
+  readonly services: readonly AddonServiceRow[]
+  readonly actions: { readonly control: boolean }
+}
+
+interface AddonConfigItem {
+  readonly serviceId: AddonServiceId
+  readonly name: string
+  readonly unit: string
+  readonly memoryLimitMb: number
+  readonly bindAddress: '127.0.0.1' | '::1' | '0.0.0.0'
+  readonly maxConnections: number | null
+  readonly updatedAt: string | null
+  readonly dropInPath: string
+  readonly previewText: string
+}
+
+interface AddonConfigPayload {
+  readonly revision: string
+  readonly services: readonly AddonConfigItem[]
+}
+
+export function AddonServicesPage(props: WorkspacePageProps) {
+  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
+
+  const [view, setView] = useState<AddonServicesView | null>(null)
+  const [configData, setConfigData] = useState<AddonConfigPayload | null>(null)
+
+  const [cfgService, setCfgService] = useState<AddonServiceId>('memcached')
+  const [cfgMem, setCfgMem] = useState('256')
+  const [cfgBind, setCfgBind] = useState<'127.0.0.1' | '::1' | '0.0.0.0'>('127.0.0.1')
+  const [cfgMaxConn, setCfgMaxConn] = useState('1024')
+  const [cfgPreview, setCfgPreview] = useState('')
+
+  const [confirmAction, setConfirmAction] = useState<{
+    readonly title: string
+    readonly description: string
+    readonly targetLabel?: string
+    readonly destructive?: boolean
+    readonly onConfirm: () => Promise<void>
+  } | null>(null)
+
+  const syncConfigFields = useCallback((cfgPayload: AddonConfigPayload, id: AddonServiceId) => {
+    const item = cfgPayload.services.find(s => s.serviceId === id)
+    if (!item) return
+    setCfgMem(String(item.memoryLimitMb))
+    setCfgBind(item.bindAddress)
+    setCfgMaxConn(item.maxConnections === null ? '' : String(item.maxConnections))
+    setCfgPreview(item.previewText)
+  }, [])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [svcRes, cfgRes] = await Promise.all([
+        apiGet<AddonServicesView>('/api/server/software/addon-services'),
+        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config').catch(() => null),
+      ])
+      setView(svcRes)
+      if (cfgRes) {
+        setConfigData(cfgRes)
+        syncConfigFields(cfgRes, cfgService)
+      }
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [cfgService, locale, syncConfigFields])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const sendServiceAction = (row: AddonServiceRow, action: 'start' | 'stop' | 'restart') => {
+    if (!row.revision) return
+    const run = async () => {
+      const res = await apiPost<{ job: { id: string } }>('/api/server/software/addon-services/action', {
+        serviceId: row.id,
+        action,
+        expectedRevision: row.revision,
+      })
+      setJobReceipt(res.job)
+      pushToast({
+        title: biTpl(locale, 'Submitted {action} for {unit}', 'تم إرسال {action} لـ {unit}', {
+          action,
+          unit: row.unit,
+        }),
+        tone: 'ok',
+      })
+      await load()
+    }
+
+    if (action === 'stop' || action === 'restart') {
+      setConfirmAction({
+        title: biTpl(locale, '{action} {unit}?', '{action} {unit}؟', { action, unit: row.unit }),
+        description: bi(locale, 'Clients connected to this add-on service may be interrupted.', 'قد تنقطع اتصالات العملاء بهذه الخدمة الإضافية.'),
+        targetLabel: row.unit,
+        destructive: action === 'stop',
+        onConfirm: run,
+      })
+      return
+    }
+    setBusy(true)
+    setError(null)
+    void run()
+      .catch(err => setError(parseApiFailure(err, locale)))
+      .finally(() => setBusy(false))
+  }
+
+  const columns = useMemo<DataTableColumn<AddonServiceRow>[]>(() => [
+    {
+      id: 'id',
+      header: bi(locale, 'Service', 'الخدمة'),
+      cell: r => (
+        <div className="space-y-0.5">
+          <div className="font-medium text-text capitalize">{r.id}</div>
+          <div className="text-[12px] text-muted"><Tech>{r.unit}</Tech></div>
+        </div>
+      ),
+      sortValue: r => r.id,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'load',
+      header: bi(locale, 'Unit state', 'حالة الوحدة'),
+      cell: r => (r.load ? <Tech>{r.load}</Tech> : <span className="text-muted">—</span>),
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'active',
+      header: bi(locale, 'Runtime', 'التشغيل'),
+      cell: r => (
+        <ServiceStateBadge
+          state={r.load === 'not-found' ? 'not-installed' : (r.active ?? r.state)}
+          locale={locale}
+        />
+      ),
+      mobileRole: 'metric',
+    },
+    {
+      id: 'boot',
+      header: bi(locale, 'Boot state', 'الإقلاع'),
+      cell: r => (r.boot ? <Tech>{r.boot}</Tech> : <span className="text-muted">—</span>),
+    },
+    {
+      id: 'actions',
+      header: bi(locale, 'Actions', 'الإجراءات'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: r => {
+        const installed = r.load !== null && r.load !== 'not-found'
+        const canCtrl = Boolean(view?.actions.control) && installed && Boolean(r.revision)
+        return (
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button size="sm" variant="secondary" leadingIcon={<Play className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'start')}>
+              {bi(locale, 'Start', 'تشغيل')}
+            </Button>
+            <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'restart')}>
+              {bi(locale, 'Restart', 'إعادة تشغيل')}
+            </Button>
+            <Button size="sm" variant="danger" leadingIcon={<Square className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'stop')}>
+              {bi(locale, 'Stop', 'إيقاف')}
+            </Button>
+          </div>
+        )
+      },
+    },
+  ], [busy, locale, view?.actions.control])
+
+  const submitDropIn = async (mode: 'preview' | 'apply') => {
+    if (!configData) return
+    setBusy(true)
+    setError(null)
+    try {
+      const body: Record<string, unknown> = {
+        mode,
+        serviceId: cfgService,
+        memoryLimitMb: Number(cfgMem),
+        bindAddress: cfgBind,
+        maxConnections: cfgService === 'memcached' && cfgMaxConn.trim() ? Number(cfgMaxConn) : null,
+      }
+      if (mode === 'apply') body.expectedRevision = configData.revision
+      const res = await apiPost<{ previewText?: string }>('/api/server/software/addon-services/config', body)
+      if (typeof res.previewText === 'string') setCfgPreview(res.previewText)
+      if (mode === 'apply') {
+        pushToast({ title: bi(locale, 'Add-on drop-in applied.', 'تم تطبيق إعدادات الخدمة الإضافية.'), tone: 'ok' })
+        await load()
+      }
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          <LiveReadState state={view?.state === 'read' ? 'verified' : 'host-gated'} />
+        }
+        primaryAction={{
+          label: bi(locale, 'Refresh', 'تحديث'),
+          icon: <RefreshCw className="size-4" />,
+          disabled: loading || busy,
+          onClick: () => void load(),
+        }}
+        secondaryActions={[
+          {
+            id: 'catalog',
+            label: bi(locale, 'Software center', 'مركز البرمجيات'),
+            onSelect: () => {
+              window.location.assign('/whm/software/catalog')
+            },
+          },
+        ]}
+      />
+
+      <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+      {jobReceipt && <JobReceiptBanner jobId={jobReceipt.id} locale={locale} />}
+
+      {loading && !view ? (
+        <TableSkeleton rows={4} columns={5} />
+      ) : (
+        <Tabs
+          items={[
+            {
+              value: 'services',
+              label: bi(locale, 'Service units', 'وحدات الخدمات'),
+              content: (
+                <DataTable
+                  rows={view?.services ?? []}
+                  columns={columns}
+                  getRowId={r => r.id}
+                  getRowLabel={r => r.unit}
+                  searchable={false}
+                />
+              ),
+            },
+            {
+              value: 'config',
+              label: bi(locale, 'Resource limits & bind', 'حدود الموارد والاستماع'),
+              content: (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  <Card className="lg:col-span-6">
+                    <CardHeader title={bi(locale, 'Systemd drop-in configuration', 'إعدادات systemd المخصصة')} />
+                    <CardBody className="space-y-4">
+                      <Field label={bi(locale, 'Service', 'الخدمة')}>
+                        {({ id }) => (
+                          <Select
+                            id={id}
+                            value={cfgService}
+                            onValueChange={val => {
+                              const nextId = val as AddonServiceId
+                              setCfgService(nextId)
+                              if (configData) syncConfigFields(configData, nextId)
+                            }}
+                            options={[
+                              { value: 'memcached', label: 'Memcached' },
+                              { value: 'rabbitmq', label: 'RabbitMQ' },
+                              { value: 'elasticsearch', label: 'Elasticsearch' },
+                              { value: 'opensearch', label: 'OpenSearch' },
+                            ]}
+                          />
+                        )}
+                      </Field>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field label={bi(locale, 'Memory limit (MiB)', 'حد الذاكرة (MiB)')}>
+                          {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMem} onChange={e => setCfgMem(e.target.value)} disabled={busy} />}
+                        </Field>
+                        <Field label={bi(locale, 'Bind address', 'عنوان الاستماع')}>
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={cfgBind}
+                              onValueChange={val => setCfgBind(val as '127.0.0.1' | '::1' | '0.0.0.0')}
+                              options={[
+                                { value: '127.0.0.1', label: '127.0.0.1' },
+                                { value: '::1', label: '::1' },
+                                { value: '0.0.0.0', label: '0.0.0.0' },
+                              ]}
+                            />
+                          )}
+                        </Field>
+                      </div>
+                      {cfgService === 'memcached' && (
+                        <Field label={bi(locale, 'Max connections', 'أقصى عدد اتصالات')}>
+                          {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMaxConn} onChange={e => setCfgMaxConn(e.target.value)} disabled={busy} />}
+                        </Field>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="secondary" disabled={busy || !configData} onClick={() => void submitDropIn('preview')}>
+                          {bi(locale, 'Preview drop-in', 'معاينة الإعدادات')}
+                        </Button>
+                        <Button size="sm" variant="primary" disabled={busy || !configData} onClick={() => void submitDropIn('apply')}>
+                          {bi(locale, 'Apply drop-in', 'تطبيق الإعدادات')}
+                        </Button>
+                      </div>
+                    </CardBody>
+                  </Card>
+
+                  <Card className="lg:col-span-6">
+                    <CardHeader title={bi(locale, 'Drop-in preview', 'معاينة الملف')} />
+                    <CardBody>
+                      <pre dir="ltr" className="m-0 rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
+                        {cfgPreview || '—'}
+                      </pre>
+                    </CardBody>
+                  </Card>
+                </div>
+              ),
+            },
+          ]}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={open => {
+          if (!open) setConfirmAction(null)
+        }}
+        title={confirmAction?.title ?? ''}
+        description={confirmAction?.description ?? ''}
+        targetLabel={confirmAction?.targetLabel}
+        destructive={confirmAction?.destructive}
+        onConfirm={async () => {
+          if (!confirmAction) return
+          setBusy(true)
+          setError(null)
+          try {
+            await confirmAction.onConfirm()
+          } catch (err) {
+            setError(parseApiFailure(err, locale))
+          } finally {
+            setBusy(false)
+          }
+        }}
+      />
+    </div>
+  )
+}
+
+interface UpdatePackageRow {
+  readonly name: string
+  readonly current: string | null
+  readonly candidate: string
+  readonly origin: string
+  readonly security: boolean
+  readonly kernel: boolean
+  readonly held: boolean
+  readonly newInstall: boolean
+}
+
+interface UpdatePlanPayload {
+  readonly plan: {
+    readonly state: 'read' | 'unavailable'
+    readonly source: 'apt' | 'dnf' | null
+    readonly observedAt: string
+    readonly revision: string | null
+    readonly packages: readonly UpdatePackageRow[]
+    readonly holds: readonly string[] | null
+    readonly excludeKernel?: boolean
+    readonly rebootRequired: boolean | 'not-read'
+    readonly counts: { readonly total: number; readonly security: number; readonly kernel: number; readonly held: number | null }
+    readonly reason?: string
+  }
+  readonly safety: {
+    readonly state: 'read' | 'unavailable'
+    readonly writers: readonly { readonly pid: number; readonly command: string }[]
+    readonly database: 'clean' | 'interrupted' | 'damaged' | 'not-read'
+  }
+  readonly actions: { readonly refresh: boolean; readonly apply: boolean }
+}
+
+export function SystemUpdatesPage(props: WorkspacePageProps) {
+  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [data, setData] = useState<UpdatePlanPayload | null>(null)
+  const [excludeKernel, setExcludeKernel] = useState(false)
+  const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
+  const [confirmApply, setConfirmApply] = useState<{
+    readonly mode: 'security' | 'all' | 'selected' | 'refresh'
+    readonly packages?: readonly string[]
+  } | null>(null)
+
+  const load = useCallback(
+    async (nextExclude = excludeKernel) => {
+      setLoading(true)
+      setError(null)
+      try {
+        const suffix = nextExclude ? '?excludeKernel=true' : ''
+        const res = await apiGet<UpdatePlanPayload>(`/api/server/updates/plan${suffix}`)
+        setData(res)
+      } catch (err) {
+        setError(parseApiFailure(err, locale))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [excludeKernel, locale],
+  )
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const capState: CapabilityState = useMemo(() => {
+    if (!data) return error ? 'unavailable' : 'verified'
+    if (data.plan.state === 'unavailable') return 'host-gated'
+    return 'verified'
+  }, [data, error])
+
+  const stats = useMemo<StatItem[]>(() => {
+    const counts = data?.plan.counts
+    return [
+      {
+        id: 'total',
+        label: bi(locale, 'Pending updates', 'التحديثات المعلقة'),
+        value: counts ? formatNumber(counts.total, locale) : '—',
+        helper: data?.plan.source ? `${data.plan.source}` : undefined,
+      },
+      {
+        id: 'security',
+        label: bi(locale, 'Security updates', 'تحديثات الأمان'),
+        value: counts ? formatNumber(counts.security, locale) : '—',
+        badge: counts
+          ? {
+              tone: counts.security > 0 ? 'warn' : 'ok',
+              label: counts.security > 0 ? bi(locale, 'Action recommended', 'يوصى بالتحديث') : bi(locale, 'Clean', 'محدث'),
+            }
+          : undefined,
+      },
+      {
+        id: 'kernel',
+        label: bi(locale, 'Kernel / held', 'النواة / المحتجزة'),
+        value: counts ? `${formatNumber(counts.kernel, locale)} / ${counts.held === null ? '—' : formatNumber(counts.held, locale)}` : '—',
+        helper:
+          data?.plan.rebootRequired === true
+            ? bi(locale, 'Reboot required', 'يلزم إعادة تشغيل')
+            : data?.plan.rebootRequired === false
+              ? bi(locale, 'No reboot required', 'لا يلزم إعادة تشغيل')
+              : undefined,
+      },
+      {
+        id: 'db',
+        label: bi(locale, 'Package database', 'قاعدة الحزم'),
+        value: <StatusBadge tone={stateTone(data?.safety.database)} label={data?.safety.database ?? '—'} />,
+        helper: data?.plan.observedAt ? <TimestampCell value={data.plan.observedAt} locale={locale} /> : undefined,
+      },
+    ]
+  }, [data, locale])
+
+  const columns = useMemo<DataTableColumn<UpdatePackageRow>[]>(() => [
+    {
+      id: 'name',
+      header: bi(locale, 'Package', 'الحزمة'),
+      cell: r => <Tech>{r.name}</Tech>,
+      sortValue: r => r.name,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'current',
+      header: bi(locale, 'Installed', 'المثبت'),
+      cell: r => (r.current ? <Tech>{r.current}</Tech> : <span className="text-muted">{bi(locale, 'New', 'جديد')}</span>),
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'candidate',
+      header: bi(locale, 'Candidate', 'المرشح'),
+      cell: r => <Tech>{r.candidate}</Tech>,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'origin',
+      header: bi(locale, 'Origin', 'المصدر'),
+      cell: r => r.origin || '—',
+    },
+    {
+      id: 'kind',
+      header: bi(locale, 'Classification', 'التصنيف'),
+      cell: r => (
+        <div className="flex flex-wrap gap-1.5">
+          {r.security && <StatusBadge tone="warn" label={bi(locale, 'Security', 'أمني')} />}
+          {r.kernel && <StatusBadge tone="info" label={bi(locale, 'Kernel', 'النواة')} />}
+          {r.held && <StatusBadge tone="neutral" label={bi(locale, 'Held', 'محتجز')} />}
+          {!r.security && !r.kernel && !r.held && (
+            <span className="text-[13px] text-text-2">{bi(locale, 'Regular', 'عادي')}</span>
+          )}
+        </div>
+      ),
+    },
+  ], [locale])
+
+  const bulkActions = useMemo<DataTableBulkAction<UpdatePackageRow>[]>(() => [
+    {
+      id: 'apply-selected',
+      label: bi(locale, 'Apply selected updates', 'تطبيق التحديثات المحددة'),
+      onAction: rows => {
+        const selectable = rows
+          .filter(r => !r.held && !r.newInstall && !(excludeKernel && r.kernel))
+          .map(r => r.name)
+        if (selectable.length === 0) {
+          pushToast({
+            title: bi(locale, 'No eligible packages selected.', 'لم يتم تحديد حزم مؤهلة.'),
+            tone: 'warn',
+          })
+          return
+        }
+        setConfirmApply({ mode: 'selected', packages: selectable })
+      },
+    },
+  ], [excludeKernel, locale, pushToast])
+
+  const executeUpdateJob = async () => {
+    if (!confirmApply) return
+    setBusy(true)
+    setError(null)
+    try {
+      if (confirmApply.mode === 'refresh') {
+        const res = await apiPost<{ job: { id: string } }>('/api/server/updates/refresh', {})
+        setJobReceipt(res.job)
+        pushToast({ title: bi(locale, 'Repository list refresh submitted.', 'تم إرسال مهمة تحديث قوائم المستودعات.'), tone: 'ok' })
+      } else if (data?.plan.revision) {
+        const res = await apiPost<{ job: { id: string } }>('/api/server/updates/apply', {
+          expectedRevision: data.plan.revision,
+          mode: confirmApply.mode,
+          ...(confirmApply.packages ? { packages: confirmApply.packages } : {}),
+          ...(excludeKernel ? { excludeKernel: true } : {}),
+        })
+        setJobReceipt(res.job)
+        pushToast({ title: bi(locale, 'System update job submitted.', 'تم إرسال مهمة تحديث النظام.'), tone: 'ok' })
+      }
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const safetyBlocked =
+    data !== null &&
+    (data.safety.state !== 'read' || data.safety.writers.length > 0 || data.safety.database !== 'clean')
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capState} />}
+        primaryAction={{
+          label: bi(locale, 'Update security', 'تحديثات الأمان'),
+          icon: <ShieldCheck className="size-4" />,
+          disabled: loading || busy || !data?.actions.apply || (data?.plan.counts.security ?? 0) === 0,
+          onClick: () => setConfirmApply({ mode: 'security' }),
+        }}
+        secondaryActions={[
+          {
+            id: 'apply-all',
+            label: bi(locale, 'Apply all updates', 'تطبيق كل التحديثات'),
+            disabled: loading || busy || !data?.actions.apply || (data?.plan.counts.total ?? 0) === 0,
+            onSelect: () => setConfirmApply({ mode: 'all' }),
+          },
+          {
+            id: 'refresh-lists',
+            label: bi(locale, 'Refresh package lists', 'تحديث قوائم الحزم'),
+            disabled: loading || busy || !data?.actions.refresh,
+            onSelect: () => setConfirmApply({ mode: 'refresh' }),
+          },
+          {
+            id: 'reload',
+            label: bi(locale, 'Reload plan', 'إعادة قراءة الخطة'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => void load(),
+          },
+        ]}
+      />
+
+      <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+      {jobReceipt && <JobReceiptBanner jobId={jobReceipt.id} locale={locale} />}
+
+      {safetyBlocked && (
+        <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 text-[13px] text-text">
+            {data.safety.writers.length > 0
+              ? biTpl(locale, 'Another package manager is active ({cmds}). Updates are paused.', 'مدير حزم آخر قيد التشغيل ({cmds}). التحديثات متوقفة مؤقتاً.', {
+                  cmds: data.safety.writers.map(w => `${w.command}:${w.pid}`).join(', '),
+                })
+              : bi(locale, 'Package database requires repair before updates can be applied.', 'قاعدة الحزم تحتاج إلى إصلاح قبل تطبيق التحديثات.')}
+          </div>
+          {data.safety.database !== 'clean' && (
+            <Link to="/whm/monitoring/repair" className="ds-btn ds-btn--secondary ds-btn--sm">
+              {bi(locale, 'Open repair center', 'فتح مركز الإصلاح')}
+            </Link>
+          )}
+        </div>
+      )}
+
+      {loading && !data ? (
+        <TableSkeleton rows={6} columns={5} />
+      ) : (
+        <div className="space-y-4">
+          <StatStrip items={stats} />
+
+          <DataTable
+            rows={data?.plan.packages ?? []}
+            columns={columns}
+            getRowId={r => r.name}
+            getRowLabel={r => r.name}
+            selectable
+            bulkActions={bulkActions}
+            searchMatcher={(r, q) =>
+              r.name.toLowerCase().includes(q) || r.origin.toLowerCase().includes(q)
+            }
+            emptyTitle={bi(locale, 'No pending updates', 'لا توجد تحديثات معلقة')}
+            emptyDescription={bi(locale, 'All monitored packages match configured repositories.', 'جميع الحزم المراقبة مطابقة للمستودعات المهيأة.')}
+            toolbarExtra={
+              <Switch
+                checked={excludeKernel}
+                onCheckedChange={checked => {
+                  setExcludeKernel(checked)
+                  void load(checked)
+                }}
+                disabled={busy}
+                label={bi(locale, 'Exclude kernel packages', 'استبعاد حزم النواة')}
+              />
+            }
+          />
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmApply !== null}
+        onOpenChange={open => {
+          if (!open) setConfirmApply(null)
+        }}
+        title={
+          confirmApply?.mode === 'refresh'
+            ? bi(locale, 'Refresh package lists?', 'تحديث قوائم الحزم؟')
+            : bi(locale, 'Apply system updates?', 'تطبيق تحديثات النظام؟')
+        }
+        description={
+          confirmApply?.mode === 'refresh'
+            ? bi(locale, 'Downloads package indexes from configured repositories without installing packages.', 'ينزل فهارس الحزم من المستودعات المهيأة دون تثبيت حزم.')
+            : bi(
+                locale,
+                'Submits a verified host job. Services are not restarted automatically and kernel updates require a reboot.',
+                'يرسل مهمة خادم موثقة. لا تُعاد تشغيل الخدمات تلقائياً وتحديثات النواة تتطلب إعادة تشغيل.',
+              )
+        }
+        onConfirm={executeUpdateJob}
+      />
+    </div>
+  )
+}

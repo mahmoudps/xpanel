@@ -1,0 +1,1966 @@
+import * as DialogPrimitive from '@radix-ui/react-dialog'
+import {
+  Archive,
+  ArrowLeft,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  File,
+  FileArchive,
+  FileCode,
+  FileImage,
+  FilePlus,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Home,
+  Link as LinkIcon,
+  Lock,
+  PackageOpen,
+  Pencil,
+  RefreshCw,
+  Replace,
+  Save,
+  Scissors,
+  Search,
+  Share2,
+  Trash2,
+  Upload,
+  WrapText,
+  X,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
+import { ActionMenu, type ActionMenuItem } from '../../../components/ActionMenu.tsx'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card } from '../../../components/Card.tsx'
+import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Dialog } from '../../../components/Dialog.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { Field } from '../../../components/Field.tsx'
+import { Input } from '../../../components/Input.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
+import { useToast } from '../../../components/Toast.tsx'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
+import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import {
+  ARCHIVE_FILE_RE,
+  base64ToBytes,
+  bi,
+  bytesToBase64,
+  detectEditorLanguage,
+  DIR_MAX_MODE,
+  downloadBlob,
+  FILE_MAX_BINARY_BYTES,
+  FILE_MAX_EDIT_BYTES,
+  FILE_MAX_MODE,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  formatOctalMode,
+  IMAGE_FILE_RE,
+  joinAccountPath,
+  leafName,
+  normalizeAccountPath,
+  parentAccountPath,
+  parseOctalMode,
+  SINGLE_COMPRESSED_RE,
+  useFilePageMeta,
+  utf8ByteLength,
+  type AccountContextPayload,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+export interface FileEntry {
+  readonly name: string
+  readonly path: string
+  readonly kind: 'file' | 'directory' | 'symlink'
+  readonly sizeBytes: number
+  readonly mode: number
+  readonly mtime: string
+}
+
+interface TrashResult {
+  readonly id: string
+  readonly originalPath: string
+  readonly name: string
+  readonly sizeBytes: number
+  readonly deletedAt: string
+}
+
+interface FileTextPayload {
+  readonly path: string
+  readonly content: string
+  readonly sizeBytes: number
+  readonly mtime: string
+}
+
+interface FileBytesPayload {
+  readonly path: string
+  readonly contentBase64: string
+  readonly sizeBytes: number
+  readonly mtime: string
+}
+
+interface ArchiveExtractionPayload {
+  readonly destination: string
+  readonly entries: number
+  readonly bytes: number
+}
+
+interface UploadQueueItem {
+  readonly id: string
+  readonly name: string
+  readonly sizeBytes: number
+  readonly status: 'queued' | 'uploading' | 'done' | 'error'
+  readonly message?: string
+}
+
+type ModalState =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'new-file' }
+  | { readonly kind: 'new-folder' }
+  | { readonly kind: 'go-path' }
+  | { readonly kind: 'rename'; readonly entry: FileEntry }
+  | { readonly kind: 'relocate'; readonly mode: 'move' | 'copy'; readonly entries: readonly FileEntry[] }
+  | { readonly kind: 'chmod'; readonly entries: readonly FileEntry[] }
+  | { readonly kind: 'compress'; readonly entries: readonly FileEntry[] }
+  | { readonly kind: 'extract'; readonly entry: FileEntry }
+  | { readonly kind: 'upload' }
+  | { readonly kind: 'share'; readonly entry: FileEntry }
+
+const USERNAME_RE = /^[a-z][a-z0-9]{0,15}$/
+
+function FileKindIcon({ name, kind }: { readonly name: string; readonly kind: FileEntry['kind'] }) {
+  if (kind === 'directory') {
+    return <Folder className="size-4 shrink-0 text-accent" aria-hidden="true" />
+  }
+  if (kind === 'symlink') {
+    return <LinkIcon className="size-4 shrink-0 text-info" aria-hidden="true" />
+  }
+  const lower = name.toLowerCase()
+  if (ARCHIVE_FILE_RE.test(lower) || SINGLE_COMPRESSED_RE.test(lower)) {
+    return <FileArchive className="size-4 shrink-0 text-warn" aria-hidden="true" />
+  }
+  if (IMAGE_FILE_RE.test(lower)) {
+    return <FileImage className="size-4 shrink-0 text-info" aria-hidden="true" />
+  }
+  const { lang } = detectEditorLanguage(name)
+  if (lang !== 'TEXT') {
+    return <FileCode className="size-4 shrink-0 text-text-2" aria-hidden="true" />
+  }
+  return <File className="size-4 shrink-0 text-muted" aria-hidden="true" />
+}
+
+function renderHighlightedLine(line: string, lang: string): ReactNode {
+  if (!line) return ' '
+  if (lang === 'JSON') {
+    const keyMatch = /^(\s*)"([^"]+)"(\s*:\s*)(.*)$/.exec(line)
+    if (keyMatch) {
+      return (
+        <>
+          <span>{keyMatch[1]}</span>
+          <span className="text-accent">"{keyMatch[2]}"</span>
+          <span className="text-muted">{keyMatch[3]}</span>
+          <span>{keyMatch[4]}</span>
+        </>
+      )
+    }
+  }
+  const trimmed = line.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*') || (trimmed.startsWith('#') && !/^#[0-9a-f]/i.test(trimmed))) {
+    return <span className="text-muted italic">{line}</span>
+  }
+  return line
+}
+
+function sortEntries(entries: readonly FileEntry[]): FileEntry[] {
+  return [...entries].sort((a, b) => {
+    const aDir = a.kind === 'directory' ? 0 : 1
+    const bDir = b.kind === 'directory' ? 0 : 1
+    if (aDir !== bDir) return aDir - bDir
+    return a.name.localeCompare(b.name)
+  })
+}
+
+export function FileManagerPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, sectionTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
+  const { principal } = useAuth()
+  const { pushToast } = useToast()
+
+  const username = principal?.username ?? ''
+  const validUsername = USERNAME_RE.test(username)
+  const filesEndpoint = `/api/accounts/${encodeURIComponent(username)}/files`
+
+  const [accountHome, setAccountHome] = useState<string>(username ? `/home/${username}` : '')
+  const [diskUsedBytes, setDiskUsedBytes] = useState<number | null>(null)
+  const [diskLimitMb, setDiskLimitMb] = useState<number | 'unlimited' | null>(null)
+
+  const [currentDir, setCurrentDir] = useState<string>('')
+  const [navHistory, setNavHistory] = useState<readonly string[]>([''])
+  const [historyIndex, setHistoryIndex] = useState(0)
+  const [showHidden, setShowHidden] = useState(true)
+  const [entries, setEntries] = useState<readonly FileEntry[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+
+  const [treeOpenMobile, setTreeOpenMobile] = useState(false)
+  const [expandedDirs, setExpandedDirs] = useState<ReadonlySet<string>>(() => new Set(['']))
+  const [treeChildren, setTreeChildren] = useState<Readonly<Record<string, readonly FileEntry[]>>>({})
+
+  const [clipboard, setClipboard] = useState<{
+    readonly mode: 'copy' | 'cut'
+    readonly entries: readonly FileEntry[]
+  } | null>(null)
+
+  const [modal, setModal] = useState<ModalState>({ kind: 'none' })
+  const [modalBusy, setModalBusy] = useState(false)
+  const [modalError, setModalError] = useState<string | null>(null)
+
+  const [inputValue, setInputValue] = useState('')
+  const [secondaryValue, setSecondaryValue] = useState('')
+  const [archiveFormat, setArchiveFormat] = useState('.tar.gz')
+  const [chmodMode, setChmodMode] = useState(0o640)
+  const [chmodCeiling, setChmodCeiling] = useState(DIR_MAX_MODE)
+
+  const [trashTarget, setTrashTarget] = useState<readonly FileEntry[] | null>(null)
+
+  const [uploadQueue, setUploadQueue] = useState<readonly UploadQueueItem[]>([])
+  const [uploadOverwrite, setUploadOverwrite] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [shareHours, setShareHours] = useState('24')
+  const [shareResultUrl, setShareResultUrl] = useState<string | null>(null)
+
+  // In-app Code Editor Drawer state
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editorLoading, setEditorLoading] = useState(false)
+  const [editorSaving, setEditorSaving] = useState(false)
+  const [editorBaseline, setEditorBaseline] = useState<FileTextPayload | null>(null)
+  const [editorDraft, setEditorDraft] = useState('')
+  const [editorCharset, setEditorCharset] = useState<'UTF-8' | 'ISO-8859-1' | 'US-ASCII'>('UTF-8')
+  const [editorFallbackUtf8, setEditorFallbackUtf8] = useState(false)
+  const [editorWrap, setEditorWrap] = useState(false)
+  const [editorPreviewMode, setEditorPreviewMode] = useState(false)
+  const [editorError, setEditorError] = useState<string | null>(null)
+  const [editorConflict, setEditorConflict] = useState<string | null>(null)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [replaceQuery, setReplaceQuery] = useState('')
+  const [cursorLineCol, setCursorLineCol] = useState({ line: 1, col: 1 })
+  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const editorGutterRef = useRef<HTMLPreElement | null>(null)
+
+  const editorDirty = editorBaseline !== null && editorDraft !== editorBaseline.content
+  const editorDraftBytes = useMemo(() => utf8ByteLength(editorDraft), [editorDraft])
+  const editorLang = useMemo(
+    () => (editorBaseline ? detectEditorLanguage(leafName(editorBaseline.path)).lang : 'TEXT'),
+    [editorBaseline],
+  )
+
+  const callFilesApi = useCallback(async <T,>(body: Record<string, unknown>): Promise<T> => {
+    if (!validUsername) {
+      throw new Error(bi(locale, 'Account username is unavailable.', 'اسم مستخدم الحساب غير متاح.'))
+    }
+    return apiPost<T>(filesEndpoint, body)
+  }, [validUsername, filesEndpoint, locale])
+
+  const loadDirectory = useCallback(async (dir: string, hiddenFlag = showHidden) => {
+    if (!validUsername) {
+      setLoading(false)
+      setLoadError({
+        message: bi(locale, 'File manager requires an active hosting account context.', 'يتطلب مدير الملفات سياق حساب استضافة نشط.'),
+        unknownOutcome: false,
+      })
+      return
+    }
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const res = await callFilesApi<{ entries: FileEntry[] }>({
+        op: 'list',
+        path: dir,
+        showHidden: hiddenFlag,
+      })
+      const sorted = sortEntries(res.entries)
+      setEntries(sorted)
+      setTreeChildren(prev => ({
+        ...prev,
+        [dir]: sorted.filter(item => item.kind === 'directory'),
+      }))
+    } catch (err) {
+      setLoadError(formatApiError(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [validUsername, showHidden, callFilesApi, locale])
+
+  useEffect(() => {
+    if (!validUsername) return
+    void apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true })
+      .then((res) => {
+        if (res.account?.home) setAccountHome(res.account.home)
+        if (res.usage?.diskBytes !== undefined) setDiskUsedBytes(res.usage.diskBytes)
+        if (res.plan?.resources?.diskMb !== undefined) setDiskLimitMb(res.plan.resources.diskMb)
+      })
+      .catch(() => {
+        // Optional account summary; file operations remain functional via principal.username.
+      })
+  }, [validUsername])
+
+  useEffect(() => {
+    void loadDirectory(currentDir, showHidden)
+  }, [currentDir, showHidden, loadDirectory])
+
+  const navigateTo = useCallback((nextDir: string) => {
+    if (nextDir === currentDir) {
+      void loadDirectory(nextDir, showHidden)
+      return
+    }
+    setCurrentDir(nextDir)
+    setNavHistory(prev => [...prev.slice(0, historyIndex + 1), nextDir])
+    setHistoryIndex(prev => prev + 1)
+    setExpandedDirs(prev => {
+      const next = new Set(prev)
+      next.add('')
+      const parts = nextDir.split('/').filter(Boolean)
+      let acc = ''
+      for (const part of parts) {
+        acc = acc ? `${acc}/${part}` : part
+        next.add(acc)
+      }
+      return next
+    })
+  }, [currentDir, historyIndex, loadDirectory, showHidden])
+
+  const toggleTreeExpand = useCallback(async (dirPath: string) => {
+    const isExpanded = expandedDirs.has(dirPath)
+    setExpandedDirs((prev) => {
+      const next = new Set(prev)
+      if (isExpanded) next.delete(dirPath)
+      else next.add(dirPath)
+      return next
+    })
+    if (!isExpanded && !treeChildren[dirPath]) {
+      try {
+        const res = await callFilesApi<{ entries: FileEntry[] }>({
+          op: 'list',
+          path: dirPath,
+          showHidden,
+        })
+        setTreeChildren(prev => ({
+          ...prev,
+          [dirPath]: sortEntries(res.entries).filter(item => item.kind === 'directory'),
+        }))
+      } catch {
+        // Keep tree node collapsed cleanly on read failure.
+      }
+    }
+  }, [expandedDirs, treeChildren, callFilesApi, showHidden])
+
+  const readFileTextForCharset = useCallback(async (
+    path: string,
+    charset: 'UTF-8' | 'ISO-8859-1' | 'US-ASCII',
+  ): Promise<FileTextPayload> => {
+    if (charset === 'UTF-8') {
+      return callFilesApi<FileTextPayload>({ op: 'read', path })
+    }
+    const raw = await callFilesApi<FileBytesPayload>({ op: 'get-bytes', path })
+    const bytes = base64ToBytes(raw.contentBase64)
+    const maxCode = charset === 'US-ASCII' ? 0x7f : 0xff
+    for (let i = 0; i < bytes.length; i++) {
+      if ((bytes[i] ?? 0) > maxCode) {
+        throw new Error(
+          bi(
+            locale,
+            `File contains bytes outside ${charset}. Choose UTF-8 or another character set.`,
+            `يحتوي الملف على بايتات خارج ترميز ${charset}. اختر UTF-8 أو ترميزاً آخر.`,
+          ),
+        )
+      }
+    }
+    const content = Array.from(bytes, b => String.fromCharCode(b)).join('')
+    return {
+      path: raw.path,
+      content,
+      sizeBytes: utf8ByteLength(content),
+      mtime: raw.mtime,
+    }
+  }, [callFilesApi, locale])
+
+  const openCodeEditor = useCallback(async (entry: FileEntry, charsetOverride?: 'UTF-8' | 'ISO-8859-1' | 'US-ASCII') => {
+    if (entry.kind !== 'file') return
+    if (entry.sizeBytes > FILE_MAX_EDIT_BYTES) {
+      pushToast({
+        title: bi(locale, 'File exceeds editor limit', 'الملف يتجاوز حد المحرر'),
+        description: bi(locale, 'Text editing supports files up to 1.0 MiB.', 'يدعم المحرر النصي الملفات حتى 1.0 MiB.'),
+        tone: 'warn',
+      })
+      return
+    }
+    const charset = charsetOverride ?? editorCharset
+    setEditorOpen(true)
+    setEditorLoading(true)
+    setEditorError(null)
+    setEditorConflict(null)
+    setEditorPreviewMode(false)
+    try {
+      const payload = await readFileTextForCharset(entry.path, charset)
+      setEditorBaseline(payload)
+      setEditorDraft(payload.content)
+      setCursorLineCol({ line: 1, col: 1 })
+    } catch (err) {
+      setEditorError(formatApiError(err, locale).message)
+    } finally {
+      setEditorLoading(false)
+    }
+  }, [editorCharset, locale, pushToast, readFileTextForCharset])
+
+  const handleSaveEditor = useCallback(async () => {
+    if (!editorBaseline || editorSaving || editorLoading) return
+    if (editorDraftBytes > FILE_MAX_EDIT_BYTES) {
+      setEditorError(bi(locale, 'Content exceeds the 1.0 MiB UTF-8 editor limit.', 'المحتوى يتجاوز حد 1.0 MiB بترميز UTF-8.'))
+      return
+    }
+    setEditorSaving(true)
+    setEditorError(null)
+    setEditorConflict(null)
+    try {
+      // Pre-save mtime and content conflict check before issuing write
+      const latest = await readFileTextForCharset(editorBaseline.path, editorCharset)
+      if (latest.mtime !== editorBaseline.mtime || latest.content !== editorBaseline.content) {
+        setEditorConflict(
+          bi(
+            locale,
+            'This file changed on disk since you opened it. Your draft is preserved—reload to inspect server changes before saving.',
+            'تم تعديل هذا الملف على القرص منذ فتحه. تم الاحتفاظ بمسودتك — أعد التحميل لمراجعة التغييرات قبل الحفظ.',
+          ),
+        )
+        return
+      }
+      await callFilesApi<FileEntry>({
+        op: 'write',
+        path: editorBaseline.path,
+        content: editorDraft,
+        overwrite: true,
+        mode: FILE_MAX_MODE,
+        ...(editorCharset !== 'UTF-8' ? { to_charset: editorCharset, fallback: editorFallbackUtf8 } : {}),
+      })
+      const verified = await readFileTextForCharset(editorBaseline.path, editorCharset)
+      setEditorBaseline(verified)
+      setEditorDraft(verified.content)
+      pushToast({
+        title: bi(locale, 'File saved', 'تم حفظ الملف'),
+        description: leafName(editorBaseline.path),
+        tone: 'ok',
+      })
+      void loadDirectory(currentDir, showHidden)
+    } catch (err) {
+      setEditorError(formatApiError(err, locale).message)
+    } finally {
+      setEditorSaving(false)
+    }
+  }, [
+    editorBaseline,
+    editorSaving,
+    editorLoading,
+    editorDraftBytes,
+    editorDraft,
+    editorCharset,
+    editorFallbackUtf8,
+    readFileTextForCharset,
+    callFilesApi,
+    locale,
+    pushToast,
+    loadDirectory,
+    currentDir,
+    showHidden,
+  ])
+
+  const handleDownloadEntry = useCallback(async (entry: FileEntry) => {
+    if (entry.kind !== 'file') return
+    if (entry.sizeBytes > FILE_MAX_BINARY_BYTES) {
+      pushToast({
+        title: bi(locale, 'Download exceeds 2.0 MiB direct limit', 'يتجاوز الملف حد التنزيل المباشر 2.0 MiB'),
+        description: bi(locale, 'Use Backup or FTP/Web Disk for files larger than 2.0 MiB.', 'استخدم النسخ الاحتياطي أو FTP/القرص السحابي للملفات الأكبر من 2.0 MiB.'),
+        tone: 'warn',
+      })
+      return
+    }
+    try {
+      const res = await callFilesApi<FileBytesPayload>({ op: 'get-bytes', path: entry.path })
+      const bytes = base64ToBytes(res.contentBase64)
+      const copyBuffer = new Uint8Array(bytes.byteLength)
+      copyBuffer.set(bytes)
+      downloadBlob(new Blob([copyBuffer], { type: 'application/octet-stream' }), entry.name)
+    } catch (err) {
+      pushToast({
+        title: bi(locale, 'Download failed', 'فشل التنزيل'),
+        description: formatApiError(err, locale).message,
+        tone: 'bad',
+      })
+    }
+  }, [callFilesApi, locale, pushToast])
+
+  const handlePasteClipboard = useCallback(async () => {
+    if (!clipboard || modalBusy) return
+    setModalBusy(true)
+    try {
+      for (const item of clipboard.entries) {
+        const dest = joinAccountPath(currentDir, item.name)
+        await callFilesApi<FileEntry>({
+          op: clipboard.mode === 'cut' ? 'move' : 'copy',
+          path: item.path,
+          destination: dest,
+        })
+      }
+      pushToast({
+        title: clipboard.mode === 'cut'
+          ? bi(locale, 'Moved to current folder', 'تم النقل إلى المجلد الحالي')
+          : bi(locale, 'Copied to current folder', 'تم النسخ إلى المجلد الحالي'),
+        tone: 'ok',
+      })
+      if (clipboard.mode === 'cut') setClipboard(null)
+      await loadDirectory(currentDir, showHidden)
+    } catch (err) {
+      pushToast({
+        title: bi(locale, 'Paste failed', 'فشل اللصق'),
+        description: formatApiError(err, locale).message,
+        tone: 'bad',
+      })
+    } finally {
+      setModalBusy(false)
+    }
+  }, [clipboard, modalBusy, currentDir, callFilesApi, pushToast, loadDirectory, showHidden, locale])
+
+  const openModal = useCallback((next: ModalState) => {
+    setModalError(null)
+    setShareResultUrl(null)
+    if (next.kind === 'new-file') {
+      setInputValue('')
+    } else if (next.kind === 'new-folder') {
+      setInputValue('')
+    } else if (next.kind === 'go-path') {
+      setInputValue(currentDir)
+    } else if (next.kind === 'rename') {
+      setInputValue(next.entry.name)
+    } else if (next.kind === 'relocate') {
+      setInputValue(currentDir)
+    } else if (next.kind === 'chmod') {
+      const hasDir = next.entries.some(e => e.kind === 'directory')
+      const ceiling = hasDir ? DIR_MAX_MODE : FILE_MAX_MODE
+      setChmodCeiling(ceiling)
+      setChmodMode((next.entries[0]?.mode ?? (hasDir ? DIR_MAX_MODE : FILE_MAX_MODE)) & ceiling)
+    } else if (next.kind === 'compress') {
+      const baseName = next.entries.length === 1 ? next.entries[0]!.name : 'archive'
+      setInputValue(baseName)
+      setArchiveFormat('.tar.gz')
+    } else if (next.kind === 'extract') {
+      setInputValue(currentDir)
+    } else if (next.kind === 'upload') {
+      setUploadQueue([])
+    } else if (next.kind === 'share') {
+      setShareHours('24')
+    }
+    setModal(next)
+  }, [currentDir])
+
+  const handleModalSubmit = async () => {
+    if (modal.kind === 'none' || modalBusy) return
+    setModalBusy(true)
+    setModalError(null)
+    try {
+      if (modal.kind === 'new-file') {
+        const clean = normalizeAccountPath(joinAccountPath(currentDir, inputValue))
+        if (!clean) throw new Error(bi(locale, 'Enter a valid file name.', 'أدخل اسم ملف صالحاً.'))
+        await callFilesApi<FileEntry>({
+          op: 'write',
+          path: clean,
+          content: '',
+          overwrite: false,
+          mode: FILE_MAX_MODE,
+        })
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({ title: bi(locale, 'File created', 'تم إنشاء الملف'), description: leafName(clean), tone: 'ok' })
+      } else if (modal.kind === 'new-folder') {
+        const clean = normalizeAccountPath(joinAccountPath(currentDir, inputValue))
+        if (!clean) throw new Error(bi(locale, 'Enter a valid folder name.', 'أدخل اسم مجلد صالحاً.'))
+        await callFilesApi<FileEntry>({
+          op: 'mkdir',
+          path: clean,
+          mode: DIR_MAX_MODE,
+        })
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({ title: bi(locale, 'Folder created', 'تم إنشاء المجلد'), description: leafName(clean), tone: 'ok' })
+      } else if (modal.kind === 'go-path') {
+        const target = normalizeAccountPath(inputValue)
+        setModal({ kind: 'none' })
+        navigateTo(target)
+      } else if (modal.kind === 'rename') {
+        const newLeaf = inputValue.trim()
+        if (!newLeaf || newLeaf.includes('/') || newLeaf === '.' || newLeaf === '..') {
+          throw new Error(bi(locale, 'Enter a valid single item name.', 'أدخل اسماً صالحاً بدون شُرط مائلة.'))
+        }
+        const dest = joinAccountPath(parentAccountPath(modal.entry.path), newLeaf)
+        await callFilesApi<FileEntry>({
+          op: 'move',
+          path: modal.entry.path,
+          destination: dest,
+        })
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({ title: bi(locale, 'Renamed', 'تمت إعادة التسمية'), description: newLeaf, tone: 'ok' })
+      } else if (modal.kind === 'relocate') {
+        const destFolder = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
+        for (const entry of modal.entries) {
+          const dest = joinAccountPath(destFolder, entry.name)
+          await callFilesApi<FileEntry>({
+            op: modal.mode,
+            path: entry.path,
+            destination: dest,
+          })
+        }
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({
+          title: modal.mode === 'move'
+            ? bi(locale, 'Moved selected items', 'تم نقل العناصر المحددة')
+            : bi(locale, 'Copied selected items', 'تم نسخ العناصر المحددة'),
+          tone: 'ok',
+        })
+      } else if (modal.kind === 'chmod') {
+        for (const entry of modal.entries) {
+          const entryCeiling = entry.kind === 'directory' ? DIR_MAX_MODE : FILE_MAX_MODE
+          const safeMode = chmodMode & entryCeiling
+          if (safeMode <= 0) {
+            throw new Error(bi(locale, 'Select at least one permission bit.', 'اختر صلاحية واحدة على الأقل.'))
+          }
+          await callFilesApi<FileEntry>({
+            op: 'chmod',
+            path: entry.path,
+            mode: safeMode,
+          })
+        }
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({ title: bi(locale, 'Permissions updated', 'تم تحديث الصلاحيات'), tone: 'ok' })
+      } else if (modal.kind === 'compress') {
+        const cleanBase = inputValue.trim().replace(/^\/+/, '').replace(/\/+$/, '')
+        if (!cleanBase) throw new Error(bi(locale, 'Enter an archive name.', 'أدخل اسم الأرشيف.'))
+        const fileName = ARCHIVE_FILE_RE.test(cleanBase) ? cleanBase : `${cleanBase}${archiveFormat}`
+        const destination = normalizeAccountPath(joinAccountPath(currentDir, fileName))
+        await callFilesApi<FileEntry>({
+          op: 'compress',
+          paths: modal.entries.map(item => item.path),
+          destination,
+        })
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({ title: bi(locale, 'Archive created', 'تم إنشاء الأرشيف'), description: leafName(destination), tone: 'ok' })
+      } else if (modal.kind === 'extract') {
+        const dest = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
+        const res = await callFilesApi<ArchiveExtractionPayload>({
+          op: 'extract',
+          path: modal.entry.path,
+          destination: dest,
+        })
+        setModal({ kind: 'none' })
+        await loadDirectory(currentDir, showHidden)
+        pushToast({
+          title: bi(locale, 'Archive extracted', 'تم فك ضغط الأرشيف'),
+          description: bi(
+            locale,
+            `${formatNumber(res.entries, locale)} items (${formatBytes(res.bytes, locale)})`,
+            `${formatNumber(res.entries, locale)} عنصر (${formatBytes(res.bytes, locale)})`,
+          ),
+          tone: 'ok',
+        })
+      } else if (modal.kind === 'share') {
+        const baseHome = (accountHome || (username ? `/home/${username}` : '')).replace(/\/+$/, '')
+        const relPath = modal.entry.path.replace(/^\/+/, '')
+        const fullPath = baseHome ? `${baseHome}/${relPath}` : `/${relPath}`
+        const current = await apiGet<{ revision?: string; links?: unknown[] }>('/api/server/file-sharing/links', { silentAuth: true })
+        const created = await apiPost<{ path?: string; link?: { path?: string } }>('/api/server/file-sharing/links', {
+          path: fullPath,
+          expiresHours: Number(shareHours) || 24,
+          expectedRevision: current?.revision ?? '',
+        })
+        const createdPath = created?.path ?? created?.link?.path
+        if (!createdPath) {
+          throw new Error(bi(locale, 'Share link could not be generated.', 'تعذر إنشاء رابط المشاركة.'))
+        }
+        const absolute = new URL(createdPath, window.location.origin).href
+        setShareResultUrl(absolute)
+        pushToast({ title: bi(locale, 'Share link created', 'تم إنشاء رابط المشاركة'), tone: 'ok' })
+      }
+    } catch (err) {
+      setModalError(formatApiError(err, locale).message)
+    } finally {
+      setModalBusy(false)
+    }
+  }
+
+  const handleUploadFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return
+    const files = Array.from(fileList)
+    const initial: UploadQueueItem[] = files.map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${file.name}`,
+      name: file.name,
+      sizeBytes: file.size,
+      status: file.size > FILE_MAX_BINARY_BYTES ? 'error' : 'queued',
+      message: file.size > FILE_MAX_BINARY_BYTES
+        ? bi(locale, 'Exceeds 2.0 MiB upload limit', 'يتجاوز حد الرفع 2.0 MiB')
+        : undefined,
+    }))
+    setUploadQueue(initial)
+
+    let uploadedAny = false
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]!
+      const item = initial[i]!
+      if (item.status === 'error') continue
+
+      setUploadQueue(prev => prev.map(row => (row.id === item.id ? { ...row, status: 'uploading' } : row)))
+      try {
+        const buffer = await file.arrayBuffer()
+        const contentBase64 = bytesToBase64(new Uint8Array(buffer))
+        const targetPath = normalizeAccountPath(joinAccountPath(currentDir, file.name))
+        await callFilesApi<FileEntry>({
+          op: 'put-bytes',
+          path: targetPath,
+          contentBase64,
+          overwrite: uploadOverwrite,
+          mode: FILE_MAX_MODE,
+        })
+        uploadedAny = true
+        setUploadQueue(prev => prev.map(row => (
+          row.id === item.id
+            ? { ...row, status: 'done', message: bi(locale, 'Uploaded', 'تم الرفع') }
+            : row
+        )))
+      } catch (err) {
+        setUploadQueue(prev => prev.map(row => (
+          row.id === item.id
+            ? { ...row, status: 'error', message: formatApiError(err, locale).message }
+            : row
+        )))
+      }
+    }
+
+    if (uploadedAny) {
+      await loadDirectory(currentDir, showHidden)
+    }
+  }
+
+  const handleConfirmTrash = async () => {
+    if (!trashTarget || trashTarget.length === 0) return
+    const trashedIds: string[] = []
+    for (const entry of trashTarget) {
+      const item = await callFilesApi<TrashResult>({ op: 'trash', path: entry.path })
+      trashedIds.push(item.id)
+    }
+    await loadDirectory(currentDir, showHidden)
+    pushToast({
+      title: bi(locale, 'Moved to Trash', 'تم النقل إلى سلة المحذوفات'),
+      description: trashTarget.length === 1
+        ? trashTarget[0]!.name
+        : bi(locale, `${formatNumber(trashTarget.length, locale)} items`, `${formatNumber(trashTarget.length, locale)} عناصر`),
+      tone: 'ok',
+      onUndo: async () => {
+        for (const trashId of trashedIds) {
+          await callFilesApi<FileEntry>({ op: 'restore', trashId, overwrite: false })
+        }
+        await loadDirectory(currentDir, showHidden)
+        pushToast({ title: bi(locale, 'Restored from Trash', 'تمت الاستعادة من سلة المحذوفات'), tone: 'ok' })
+      },
+    })
+  }
+
+  const rowMenuItems = useCallback((entry: FileEntry): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = []
+    if (entry.kind === 'directory') {
+      items.push({
+        id: 'open',
+        label: bi(locale, 'Open folder', 'فتح المجلد'),
+        icon: <FolderOpen className="size-4" />,
+        onSelect: () => navigateTo(entry.path),
+      })
+    } else if (entry.kind === 'file') {
+      const { editable } = detectEditorLanguage(entry.name)
+      if (editable && entry.sizeBytes <= FILE_MAX_EDIT_BYTES) {
+        items.push({
+          id: 'edit',
+          label: bi(locale, 'Edit in code editor', 'تحرير في محرر الشيفرة'),
+          icon: <FileCode className="size-4" />,
+          onSelect: () => {
+            void openCodeEditor(entry)
+          },
+        })
+      }
+      if (entry.sizeBytes <= FILE_MAX_BINARY_BYTES) {
+        items.push({
+          id: 'download',
+          label: bi(locale, 'Download', 'تنزيل'),
+          icon: <Download className="size-4" />,
+          onSelect: () => {
+            void handleDownloadEntry(entry)
+          },
+        })
+      }
+      if (SINGLE_COMPRESSED_RE.test(entry.name)) {
+        items.push({
+          id: 'extract',
+          label: bi(locale, 'Extract archive', 'فك ضغط الأرشيف'),
+          icon: <PackageOpen className="size-4" />,
+          onSelect: () => openModal({ kind: 'extract', entry }),
+        })
+      }
+      items.push({
+        id: 'share',
+        label: bi(locale, 'Create share link', 'إنشاء رابط مشاركة'),
+        icon: <Share2 className="size-4" />,
+        onSelect: () => openModal({ kind: 'share', entry }),
+      })
+    }
+
+    items.push(
+      {
+        id: 'rename',
+        label: bi(locale, 'Rename', 'إعادة تسمية'),
+        icon: <Pencil className="size-4" />,
+        onSelect: () => openModal({ kind: 'rename', entry }),
+      },
+      {
+        id: 'copy',
+        label: bi(locale, 'Copy to...', 'نسخ إلى...'),
+        icon: <Copy className="size-4" />,
+        onSelect: () => openModal({ kind: 'relocate', mode: 'copy', entries: [entry] }),
+      },
+      {
+        id: 'move',
+        label: bi(locale, 'Move to...', 'نقل إلى...'),
+        icon: <Scissors className="size-4" />,
+        onSelect: () => openModal({ kind: 'relocate', mode: 'move', entries: [entry] }),
+      },
+      {
+        id: 'compress',
+        label: bi(locale, 'Compress', 'ضغط'),
+        icon: <Archive className="size-4" />,
+        onSelect: () => openModal({ kind: 'compress', entries: [entry] }),
+      },
+      {
+        id: 'chmod',
+        label: bi(locale, 'Change permissions', 'تغيير الصلاحيات'),
+        icon: <Lock className="size-4" />,
+        onSelect: () => openModal({ kind: 'chmod', entries: [entry] }),
+      },
+      {
+        id: 'trash',
+        label: bi(locale, 'Move to Trash', 'نقل إلى سلة المحذوفات'),
+        icon: <Trash2 className="size-4" />,
+        destructive: true,
+        onSelect: () => setTrashTarget([entry]),
+      },
+    )
+    return items
+  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal])
+
+  const columns = useMemo<DataTableColumn<FileEntry>[]>(() => [
+    {
+      id: 'name',
+      header: bi(locale, 'Name', 'الاسم'),
+      sortValue: row => `${row.kind === 'directory' ? '0' : '1'}:${row.name}`,
+      mobileRole: 'primary',
+      cell: row => (
+        <div className="flex items-center gap-2.5 min-w-0">
+          <FileKindIcon name={row.name} kind={row.kind} />
+          {row.kind === 'directory' ? (
+            <button
+              type="button"
+              onClick={() => navigateTo(row.path)}
+              className="font-mono text-[13px] leading-[20px] font-semibold text-accent hover:underline text-start truncate cursor-pointer min-h-[44px] sm:min-h-0 flex items-center"
+            >
+              <Bdi>{row.name}</Bdi>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES) {
+                  void openCodeEditor(row)
+                }
+              }}
+              className="font-mono text-[13px] leading-[20px] font-medium text-text hover:text-accent text-start truncate cursor-pointer min-h-[44px] sm:min-h-0 flex items-center"
+            >
+              <Bdi>{row.name}</Bdi>
+            </button>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'size',
+      header: bi(locale, 'Size', 'الحجم'),
+      sortValue: row => row.sizeBytes,
+      align: 'end',
+      numeric: true,
+      mobileRole: 'metric',
+      cell: row => (
+        <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">
+          {row.kind === 'directory' ? '—' : formatBytes(row.sizeBytes, locale)}
+        </Bdi>
+      ),
+    },
+    {
+      id: 'modified',
+      header: bi(locale, 'Modified', 'آخر تعديل'),
+      sortValue: row => row.mtime,
+      mobileRole: 'secondary',
+      cell: row => (
+        <Bdi className="text-[13px] leading-[20px] text-muted tabular-nums" data-ds-ts="true">
+          {formatDateTime(row.mtime, locale)}
+        </Bdi>
+      ),
+    },
+    {
+      id: 'mode',
+      header: bi(locale, 'Permissions', 'الصلاحيات'),
+      sortValue: row => row.mode,
+      cell: row => (
+        <Bdi className="font-mono text-[12px] leading-[18px] text-text-2 tabular-nums">
+          {formatOctalMode(row.mode)}
+        </Bdi>
+      ),
+    },
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: row => (
+        <div className="inline-flex items-center justify-end gap-1">
+          {row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES && detectEditorLanguage(row.name).editable && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void openCodeEditor(row)
+              }}
+            >
+              {t('common.edit')}
+            </Button>
+          )}
+          <ActionMenu items={rowMenuItems(row)} label={`${t('common.actions')}: ${row.name}`} />
+        </div>
+      ),
+    },
+  ], [locale, t, navigateTo, openCodeEditor, rowMenuItems])
+
+  const bulkActions = useMemo<DataTableBulkAction<FileEntry>[]>(() => [
+    {
+      id: 'copy',
+      label: bi(locale, 'Copy', 'نسخ'),
+      onAction: rows => openModal({ kind: 'relocate', mode: 'copy', entries: rows }),
+    },
+    {
+      id: 'move',
+      label: bi(locale, 'Move', 'نقل'),
+      onAction: rows => openModal({ kind: 'relocate', mode: 'move', entries: rows }),
+    },
+    {
+      id: 'clip-copy',
+      label: bi(locale, 'Clipboard copy', 'نسخ للحافظة'),
+      onAction: rows => setClipboard({ mode: 'copy', entries: rows }),
+    },
+    {
+      id: 'clip-cut',
+      label: bi(locale, 'Cut', 'قص'),
+      onAction: rows => setClipboard({ mode: 'cut', entries: rows }),
+    },
+    {
+      id: 'compress',
+      label: bi(locale, 'Compress', 'ضغط'),
+      onAction: rows => openModal({ kind: 'compress', entries: rows }),
+    },
+    {
+      id: 'chmod',
+      label: bi(locale, 'Permissions', 'الصلاحيات'),
+      onAction: rows => openModal({ kind: 'chmod', entries: rows }),
+    },
+    {
+      id: 'trash',
+      label: bi(locale, 'Trash', 'نقل للسلة'),
+      variant: 'danger',
+      onAction: rows => setTrashTarget(rows),
+    },
+  ], [locale, openModal])
+
+  const pathSegments = useMemo(() => currentDir.split('/').filter(Boolean), [currentDir])
+
+  const renderTreeBranch = (dirPath: string, depth: number): ReactNode => {
+    const children = treeChildren[dirPath] ?? []
+    if (!expandedDirs.has(dirPath) || children.length === 0) return null
+    return (
+      <ul className="list-none m-0 ps-4 space-y-0.5 border-s border-line ms-2.5">
+        {children.map((child) => {
+          const isCurrent = currentDir === child.path
+          const isExpanded = expandedDirs.has(child.path)
+          return (
+            <li key={child.path}>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void toggleTreeExpand(child.path)
+                  }}
+                  aria-label={isExpanded
+                    ? bi(locale, `Collapse ${child.name}`, `طي ${child.name}`)
+                    : bi(locale, `Expand ${child.name}`, `توسيع ${child.name}`)}
+                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] rounded-control text-muted hover:text-text cursor-pointer shrink-0"
+                >
+                  {isExpanded ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTo(child.path)}
+                  aria-current={isCurrent ? 'location' : undefined}
+                  className={`flex-1 min-w-0 flex items-center gap-2 rounded-control px-2 py-1.5 min-h-[44px] sm:min-h-[30px] text-[13px] leading-[18px] text-start cursor-pointer ${
+                    isCurrent
+                      ? 'bg-accent-soft text-accent font-semibold'
+                      : 'text-text-2 hover:bg-subtle hover:text-text'
+                  }`}
+                >
+                  {isCurrent ? <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" /> : <Folder className="size-3.5 shrink-0" aria-hidden="true" />}
+                  <Bdi className="font-mono truncate">{child.name}</Bdi>
+                </button>
+              </div>
+              {depth < 5 && renderTreeBranch(child.path, depth + 1)}
+            </li>
+          )
+        })}
+      </ul>
+    )
+  }
+
+  const permissionBits = [
+    { label: bi(locale, 'Owner', 'المالك'), shift: 6 },
+    { label: bi(locale, 'Group', 'المجموعة'), shift: 3 },
+    { label: bi(locale, 'World', 'الجميع'), shift: 0 },
+  ] as const
+
+  const secondaryActions: ActionMenuItem[] = [
+    {
+      id: 'new-file',
+      label: bi(locale, 'New file', 'ملف جديد'),
+      icon: <FilePlus className="size-4" />,
+      onSelect: () => openModal({ kind: 'new-file' }),
+    },
+    {
+      id: 'new-folder',
+      label: bi(locale, 'New folder', 'مجلد جديد'),
+      icon: <FolderPlus className="size-4" />,
+      onSelect: () => openModal({ kind: 'new-folder' }),
+    },
+    {
+      id: 'toggle-hidden',
+      label: showHidden
+        ? bi(locale, 'Hide dot-files', 'إخفاء الملفات المخفية')
+        : bi(locale, 'Show hidden files', 'إظهار الملفات المخفية'),
+      onSelect: () => setShowHidden(prev => !prev),
+    },
+    {
+      id: 'refresh',
+      label: t('common.refresh'),
+      icon: <RefreshCw className="size-4" />,
+      onSelect: () => {
+        void loadDirectory(currentDir, showHidden)
+      },
+    },
+  ]
+
+  const editorLines = useMemo(() => editorDraft.split('\n'), [editorDraft])
+  const findCount = useMemo(() => {
+    if (!findQuery) return 0
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return (editorDraft.match(new RegExp(escaped, 'gi')) ?? []).length
+  }, [editorDraft, findQuery])
+
+  const updateCursorPos = () => {
+    const el = editorTextareaRef.current
+    if (!el) return
+    const pos = el.selectionStart ?? 0
+    const before = el.value.slice(0, pos)
+    const lines = before.split('\n')
+    const line = lines.length
+    const col = (lines[lines.length - 1]?.length ?? 0) + 1
+    setCursorLineCol({ line, col })
+  }
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        primaryAction={{
+          label: bi(locale, 'Upload', 'رفع ملفات'),
+          icon: <Upload className="size-4" />,
+          disabled: !validUsername,
+          onClick: () => openModal({ kind: 'upload' }),
+        }}
+        secondaryActions={secondaryActions}
+      />
+
+      {/* Directory Breadcrumb & Location Bar */}
+      <Card className="py-3 px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
+              disabled={historyIndex <= 0}
+              aria-label={t('common.back')}
+              onClick={() => {
+                if (historyIndex <= 0) return
+                const nextIdx = historyIndex - 1
+                setHistoryIndex(nextIdx)
+                setCurrentDir(navHistory[nextIdx] ?? '')
+              }}
+            >
+              <ArrowLeft className="size-4 rtl:-scale-x-100" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
+              disabled={!currentDir}
+              aria-label={bi(locale, 'Parent directory', 'المجلد الأعلى')}
+              onClick={() => navigateTo(parentAccountPath(currentDir))}
+            >
+              <ArrowUp className="size-4" />
+            </Button>
+            <nav aria-label={bi(locale, 'Current directory', 'المسار الحالي')} className="flex flex-wrap items-center gap-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => navigateTo('')}
+                className={`inline-flex items-center gap-1.5 rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] text-[13px] leading-[20px] font-mono cursor-pointer ${
+                  currentDir === '' ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
+                }`}
+              >
+                <Home className="size-3.5 shrink-0" aria-hidden="true" />
+                <Bdi>{accountHome || username}</Bdi>
+              </button>
+              {pathSegments.map((seg, idx) => {
+                const segPath = pathSegments.slice(0, idx + 1).join('/')
+                const isLeaf = idx === pathSegments.length - 1
+                return (
+                  <span key={segPath} className="inline-flex items-center gap-1">
+                    <ChevronRight className="size-3.5 text-muted rtl:-scale-x-100" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => navigateTo(segPath)}
+                      className={`rounded-control px-2 py-1 min-h-[44px] sm:min-h-[32px] text-[13px] leading-[20px] font-mono cursor-pointer ${
+                        isLeaf ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
+                      }`}
+                    >
+                      <Bdi>{seg}</Bdi>
+                    </button>
+                  </span>
+                )
+              })}
+            </nav>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {diskUsedBytes !== null && (
+              <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+                <Bdi>
+                  {formatBytes(diskUsedBytes, locale)}
+                  {typeof diskLimitMb === 'number' ? ` / ${formatBytes(diskLimitMb * 1024 * 1024, locale)}` : ''}
+                </Bdi>
+              </span>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<FilePlus className="size-3.5" />}
+              onClick={() => openModal({ kind: 'new-file' })}
+            >
+              {bi(locale, 'New file', 'ملف جديد')}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<FolderPlus className="size-3.5" />}
+              onClick={() => openModal({ kind: 'new-folder' })}
+            >
+              {bi(locale, 'New folder', 'مجلد جديد')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => openModal({ kind: 'go-path' })}
+            >
+              {bi(locale, 'Go to path', 'الانتقال لمسار')}
+            </Button>
+            <Link to="/files/trash" className="ds-btn ds-btn--ghost ds-btn--sm">
+              <Trash2 className="size-3.5" aria-hidden="true" />
+              <span>{bi(locale, 'Trash', 'سلة المحذوفات')}</span>
+            </Link>
+          </div>
+        </div>
+      </Card>
+
+      {clipboard && (
+        <div
+          role="region"
+          aria-label={bi(locale, 'Clipboard', 'الحافظة')}
+          className="rounded-card border border-accent-line bg-accent-soft px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="text-[13px] leading-[20px] font-medium text-accent">
+            {clipboard.mode === 'cut'
+              ? bi(locale, `${formatNumber(clipboard.entries.length, locale)} item(s) ready to move`, `${formatNumber(clipboard.entries.length, locale)} عنصر جاهز للنقل`)
+              : bi(locale, `${formatNumber(clipboard.entries.length, locale)} item(s) ready to copy`, `${formatNumber(clipboard.entries.length, locale)} عنصر جاهز للنسخ`)}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="primary" size="sm" loading={modalBusy} onClick={() => { void handlePasteClipboard() }}>
+              {bi(locale, 'Paste here', 'لصق هنا')}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setClipboard(null)}>
+              {t('common.clear')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Split Folder Tree + DataTable File List */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <aside className="lg:col-span-3">
+          <Card className="p-3">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
+              <h2 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                {bi(locale, 'Folders', 'المجلدات')}
+              </h2>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="lg:hidden"
+                aria-expanded={treeOpenMobile}
+                onClick={() => setTreeOpenMobile(prev => !prev)}
+              >
+                {treeOpenMobile ? t('common.close') : bi(locale, 'Browse', 'تصفح')}
+              </Button>
+            </div>
+            <nav
+              aria-label={bi(locale, 'Folder tree', 'شجرة المجلدات')}
+              className={`${treeOpenMobile ? 'block' : 'hidden'} lg:block pt-2 max-h-[520px] overflow-y-auto`}
+            >
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void toggleTreeExpand('')
+                  }}
+                  aria-label={expandedDirs.has('')
+                    ? bi(locale, 'Collapse home folder', 'طي مجلد البداية')
+                    : bi(locale, 'Expand home folder', 'توسيع مجلد البداية')}
+                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] rounded-control text-muted hover:text-text cursor-pointer shrink-0"
+                >
+                  {expandedDirs.has('') ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('')}
+                  aria-current={currentDir === '' ? 'location' : undefined}
+                  className={`flex-1 min-w-0 flex items-center gap-2 rounded-control px-2 py-1.5 min-h-[44px] sm:min-h-[30px] text-[13px] leading-[18px] text-start cursor-pointer ${
+                    currentDir === ''
+                      ? 'bg-accent-soft text-accent font-semibold'
+                      : 'text-text-2 hover:bg-subtle hover:text-text'
+                  }`}
+                >
+                  <Home className="size-3.5 shrink-0" aria-hidden="true" />
+                  <Bdi className="font-mono truncate">{accountHome || username || '/'}</Bdi>
+                </button>
+              </div>
+              {renderTreeBranch('', 0)}
+            </nav>
+          </Card>
+        </aside>
+
+        <section className="lg:col-span-9 min-w-0">
+          {loading ? (
+            <FilesTableLoading rows={6} columns={5} />
+          ) : loadError ? (
+            <FilesLoadError error={loadError} onRetry={() => { void loadDirectory(currentDir, showHidden) }} />
+          ) : (
+            <DataTable
+              rows={entries}
+              columns={columns}
+              getRowId={row => row.path}
+              getRowLabel={row => row.name}
+              selectable
+              bulkActions={bulkActions}
+              searchable
+              searchPlaceholder={bi(locale, 'Filter files in folder...', 'تصفية الملفات في المجلد...')}
+              searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
+              pageSize={25}
+              emptyTitle={bi(locale, 'This directory is empty', 'هذا المجلد فارغ')}
+              emptyDescription={bi(
+                locale,
+                'Upload files or create a new file or folder in this directory.',
+                'ارفع ملفات أو أنشئ ملفاً أو مجلداً جديداً في هذا المسار.',
+              )}
+              toolbarExtra={
+                <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+                  {bi(
+                    locale,
+                    `${formatNumber(entries.length, locale)} items`,
+                    `${formatNumber(entries.length, locale)} عنصر`,
+                  )}
+                </span>
+              }
+            />
+          )}
+        </section>
+      </div>
+
+      {/* Create / Rename / Move / Copy / Chmod / Compress / Extract / Go-to-Path / Upload / Share Dialogs */}
+      <Dialog
+        open={modal.kind !== 'none'}
+        onOpenChange={(open) => {
+          if (!open && !modalBusy) setModal({ kind: 'none' })
+        }}
+        title={
+          modal.kind === 'new-file' ? bi(locale, 'Create new file', 'إنشاء ملف جديد')
+            : modal.kind === 'new-folder' ? bi(locale, 'Create new folder', 'إنشاء مجلد جديد')
+            : modal.kind === 'go-path' ? bi(locale, 'Go to folder path', 'الانتقال إلى مسار')
+            : modal.kind === 'rename' ? bi(locale, 'Rename item', 'إعادة تسمية العنصر')
+            : modal.kind === 'relocate' ? (modal.mode === 'move' ? bi(locale, 'Move items', 'نقل العناصر') : bi(locale, 'Copy items', 'نسخ العناصر'))
+            : modal.kind === 'chmod' ? bi(locale, 'Change permissions', 'تغيير الصلاحيات')
+            : modal.kind === 'compress' ? bi(locale, 'Compress items', 'ضغط العناصر')
+            : modal.kind === 'extract' ? bi(locale, 'Extract archive', 'فك ضغط الأرشيف')
+            : modal.kind === 'upload' ? bi(locale, 'Upload files', 'رفع ملفات')
+            : modal.kind === 'share' ? bi(locale, 'Create temporary share link', 'إنشاء رابط مشاركة مؤقت')
+            : ''
+        }
+        footer={
+          modal.kind === 'upload' ? (
+            <Button variant="secondary" onClick={() => setModal({ kind: 'none' })}>
+              {t('common.close')}
+            </Button>
+          ) : modal.kind === 'share' && shareResultUrl ? (
+            <Button variant="primary" onClick={() => setModal({ kind: 'none' })}>
+              {t('common.close')}
+            </Button>
+          ) : (
+            <>
+              <Button variant="secondary" onClick={() => setModal({ kind: 'none' })} disabled={modalBusy}>
+                {t('common.cancel')}
+              </Button>
+              <Button variant="primary" loading={modalBusy} onClick={() => { void handleModalSubmit() }}>
+                {modal.kind === 'go-path'
+                  ? bi(locale, 'Open', 'فتح')
+                  : modal.kind === 'compress'
+                    ? bi(locale, 'Compress', 'ضغط')
+                    : modal.kind === 'extract'
+                      ? bi(locale, 'Extract', 'فك الضغط')
+                      : modal.kind === 'share'
+                        ? bi(locale, 'Create link', 'إنشاء الرابط')
+                        : t('common.apply')}
+              </Button>
+            </>
+          )
+        }
+      >
+        <div className="space-y-4">
+          {(modal.kind === 'new-file' || modal.kind === 'new-folder' || modal.kind === 'rename') && (
+            <Field
+              label={
+                modal.kind === 'new-file'
+                  ? bi(locale, 'File name', 'اسم الملف')
+                  : modal.kind === 'new-folder'
+                    ? bi(locale, 'Folder name', 'اسم المجلد')
+                    : bi(locale, 'New name', 'الاسم الجديد')
+              }
+              required
+              hint={bi(locale, `Inside ${currentDir || '/'}`, `داخل ${currentDir || '/'}`)}
+            >
+              {({ id, invalid, describedBy }) => (
+                <Input
+                  id={id}
+                  value={inputValue}
+                  onChange={e => setInputValue(e.target.value)}
+                  aria-invalid={invalid || undefined}
+                  aria-describedby={describedBy}
+                  placeholder={modal.kind === 'new-folder' ? 'assets' : 'index.html'}
+                  technicalLtr
+                  autoFocus
+                />
+              )}
+            </Field>
+          )}
+
+          {(modal.kind === 'go-path' || modal.kind === 'relocate' || modal.kind === 'extract') && (
+            <Field
+              label={bi(locale, 'Account-relative folder path', 'المسار النسبي داخل الحساب')}
+              hint={bi(locale, 'Leave empty for account home root.', 'اتركه فارغاً للمجلد الرئيسي للحساب.')}
+            >
+              {({ id, describedBy }) => (
+                <Input
+                  id={id}
+                  value={inputValue}
+                  onChange={e => setInputValue(e.target.value)}
+                  aria-describedby={describedBy}
+                  placeholder="public_html"
+                  technicalLtr
+                  autoFocus
+                />
+              )}
+            </Field>
+          )}
+
+          {modal.kind === 'compress' && (
+            <div className="space-y-4">
+              <Field label={bi(locale, 'Archive name', 'اسم الأرشيف')} required>
+                {({ id }) => (
+                  <Input
+                    id={id}
+                    value={inputValue}
+                    onChange={e => setInputValue(e.target.value)}
+                    technicalLtr
+                    autoFocus
+                  />
+                )}
+              </Field>
+              <Field label={bi(locale, 'Format', 'الصيغة')}>
+                {({ id }) => (
+                  <Select
+                    id={id}
+                    value={archiveFormat}
+                    onValueChange={setArchiveFormat}
+                    options={[
+                      { value: '.tar.gz', label: '.tar.gz' },
+                      { value: '.zip', label: '.zip' },
+                      { value: '.tar', label: '.tar' },
+                      { value: '.tar.bz2', label: '.tar.bz2' },
+                      { value: '.tar.zst', label: '.tar.zst' },
+                    ]}
+                  />
+                )}
+              </Field>
+            </div>
+          )}
+
+          {modal.kind === 'chmod' && (
+            <div className="space-y-4">
+              <p className="m-0 text-[13px] leading-[20px] text-muted">
+                {bi(
+                  locale,
+                  `Maximum allowed mode: ${formatOctalMode(chmodCeiling)} (world-writable modes are refused).`,
+                  `الحد الأقصى المسموح به: ${formatOctalMode(chmodCeiling)} (تُرفض صلاحيات الكتابة للجميع).`,
+                )}
+              </p>
+              <div className="rounded-card border border-line overflow-hidden">
+                <table className="ds-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">{bi(locale, 'Scope', 'النطاق')}</th>
+                      <th scope="col">{bi(locale, 'Read (4)', 'قراءة (4)')}</th>
+                      <th scope="col">{bi(locale, 'Write (2)', 'كتابة (2)')}</th>
+                      <th scope="col">{bi(locale, 'Execute (1)', 'تنفيذ (1)')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {permissionBits.map(row => (
+                      <tr key={row.shift}>
+                        <td className="font-medium text-text">{row.label}</td>
+                        {[4, 2, 1].map((bitVal) => {
+                          const bitMask = bitVal << row.shift
+                          const allowed = (bitMask & chmodCeiling) === bitMask
+                          const checked = (chmodMode & bitMask) === bitMask
+                          return (
+                            <td key={bitVal}>
+                              <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={!allowed}
+                                  aria-label={`${row.label} ${bitVal}`}
+                                  onChange={(e) => {
+                                    setChmodMode(prev => (e.target.checked ? prev | bitMask : prev & ~bitMask))
+                                  }}
+                                  className="size-4 accent-accent cursor-pointer"
+                                />
+                              </label>
+                            </td>
+                          )
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Field label={bi(locale, 'Octal mode', 'الوضع الثماني')}>
+                {({ id }) => (
+                  <Input
+                    id={id}
+                    value={formatOctalMode(chmodMode)}
+                    onChange={(e) => {
+                      const parsed = parseOctalMode(e.target.value, chmodCeiling)
+                      if (parsed !== null) setChmodMode(parsed)
+                      setSecondaryValue(e.target.value)
+                    }}
+                    technicalLtr
+                  />
+                )}
+              </Field>
+              {secondaryValue && parseOctalMode(secondaryValue, chmodCeiling) === null && (
+                <p className="m-0 text-[12px] leading-[18px] text-muted">
+                  {bi(locale, 'Enter 3 or 4 octal digits within the allowed ceiling.', 'أدخل 3 أو 4 أرقام ثمانية ضمن الحد المسموح.')}
+                </p>
+              )}
+            </div>
+          )}
+
+          {modal.kind === 'upload' && (
+            <div className="space-y-4">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setDragActive(true)
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDragActive(false)
+                  void handleUploadFiles(e.dataTransfer.files)
+                }}
+                className={`rounded-card border-2 border-dashed p-6 text-center space-y-3 ${
+                  dragActive ? 'border-accent bg-accent-soft' : 'border-line bg-subtle'
+                }`}
+              >
+                <Upload className="size-6 mx-auto text-accent" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                    {bi(locale, 'Drop files here to upload', 'أسقط الملفات هنا لرفعها')}
+                  </p>
+                  <p className="m-0 text-[13px] leading-[20px] text-muted">
+                    {bi(locale, 'Up to 2.0 MiB per file into the current folder.', 'حتى 2.0 MiB لكل ملف داخل المجلد الحالي.')}
+                  </p>
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  aria-label={bi(locale, 'Select files to upload', 'اختر ملفات للرفع')}
+                  className="sr-only"
+                  onChange={(e) => {
+                    void handleUploadFiles(e.target.files)
+                    e.target.value = ''
+                  }}
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {bi(locale, 'Choose files', 'اختيار ملفات')}
+                </Button>
+              </div>
+
+              <Switch
+                checked={uploadOverwrite}
+                onCheckedChange={setUploadOverwrite}
+                label={bi(locale, 'Overwrite existing files', 'استبدال الملفات الموجودة')}
+              />
+
+              {uploadQueue.length > 0 && (
+                <ul className="list-none m-0 p-0 space-y-2 max-h-48 overflow-y-auto">
+                  {uploadQueue.map(item => (
+                    <li
+                      key={item.id}
+                      className="rounded-control border border-line bg-surface px-3 py-2 flex items-center justify-between gap-2 text-[13px] leading-[20px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <Bdi className="font-mono text-text truncate block">{item.name}</Bdi>
+                        <span className="text-[12px] text-muted tabular-nums">
+                          {formatBytes(item.sizeBytes, locale)}
+                          {item.message ? ` · ${item.message}` : ''}
+                        </span>
+                      </div>
+                      <StatusBadge
+                        tone={
+                          item.status === 'done' ? 'ok'
+                            : item.status === 'error' ? 'bad'
+                            : item.status === 'uploading' ? 'info'
+                            : 'neutral'
+                        }
+                        label={
+                          item.status === 'done' ? bi(locale, 'Done', 'تم')
+                            : item.status === 'error' ? t('common.failed')
+                            : item.status === 'uploading' ? bi(locale, 'Uploading', 'جارٍ الرفع')
+                            : t('common.pending')
+                        }
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {modal.kind === 'share' && (
+            <div className="space-y-4">
+              <div className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-[20px] font-mono text-text">
+                <Bdi>{modal.entry.path}</Bdi>
+              </div>
+              {shareResultUrl ? (
+                <div className="space-y-3">
+                  <p className="m-0 text-[13px] leading-[20px] text-ok font-medium">
+                    {bi(locale, 'Copy this share link now. The secret token is shown only once.', 'انسخ رابط المشاركة الآن. يظهر الرمز السري مرة واحدة فقط.')}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Input value={shareResultUrl} readOnly technicalLtr aria-label={bi(locale, 'Share link URL', 'رابط المشاركة')} />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(shareResultUrl)
+                        pushToast({ title: bi(locale, 'Copied to clipboard', 'تم النسخ إلى الحافظة'), tone: 'ok' })
+                      }}
+                    >
+                      {bi(locale, 'Copy', 'نسخ')}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Field label={bi(locale, 'Link expiry', 'صلاحية الرابط')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={shareHours}
+                      onValueChange={setShareHours}
+                      options={[
+                        { value: '1', label: bi(locale, '1 hour', 'ساعة واحدة') },
+                        { value: '12', label: bi(locale, '12 hours', '12 ساعة') },
+                        { value: '24', label: bi(locale, '24 hours', '24 ساعة') },
+                        { value: '72', label: bi(locale, '72 hours', '72 ساعة') },
+                        { value: '168', label: bi(locale, '7 days', '7 أيام') },
+                      ]}
+                    />
+                  )}
+                </Field>
+              )}
+            </div>
+          )}
+
+          {modalError && <ErrorState message={modalError} />}
+        </div>
+      </Dialog>
+
+      {/* Move to Trash Confirmation */}
+      <ConfirmDialog
+        open={trashTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setTrashTarget(null)
+        }}
+        title={bi(locale, 'Move to Trash?', 'نقل إلى سلة المحذوفات؟')}
+        description={bi(
+          locale,
+          'Selected items will be moved to Trash and can be restored later.',
+          'سيتم نقل العناصر المحددة إلى سلة المحذوفات ويمكن استعادتها لاحقاً.',
+        )}
+        targetLabel={trashTarget?.map(item => item.name).join(', ')}
+        confirmLabel={bi(locale, 'Move to Trash', 'نقل للسلة')}
+        destructive
+        onConfirm={handleConfirmTrash}
+      />
+
+      {/* In-App Monospace Code Editor Drawer */}
+      <DialogPrimitive.Root
+        open={editorOpen}
+        onOpenChange={(open) => {
+          if (!open && !editorSaving) setEditorOpen(false)
+        }}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="ds-overlay" />
+          <DialogPrimitive.Content className="fixed inset-y-0 inset-e-0 z-[90] w-[min(96vw,820px)] max-h-dvh flex flex-col bg-surface text-text border-s border-line p-6 shadow-[var(--shadow)]">
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-line">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogPrimitive.Title className="m-0 text-[18px] leading-[24px] font-semibold text-text truncate">
+                    <Bdi className="font-mono">{editorBaseline?.path ?? ''}</Bdi>
+                  </DialogPrimitive.Title>
+                  <StatusBadge tone="info" label={editorLang} />
+                  {editorDirty && <StatusBadge tone="warn" label={bi(locale, 'Unsaved', 'غير محفوظ')} />}
+                </div>
+                <DialogPrimitive.Description className="m-0 text-[12px] leading-[18px] text-muted tabular-nums">
+                  {editorBaseline ? (
+                    <>
+                      {bi(locale, 'Modified:', 'آخر تعديل:')}{' '}
+                      <Bdi data-ds-ts="true">{formatDateTime(editorBaseline.mtime, locale)}</Bdi>
+                      {' · '}
+                      <Bdi>{formatBytes(editorDraftBytes, locale)} / 1.0 MiB</Bdi>
+                      {' · '}
+                      <Bdi>Ln {formatNumber(cursorLineCol.line, locale)}, Col {formatNumber(cursorLineCol.col, locale)}</Bdi>
+                    </>
+                  ) : (
+                    t('common.loading')
+                  )}
+                </DialogPrimitive.Description>
+              </div>
+              <DialogPrimitive.Close asChild>
+                <button
+                  type="button"
+                  aria-label={t('common.close')}
+                  className="ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon shrink-0"
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </button>
+              </DialogPrimitive.Close>
+            </div>
+
+            {/* Editor Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 py-3 border-b border-line">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant={findOpen ? 'primary' : 'secondary'}
+                  size="sm"
+                  leadingIcon={<Search className="size-3.5" />}
+                  onClick={() => setFindOpen(prev => !prev)}
+                >
+                  {bi(locale, 'Find & replace', 'بحث واستبدال')}
+                </Button>
+                <Button
+                  variant={editorWrap ? 'primary' : 'secondary'}
+                  size="sm"
+                  leadingIcon={<WrapText className="size-3.5" />}
+                  onClick={() => setEditorWrap(prev => !prev)}
+                >
+                  {bi(locale, 'Wrap', 'التفاف')}
+                </Button>
+                <Button
+                  variant={editorPreviewMode ? 'primary' : 'secondary'}
+                  size="sm"
+                  onClick={() => setEditorPreviewMode(prev => !prev)}
+                >
+                  {editorPreviewMode ? bi(locale, 'Edit', 'تحرير') : bi(locale, 'Highlight view', 'عرض ملوّن')}
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-32">
+                  <Select
+                    value={editorCharset}
+                    ariaLabel={bi(locale, 'Character set', 'الترميز')}
+                    onValueChange={(next) => {
+                      const val = next as 'UTF-8' | 'ISO-8859-1' | 'US-ASCII'
+                      setEditorCharset(val)
+                      if (editorBaseline) {
+                        void openCodeEditor(
+                          {
+                            name: leafName(editorBaseline.path),
+                            path: editorBaseline.path,
+                            kind: 'file',
+                            sizeBytes: editorBaseline.sizeBytes,
+                            mode: FILE_MAX_MODE,
+                            mtime: editorBaseline.mtime,
+                          },
+                          val,
+                        )
+                      }
+                    }}
+                    options={[
+                      { value: 'UTF-8', label: 'UTF-8' },
+                      { value: 'ISO-8859-1', label: 'ISO-8859-1' },
+                      { value: 'US-ASCII', label: 'US-ASCII' },
+                    ]}
+                  />
+                </div>
+                {editorCharset !== 'UTF-8' && (
+                  <label className="inline-flex items-center gap-1.5 text-[12px] leading-[18px] text-text-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editorFallbackUtf8}
+                      onChange={e => setEditorFallbackUtf8(e.target.checked)}
+                      className="size-4 accent-accent"
+                    />
+                    <span>{bi(locale, 'Fallback UTF-8', 'احتياط UTF-8')}</span>
+                  </label>
+                )}
+              </div>
+            </div>
+
+            {findOpen && (
+              <div className="py-3 border-b border-line flex flex-wrap items-center gap-2">
+                <div className="flex-1 min-w-[160px]">
+                  <Input
+                    value={findQuery}
+                    onChange={e => setFindQuery(e.target.value)}
+                    placeholder={bi(locale, 'Find...', 'بحث...')}
+                    aria-label={bi(locale, 'Find in file', 'بحث في الملف')}
+                    technicalLtr
+                  />
+                </div>
+                <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+                  {formatNumber(findCount, locale)}
+                </span>
+                <div className="flex-1 min-w-[160px]">
+                  <Input
+                    value={replaceQuery}
+                    onChange={e => setReplaceQuery(e.target.value)}
+                    placeholder={bi(locale, 'Replace with...', 'استبدال بـ...')}
+                    aria-label={bi(locale, 'Replace with', 'استبدال بـ')}
+                    technicalLtr
+                  />
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={<Replace className="size-3.5" />}
+                  disabled={!findQuery}
+                  onClick={() => {
+                    if (!findQuery) return
+                    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                    setEditorDraft(prev => prev.replace(new RegExp(escaped, 'gi'), () => replaceQuery))
+                  }}
+                >
+                  {bi(locale, 'Replace all', 'استبدال الكل')}
+                </Button>
+              </div>
+            )}
+
+            {editorConflict && (
+              <div className="mt-3">
+                <ErrorState
+                  title={bi(locale, 'File modified on disk', 'تم تعديل الملف على القرص')}
+                  message={editorConflict}
+                  onRetry={() => {
+                    if (!editorBaseline) return
+                    void openCodeEditor({
+                      name: leafName(editorBaseline.path),
+                      path: editorBaseline.path,
+                      kind: 'file',
+                      sizeBytes: editorBaseline.sizeBytes,
+                      mode: FILE_MAX_MODE,
+                      mtime: editorBaseline.mtime,
+                    })
+                  }}
+                  retryLabel={bi(locale, 'Reload server copy', 'إعادة تحميل نسخة الخادم')}
+                />
+              </div>
+            )}
+
+            {editorError && (
+              <div className="mt-3">
+                <ErrorState message={editorError} />
+              </div>
+            )}
+
+            <div className="flex-1 min-h-0 mt-3 rounded-card border border-line bg-sunken overflow-hidden flex">
+              {editorLoading ? (
+                <div className="p-6 text-[13px] text-muted">{t('common.loading')}</div>
+              ) : editorPreviewMode ? (
+                <div className="flex-1 overflow-auto p-4 font-mono text-[13px] leading-[20px] text-text" dir="ltr">
+                  {editorLines.map((line, idx) => (
+                    <div key={idx} className="flex gap-4">
+                      <span className="select-none w-10 text-end text-muted tabular-nums shrink-0">{idx + 1}</span>
+                      <span className="whitespace-pre">{renderHighlightedLine(line, editorLang)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <pre
+                    ref={editorGutterRef}
+                    aria-hidden="true"
+                    className="m-0 py-3 px-3 bg-subtle border-e border-line text-end font-mono text-[13px] leading-[20px] text-muted select-none overflow-hidden tabular-nums shrink-0"
+                  >
+                    {editorLines.map((_, idx) => idx + 1).join('\n')}
+                  </pre>
+                  <textarea
+                    ref={editorTextareaRef}
+                    aria-label={bi(locale, 'File contents', 'محتوى الملف')}
+                    value={editorDraft}
+                    dir="ltr"
+                    spellCheck={false}
+                    wrap={editorWrap ? 'soft' : 'off'}
+                    onChange={(e) => {
+                      setEditorDraft(e.target.value)
+                      updateCursorPos()
+                    }}
+                    onClick={updateCursorPos}
+                    onKeyUp={updateCursorPos}
+                    onScroll={(e) => {
+                      if (editorGutterRef.current) {
+                        editorGutterRef.current.scrollTop = e.currentTarget.scrollTop
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                        e.preventDefault()
+                        void handleSaveEditor()
+                      }
+                    }}
+                    className="flex-1 w-full resize-none border-0 bg-transparent p-3 font-mono text-[13px] leading-[20px] text-text focus:outline-none"
+                  />
+                </>
+              )}
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3">
+              <Button
+                variant="ghost"
+                size="sm"
+                leadingIcon={<RefreshCw className="size-3.5" />}
+                disabled={!editorBaseline || editorLoading || editorSaving}
+                onClick={() => {
+                  if (!editorBaseline) return
+                  void openCodeEditor({
+                    name: leafName(editorBaseline.path),
+                    path: editorBaseline.path,
+                    kind: 'file',
+                    sizeBytes: editorBaseline.sizeBytes,
+                    mode: FILE_MAX_MODE,
+                    mtime: editorBaseline.mtime,
+                  })
+                }}
+              >
+                {bi(locale, 'Reload', 'إعادة تحميل')}
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={editorSaving}>
+                  {t('common.close')}
+                </Button>
+                <Button
+                  variant="primary"
+                  leadingIcon={editorSaving ? undefined : <Save className="size-4" />}
+                  loading={editorSaving}
+                  disabled={!editorBaseline || editorLoading || !editorDirty || editorDraftBytes > FILE_MAX_EDIT_BYTES}
+                  onClick={() => {
+                    void handleSaveEditor()
+                  }}
+                >
+                  {t('common.save')}
+                </Button>
+              </div>
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+    </div>
+  )
+}

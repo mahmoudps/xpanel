@@ -3,16 +3,9 @@ import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const outputs = new Set(['node_modules', '.pnpm-store', '.tools', 'dist', 'coverage', '.secrets', '.vite', 'playwright-report', 'test-results', '.artifacts'])
-// Exact public synthetic test data; neither its path nor its directory is sufficient.
-const syntheticKeys = new Map([
-  ['packages/lifecycle/src/testing/cpanel-fixture.ts', {
-    blobSha256: 'd5f784567ef4e1925746dc2ae252a88f4b719599a628d1379b50f7ddd9835897',
-    rule: 'parseable-pem-private-key', asymmetricKeyType: 'ec',
-    blockSha256: '8b7f571cac756355e4077c522a707d344c6dae8464da5c0d2216125296f17dca',
-    spkiSha256: '61fbef0b179ec578455cdd75732bb74672c4571e1694c48881a23164be927013',
-  }],
-])
+const outputs = new Set(['node_modules', '.pnpm-store', '.tools', 'dist', 'target', 'coverage', '.secrets', '.vite', 'playwright-report', 'test-results', '.artifacts'])
+// No tracked private-key fixture exceptions remain in the repository.
+const syntheticKeys = new Map()
 const digest = value => createHash('sha256').update(value).digest('hex')
 const unavailable = () => { throw new Error('Unable to inspect the Git index') }
 
@@ -30,6 +23,7 @@ function prohibited(path, mode) {
     || name.endsWith('.log') || name.endsWith('.tsbuildinfo')
     || ((name === '.env' || name.startsWith('.env.')) && name !== '.env.example')
     || path === 'deploy/.data' || path.startsWith('deploy/.data/')
+    || path === 'rust/bin' || path.startsWith('rust/bin/')
 }
 
 function encodedBody(text) {

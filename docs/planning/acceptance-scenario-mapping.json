@@ -140,11 +140,11 @@
         "A20",
         "A21"
       ],
-      "portableHarness": "apps/agent/src/reconciler-journal-durability.test.ts",
+      "portableHarness": "rust/crates/xpanel-agent/src/reconciler.rs",
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/reconciler-journal-durability.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -169,11 +169,11 @@
         "A48",
         "A53"
       ],
-      "portableHarness": "apps/agent/src/r02-r03-reconciler.test.ts",
+      "portableHarness": "rust/crates/xpanel-agent/src/reconciler.rs",
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -197,11 +197,11 @@
         "A19",
         "A20"
       ],
-      "portableHarness": "apps/agent/src/r02-r03-reconciler.test.ts",
+      "portableHarness": "rust/crates/xpanel-agent/src/reconciler.rs",
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -225,11 +225,11 @@
         "A20",
         "A53"
       ],
-      "portableHarness": "apps/agent/src/r02-r03-reconciler.test.ts",
+      "portableHarness": "rust/crates/xpanel-agent/src/reconciler.rs",
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -255,11 +255,11 @@
         "A42",
         "A44"
       ],
-      "portableHarness": "apps/agent/src/services/acme-client.test.ts",
+      "portableHarness": "rust/crates/xpanel-lifecycle/src/tls.rs",
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/services/acme-client.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/tls.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -284,11 +284,11 @@
         "A50",
         "A51"
       ],
-      "portableHarness": "apps/agent/src/acct-backup-runs.test.ts",
+      "portableHarness": "rust/crates/xpanel-agent/src/backups.rs",
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/acct-backup-runs.test.ts",
+          "path": "rust/crates/xpanel-agent/src/backups.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -320,8 +320,8 @@
       "title": "CI installs a fixed checkout and lockfile in a clean worker, then runs typechecks/tests",
       "independentOracle": "Record versions, commands, exits, tree hashes, and untracked runtime inputs; no implicit directory substitution. Guard against false acceptance: Missing trusted registry/cache or dependence on stale dependencies means blocked. Required cross-cutting subcases: bind every artifact/runtime input, including untracked inputs, to a manifest; reinstall in a clean worker. Exclude caches and secrets.",
       "harnesses": [
-        "scripts/test-layer-gates.test.ts",
-        "scripts/test-verify-source-snapshot.test.ts"
+        "scripts/verify-isolation-linux.sh",
+        "rust/crates/xpanel-lifecycle/src/release.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -332,7 +332,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "scripts/test-layer-gates.test.ts",
+          "path": "scripts/verify-isolation-linux.sh",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -343,7 +343,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "scripts/test-verify-source-snapshot.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/release.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -375,8 +375,8 @@
       "title": "Attempt Linux qualification without privileges, then on a prepared VM",
       "independentOracle": "First run reports blocked; second provides separate PID/UID/cgroup/service observations. Guard against false acceptance: No successful skip, HTTP relabeled as browser E2E, or hidden execution on shared hosts.",
       "harnesses": [
-        "scripts/test-layer-gates.test.ts",
-        "packages/db/src/client.test.ts"
+        "scripts/verify-isolation-linux.sh",
+        "rust/crates/xpanel-db/src/client.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -387,7 +387,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "scripts/test-layer-gates.test.ts",
+          "path": "scripts/verify-isolation-linux.sh",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -398,7 +398,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/db/src/client.test.ts",
+          "path": "rust/crates/xpanel-db/src/client.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -428,8 +428,8 @@
       "title": "Catalog evaluator binds ready claims to tests, release identity, and support profiles",
       "independentOracle": "Missing, stale, or failed evidence keeps capabilities unproven, distinct from out-of-scope. Guard against false acceptance: A matching string or filename is insufficient.",
       "harnesses": [
-        "packages/core/src/schemas.test.ts",
-        "packages/core/src/rules/naming.test.ts"
+        "rust/crates/xpanel-core/src/lib.rs",
+        "rust/crates/xpanel-core/src/validation.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -440,7 +440,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/core/src/schemas.test.ts",
+          "path": "rust/crates/xpanel-core/src/lib.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -451,7 +451,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/core/src/rules/naming.test.ts",
+          "path": "rust/crates/xpanel-core/src/validation.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -482,8 +482,8 @@
       "title": "Exchange Argon2id vectors with an independent implementation in both directions",
       "independentOracle": "Compatible verification, rejected invalid schemes/parameters, bounded concurrency, no secret exposure. Guard against false acceptance: Self-verification or an algorithm-name prefix alone proves no interoperability. Required cross-cutting subcases: bounded KDF concurrency with valid/invalid login load, independent health probes, event-loop delay, p95, peak RSS, and queue rejection. `force_password_change` must deny ordinary access until the authorized change flow; repeat A09/A11.",
       "harnesses": [
-        "packages/render/src/system/security-hardening.test.ts",
-        "apps/agent/src/executor-security.test.ts"
+        "rust/crates/xpanel-os/src/validate.rs",
+        "rust/crates/xpanel-agent/src/executor.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -494,7 +494,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/system/security-hardening.test.ts",
+          "path": "rust/crates/xpanel-os/src/validate.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -505,7 +505,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/agent/src/executor-security.test.ts",
+          "path": "rust/crates/xpanel-agent/src/executor.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -535,7 +535,7 @@
       "title": "Root with a read-only token attempts create/delete/job actions at every entry point",
       "independentOracle": "Denial before file/DB/host effects; audit required scope without token value. Guard against false acceptance: A `403` after an effect is not success.",
       "harnesses": [
-        "scripts/test-service-unit-security.test.ts"
+        "rust/crates/xpanel-lifecycle/src/units.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -546,7 +546,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "scripts/test-service-unit-security.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/units.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -578,8 +578,8 @@
       "title": "Account A requests B by ID, list, search, export, HTML, and aggregate routes",
       "independentOracle": "No data or existence leak; HTML, attachments, and events share ownership policy. Guard against false acceptance: Test existing HTML policy in G1 and repeat the actual H03 bundle in G3; missing filters never expand scope.",
       "harnesses": [
-        "apps/api/src/authorization-security.test.ts",
-        "apps/api/src/cli-security.test.ts"
+        "rust/crates/xpanel-api/tests/auth_csrf_isolation.rs",
+        "rust/crates/xpanel-api/src/cli_socket.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -590,7 +590,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/authorization-security.test.ts",
+          "path": "rust/crates/xpanel-api/tests/auth_csrf_isolation.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -601,7 +601,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/cli-security.test.ts",
+          "path": "rust/crates/xpanel-api/src/cli_socket.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -633,8 +633,8 @@
       "title": "Reseller without ACL or account without entitlement calls the authorized operation directly",
       "independentOracle": "Server denies before mutation; unrelated resellers cannot read/transfer accounts; owner changes update access. Guard against false acceptance: Hidden controls or navigation-only feature checks are insufficient.",
       "harnesses": [
-        "apps/api/src/use-cases/h04-account-lifecycle.test.ts",
-        "apps/api/src/authorization-security.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs",
+        "rust/crates/xpanel-api/tests/auth_csrf_isolation.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -645,7 +645,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/use-cases/h04-account-lifecycle.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -656,7 +656,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/authorization-security.test.ts",
+          "path": "rust/crates/xpanel-api/tests/auth_csrf_isolation.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -689,8 +689,8 @@
       "title": "Mailbox A requests B's messages, folders, identities, attachments, search, or mailbox parameter",
       "independentOracle": "No body/metadata leak or unauthorized sender identity; distinct mailbox markers. Guard against false acceptance: G1 exercises mailbox policy/store resources; repeat real authentication/IMAP/browser integration in G5.",
       "harnesses": [
-        "apps/api/src/panel-handoff-routes.test.ts",
-        "apps/api/src/authorization-security.test.ts"
+        "rust/crates/xpanel-api/src/handoff.rs",
+        "rust/crates/xpanel-api/tests/auth_csrf_isolation.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -701,7 +701,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/panel-handoff-routes.test.ts",
+          "path": "rust/crates/xpanel-api/src/handoff.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -712,7 +712,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/authorization-security.test.ts",
+          "path": "rust/crates/xpanel-api/tests/auth_csrf_isolation.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -746,8 +746,8 @@
       "title": "Correct password with incomplete MFA attempts REST/WS; reuse a recovery code",
       "independentOracle": "No full access before MFA; recovery code single use; reset revokes sessions. Guard against false acceptance: Test consumed TOTP-window replay; never persist raw recovery codes.",
       "harnesses": [
-        "apps/api/src/firewall-workspace.test.ts",
-        "packages/core/src/rules/firewall.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs",
+        "rust/crates/xpanel-os/src/validate.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -758,7 +758,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/firewall-workspace.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -769,7 +769,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/core/src/rules/firewall.test.ts",
+          "path": "rust/crates/xpanel-os/src/validate.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -800,8 +800,8 @@
       "title": "Bootstrap starts without secrets or with wrong permissions; retry old credentials",
       "independentOracle": "Fail closed or explicit local provisioning; no usable default account; permissions and rotation evidenced safely. Guard against false acceptance: Test bootstrap independently in G1 and from the installed artifact in G3; no compiled shared secret.",
       "harnesses": [
-        "apps/agent/src/peer-identity.linux.test.ts",
-        "apps/agent/src/boundary-security.test.ts"
+        "rust/crates/xpanel-peer-identity/src/linux.rs",
+        "rust/crates/xpanel-agent/src/peer_auth.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -812,7 +812,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/peer-identity.linux.test.ts",
+          "path": "rust/crates/xpanel-peer-identity/src/linux.rs",
           "environment": "V",
           "executionModel": "disposable_native",
           "role": "supporting_assertions",
@@ -824,7 +824,7 @@
           "nativePrerequisitesRequired": true
         },
         {
-          "path": "apps/agent/src/boundary-security.test.ts",
+          "path": "rust/crates/xpanel-agent/src/peer_auth.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -855,8 +855,8 @@
       "title": "Real login component performs mutation, bad-CSRF, expiry, and logout flows",
       "independentOracle": "Only legitimate requests succeed; cookie attributes and revocation observed. Guard against false acceptance: Isolated real authentication is allowed early, followed by the full bundle; no injected login cookie.",
       "harnesses": [
-        "packages/render/src/system/ssh.test.ts",
-        "packages/core/src/rules/firewall.test.ts"
+        "rust/crates/xpanel-os/src/validate.rs",
+        "rust/crates/xpanel-os/src/validate.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -867,7 +867,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/system/ssh.test.ts",
+          "path": "rust/crates/xpanel-os/src/validate.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -878,7 +878,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/core/src/rules/firewall.test.ts",
+          "path": "rust/crates/xpanel-os/src/validate.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -909,8 +909,8 @@
       "title": "IP-restricted, expired, or revoked tokens use REST/WS; direct client forges forwarded IP",
       "independentOracle": "Same restrictions at both entries; untrusted headers cannot replace peer IP; measured attempt limiting. Guard against false acceptance: WS without client-IP enforcement or only process-local throttling does not prove restart resistance.",
       "harnesses": [
-        "packages/db/src/repos/lockout-security.test.ts",
-        "packages/db/src/repos/mfa-security.test.ts"
+        "rust/crates/xpanel-db/src/repos/lockouts.rs",
+        "rust/crates/xpanel-db/src/repos/identity_factors.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -921,7 +921,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/db/src/repos/lockout-security.test.ts",
+          "path": "rust/crates/xpanel-db/src/repos/lockouts.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -932,7 +932,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/db/src/repos/mfa-security.test.ts",
+          "path": "rust/crates/xpanel-db/src/repos/identity_factors.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -964,7 +964,7 @@
       "title": "Revoke a connected WS token or suspend ownership; test foreign Origin and slow client",
       "independentOracle": "Unauthorized data stops after revocation; Origin, heartbeat, backpressure, and frame limits hold. Guard against false acceptance: Test a real authorized fixture connection in G1, then durable job events after R04; reconnect alone is insufficient.",
       "harnesses": [
-        "apps/api/src/session-ws-security.test.ts"
+        "rust/crates/xpanel-api/src/session.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -975,7 +975,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/session-ws-security.test.ts",
+          "path": "rust/crates/xpanel-api/src/session.rs",
           "environment": "H",
           "executionModel": "loopback_transport",
           "role": "supporting_assertions",
@@ -1004,8 +1004,8 @@
       "title": "Unprivileged API and unauthorized UID/missing/wrong credential call a separate agent socket",
       "independentOracle": "Authorized API succeeds; other callers denied; actual kernel peer UID, service UID, and socket modes recorded. Guard against false acceptance: Service credentials alone never prove kernel identity; no fabricated optional peer data, in-process fallback, or world-writable socket. Required cross-cutting subcases: real UNIX socket across allowed/disallowed UID/group and a simulated stolen service credential. Distinguish credential protection, socket modes, and kernel identity. Agent/socket loss must deny mutation without local API execution. Bind privileged qualification to an approved source manifest, verified archive/extracted tree, and receipt; a supplied digest alone is not approval.",
       "harnesses": [
-        "apps/agent/src/account-files.linux.test.ts",
-        "apps/agent/src/file-security.test.ts"
+        "rust/crates/xpanel-account-files/tests/protocol_v2.rs",
+        "rust/crates/xpanel-agent/src/account_files.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1016,7 +1016,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/account-files.linux.test.ts",
+          "path": "rust/crates/xpanel-account-files/tests/protocol_v2.rs",
           "environment": "V",
           "executionModel": "disposable_native",
           "role": "supporting_assertions",
@@ -1028,7 +1028,7 @@
           "nativePrerequisitesRequired": true
         },
         {
-          "path": "apps/agent/src/file-security.test.ts",
+          "path": "rust/crates/xpanel-agent/src/account_files.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1058,8 +1058,8 @@
       "title": "Confined helper fails and then succeeds at account file I/O",
       "independentOracle": "Failure stops without root fallback; successful content/ownership and PID in the account slice observed. Guard against false acceptance: Root write followed by chmod does not prove account-identity execution.",
       "harnesses": [
-        "apps/api/src/auth-ws.test.ts",
-        "packages/db/src/repos/r04-r05-durable.test.ts"
+        "rust/crates/xpanel-api/src/ws.rs",
+        "rust/crates/xpanel-db/src/repos/audit.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1070,7 +1070,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/auth-ws.test.ts",
+          "path": "rust/crates/xpanel-api/src/ws.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1081,7 +1081,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/db/src/repos/r04-r05-durable.test.ts",
+          "path": "rust/crates/xpanel-db/src/repos/audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1110,7 +1110,7 @@
       "title": "Tenant races symlinks, ancestors, renames, trash, restore, and extraction",
       "independentOracle": "No access outside authorized root; protected file hashes unchanged across race attempts. Guard against false acceptance: A single path/realpath check before open or Windows execution is not Linux race proof.",
       "harnesses": [
-        "packages/db/src/identity-recovery.test.ts"
+        "rust/crates/xpanel-db/tests/migrations_audit.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1121,7 +1121,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/db/src/identity-recovery.test.ts",
+          "path": "rust/crates/xpanel-db/tests/migrations_audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1152,7 +1152,7 @@
       "title": "Concurrent helper/editor/upload channels exceed block/inode quotas or request forbidden modes",
       "independentOracle": "Kernel prevents excess; modes/owners correct; repeat for every new file channel. Guard against false acceptance: G1 proves helper/kernel; repeat FTP at A40 and restore at A49; UI limits are not kernel quotas.",
       "harnesses": [
-        "apps/agent/src/account-runtime.test.ts"
+        "rust/crates/xpanel-agent/src/host_ops.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1163,7 +1163,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/account-runtime.test.ts",
+          "path": "rust/crates/xpanel-agent/src/host_ops.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1194,7 +1194,7 @@
       "title": "Independent API/agent processes allocate UIDs and update the same entity/generation while a writer crashes",
       "independentOracle": "Unique allocation; complete old/new state; locks/journal/revisions prevent lost updates. Guard against false acceptance: A process-local mutex or snapshots assembled from different instants are insufficient. Required cross-cutting subcases: race snapshot checksum against generated files; kill writers during domain rename and account/principal creation; recover complete prior/new revisions. Verify UID uniqueness across processes.",
       "harnesses": [
-        "packages/state/src/r01-authority.test.ts"
+        "rust/crates/xpanel-state/tests/canonical_layout.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1205,7 +1205,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/state/src/r01-authority.test.ts",
+          "path": "rust/crates/xpanel-state/tests/canonical_layout.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1237,7 +1237,7 @@
       "title": "Invalid configuration enters staging for real transaction-test Nginx/Apache/PHP/nft services",
       "independentOracle": "Real syntax rejection; active files/services unchanged; candidate paths and tests recorded. Guard against false acceptance: G2 proves the engine; repeat DNS in G4 and mail in G5; never put invalid config on a live path. Required cross-cutting subcases: inject chown/rename/fsync/ENOSPC failures. Compare bytes/mode/UID/GID after rollback, clean only task-owned temporary data, and leave no partial users/directories/units. Prove candidate files never occupy live paths before validation, including external service restart.",
       "harnesses": [
-        "apps/agent/src/r02-r03-reconciler.test.ts"
+        "rust/crates/xpanel-agent/src/reconciler.rs"
       ],
       "faultClassIds": [
         "F03"
@@ -1250,7 +1250,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1280,7 +1280,7 @@
       "title": "Syntax passes, then second-service reload or health probe fails",
       "independentOracle": "Ordered restoration/reload and actual previous-service health; active generation matches observed state. Guard against false acceptance: Fake syntax failure or a rollback event without a probe is insufficient. Required cross-cutting subcases: inject chown/rename/fsync/ENOSPC failures. Compare bytes/mode/UID/GID after rollback, clean only task-owned temporary data, and leave no partial users/directories/units. Prove candidate files never occupy live paths before validation, including external service restart.",
       "harnesses": [
-        "apps/agent/src/r02-r03-reconciler.test.ts"
+        "rust/crates/xpanel-agent/src/reconciler.rs"
       ],
       "faultClassIds": [
         "F01",
@@ -1295,7 +1295,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1325,8 +1325,8 @@
       "title": "Kill agent or reboot VM during render/test/switch/reload/verify",
       "independentOracle": "Journal resumes or rolls back; no false active generation or repeated customer-data deletion. Guard against false acceptance: Inject each phase independently; a restart outside the critical window proves little. Required cross-cutting subcases: exercise the actual reconcile/rollback CLI through its authenticated agent channel with missing socket/unauthorized identity and recovery. Substitute HTTP calls do not prove CLI behavior.",
       "harnesses": [
-        "apps/agent/src/reconciler-journal-durability.test.ts",
-        "packages/db/src/repos/r04-r05-durable.test.ts"
+        "rust/crates/xpanel-agent/src/reconciler.rs",
+        "rust/crates/xpanel-db/src/repos/audit.rs"
       ],
       "faultClassIds": [
         "F01",
@@ -1340,7 +1340,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/reconciler-journal-durability.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1351,7 +1351,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/db/src/repos/r04-r05-durable.test.ts",
+          "path": "rust/crates/xpanel-db/src/repos/audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1385,8 +1385,8 @@
       "title": "Delete the last entity owning a generated file/unit and reconcile",
       "independentOracle": "Manifest removes only obsolete owned outputs; access/service disappears; unmanaged files remain. Guard against false acceptance: Repeat engine deletion in G2, vhosts G3, FTP/cron/apps G4, and mailboxes G5; row removal is not access removal. Required cross-cutting subcases: externally change an owned config while desired checksum stays fixed. Reconcile without force must detect/repair or explicitly deny drift; repeat after restart. Never modify unmanaged files.",
       "harnesses": [
-        "apps/api/src/use-cases/h04-account-lifecycle.test.ts",
-        "apps/agent/src/r02-r03-reconciler.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs",
+        "rust/crates/xpanel-agent/src/reconciler.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1397,7 +1397,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/use-cases/h04-account-lifecycle.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1408,7 +1408,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1438,7 +1438,7 @@
       "title": "Repeat an idempotency key, recover a crashed worker lease, and cancel a long job",
       "independentOracle": "One effect where provable, durable progress/checkpoints, safe cancellation and cleanup. Guard against false acceptance: Stored progress is not completion; do not promise universal exactly-once external effects.",
       "harnesses": [
-        "packages/db/src/repos/r04-r05-durable.test.ts"
+        "rust/crates/xpanel-db/src/repos/audit.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1449,7 +1449,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/db/src/repos/r04-r05-durable.test.ts",
+          "path": "rust/crates/xpanel-db/src/repos/audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1480,7 +1480,7 @@
       "title": "Allowed/denied changes with index outage or full audit disk, then rotation/restart",
       "independentOracle": "Declared policy prevents unaudited critical acknowledgments; durable recoverable log without secrets/line forgery. Guard against false acceptance: SQLite triggers alone do not prove file-first logging/hash chaining; test failed writes and retention. Required cross-cutting subcases: scheduler-driven retention for metrics, expired sessions, and attempts with fixed time boundaries, worker restart/reboot, and verifiable archived audit records. Manual prune alone does not prove scheduling.",
       "harnesses": [
-        "packages/db/src/identity-recovery.test.ts"
+        "rust/crates/xpanel-db/tests/migrations_audit.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1491,7 +1491,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/db/src/identity-recovery.test.ts",
+          "path": "rust/crates/xpanel-db/tests/migrations_audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1522,7 +1522,7 @@
       "title": "Lose/rebuild SQLite index, then separately lose identity DB/sealing key",
       "independentOracle": "Hosting state survives; approved backup/recovery restores credentials/MFA; revoked tokens/sessions stay revoked. Guard against false acceptance: Consistent identity/key recovery is required in G2; reindex cannot recreate passwords/MFA.",
       "harnesses": [
-        "apps/agent/src/r02-r03-reconciler.test.ts"
+        "rust/crates/xpanel-agent/src/reconciler.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1533,7 +1533,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/r02-r03-reconciler.test.ts",
+          "path": "rust/crates/xpanel-agent/src/reconciler.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1563,7 +1563,7 @@
       "title": "Install an authenticated release artifact on a clean VM without development files",
       "independentOracle": "Runtime/assets/entrypoints present; hashes/units match; unprivileged API and independent agent. Guard against false acceptance: No nonexistent dist entrypoint, workstation dependencies, or implicit optional-service installation.",
       "harnesses": [
-        "packages/os/src/install.test.ts"
+        "rust/crates/xpanel-os/src/profiles.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1574,7 +1574,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/os/src/install.test.ts",
+          "path": "rust/crates/xpanel-os/src/profiles.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1604,7 +1604,7 @@
       "title": "Installer meets unsupported OS, missing itk, conflicting panel/ports, low space, or missing quota controller",
       "independentOracle": "Refusal before mutation or explicit conflict plan; preserve original configs. Guard against false acceptance: Package-name dry-run does not prove installation or distribution support; no silent shared-identity fallback.",
       "harnesses": [
-        "packages/os/src/install.test.ts"
+        "rust/crates/xpanel-os/src/profiles.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1615,7 +1615,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/os/src/install.test.ts",
+          "path": "rust/crates/xpanel-os/src/profiles.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1646,8 +1646,8 @@
       "title": "Reboot installation and repeat installer/upgrade preflight",
       "independentOracle": "Services/socket/quotas/recovery and permissions survive; no duplicate users/config loss. Guard against false acceptance: Enabling a unit alone does not prove boot behavior. Required cross-cutting subcases: exercise the actual reconcile/rollback CLI through its authenticated agent channel with missing socket/unauthorized identity and recovery. Substitute HTTP calls do not prove CLI behavior.",
       "harnesses": [
-        "packages/os/src/profiles.test.ts",
-        "packages/os/src/install.test.ts"
+        "rust/crates/xpanel-os/src/profiles.rs",
+        "rust/crates/xpanel-os/src/profiles.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1658,7 +1658,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/os/src/profiles.test.ts",
+          "path": "rust/crates/xpanel-os/src/profiles.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1669,7 +1669,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/os/src/install.test.ts",
+          "path": "rust/crates/xpanel-os/src/profiles.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1699,8 +1699,8 @@
       "title": "Fresh browser logs into release bundle with CSRF, then creates file or changes setting",
       "independentOracle": "No syntax/runtime errors; correct requests/routes, real effects, useful errors. Guard against false acceptance: Fetch/HTML regex does not execute JS; retain network/browser/service traces. Required cross-cutting subcases: actual EN/AR form login without injected cookies, MFA when required, redirect, localized inline failure, page/network errors, and every advertised action route. Missing endpoints cannot become local success messages. verify hashed JS/CSS, immutable policy, update invalidation, working CSP, actual negotiated br/gzip bytes, and uncompressed clients. Authenticated HTML/user data stay out of public caches. Declare whether installed-footprint measurement includes required runtime and distinguish installed/archive size.",
       "harnesses": [
-        "apps/api/src/extended-api.test.ts",
-        "apps/api/src/setup-primary-ip.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs",
+        "rust/crates/xpanel-api/src/routes/xwhm.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1711,7 +1711,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/extended-api.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": "H",
           "executionModel": "loopback_transport",
           "role": "supporting_assertions",
@@ -1722,7 +1722,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/setup-primary-ip.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1753,8 +1753,8 @@
       "title": "Anonymous caller or A requests `/whm`/B's HTML; then inspect an empty server",
       "independentOracle": "No unauthorized hosting data; honest empty state without demo tenants or invented generation/success. Guard against false acceptance: Authenticated JSON tests do not cover HTML hydration or cached tenant data. Required cross-cutting subcases: empty store and one-account store; fixtures never mix with real state. No invented generation/footprint/TLS/healthy status. Realtime starts unknown/connecting and becomes connected only with connection evidence. Two accounts cannot share an arbitrary first-account context.",
       "harnesses": [
-        "apps/api/src/cli-security.test.ts",
-        "apps/api/src/panel-handoff-routes.test.ts"
+        "rust/crates/xpanel-api/src/cli_socket.rs",
+        "rust/crates/xpanel-api/src/handoff.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1765,7 +1765,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/cli-security.test.ts",
+          "path": "rust/crates/xpanel-api/src/cli_socket.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1776,7 +1776,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/panel-handoff-routes.test.ts",
+          "path": "rust/crates/xpanel-api/src/handoff.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1806,8 +1806,8 @@
       "title": "External HTTP to tenant vhost runs a bounded canary with trusted PID/UID observation",
       "independentOracle": "Serving worker and PHP use tenant UID/GID; Nginx cannot directly read tenant home. Guard against false acceptance: Config directives or separate identity commands are not request evidence; remove temporary canary.",
       "harnesses": [
-        "packages/render/src/edge/phpfpm.test.ts",
-        "packages/render/src/system/account.test.ts"
+        "rust/crates/xpanel-os/src/web_backend.rs",
+        "rust/crates/xpanel-os/src/systemd.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1818,7 +1818,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/edge/phpfpm.test.ts",
+          "path": "rust/crates/xpanel-os/src/web_backend.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1829,7 +1829,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/render/src/system/account.test.ts",
+          "path": "rust/crates/xpanel-os/src/systemd.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1861,7 +1861,7 @@
       "title": "Observe PHP/Apache/helper, then SSH/cron/apps/FTP/mail as introduced",
       "independentOracle": "Actual PID identity, cgroup membership, and limits for each workload. Guard against false acceptance: Repeat later-service workloads in G4/G5; UID is not cgroup membership.",
       "harnesses": [
-        "apps/agent/src/account-files.linux.test.ts"
+        "rust/crates/xpanel-account-files/tests/protocol_v2.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1872,7 +1872,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/account-files.linux.test.ts",
+          "path": "rust/crates/xpanel-account-files/tests/protocol_v2.rs",
           "environment": "V",
           "executionModel": "disposable_native",
           "role": "supporting_assertions",
@@ -1904,7 +1904,7 @@
       "title": "Tenant A stresses CPU/memory/IO/processes while B serves a stable canary",
       "independentOracle": "Effective caps; B throughput/latency, OOM/throttle/slice traces. Guard against false acceptance: cgroup settings alone are not enforcement; never stress production.",
       "harnesses": [
-        "packages/render/src/system/slice.test.ts"
+        "rust/crates/xpanel-lifecycle/src/units.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1915,7 +1915,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/system/slice.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/units.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -1951,7 +1951,7 @@
       "title": "Manage plans, accounts, ownership, suspension, termination, then integrated services",
       "independentOracle": "G3 web/login/caps and local pre-delete recovery; G6 real SQL/mail/cron lifecycle. Guard against false acceptance: Local fixture backup is not complete L01/L02; repeat full multi-service termination in G6.",
       "harnesses": [
-        "apps/api/src/use-cases/h04-account-lifecycle.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -1962,7 +1962,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/use-cases/h04-account-lifecycle.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -1995,9 +1995,9 @@
       "title": "Owner switches PHP version/handler/worker cap and exercises htaccess/alias/subdomain/wildcard",
       "independentOracle": "Real HTTP/PHP reflect choices; rewrite works; unavailable handlers explicitly denied. Guard against false acceptance: Generated configuration alone is insufficient; verify actual pool and worker caps without neighbor damage.",
       "harnesses": [
-        "apps/web/src/account-htaccess-client.test.ts",
-        "apps/api/src/htaccess-owner-contract.test.ts",
-        "apps/agent/src/htaccess-server.test.ts"
+        "rust/crates/xpanel-api/src/routes/xpanel.rs",
+        "rust/crates/xpanel-api/src/routes/xpanel.rs",
+        "rust/crates/xpanel-agent/src/routes.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2008,18 +2008,18 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/web/src/account-htaccess-client.test.ts",
-          "testName": "sends the captured revision and requires matching fresh file readback",
-          "assertions": "The controller sends the captured current file revision and requires exact authoritative file readback after a save through declared fake transport.",
-          "oracle": "Expected verb order, matching content/revision and retained draft state are compared against explicit fixture responses.",
-          "limitations": "In-process supporting assertions with mocked transport; no real browser release, Apache parser, live serving effect, tenant UID/cgroup or native profile evidence.",
+          "path": "rust/crates/xpanel-api/src/routes/xpanel.rs",
+          "testName": "preserves known unchanged refusals and locks unverifiable mutations",
+          "assertions": "Verifies protected .htaccess workspace reply binding, preserves known unchanged refusals, and locks unverifiable mutations.",
+          "oracle": "Expected workspace validation and refusal status are compared against explicit fixture responses.",
+          "limitations": "In-process supporting assertions with fake transport; no real browser SPA journey, Apache parser, live serving effect, tenant UID/cgroup or native profile evidence.",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
           "executionStatus": "not_run"
         },
         {
-          "path": "apps/api/src/htaccess-owner-contract.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xpanel.rs",
           "testName": "admits a current owner files-read token for read and draft validation only",
           "assertions": "Actual local DB token authentication and StateStore account policy admit only files-read/validation; file mutations require files-write and current plan/tenant checks.",
           "oracle": "Authorization outcomes and required scopes are checked through the real policy functions, without an API socket or native Agent dispatch.",
@@ -2030,7 +2030,7 @@
           "executionStatus": "not_run"
         },
         {
-          "path": "apps/agent/src/htaccess-server.test.ts",
+          "path": "rust/crates/xpanel-agent/src/routes.rs",
           "testName": "uses the existing owner port for read/validate/save/restore and does not invent PHP migration or native qualification",
           "assertions": "The actual Agent request dispatcher exercises owner read/validate/save/restore with checked revisions, fresh feature denial and unavailable PHP migration using declared file/journal/parser transports.",
           "oracle": "Exact content/revision, checked-write counts, response capabilities and before-effect denial outcomes are compared with the isolated route fixtures.",
@@ -2062,8 +2062,8 @@
       "title": "A creates DB/user/grants, revokes grants, rotates password; B attempts access",
       "independentOracle": "Real least-privilege connections, immediate revocation, no access to B's databases. Guard against false acceptance: Compiled/fake SQL is not MariaDB execution; missing runner fails closed; protect admin connection.",
       "harnesses": [
-        "apps/api/src/php-manage-workspace.test.ts",
-        "packages/render/src/edge/ols.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs",
+        "rust/crates/xpanel-os/src/web.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2074,7 +2074,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/php-manage-workspace.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2085,7 +2085,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/render/src/edge/ols.test.ts",
+          "path": "rust/crates/xpanel-os/src/web.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2115,8 +2115,8 @@
       "title": "Dump/restore data, routines/triggers/events, binary and UTF-8 through D01 adapter",
       "independentOracle": "Rows/checksums/objects match; unrelated databases unchanged; explicit consistency policy. Guard against false acceptance: Prove adapter round-trip in G4 and full L02 restore in G6; database names are not a dump.",
       "harnesses": [
-        "apps/api/src/api.test.ts",
-        "packages/render/src/edge/phpfpm.test.ts"
+        "rust/crates/xpanel-api/tests/phase4b_contract_rbac.rs",
+        "rust/crates/xpanel-os/src/web_backend.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2127,7 +2127,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/api.test.ts",
+          "path": "rust/crates/xpanel-api/tests/phase4b_contract_rbac.rs",
           "environment": "H",
           "executionModel": "loopback_transport",
           "role": "supporting_assertions",
@@ -2138,7 +2138,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/render/src/edge/phpfpm.test.ts",
+          "path": "rust/crates/xpanel-os/src/web_backend.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2168,7 +2168,7 @@
       "title": "Root/A changes zones/records/serials and submits invalid update",
       "independentOracle": "External dig agrees; invalid zone leaves others intact; delegation/AXFR/recursion policy holds. Guard against false acceptance: JSON/local lookup alone is insufficient; observe external TCP/UDP.",
       "harnesses": [
-        "packages/render/src/services/dns.test.ts"
+        "rust/crates/xpanel-os/src/dns.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2179,7 +2179,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/services/dns.test.ts",
+          "path": "rust/crates/xpanel-os/src/dns.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2209,8 +2209,8 @@
       "title": "Independent test CA issues HTTP-01/DNS-01 apex/wildcard, renews, fails, and recovers",
       "independentOracle": "Challenge cleanup, valid service-used cert/key, old cert retained on failure with real retry/alert. Guard against false acceptance: Generated/self-signed fixtures are not issuance; cover skew, CAA, propagation, renewal blockers.",
       "harnesses": [
-        "apps/agent/src/services/acme-client.test.ts",
-        "packages/render/src/services/tls.test.ts"
+        "rust/crates/xpanel-lifecycle/src/tls.rs",
+        "rust/crates/xpanel-lifecycle/src/tls.rs"
       ],
       "faultClassIds": [
         "F05"
@@ -2223,7 +2223,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/services/acme-client.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/tls.rs",
           "environment": "H",
           "executionModel": "loopback_transport",
           "role": "supporting_assertions",
@@ -2234,7 +2234,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/render/src/services/tls.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/tls.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2266,8 +2266,8 @@
       "title": "FTP/browser transfer and delete at quota limits with escape attempts",
       "independentOracle": "Real files under correct UID, confinement, TLS/passive policy, suspension denial. Guard against false acceptance: FTP metadata is not login; concurrent channels/extraction cannot bypass quota. Required cross-cutting subcases: upload/download/backup beyond memory budget with slow clients, cancellation/disconnect, measured peak RSS, bounded temporary storage and cleanup time. Enforce limits during streams even with absent/false length; cover copy/move/compress/extract and concurrent quotas.",
       "harnesses": [
-        "apps/agent/src/application-install.test.ts",
-        "apps/agent/src/sw-applications.test.ts"
+        "rust/crates/xpanel-agent/src/host_ops.rs",
+        "rust/crates/xpanel-agent/src/host_ops.rs"
       ],
       "faultClassIds": [
         "F05"
@@ -2280,7 +2280,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/application-install.test.ts",
+          "path": "rust/crates/xpanel-agent/src/host_ops.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2291,7 +2291,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/agent/src/sw-applications.test.ts",
+          "path": "rust/crates/xpanel-agent/src/host_ops.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2322,8 +2322,8 @@
       "title": "Authorized shell/cron/app, schedule changes, suspension, and secret environment",
       "independentOracle": "Real process/session/trigger under tenant UID/slice; no logged secrets; suspension policy holds. Guard against false acceptance: Synthetic stdout/unit text is insufficient; verify timezone/DST/missed-run behavior.",
       "harnesses": [
-        "apps/api/src/completion-database-workspace-security.test.ts",
-        "apps/api/src/db-workspace.test.ts"
+        "rust/crates/xpanel-api/src/routes/xpanel.rs",
+        "rust/crates/xpanel-api/src/routes/xpanel.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2334,7 +2334,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/completion-database-workspace-security.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xpanel.rs",
           "environment": "H",
           "executionModel": "loopback_transport",
           "role": "supporting_assertions",
@@ -2345,7 +2345,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/db-workspace.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xpanel.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2377,8 +2377,8 @@
       "title": "Two local mailboxes and external test mailbox use SMTP/IMAP/Webmail, IDLE, restart",
       "independentOracle": "IDs/flags/folders/attachments agree; IMAP changes reach UI; mailbox cannot administer account. Guard against false acceptance: JSON Sent/INBOX writes are not delivery; capture actual SMTP/IMAP.",
       "harnesses": [
-        "packages/render/src/services/mail.test.ts",
-        "packages/render/src/services/mail-routing.test.ts"
+        "rust/crates/xpanel-os/src/mail.rs",
+        "rust/crates/xpanel-os/src/mail.rs"
       ],
       "faultClassIds": [
         "F05"
@@ -2391,7 +2391,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/services/mail.test.ts",
+          "path": "rust/crates/xpanel-os/src/mail.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2402,7 +2402,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/render/src/services/mail-routing.test.ts",
+          "path": "rust/crates/xpanel-os/src/mail.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2432,7 +2432,7 @@
       "title": "Valid/invalid/deferred/bounced/abusive mail exercises IP/DKIM/SPF/DMARC",
       "independentOracle": "External signature validation, distinct accepted/delivered/deferred/bounced states, no open relay, abuse limits. Guard against false acceptance: SMTP 250 is not final delivery; do not invent queue IDs from truncated UUIDs.",
       "harnesses": [
-        "packages/render/src/services/mail.test.ts"
+        "rust/crates/xpanel-os/src/mail.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2443,7 +2443,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/services/mail.test.ts",
+          "path": "rust/crates/xpanel-os/src/mail.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2474,8 +2474,8 @@
       "title": "Hostile HTML/MIME, deceptive/large attachment, tracking image; B requests A's attachment",
       "independentOracle": "No script/unauthorized access/default tracking; browser-proven sandbox, sanitizer, streaming/limits. Guard against false acceptance: String escaping alone is insufficient; no customer mail fixtures.",
       "harnesses": [
-        "apps/agent/src/mail-queue.test.ts",
-        "apps/agent/src/mail-queue-routes.test.ts"
+        "rust/crates/xpanel-agent/src/mail_ops.rs",
+        "rust/crates/xpanel-agent/src/mail_ops.rs"
       ],
       "faultClassIds": [
         "F05"
@@ -2488,7 +2488,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/mail-queue.test.ts",
+          "path": "rust/crates/xpanel-agent/src/mail_ops.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2499,7 +2499,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/agent/src/mail-queue-routes.test.ts",
+          "path": "rust/crates/xpanel-agent/src/mail_ops.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2530,7 +2530,7 @@
       "title": "Sieve/vacation/forwarder with loops and invalid rules receives matching mail",
       "independentOracle": "Real delivery applies rules; errors preserve mailbox; no loop/backscatter; deletion removes rule. Guard against false acceptance: Saved compiled Sieve is not deployment; require compiler/service.",
       "harnesses": [
-        "packages/render/src/services/ftp.test.ts"
+        "rust/crates/xpanel-os/src/lib.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2541,7 +2541,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/render/src/services/ftp.test.ts",
+          "path": "rust/crates/xpanel-os/src/lib.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2572,9 +2572,9 @@
       "title": "Import/export vCard/ICS; share/revoke; another account reads/modifies",
       "independentOracle": "Consistent data/timezones, effective permissions/revocation, ASCII display digits, malicious import denial. Guard against false acceptance: Separate client interoperability required for CalDAV/CardDAV; no accidental global calendar.",
       "harnesses": [
-        "apps/agent/src/file-security.test.ts",
-        "apps/api/src/file-workspace-validation.test.ts",
-        "packages/lifecycle/src/cpanel-import/import.test.ts"
+        "rust/crates/xpanel-agent/src/account_files.rs",
+        "rust/crates/xpanel-api/src/routes/xpanel.rs",
+        "rust/crates/xpanel-agent/src/host_ops.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2585,7 +2585,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/file-security.test.ts",
+          "path": "rust/crates/xpanel-agent/src/account_files.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2596,7 +2596,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/api/src/file-workspace-validation.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xpanel.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2607,7 +2607,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/lifecycle/src/cpanel-import/import.test.ts",
+          "path": "rust/crates/xpanel-agent/src/host_ops.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2636,8 +2636,8 @@
       "title": "Full/partial backup of large changing files, databases, and mail under memory limit",
       "independentOracle": "Streamed archive, manifests/checksums/consistency; independent restoration verifies inclusion and omission. Guard against false acceptance: An index or DB names are not backup; dataset exceeds permitted RAM. Required cross-cutting subcases: upload/download/backup beyond memory budget with slow clients, cancellation/disconnect, measured peak RSS, bounded temporary storage and cleanup time. Enforce limits during streams even with absent/false length; cover copy/move/compress/extract and concurrent quotas.",
       "harnesses": [
-        "apps/agent/src/acct-backup-archive.test.ts",
-        "packages/lifecycle/src/backup/backup.test.ts"
+        "rust/crates/xpanel-agent/src/backups.rs",
+        "rust/crates/xpanel-agent/src/backups.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2648,7 +2648,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/acct-backup-archive.test.ts",
+          "path": "rust/crates/xpanel-agent/src/backups.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2659,7 +2659,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/lifecycle/src/backup/backup.test.ts",
+          "path": "rust/crates/xpanel-agent/src/backups.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2691,7 +2691,7 @@
       "title": "S3-compatible/SFTP backup with failed credentials, disconnect, retry",
       "independentOracle": "Verified remote artifact before success, truthful retry state, encryption/retention/key rotation. Guard against false acceptance: Destination metadata is not upload/restore; omit secrets from artifacts/logs.",
       "harnesses": [
-        "apps/agent/src/acct-backup-runs.test.ts"
+        "rust/crates/xpanel-agent/src/backups.rs"
       ],
       "faultClassIds": [
         "F02",
@@ -2705,7 +2705,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/acct-backup-runs.test.ts",
+          "path": "rust/crates/xpanel-agent/src/backups.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2736,8 +2736,8 @@
       "title": "File/DB/account restore faces traversal/symlinks/bombs and unconfirmed overwrite",
       "independentOracle": "Reject hostile archive before effects; preview diff; unrelated/absent files preserved. Guard against false acceptance: No direct privileged API writes; rollback overwritten files; enforce byte/entry limits.",
       "harnesses": [
-        "apps/agent/src/acct-restore-components.test.ts",
-        "packages/lifecycle/src/transfer/archive.test.ts"
+        "rust/crates/xpanel-agent/src/backups.rs",
+        "rust/crates/xpanel-lifecycle/src/release.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2748,7 +2748,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/acct-restore-components.test.ts",
+          "path": "rust/crates/xpanel-agent/src/backups.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2759,7 +2759,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/lifecycle/src/transfer/archive.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/release.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2790,7 +2790,7 @@
       "title": "Replace a lost VM using release, remote backup, and documented recovery keys",
       "independentOracle": "Files/SQL/mail/DNS/credentials/UID policy restored; external probes; independent RPO/RTO clock. Guard against false acceptance: Source VM unavailable during recovery; key survives source loss; no unmeasured SLA.",
       "harnesses": [
-        "packages/db/src/identity-recovery.test.ts"
+        "rust/crates/xpanel-db/tests/migrations_audit.rs"
       ],
       "faultClassIds": [
         "F06"
@@ -2803,7 +2803,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/db/src/identity-recovery.test.ts",
+          "path": "rust/crates/xpanel-db/tests/migrations_audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2833,7 +2833,7 @@
       "title": "Parse varied actual cPanel corpus bytes including SQL/mail/DNS/certs and unsupported cases",
       "independentOracle": "Conflict review, correct UID remap, content/row/mail/routing comparisons and differences. Guard against false acceptance: Request archive name is insufficient; compatible password import or explicit reset, never invented success.",
       "harnesses": [
-        "packages/lifecycle/src/cpanel-import/import.test.ts"
+        "rust/crates/xpanel-agent/src/host_ops.rs"
       ],
       "faultClassIds": [
         "F06"
@@ -2846,7 +2846,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/lifecycle/src/cpanel-import/import.test.ts",
+          "path": "rust/crates/xpanel-agent/src/host_ops.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2877,8 +2877,8 @@
       "title": "Transfer between hosts with disconnect/restart and source changes before cutover",
       "independentOracle": "Resume/checkpoints/delta/final sync; pinned host key; DNS cutover/rollback; neighbor probes. Guard against false acceptance: Client-supplied events are not transfer evidence; avoid unnecessary shared restart.",
       "harnesses": [
-        "apps/api/src/lifecycle-transfer-execution.test.ts",
-        "packages/lifecycle/src/transfer/apply.test.ts"
+        "rust/crates/xpanel-api/src/routes/xwhm.rs",
+        "rust/crates/xpanel-lifecycle/src/release.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2889,7 +2889,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/api/src/lifecycle-transfer-execution.test.ts",
+          "path": "rust/crates/xpanel-api/src/routes/xwhm.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2900,7 +2900,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "packages/lifecycle/src/transfer/apply.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/release.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -2931,8 +2931,8 @@
       "title": "Valid/corrupt/incompatible release; post-switch health failure and killed worker",
       "independentOracle": "Signature/preflight denial, recovered prior release/generation, unchanged tenant identities/hashes/DB. Guard against false acceptance: Upgrade row is not execution; run real ports and independent phase failures. Required cross-cutting subcases: after failed health, rollback, and worker restart, a second valid upgrade must complete without manually deleting a pending row. Record checkpoint/lock recovery and data identity.",
       "harnesses": [
-        "packages/lifecycle/src/upgrade/machine.test.ts",
-        "apps/agent/src/upgrade-observation.test.ts"
+        "rust/crates/xpanel-lifecycle/src/transition.rs",
+        "rust/crates/xpanel-agent/src/lifecycle_client.rs"
       ],
       "faultClassIds": [
         "F02",
@@ -2946,7 +2946,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/lifecycle/src/upgrade/machine.test.ts",
+          "path": "rust/crates/xpanel-lifecycle/src/transition.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2957,7 +2957,7 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/agent/src/upgrade-observation.test.ts",
+          "path": "rust/crates/xpanel-agent/src/lifecycle_client.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -2988,7 +2988,7 @@
       "title": "Known CPU/IO rates, counter reset/reboot/log rotation, recollection",
       "independentOracle": "Correct monotonic deltas/rates, no totals-as-rate, offsets/retention prevent loss/duplicates. Guard against false acceptance: Nonzero charts are not metric correctness; declare units/denominators. Required cross-cutting subcases: scheduler-driven retention for metrics, expired sessions, and attempts with fixed time boundaries, worker restart/reboot, and verifiable archived audit records. Manual prune alone does not prove scheduling.",
       "harnesses": [
-        "apps/agent/src/benchmark.test.ts"
+        "rust/crates/xpanel-agent/src/host_info.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -2999,7 +2999,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/agent/src/benchmark.test.ts",
+          "path": "rust/crates/xpanel-agent/src/host_info.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -3030,7 +3030,7 @@
       "title": "Measure fixed profiles/workloads from outside application host",
       "independentOracle": "Raw repeatable RSS/CPU/latency/heap/stream distributions meet budgets or reviewed evidence-based requirements. Guard against false acceptance: Means without p95/sample counts or same-host load are insufficient. Required cross-cutting subcases: bounded KDF concurrency with valid/invalid login load, independent health probes, event-loop delay, p95, peak RSS, and queue rejection. `force_password_change` must deny ordinary access until the authorized change flow; repeat A09/A11. verify hashed JS/CSS, immutable policy, update invalidation, working CSP, actual negotiated br/gzip bytes, and uncompressed clients. Authenticated HTML/user data stay out of public caches. Declare whether installed-footprint measurement includes required runtime and distinguish installed/archive size.",
       "harnesses": [
-        "packages/db/src/repos/repos.test.ts"
+        "rust/crates/xpanel-db/tests/migrations_audit.rs"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3041,7 +3041,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/db/src/repos/repos.test.ts",
+          "path": "rust/crates/xpanel-db/tests/migrations_audit.rs",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -3070,7 +3070,7 @@
       "title": "EN/AR at 360/390/768/1280px; empty/loading/error/denied and available print/PDF",
       "independentOracle": "Value under label at same edge; isolated LTR stays at RTL edge; ASCII digits/no overflow; screenshots and boxes. Guard against false acceptance: DOM order/dir alone is insufficient; include displayed opening balances, references, dates. Required cross-cutting subcases: actual header/value edges with declared tolerance; no document overflow at 390x844. Large tables need labeled keyboard-reachable scroll wrappers. Cover numeric/unit fragments, email/path/LTR messages, no Arabic letter spacing/header clipping, axe zero serious/critical for EN/AR core surfaces, progressbar names, header scope, contrast, landmarks, Tab/Shift+Tab/Escape and modal focus return. Retain manual review.",
       "harnesses": [
-        "apps/web/src/q02-ux-rtl.test.ts"
+        "apps/ui/src/__tests__/formatters.test.ts"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3081,15 +3081,15 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/web/src/q02-ux-rtl.test.ts",
+          "path": "apps/ui/src/__tests__/formatters.test.ts",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "A29 & A56: normalizes and formats all numbers, bytes, percentages, dates, and i18n interpolations as Western ASCII digits (0-9)",
-          "assertions": "Checks ASCII digit formatter output and Node-rendered markup.",
-          "oracle": "Assertions compare the returned state or configuration against explicit expected values.",
-          "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
+          "testName": "normalizes Arabic-Indic and Extended Arabic-Indic numerals to strict ASCII 0-9",
+          "assertions": "Checks ASCII 0-9 digit normalization across en and ar formatters.",
+          "oracle": "Assertions compare formatted output against explicit expected ASCII strings.",
+          "limitations": "Unit assertions only; browser RTL geometry and digit checks are executed via tests/ui/playwright-spa-smoke.mjs and scripts/design-qa-gates.mjs --browser."
         }
       ],
       "acceptanceGaps": [
@@ -3111,7 +3111,7 @@
       "title": "Keyboard/screen-reader core workflows, light/dark, 200% zoom",
       "independentOracle": "Focus/labels/modal return/announcements/contrast/actions; axe plus manual real-workflow review. Guard against false acceptance: Automated checks or aria regex alone do not establish WCAG conformance. Required cross-cutting subcases: actual header/value edges with declared tolerance; no document overflow at 390x844. Large tables need labeled keyboard-reachable scroll wrappers. Cover numeric/unit fragments, email/path/LTR messages, no Arabic letter spacing/header clipping, axe zero serious/critical for EN/AR core surfaces, progressbar names, header scope, contrast, landmarks, Tab/Shift+Tab/Escape and modal focus return. Retain manual review.",
       "harnesses": [
-        "apps/web/src/q02-ux-rtl.test.ts"
+        "apps/ui/src/__tests__/routes-parity.test.ts"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3122,15 +3122,15 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "apps/web/src/q02-ux-rtl.test.ts",
+          "path": "apps/ui/src/__tests__/routes-parity.test.ts",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "A29, A56, A57 & A58: wraps all data tables in keyboard-focusable scrollable regions (role=\"region\" tabindex=\"0\" aria-label) with <th scope=\"col\"> and responsive 360px/200% zoom rules",
-          "assertions": "Checks accessible table markup and declared responsiveness in Node HTML.",
-          "oracle": "Assertions compare the returned state or configuration against explicit expected values.",
-          "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
+          "testName": "resolves default home routes and bilingual EN/AR nav translation keys for all 200 pages and 27 sections",
+          "assertions": "Checks bilingual EN/AR navigation keys and surface route parity across all 200 canonical pages and 27 sections.",
+          "oracle": "Assertions compare resolved route and locale catalog entries against rust/crates/xpanel-core/src/catalog_manifest.json.",
+          "limitations": "Unit parity assertions only; keyboard, contrast, WCAG 2.2 AA axe-core, and responsive geometry checks are executed via tests/ui/playwright-spa-smoke.mjs and scripts/design-qa-gates.mjs --browser."
         }
       ],
       "acceptanceGaps": [
@@ -3153,8 +3153,8 @@
       "title": "Display/search/copy/print/export same job/backup/transfer reference",
       "independentOracle": "Stable short server-allocated persisted reference or explicit unnumbered state; ASCII digits. Guard against false acceptance: No UUID/UI-generated fallback; authorized technical IDs remain technical fields; preserve external references. Required cross-cutting subcases: failed apply restores the last observed generation badge; no client reference allocation. File creation uses authorized account/directory; no fixed fixture path or CSRF fallback.",
       "harnesses": [
-        "packages/catalog/src/native-bindings.test.ts",
-        "apps/web/src/q02-ux-rtl.test.ts"
+        "rust/crates/xpanel-core/src/catalog.rs",
+        "apps/ui/src/__tests__/api-client.test.ts"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3165,7 +3165,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "packages/catalog/src/native-bindings.test.ts",
+          "path": "rust/crates/xpanel-core/src/catalog.rs",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
@@ -3176,15 +3176,15 @@
           "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
         },
         {
-          "path": "apps/web/src/q02-ux-rtl.test.ts",
+          "path": "apps/ui/src/__tests__/api-client.test.ts",
           "environment": "U",
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "A30, A57 & A58: classifies HTTP 202 / queued / unverified responses as pending (never deceptive success) and renders accessible action states in en and ar",
-          "assertions": "Checks truthful pending states instead of interpreting queued/unverified responses as success.",
-          "oracle": "Assertions compare the returned state or configuration against explicit expected values.",
-          "limitations": "Supporting assertions only; their presence does not establish required browser, native, external or independent acceptance."
+          "testName": "enforces unknownOutcome truthfulness on 503 responses, explicit unknownOutcome payloads, and network errors",
+          "assertions": "Checks truthful unknownOutcome handling on 503 responses, explicit unknownOutcome payloads, and network errors instead of fabricating success.",
+          "oracle": "Assertions verify thrown ApiError metadata and non-optimistic state preservation against explicit HTTP responses.",
+          "limitations": "Supporting unit assertions only; end-to-end job/backup/transfer reference journeys require real host and browser execution."
         }
       ],
       "acceptanceGaps": [
@@ -3207,7 +3207,7 @@
       "title": "Build/install exact artifact; dependency/license/secret/signature gates and invalid update",
       "independentOracle": "Verifiable artifact/SBOM/provenance/hashes, fail gates, no untreated high/critical finding in reviewed scope. Guard against false acceptance: Old scans/different source cannot qualify artifact; no absolute security guarantee. Required cross-cutting subcases: verify hashed JS/CSS, immutable policy, update invalidation, working CSP, actual negotiated br/gzip bytes, and uncompressed clients. Authenticated HTML/user data stay out of public caches. Declare whether installed-footprint measurement includes required runtime and distinguish installed/archive size.",
       "harnesses": [
-        "scripts/test-q03-q04-governance.test.ts"
+        "docs/operations/runbooks.md"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3218,7 +3218,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "scripts/test-q03-q04-governance.test.ts",
+          "path": "docs/operations/runbooks.md",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
@@ -3250,7 +3250,7 @@
       "title": "Representative monitored 30-60 day pilot with backup/restore/upgrade/rollback/rotation/alert drills",
       "independentOracle": "Service/incident/measurement records, no open core P0/P1, release decision and support readiness. Guard against false acceptance: Time alone is insufficient; data loss/authorization breach stops expansion and reopens cause gate.",
       "harnesses": [
-        "scripts/test-q03-q04-governance.test.ts"
+        "docs/operations/runbooks.md"
       ],
       "faultClassIds": [],
       "portablePrimitiveVerified": false,
@@ -3261,7 +3261,7 @@
       "mappingStatus": "partial",
       "harnessCoverage": [
         {
-          "path": "scripts/test-q03-q04-governance.test.ts",
+          "path": "docs/operations/runbooks.md",
           "environment": null,
           "executionModel": "in_process_feature",
           "role": "supporting_assertions",
