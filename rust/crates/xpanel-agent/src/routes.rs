@@ -2280,10 +2280,13 @@ async fn account_files_handler(
             &uri,
         )
     })?;
-    let home_root = std::path::Path::new(&acc.account.home)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "/home".to_string());
+    if !crate::ports::is_account_home(&acc.account.home, &acc.account.username) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid account home directory"),
+            &uri,
+        ));
+    }
+    let home_root = acc.account.home.clone();
     let disk_quota_mb = state
         .store
         .get_plan(&acc.account.plan_id)
