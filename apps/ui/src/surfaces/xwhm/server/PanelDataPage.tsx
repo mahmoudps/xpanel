@@ -1,0 +1,473 @@
+import { Archive, CheckCircle2, Download, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  ConfirmDialog,
+  DataTable,
+  ErrorState,
+  Field,
+  LiveReadState,
+  PageHeader,
+  Skeleton,
+  Switch,
+  Tabs,
+  useToast,
+  type DataTableColumn,
+} from '../../../components/index.ts'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { formatBytes } from '../../../lib/formatters.ts'
+import {
+  bi,
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+interface PanelBackupRow {
+  readonly file: string
+  readonly bytes: number
+  readonly createdAt: string
+}
+
+interface PanelBackupsResponse {
+  readonly folder: string
+  readonly canBuild: boolean
+  readonly backups: readonly PanelBackupRow[]
+}
+
+interface ConfigAsCodeExportResponse {
+  readonly files: Record<string, string>
+  readonly revision: string
+}
+
+export default function PanelDataPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [backupsData, setBackupsData] = useState<PanelBackupsResponse | null>(null)
+  const [cacExport, setCacExport] = useState<ConfigAsCodeExportResponse | null>(null)
+
+  const [bundleJsonText, setBundleJsonText] = useState('')
+  const [previewOutput, setPreviewOutput] = useState<string | null>(null)
+  const [overwriteRestore, setOverwriteRestore] = useState(false)
+
+  const [creatingBackup, setCreatingBackup] = useState(false)
+  const [restoreTarget, setRestoreTarget] = useState<PanelBackupRow | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<PanelBackupRow | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const [applyingCac, setApplyingCac] = useState(false)
+  const [rebuildingIndex, setRebuildingIndex] = useState(false)
+
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [backupsRes, exportRes] = await Promise.all([
+        apiGet<PanelBackupsResponse>('/api/server/panel-backups'),
+        apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export').catch(() => null),
+      ])
+      setBackupsData(backupsRes)
+      setCacExport(exportRes)
+      if (exportRes) {
+        setBundleJsonText(JSON.stringify(exportRes.files, null, 2))
+      }
+    } catch (err) {
+      setError(extractErrorInfo(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleCreateSnapshot = async () => {
+    setCreatingBackup(true)
+    try {
+      await apiPost('/api/server/panel-backups', { op: 'create' })
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Control snapshot created', 'تم إنشاء لقطة بيانات اللوحة'),
+      })
+      await loadAll()
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Failed to create snapshot', 'تعذر إنشاء اللقطة'),
+        description: parsed.message,
+      })
+    } finally {
+      setCreatingBackup(false)
+    }
+  }
+
+  const handleRestoreSnapshot = async () => {
+    if (!restoreTarget) return
+    const res = await apiPost<{ restored?: number; skipped?: number }>('/api/server/panel-backups', {
+      op: 'restore',
+      file: restoreTarget.file,
+      overwrite: overwriteRestore,
+    })
+    pushToast({
+      tone: 'ok',
+      title: bi(locale, 'Control snapshot restored', 'تمت استعادة لقطة اللوحة'),
+      description: bi(
+        locale,
+        `Restored ${formatCount(res.restored ?? 0, locale)}, skipped ${formatCount(res.skipped ?? 0, locale)}.`,
+        `تمت استعادة ${formatCount(res.restored ?? 0, locale)} وتخطي ${formatCount(res.skipped ?? 0, locale)}.`,
+      ),
+    })
+    await loadAll()
+  }
+
+  const handleDeleteSnapshot = async () => {
+    if (!deleteTarget) return
+    await apiPost('/api/server/panel-backups', {
+      op: 'delete',
+      file: deleteTarget.file,
+    })
+    pushToast({
+      tone: 'ok',
+      title: bi(locale, 'Snapshot deleted', 'تم حذف اللقطة'),
+    })
+    await loadAll()
+  }
+
+  const parseBundleFiles = (): Record<string, string> | null => {
+    try {
+      const parsed = JSON.parse(bundleJsonText) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+      return parsed as Record<string, string>
+    } catch {
+      return null
+    }
+  }
+
+  const handlePreviewCac = async () => {
+    const files = parseBundleFiles()
+    if (!files) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Invalid configuration JSON', 'تنسيق JSON للإعدادات غير صالح'),
+      })
+      return
+    }
+    setPreviewing(true)
+    try {
+      const res = await apiPost<Record<string, unknown>>('/api/server/config-as-code/preview', { files })
+      setPreviewOutput(JSON.stringify(res, null, 2))
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Dry-run preview complete', 'اكتملت المعاينة التجريبية'),
+      })
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      setPreviewOutput(parsed.message)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Preview failed', 'فشلت المعاينة'),
+        description: parsed.message,
+      })
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  const handleApplyCac = async () => {
+    if (!cacExport) return
+    const files = parseBundleFiles()
+    if (!files) {
+      pushToast({
+        tone: 'bad',
+        title: bi(locale, 'Invalid configuration JSON', 'تنسيق JSON للإعدادات غير صالح'),
+      })
+      return
+    }
+    setApplyingCac(true)
+    try {
+      await apiPost('/api/server/config-as-code/apply', {
+        files,
+        expectedRevision: cacExport.revision,
+      })
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Configuration bundle applied', 'تم تطبيق حزمة الإعدادات'),
+      })
+      await loadAll()
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        description: parsed.message,
+      })
+    } finally {
+      setApplyingCac(false)
+    }
+  }
+
+  const handleRebuildSearchIndex = async () => {
+    setRebuildingIndex(true)
+    try {
+      const res = await apiPost<{ ok: boolean; counts?: Record<string, number> }>('/api/server/search-index/rebuild', {
+        confirm: true,
+      })
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Search index rebuilt', 'تمت إعادة بناء فهرس البحث'),
+        description: res.counts ? JSON.stringify(res.counts) : undefined,
+      })
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Index rebuild failed', 'فشلت إعادة بناء الفهرس'),
+        description: parsed.message,
+      })
+    } finally {
+      setRebuildingIndex(false)
+    }
+  }
+
+  const columns = useMemo<DataTableColumn<PanelBackupRow>[]>(
+    () => [
+      {
+        id: 'file',
+        header: bi(locale, 'Snapshot archive', 'أرشيف اللقطة'),
+        mobileRole: 'primary',
+        sortValue: (row) => row.file,
+        cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.file}</Bdi></span>,
+      },
+      {
+        id: 'size',
+        header: bi(locale, 'Size', 'الحجم'),
+        mobileRole: 'metric',
+        numeric: true,
+        align: 'end',
+        sortValue: (row) => row.bytes,
+        cell: (row) => <Bdi>{formatBytes(row.bytes, locale)}</Bdi>,
+      },
+      {
+        id: 'createdAt',
+        header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+        mobileRole: 'secondary',
+        sortValue: (row) => row.createdAt,
+        cell: (row) => <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>,
+      },
+      {
+        id: 'actions',
+        header: t('common.actions'),
+        align: 'end',
+        mobileRole: 'actions',
+        cell: (row) => (
+          <div className="flex items-center justify-end gap-1">
+            <a
+              href={`/api/server/panel-backups/${encodeURIComponent(row.file)}`}
+              download={row.file}
+              className="ds-btn ds-btn-ghost ds-btn-sm"
+              aria-label={bi(locale, 'Download snapshot', 'تنزيل اللقطة')}
+            >
+              <Download className="size-4" />
+            </a>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setRestoreTarget(row)}
+            >
+              <RotateCcw className="size-4 me-1" />
+              {bi(locale, 'Restore', 'استعادة')}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={t('common.delete')}
+              onClick={() => setDeleteTarget(row)}
+            >
+              <Trash2 className="size-4" />
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [locale, t],
+  )
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        primaryAction={{
+          label: bi(locale, 'Create control snapshot', 'إنشاء لقطة تحكم'),
+          icon: <Plus className="size-4" />,
+          onClick: () => void handleCreateSnapshot(),
+          disabled: loading || creatingBackup || !backupsData?.canBuild,
+        }}
+        secondaryActions={[
+          {
+            id: 'rebuild-index',
+            label: bi(locale, 'Rebuild search index', 'إعادة بناء فهرس البحث'),
+            icon: <Search className="size-4" />,
+            onSelect: () => void handleRebuildSearchIndex(),
+            disabled: loading || rebuildingIndex,
+          },
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => void loadAll(),
+          },
+        ]}
+      />
+
+      {loading ? (
+        <Skeleton heightClass="h-60" />
+      ) : error ? (
+        <ErrorState
+          message={error.message}
+          unknownOutcome={error.unknownOutcome}
+          onRetry={() => void loadAll()}
+        />
+      ) : (
+        <Tabs
+          defaultValue="snapshots"
+          items={[
+            {
+              value: 'snapshots',
+              label: bi(locale, 'Control-plane snapshots', 'لقطات بيانات اللوحة'),
+              content: (
+                <div className="space-y-4">
+                  <DataTable
+                    rows={[...(backupsData?.backups ?? [])]}
+                    columns={columns}
+                    getRowId={(r) => r.file}
+                    getRowLabel={(r) => r.file}
+                    searchable
+                    toolbarExtra={
+                      <Switch
+                        checked={overwriteRestore}
+                        onCheckedChange={setOverwriteRestore}
+                        label={bi(locale, 'Overwrite existing files on restore', 'الكتابة فوق الملفات الموجودة عند الاستعادة')}
+                      />
+                    }
+                    emptyTitle={bi(locale, 'No control snapshots stored', 'لا توجد لقطات تحكم محفوظة')}
+                    emptyDescription={bi(
+                      locale,
+                      'Create an on-demand snapshot of xPanel control state files before major changes.',
+                      'أنشئ لقطة عند الطلب لحالة ملفات التحكم قبل إجراء تغييرات كبيرة.',
+                    )}
+                    emptyAction={backupsData?.canBuild ? (
+                      <Button variant="primary" onClick={() => void handleCreateSnapshot()}>
+                        {bi(locale, 'Create control snapshot', 'إنشاء لقطة تحكم')}
+                      </Button>
+                    ) : undefined}
+                  />
+                </div>
+              ),
+            },
+            {
+              value: 'config-as-code',
+              label: bi(locale, 'Config-as-code bundle', 'حزمة الإعدادات كشيفرة'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Export & apply panel configuration bundle', 'تصدير وتطبيق حزمة إعدادات اللوحة')}
+                    subtitle={bi(
+                      locale,
+                      'Preview differences before applying declarative JSON state across the control plane.',
+                      'عاين الفروقات قبل تطبيق حالة JSON التصريحية على اللوحة.',
+                    )}
+                    actions={<Archive className="size-4 text-text-2" />}
+                  />
+                  <CardBody className="ds-form">
+                    <Field label={bi(locale, 'Configuration files map (JSON)', 'خريطة ملفات الإعدادات (JSON)')}>
+                      {({ id }) => (
+                        <textarea
+                          id={id}
+                          rows={12}
+                          dir="ltr"
+                          value={bundleJsonText}
+                          onChange={(e) => setBundleJsonText(e.target.value)}
+                          className="ds-input font-mono text-[12px]"
+                        />
+                      )}
+                    </Field>
+
+                    {previewOutput ? (
+                      <pre dir="ltr" className="ds-code text-[12px] max-h-[260px] overflow-auto whitespace-pre-wrap">
+                        {previewOutput}
+                      </pre>
+                    ) : null}
+                  </CardBody>
+                  <CardFooter className="flex flex-wrap items-center gap-3">
+                    <Button
+                      variant="secondary"
+                      leadingIcon={<CheckCircle2 className="size-4" />}
+                      loading={previewing}
+                      onClick={() => void handlePreviewCac()}
+                    >
+                      {bi(locale, 'Preview diff', 'معاينة الفروقات')}
+                    </Button>
+                    <Button
+                      variant="primary"
+                      leadingIcon={<Upload className="size-4" />}
+                      loading={applyingCac}
+                      disabled={!cacExport}
+                      onClick={() => void handleApplyCac()}
+                    >
+                      {bi(locale, 'Apply bundle', 'تطبيق الحزمة')}
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+          ]}
+        />
+      )}
+
+      <ConfirmDialog
+        open={restoreTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRestoreTarget(null)
+        }}
+        title={bi(locale, 'Restore control snapshot', 'استعادة لقطة التحكم')}
+        description={bi(
+          locale,
+          `Restore state files from "${restoreTarget?.file ?? ''}" (${overwriteRestore ? 'overwriting existing files' : 'preserving existing files'})?`,
+          `هل تريد استعادة ملفات الحالة من "${restoreTarget?.file ?? ''}"؟`,
+        )}
+        confirmLabel={bi(locale, 'Restore snapshot', 'استعادة اللقطة')}
+        destructive
+        onConfirm={handleRestoreSnapshot}
+      />
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+        title={bi(locale, 'Delete control snapshot', 'حذف لقطة التحكم')}
+        description={bi(
+          locale,
+          `Permanently remove "${deleteTarget?.file ?? ''}"?`,
+          `هل تريد حذف "${deleteTarget?.file ?? ''}" نهائياً؟`,
+        )}
+        confirmLabel={t('common.delete')}
+        destructive
+        onConfirm={handleDeleteSnapshot}
+      />
+    </div>
+  )
+}

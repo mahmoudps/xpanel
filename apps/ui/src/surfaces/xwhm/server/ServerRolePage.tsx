@@ -1,0 +1,453 @@
+import { RefreshCw, Save } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  DataTable,
+  ErrorState,
+  Field,
+  LiveReadState,
+  PageHeader,
+  Select,
+  Skeleton,
+  StatusBadge,
+  Switch,
+  Tabs,
+  Wizard,
+  useToast,
+  type DataTableColumn,
+  type WizardStep,
+} from '../../../components/index.ts'
+import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import {
+  bi,
+  extractErrorInfo,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+type ServerProfileId = 'full' | 'dns-only' | 'mail-only' | 'database'
+type ServerRoleName = 'web' | 'mail' | 'spam' | 'dns' | 'ftp' | 'mysql' | 'postgresql'
+
+interface RoleProfileResponse {
+  readonly revision: string
+  readonly state: {
+    readonly profile: ServerProfileId
+    readonly optional: readonly ServerRoleName[]
+    readonly dnsServer: 'powerdns' | 'disabled'
+    readonly ftpServer: 'pure-ftpd' | 'disabled'
+  }
+  readonly effective?: readonly ServerRoleName[]
+}
+
+interface RoleReviewResponse {
+  readonly revision: string
+  readonly changes: readonly { readonly role: string; readonly change: 'enable' | 'disable' }[]
+  readonly effective?: readonly string[]
+}
+
+interface RoleObservationResponse {
+  readonly observedAt: string
+  readonly services: {
+    readonly state: string
+    readonly items: readonly {
+      readonly id: string
+      readonly label: string
+      readonly unit: string
+      readonly state: string
+    }[]
+  }
+}
+
+const PROFILE_ROLES: Record<ServerProfileId, { enabled: readonly ServerRoleName[]; optional: readonly ServerRoleName[] }> = {
+  full: { enabled: ['web', 'mail', 'spam', 'dns', 'ftp', 'mysql'], optional: ['postgresql'] },
+  'dns-only': { enabled: ['dns'], optional: ['mail', 'mysql'] },
+  'mail-only': { enabled: ['mail', 'spam'], optional: ['dns', 'mysql'] },
+  database: { enabled: ['mysql'], optional: ['postgresql', 'dns'] },
+}
+
+export default function ServerRolePage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [roleData, setRoleData] = useState<RoleProfileResponse | null>(null)
+  const [obsData, setObsData] = useState<RoleObservationResponse | null>(null)
+
+  const [profile, setProfile] = useState<ServerProfileId>('full')
+  const [optionalRoles, setOptionalRoles] = useState<ServerRoleName[]>([])
+  const [dnsServer, setDnsServer] = useState<'powerdns' | 'disabled'>('powerdns')
+  const [ftpServer, setFtpServer] = useState<'pure-ftpd' | 'disabled'>('pure-ftpd')
+
+  const [dryRunPlan, setDryRunPlan] = useState<string[]>([])
+  const [submittingProfile, setSubmittingProfile] = useState(false)
+  const [savingDaemons, setSavingDaemons] = useState(false)
+  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
+
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [profileRes, obsRes] = await Promise.all([
+        apiGet<RoleProfileResponse>('/api/server/role-profile'),
+        apiGet<RoleObservationResponse>('/api/server/server-observation/role').catch(() => null),
+      ])
+      setRoleData(profileRes)
+      setObsData(obsRes)
+      setProfile(profileRes.state.profile)
+      setOptionalRoles([...profileRes.state.optional])
+      setDnsServer(profileRes.state.dnsServer)
+      setFtpServer(profileRes.state.ftpServer)
+    } catch (err) {
+      setError(extractErrorInfo(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleProfileChange = (nextProfile: ServerProfileId) => {
+    setProfile(nextProfile)
+    const allowed = PROFILE_ROLES[nextProfile].optional
+    setOptionalRoles((prev) => prev.filter((r) => allowed.includes(r)))
+  }
+
+  const toggleOptionalRole = (role: ServerRoleName, enabled: boolean) => {
+    setOptionalRoles((prev) => {
+      if (enabled) return prev.includes(role) ? prev : [...prev, role]
+      return prev.filter((r) => r !== role)
+    })
+  }
+
+  const handlePreflight = async (): Promise<{ readonly ok: boolean; readonly message: string }> => {
+    const res = await apiPost<RoleReviewResponse>('/api/server/role-profile/review', {
+      profile,
+      optional: optionalRoles,
+    })
+    const lines = res.changes.length === 0
+      ? [bi(locale, 'No role transitions required for this selection.', 'لا توجد تغييرات أدوار مطلوبة لهذا الاختيار.')]
+      : res.changes.map((c) => `${c.change === 'enable' ? '+' : '-'} ${c.role}`)
+    setDryRunPlan(lines)
+    return {
+      ok: true,
+      message: res.changes.length === 0
+        ? bi(locale, 'No service changes needed', 'لا توجد تغييرات خدمات مطلوبة')
+        : bi(locale, `${res.changes.length} role transition(s) staged`, `تم تجهيز ${res.changes.length} تغييرات في الأدوار`),
+    }
+  }
+
+  const handleSubmitProfile = async () => {
+    if (!roleData) return
+    setSubmittingProfile(true)
+    setJobProgress({
+      status: 'running',
+      message: bi(locale, 'Applying server role profile…', 'جارٍ تطبيق ملف أدوار الخادم…'),
+      percent: 50,
+    })
+    try {
+      await apiPut('/api/server/role-profile', {
+        profile,
+        optional: optionalRoles,
+        expectedRevision: roleData.revision,
+      })
+      setJobProgress({
+        status: 'succeeded',
+        message: bi(locale, 'Server role profile saved and queued for host reconciliation.', 'تم حفظ ملف أدوار الخادم وإضافته للمزامنة.'),
+        percent: 100,
+      })
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Server role profile updated', 'تم تحديث ملف أدوار الخادم'),
+      })
+      await loadAll()
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      setJobProgress({ status: 'failed', message: parsed.message })
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Role profile update failed', 'فشل تحديث ملف الأدوار'),
+        description: parsed.message,
+      })
+    } finally {
+      setSubmittingProfile(false)
+    }
+  }
+
+  const handleSaveDaemons = async () => {
+    if (!roleData) return
+    setSavingDaemons(true)
+    try {
+      await apiPut('/api/server/service-selection', {
+        dnsServer,
+        ftpServer,
+        expectedRevision: roleData.revision,
+      })
+      pushToast({
+        tone: 'ok',
+        title: bi(locale, 'Service daemons updated', 'تم تحديث خدمات النظام'),
+      })
+      await loadAll()
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Failed to save service selection', 'تعذر حفظ اختيار الخدمات'),
+        description: parsed.message,
+      })
+    } finally {
+      setSavingDaemons(false)
+    }
+  }
+
+  const profileDefinition = PROFILE_ROLES[profile]
+
+  const wizardSteps = useMemo<WizardStep[]>(
+    () => [
+      {
+        id: 'profile',
+        title: bi(locale, 'Select profile', 'اختيار الملف'),
+        description: bi(
+          locale,
+          'Choose the primary server profile defining which core services run on this node.',
+          'اختر الملف الأساسي للخادم الذي يحدد الخدمات الرئيسية العاملة عليه.',
+        ),
+        content: (
+          <div className="ds-form">
+            <Field label={bi(locale, 'Server role profile', 'ملف دور الخادم')} required>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={profile}
+                  onValueChange={(v) => handleProfileChange(v as ServerProfileId)}
+                  options={[
+                    { value: 'full', label: bi(locale, 'Full hosting server (Web, Mail, DNS, FTP, MySQL)', 'خادم استضافة كامل (ويب، بريد، DNS، FTP، MySQL)') },
+                    { value: 'dns-only', label: bi(locale, 'DNS-only nameserver', 'خادم DNS فقط') },
+                    { value: 'mail-only', label: bi(locale, 'Mail & anti-spam server', 'خادم بريد ومكافحة رسائل مزعجة') },
+                    { value: 'database', label: bi(locale, 'Dedicated database server', 'خادم قواعد بيانات مخصص') },
+                  ]}
+                />
+              )}
+            </Field>
+            <div className="flex flex-wrap gap-2 pt-2">
+              {profileDefinition.enabled.map((role) => (
+                <StatusBadge key={role} tone="ok" label={role} />
+              ))}
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: 'optional',
+        title: bi(locale, 'Optional roles', 'الأدوار الاختيارية'),
+        description: bi(
+          locale,
+          'Enable optional workloads offered by this profile.',
+          'فعّل أحمال العمل الاختيارية المتاحة لهذا الملف.',
+        ),
+        content: (
+          <div className="space-y-3">
+            {profileDefinition.optional.map((role) => (
+              <Switch
+                key={role}
+                checked={optionalRoles.includes(role)}
+                onCheckedChange={(checked) => toggleOptionalRole(role, checked)}
+                label={role.toUpperCase()}
+                description={bi(locale, `Allow ${role} service management on this node.`, `السماح بإدارة خدمة ${role} على هذه العقدة.`)}
+              />
+            ))}
+          </div>
+        ),
+      },
+      {
+        id: 'review',
+        title: bi(locale, 'Review & apply', 'المراجعة والتطبيق'),
+        description: bi(
+          locale,
+          'Run a preflight check to inspect role transitions before applying.',
+          'نفّذ فحصاً تمهيدياً لمراجعة تغييرات الأدوار قبل التطبيق.',
+        ),
+        content: (
+          <div className="text-[14px] text-text-2">
+            {bi(
+              locale,
+              'Applying a role profile reconciles service units and updates feature availability across hosting plans.',
+              'يؤدي تطبيق ملف الدور إلى مزامنة وحدات الخدمات وتحديث الميزات المتاحة في باقات الاستضافة.',
+            )}
+          </div>
+        ),
+      },
+    ],
+    [locale, optionalRoles, profile, profileDefinition],
+  )
+
+  const serviceColumns = useMemo<DataTableColumn<RoleObservationResponse['services']['items'][number]>[]>(
+    () => [
+      {
+        id: 'label',
+        header: bi(locale, 'Service', 'الخدمة'),
+        mobileRole: 'primary',
+        sortValue: (row) => row.label,
+        cell: (row) => <span className="font-medium">{row.label}</span>,
+      },
+      {
+        id: 'unit',
+        header: bi(locale, 'Systemd unit', 'وحدة النظام'),
+        mobileRole: 'secondary',
+        cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.unit}</Bdi></span>,
+      },
+      {
+        id: 'state',
+        header: bi(locale, 'Runtime state', 'حالة التشغيل'),
+        mobileRole: 'metric',
+        cell: (row) => (
+          <StatusBadge
+            tone={row.state === 'active' ? 'ok' : row.state === 'inactive' || row.state === 'failed' ? 'bad' : 'neutral'}
+            label={row.state}
+          />
+        ),
+      },
+    ],
+    [locale],
+  )
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => void loadAll(),
+          },
+        ]}
+      />
+
+      {loading ? (
+        <Skeleton heightClass="h-60" />
+      ) : error ? (
+        <ErrorState
+          message={error.message}
+          unknownOutcome={error.unknownOutcome}
+          onRetry={() => void loadAll()}
+        />
+      ) : (
+        <Tabs
+          defaultValue="profile"
+          items={[
+            {
+              value: 'profile',
+              label: bi(locale, 'Role profile wizard', 'معالج ملف الأدوار'),
+              content: (
+                <Wizard
+                  steps={wizardSteps}
+                  summaryItems={[
+                    { label: bi(locale, 'Profile', 'الملف'), value: profile },
+                    {
+                      label: bi(locale, 'Optional roles', 'الأدوار الاختيارية'),
+                      value: optionalRoles.length > 0 ? optionalRoles.join(', ') : bi(locale, 'None', 'لا يوجد'),
+                    },
+                    { label: bi(locale, 'DNS daemon', 'خدمة DNS'), value: dnsServer },
+                    { label: bi(locale, 'FTP daemon', 'خدمة FTP'), value: ftpServer },
+                  ]}
+                  preflightKey={`${profile}:${optionalRoles.join(',')}`}
+                  onPreflight={handlePreflight}
+                  dryRunPlan={dryRunPlan}
+                  jobProgress={jobProgress}
+                  submitLabel={bi(locale, 'Apply role profile', 'تطبيق ملف الأدوار')}
+                  onSubmit={() => void handleSubmitProfile()}
+                  submitting={submittingProfile}
+                />
+              ),
+            },
+            {
+              value: 'daemons',
+              label: bi(locale, 'DNS & FTP daemons', 'خدمات DNS و FTP'),
+              content: (
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'DNS and FTP daemon selection', 'اختيار خدمات DNS و FTP')}
+                    subtitle={bi(
+                      locale,
+                      'Select the active DNS and FTP server implementations or disable unused daemons.',
+                      'اختر مزودي خدمتي DNS و FTP أو عطّل الخدمات غير المستخدمة.',
+                    )}
+                  />
+                  <CardBody className="ds-form">
+                    <Field label={bi(locale, 'DNS server daemon', 'خادم DNS')}>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={dnsServer}
+                          onValueChange={(v) => setDnsServer(v as 'powerdns' | 'disabled')}
+                          options={[
+                            { value: 'powerdns', label: 'PowerDNS' },
+                            { value: 'disabled', label: bi(locale, 'Disabled', 'معطل') },
+                          ]}
+                        />
+                      )}
+                    </Field>
+
+                    <Field label={bi(locale, 'FTP server daemon', 'خادم FTP')}>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={ftpServer}
+                          onValueChange={(v) => setFtpServer(v as 'pure-ftpd' | 'disabled')}
+                          options={[
+                            { value: 'pure-ftpd', label: 'Pure-FTPd' },
+                            { value: 'disabled', label: bi(locale, 'Disabled', 'معطل') },
+                          ]}
+                        />
+                      )}
+                    </Field>
+                  </CardBody>
+                  <CardFooter>
+                    <Button
+                      variant="primary"
+                      leadingIcon={<Save className="size-4" />}
+                      loading={savingDaemons}
+                      onClick={() => void handleSaveDaemons()}
+                    >
+                      {bi(locale, 'Save daemon selection', 'حفظ اختيار الخدمات')}
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ),
+            },
+            {
+              value: 'services',
+              label: bi(locale, 'Observed role services', 'الخدمات المرصودة'),
+              content: (
+                <DataTable
+                  rows={[...(obsData?.services.items ?? [])]}
+                  columns={serviceColumns}
+                  getRowId={(r) => r.id}
+                  getRowLabel={(r) => r.label}
+                  searchable
+                  emptyTitle={bi(locale, 'No role service states available', 'لا توجد حالات خدمات متاحة')}
+                  emptyDescription={bi(
+                    locale,
+                    'Host service unit state will appear when host observation is accessible.',
+                    'ستظهر حالة وحدات الخدمات عندما تكون المراقبة متاحة على الخادم.',
+                  )}
+                />
+              ),
+            },
+          ]}
+        />
+      )}
+    </div>
+  )
+}

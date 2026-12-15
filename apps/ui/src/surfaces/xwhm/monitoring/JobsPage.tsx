@@ -1,0 +1,379 @@
+import { FileText, RefreshCw, XOctagon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card } from '../../../components/Card.tsx'
+import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Drawer } from '../../../components/Drawer.tsx'
+import { EmptyState } from '../../../components/EmptyState.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { TableSkeleton } from '../../../components/Skeleton.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { useToast } from '../../../components/Toast.tsx'
+import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
+import { formatBytes, formatDateTime, formatDuration, formatPercent } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { jobStatusBadge, pick } from './i18n.ts'
+import type { HostJobLogPayload, HostJobView, WorkspacePageProps } from './types.ts'
+
+export default function JobsPage(props: WorkspacePageProps) {
+  const { title, breadcrumbs, capabilityState } = useWhmPageMeta(props)
+  const { locale, t } = useI18n()
+  const { principal } = useAuth()
+  const { pushToast } = useToast()
+  const isRoot = principal?.kind === 'root'
+
+  const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<HostJobView | null>(null)
+  const [logRefreshTick, setLogRefreshTick] = useState(0)
+
+  const jobsResource = useApiResource<{ readonly jobs: readonly HostJobView[] } | null>(
+    async (signal) => {
+      if (!isRoot) return null
+      const params = new URLSearchParams({ limit: '100' })
+      if (statusFilter !== 'all') params.set('status', statusFilter)
+      return apiGet<{ readonly jobs: readonly HostJobView[] }>(`/api/jobs?${params.toString()}`, { signal })
+    },
+    [isRoot, statusFilter],
+  )
+
+  const detailResource = useApiResource<{ readonly job: HostJobView } | null>(
+    async (signal) => {
+      if (!isRoot || !selectedJobId) return null
+      return apiGet<{ readonly job: HostJobView }>(`/api/jobs/${selectedJobId}`, { signal })
+    },
+    [isRoot, selectedJobId, logRefreshTick],
+  )
+
+  const logResource = useApiResource<HostJobLogPayload | null>(
+    async (signal) => {
+      if (!isRoot || !selectedJobId) return null
+      return apiGet<HostJobLogPayload>(`/api/jobs/${selectedJobId}/log?offset=0&limit=65536`, { signal })
+    },
+    [isRoot, selectedJobId, logRefreshTick],
+  )
+
+  useLiveEvents(
+    (event) => event.type.startsWith('job.'),
+    (event) => {
+      if (!isRoot) return
+      jobsResource.reload()
+      const payloadJobId = typeof event.payload?.jobId === 'string' ? event.payload.jobId : typeof event.payload?.id === 'string' ? event.payload.id : null
+      if (selectedJobId && (!payloadJobId || payloadJobId === selectedJobId)) {
+        setLogRefreshTick(n => n + 1)
+      }
+    },
+  )
+
+  const activeJob = detailResource.data?.job ?? null
+  useEffect(() => {
+    if (!selectedJobId || !activeJob) return
+    if (activeJob.status !== 'queued' && activeJob.status !== 'running') return
+    const timer = window.setInterval(() => {
+      setLogRefreshTick(n => n + 1)
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [selectedJobId, activeJob])
+
+  const handleCancelJob = useCallback(async () => {
+    if (!cancelTarget) return
+    const res = await apiPost<{ readonly job: HostJobView }>(`/api/jobs/${cancelTarget.id}/cancel`)
+    pushToast({
+      title: pick(locale, 'Job cancellation requested', 'تم طلب إلغاء المهمة'),
+      description: res.job.referenceCode ?? cancelTarget.id,
+      tone: 'warn',
+    })
+    jobsResource.reload()
+    if (selectedJobId === cancelTarget.id) setLogRefreshTick(n => n + 1)
+  }, [cancelTarget, jobsResource, locale, pushToast, selectedJobId])
+
+  const columns = useMemo<DataTableColumn<HostJobView>[]>(() => [
+    {
+      id: 'reference',
+      header: pick(locale, 'Reference', 'المرجع'),
+      cell: (row) => (
+        <div className="min-w-0">
+          <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
+            <Bdi>{row.referenceCode ?? row.id.slice(0, 8)}</Bdi>
+          </div>
+          <div className="text-[12px] leading-[18px] text-muted font-mono truncate">
+            <Bdi>{row.kind}</Bdi>
+          </div>
+        </div>
+      ),
+      sortValue: (row) => row.referenceCode ?? row.id,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'summary',
+      header: pick(locale, 'Summary', 'الملخص'),
+      cell: (row) => <span className="text-text-2">{row.summary}</span>,
+      sortValue: (row) => row.summary,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'status',
+      header: t('common.status'),
+      cell: (row) => {
+        const badge = jobStatusBadge(row.status, locale)
+        return (
+          <div className="inline-flex items-center gap-2">
+            <StatusBadge tone={badge.tone} label={badge.label} />
+            <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+              {formatPercent(row.progress, locale, 0)}
+            </span>
+          </div>
+        )
+      },
+      sortValue: (row) => row.status,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'createdAt',
+      header: pick(locale, 'Created', 'تاريخ الإنشاء'),
+      cell: (row) => (
+        <span className="text-[13px] leading-[20px] text-text-2 tabular-nums" data-ds-ts="true">
+          <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>
+        </span>
+      ),
+      sortValue: (row) => row.createdAt,
+    },
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: (row) => (
+        <div className="inline-flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={<FileText className="size-3.5" />}
+            onClick={() => setSelectedJobId(row.id)}
+          >
+            {pick(locale, 'Log', 'السجل')}
+          </Button>
+          {(row.status === 'queued' || row.status === 'running') && !row.cancelRequested && (
+            <Button
+              variant="danger"
+              size="sm"
+              leadingIcon={<XOctagon className="size-3.5" />}
+              onClick={() => setCancelTarget(row)}
+            >
+              {t('common.cancel')}
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ], [locale, t])
+
+  const logText = logResource.data?.text ?? logResource.data?.content ?? ''
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={title}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: jobsResource.reload,
+          },
+        ]}
+      />
+
+      {!isRoot ? (
+        <Card>
+          <EmptyState
+            title={pick(locale, 'Root administrator scope required', 'يتطلب صلاحية مدير النظام الجذر')}
+            description={pick(locale, 'Background host job logs contain system-wide execution state accessible only to root administrators.', 'تحتوي سجلات مهام الخادم على حالة تنفيذ على مستوى النظام متاحة فقط لمديري الجذر.')}
+          />
+        </Card>
+      ) : (
+        <>
+          {jobsResource.error && (
+            <ErrorState
+              message={jobsResource.error.message}
+              unknownOutcome={jobsResource.error instanceof ApiError ? jobsResource.error.unknownOutcome : false}
+              onRetry={jobsResource.reload}
+            />
+          )}
+
+          {jobsResource.loading && !jobsResource.data ? (
+            <TableSkeleton rows={6} columns={5} />
+          ) : (
+            <DataTable
+              rows={jobsResource.data?.jobs ?? []}
+              columns={columns}
+              getRowId={(row) => row.id}
+              getRowLabel={(row) => `${row.referenceCode ?? row.id} ${row.kind} ${row.summary}`}
+              searchPlaceholder={pick(locale, 'Search jobs by reference, kind, or summary...', 'ابحث في المهام بالمرجع أو النوع أو الملخص...')}
+              toolbarExtra={
+                <Select
+                  ariaLabel={pick(locale, 'Filter by status', 'تصفية حسب الحالة')}
+                  value={statusFilter}
+                  onValueChange={setStatusFilter}
+                  options={[
+                    { value: 'all', label: t('common.all') },
+                    { value: 'running', label: pick(locale, 'Running', 'قيد التنفيذ') },
+                    { value: 'queued', label: pick(locale, 'Queued', 'في الانتظار') },
+                    { value: 'succeeded', label: pick(locale, 'Succeeded', 'نجحت') },
+                    { value: 'failed', label: pick(locale, 'Failed', 'فشلت') },
+                    { value: 'cancelled', label: pick(locale, 'Cancelled', 'ملغاة') },
+                  ]}
+                />
+              }
+              emptyTitle={pick(locale, 'No background jobs recorded', 'لا توجد مهام خلفية مسجلة')}
+              emptyDescription={pick(locale, 'System repairs, updates, and benchmarks appear here as they run.', 'تظهر عمليات الإصلاح والتحديث والقياس هنا أثناء تشغيلها.')}
+            />
+          )}
+        </>
+      )}
+
+      <Drawer
+        open={selectedJobId !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedJobId(null)
+        }}
+        title={activeJob?.referenceCode ?? pick(locale, 'Job execution log', 'سجل تنفيذ المهمة')}
+        description={activeJob ? `${activeJob.kind} · ${activeJob.summary}` : undefined}
+        footer={
+          <>
+            {activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') && !activeJob.cancelRequested && (
+              <Button variant="danger" onClick={() => setCancelTarget(activeJob)}>
+                {pick(locale, 'Cancel job', 'إلغاء المهمة')}
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              leadingIcon={<RefreshCw className="size-4" />}
+              onClick={() => setLogRefreshTick(n => n + 1)}
+            >
+              {t('common.refresh')}
+            </Button>
+            <Button variant="primary" onClick={() => setSelectedJobId(null)}>
+              {t('common.close')}
+            </Button>
+          </>
+        }
+      >
+        {detailResource.error && <ErrorState message={detailResource.error.message} onRetry={() => setLogRefreshTick(n => n + 1)} />}
+
+        {activeJob && (
+          <div className="space-y-4">
+            <div className="rounded-control border border-line bg-subtle p-3 grid grid-cols-2 gap-3 text-[13px] leading-[20px]">
+              <div>
+                <div className="text-muted">{t('common.status')}</div>
+                <div className="mt-1">
+                  <StatusBadge {...jobStatusBadge(activeJob.status, locale)} />
+                </div>
+              </div>
+              <div>
+                <div className="text-muted">{pick(locale, 'Actor', 'المنفّذ')}</div>
+                <div className="mt-1 font-mono text-text"><Bdi>{activeJob.actor}</Bdi></div>
+              </div>
+              <div>
+                <div className="text-muted">{pick(locale, 'Started', 'بدأ في')}</div>
+                <div className="mt-1 text-text tabular-nums" data-ds-ts="true">
+                  <Bdi>{formatDateTime(activeJob.startedAt, locale)}</Bdi>
+                </div>
+              </div>
+              <div>
+                <div className="text-muted">{pick(locale, 'Log size', 'حجم السجل')}</div>
+                <div className="mt-1 text-text tabular-nums">{formatBytes(activeJob.logBytes, locale)}</div>
+              </div>
+            </div>
+
+            {activeJob.error && (
+              <ErrorState
+                title={activeJob.failureClass ?? t('common.failed')}
+                message={activeJob.error}
+                unknownOutcome={activeJob.failureClass === 'unknown_outcome'}
+              />
+            )}
+
+            {activeJob.steps.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                  {pick(locale, 'Execution steps', 'خطوات التنفيذ')}
+                </h3>
+                <ul className="m-0 ps-0 list-none space-y-2">
+                  {activeJob.steps.map((step) => (
+                    <li
+                      key={step.id}
+                      className="rounded-control border border-line bg-surface px-3 py-2 flex items-center justify-between gap-3 text-[13px] leading-[20px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-text">{step.title}</div>
+                        <div className="text-[12px] leading-[18px] text-muted font-mono">
+                          <Bdi>{step.id}</Bdi>
+                          {typeof step.durationMs === 'number' && ` · ${formatDuration(step.durationMs / 1000, locale)}`}
+                          {step.exitCode !== null && ` · exit ${step.exitCode}`}
+                        </div>
+                      </div>
+                      <StatusBadge
+                        tone={
+                          step.state === 'succeeded'
+                            ? 'ok'
+                            : step.state === 'failed'
+                              ? 'bad'
+                              : step.state === 'running'
+                                ? 'info'
+                                : step.state === 'unknown'
+                                  ? 'warn'
+                                  : 'neutral'
+                        }
+                        label={step.state}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                {pick(locale, 'Output log', 'سجل المخرجات')}
+              </h3>
+              {logResource.error ? (
+                <ErrorState message={logResource.error.message} onRetry={() => setLogRefreshTick(n => n + 1)} />
+              ) : (
+                <pre className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap break-all">
+                  <Bdi>{logText || pick(locale, '(No output recorded yet)', '(لا توجد مخرجات مسجلة بعد)')}</Bdi>
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      <ConfirmDialog
+        open={cancelTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setCancelTarget(null)
+        }}
+        title={pick(locale, 'Cancel background job', 'إلغاء المهمة الخلفية')}
+        description={pick(
+          locale,
+          'Cancellation stops between steps and finalizes cleanup safely. Running steps finish before stopping.',
+          'يتوقف الإلغاء بين الخطوات ويكمل التنظيف بأمان. ستنتهي الخطوة الجارية قبل التوقف.',
+        )}
+        targetLabel={cancelTarget?.referenceCode ?? cancelTarget?.id}
+        confirmLabel={pick(locale, 'Request cancellation', 'طلب الإلغاء')}
+        destructive
+        onConfirm={handleCancelJob}
+      />
+    </div>
+  )
+}

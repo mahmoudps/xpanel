@@ -1,0 +1,502 @@
+import { Eye, RefreshCw, RotateCcw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  Input,
+  LiveReadState,
+  PageHeader,
+  Select,
+  Skeleton,
+  StatusBadge,
+  Wizard,
+  useToast,
+} from '../../../components/index.ts'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { useDomainCopy } from './labels.ts'
+import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
+import type {
+  DomainWorkspaceResponse,
+  SitePublisherTemplateId,
+  SitePublisherView,
+  WorkspacePageProps,
+} from './types.ts'
+
+export function SitePublisherPage(props: WorkspacePageProps) {
+  const { page } = props
+  const { t } = useI18n()
+  const { locale, copy } = useDomainCopy()
+  const { pageTitle, breadcrumbs } = useDomainHeader(props)
+  const { pushToast } = useToast()
+
+  const [workspace, setWorkspace] = useState<DomainWorkspaceResponse | null>(null)
+  const [selectedDomainId, setSelectedDomainId] = useState('')
+  const [publisherView, setPublisherView] = useState<SitePublisherView | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [viewLoading, setViewLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  // Draft state
+  const [template, setTemplate] = useState<SitePublisherTemplateId>('coming-soon')
+  const [pageLang, setPageLang] = useState<'en' | 'ar'>(locale)
+  const [title, setTitle] = useState('')
+  const [message, setMessage] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+
+  // Preview & submit state
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const [publishing, setPublishing] = useState(false)
+  const [rollbackOpen, setRollbackOpen] = useState(false)
+
+  const eligibleDomains = useMemo(
+    () =>
+      (workspace?.domains ?? []).filter(
+        d => !d.suspended && d.kind !== 'alias' && (d.siteType === 'php' || d.siteType === 'static') && !d.redirect && !d.upstream,
+      ),
+    [workspace?.domains],
+  )
+
+  const loadDomains = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const data = await apiGet<DomainWorkspaceResponse>('/api/domains')
+      setWorkspace(data)
+      const firstEligible = data.domains.find(
+        d => !d.suspended && d.kind !== 'alias' && (d.siteType === 'php' || d.siteType === 'static') && !d.redirect && !d.upstream,
+      )
+      setSelectedDomainId(prev => {
+        if (prev && data.domains.some(d => d.id === prev)) return prev
+        return firstEligible?.id ?? ''
+      })
+    } catch (err) {
+      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [t])
+
+  const loadPublisherView = useCallback(async (domainId: string) => {
+    if (!domainId) return
+    setViewLoading(true)
+    setActionError(null)
+    try {
+      const view = await apiGet<SitePublisherView>(`/api/domains/${domainId}/site-publisher`)
+      setPublisherView(view)
+    } catch (err) {
+      setPublisherView(null)
+      setActionError(parseApiError(err, t('states.errorDefaultBody')).message)
+    } finally {
+      setViewLoading(false)
+    }
+  }, [t])
+
+  useEffect(() => {
+    void loadDomains()
+  }, [loadDomains])
+
+  useEffect(() => {
+    if (selectedDomainId) {
+      setPreviewHtml(null)
+      void loadPublisherView(selectedDomainId)
+    }
+  }, [selectedDomainId, loadPublisherView])
+
+  const selectedDomain = useMemo(
+    () => eligibleDomains.find(d => d.id === selectedDomainId) ?? null,
+    [eligibleDomains, selectedDomainId],
+  )
+
+  useEffect(() => {
+    if (selectedDomain && !title) {
+      setTitle(selectedDomain.name)
+    }
+  }, [selectedDomain, title])
+
+  const draftPayload = useMemo(() => ({
+    template,
+    lang: pageLang,
+    title: title.trim(),
+    message: message.trim(),
+    email: email.trim(),
+    phone: phone.trim(),
+  }), [template, pageLang, title, message, email, phone])
+
+  const handleGeneratePreview = useCallback(async () => {
+    if (!selectedDomainId) return
+    setPreviewing(true)
+    setActionError(null)
+    try {
+      const res = await apiPost<{ html: string; hash: string }>(
+        `/api/domains/${selectedDomainId}/site-publisher/preview`,
+        draftPayload,
+      )
+      setPreviewHtml(res.html)
+    } catch (err) {
+      setActionError(parseApiError(err, copy.common.saveFailed).message)
+    } finally {
+      setPreviewing(false)
+    }
+  }, [selectedDomainId, draftPayload, copy.common.saveFailed])
+
+  const handlePublish = async () => {
+    if (!selectedDomainId || !publisherView) return
+    setPublishing(true)
+    setActionError(null)
+    try {
+      const updated = await apiPost<SitePublisherView>(
+        `/api/domains/${selectedDomainId}/site-publisher/publish`,
+        {
+          expectedRevision: publisherView.revision,
+          draft: draftPayload,
+        },
+      )
+      setPublisherView(updated)
+      pushToast({ title: copy.sitePublisher.publishedToast, description: selectedDomain?.name, tone: 'ok' })
+    } catch (err) {
+      const parsed = parseApiError(err, copy.common.saveFailed)
+      setActionError(parsed.message)
+      pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  const handleRollback = async () => {
+    if (!selectedDomainId || !publisherView) return
+    const updated = await apiPost<SitePublisherView>(
+      `/api/domains/${selectedDomainId}/site-publisher/rollback`,
+      { expectedRevision: publisherView.revision },
+    )
+    setPublisherView(updated)
+    pushToast({ title: copy.sitePublisher.rolledBackToast, description: selectedDomain?.name, tone: 'ok' })
+  }
+
+  const recoveryLabel = useCallback((status: SitePublisherView['recovery']['status']): string => {
+    switch (status) {
+      case 'none':
+        return copy.sitePublisher.recoveryNone
+      case 'prepared':
+        return copy.sitePublisher.recoveryPrepared
+      case 'published':
+        return copy.sitePublisher.recoveryPublished
+      case 'restored':
+        return copy.sitePublisher.recoveryRestored
+    }
+  }, [copy.sitePublisher])
+
+  const templateLabel = useCallback((id: SitePublisherTemplateId): string => {
+    switch (id) {
+      case 'coming-soon':
+        return copy.sitePublisher.tplComingSoon
+      case 'maintenance':
+        return copy.sitePublisher.tplMaintenance
+      case 'business-card':
+        return copy.sitePublisher.tplBusinessCard
+    }
+  }, [copy.sitePublisher])
+
+  const preflightKey = `${selectedDomainId}|${template}|${pageLang}|${title}|${message}|${email}|${phone}`
+  const runPreflight = useCallback(async () => {
+    if (!selectedDomainId || !publisherView?.capabilities.canPublish) {
+      return { ok: false, message: t('wizard.preflightWarning') }
+    }
+    if (!title.trim() || !message.trim()) {
+      return { ok: false, message: t('wizard.preflightWarning') }
+    }
+    return { ok: true, message: t('wizard.preflightPassed') }
+  }, [selectedDomainId, publisherView?.capabilities.canPublish, title, message, t])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              void loadDomains()
+              if (selectedDomainId) void loadPublisherView(selectedDomainId)
+            },
+          },
+          {
+            id: 'rollback',
+            label: copy.sitePublisher.restoreBackup,
+            icon: <RotateCcw className="size-4" />,
+            disabled: !publisherView?.capabilities.canRollback,
+            onSelect: () => setRollbackOpen(true),
+          },
+        ]}
+      />
+
+      {loadError ? (
+        <ErrorState
+          message={loadError}
+          onRetry={() => {
+            void loadDomains()
+          }}
+        />
+      ) : loading && !workspace ? (
+        <Skeleton heightClass="h-96" />
+      ) : eligibleDomains.length === 0 ? (
+        <Card>
+          <EmptyState
+            title={t('states.emptyDefaultTitle')}
+            description={copy.sitePublisher.noEligibleDomains}
+          />
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          {actionError && <ErrorState message={actionError} />}
+
+          <Wizard
+            preflightKey={preflightKey}
+            onPreflight={runPreflight}
+            submitLabel={copy.sitePublisher.publishNow}
+            submitting={publishing}
+            onSubmit={handlePublish}
+            summaryItems={[
+              { label: copy.common.domain, value: selectedDomain ? <Bdi>{selectedDomain.name}</Bdi> : '—' },
+              { label: copy.sitePublisher.templateLabel, value: templateLabel(template) },
+              { label: copy.sitePublisher.pageLanguage, value: pageLang === 'ar' ? copy.sitePublisher.langAr : copy.sitePublisher.langEn },
+              { label: copy.sitePublisher.recoveryStatus, value: publisherView ? recoveryLabel(publisherView.recovery.status) : '—' },
+            ]}
+            dryRunPlan={[
+              copy.sitePublisher.dryRunArchive,
+              copy.sitePublisher.dryRunWriteIndex,
+            ]}
+            steps={[
+              {
+                id: 'site',
+                title: copy.sitePublisher.stepSite,
+                validate: () => Boolean(selectedDomainId && publisherView),
+                content: (
+                  <div className="space-y-4">
+                    <Field label={copy.common.selectDomain} required>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={selectedDomainId}
+                          onValueChange={setSelectedDomainId}
+                          options={eligibleDomains.map(d => ({ value: d.id, label: d.name }))}
+                        />
+                      )}
+                    </Field>
+
+                    {viewLoading ? (
+                      <Skeleton heightClass="h-32" />
+                    ) : publisherView ? (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-control border border-line bg-subtle p-4">
+                          <div>
+                            <div className="text-[12px] leading-[18px] text-muted">{copy.sitePublisher.docRootPath}</div>
+                            <div className="mt-1 font-mono text-[13px] text-text break-all">
+                              <Bdi>{publisherView.context.path}</Bdi>
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[12px] leading-[18px] text-muted">{copy.sitePublisher.recoveryStatus}</div>
+                            <div className="mt-1">
+                              <StatusBadge
+                                tone={publisherView.recovery.status === 'published' ? 'ok' : 'neutral'}
+                                label={recoveryLabel(publisherView.recovery.status)}
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[12px] leading-[18px] text-muted">{copy.sitePublisher.backupCreated}</div>
+                            <div className="mt-1 text-[13px] text-text-2" data-ds-ts={publisherView.recovery.createdAt ? 'true' : undefined}>
+                              {publisherView.recovery.createdAt ? <Bdi>{formatDateTime(publisherView.recovery.createdAt, locale)}</Bdi> : '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="text-[13px] leading-[20px] font-semibold text-text">
+                            {copy.sitePublisher.indexFilesTitle}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            {publisherView.files.map(file => (
+                              <div key={file.name} className="rounded-control border border-line bg-surface p-3 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-[13px] font-medium text-text"><Bdi>{file.name}</Bdi></span>
+                                  <StatusBadge
+                                    tone={file.exists ? 'info' : 'neutral'}
+                                    label={file.exists ? copy.sitePublisher.filePresent : copy.sitePublisher.fileMissing}
+                                  />
+                                </div>
+                                <div className="text-[12px] leading-[18px] text-muted tabular-nums">
+                                  {file.exists ? formatBytes(file.sizeBytes, locale) : '—'}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {publisherView.capabilities.canRollback && (
+                          <div>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              leadingIcon={<RotateCcw className="size-4" />}
+                              onClick={() => setRollbackOpen(true)}
+                            >
+                              {copy.sitePublisher.restoreBackup}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ),
+              },
+              {
+                id: 'template',
+                title: copy.sitePublisher.stepTemplate,
+                validate: () => Boolean(title.trim() && message.trim()),
+                content: (
+                  <div className="ds-form">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <Field label={copy.sitePublisher.templateLabel} required>
+                        {({ id }) => (
+                          <Select
+                            id={id}
+                            value={template}
+                            onValueChange={v => setTemplate(v as SitePublisherTemplateId)}
+                            options={[
+                              { value: 'coming-soon', label: copy.sitePublisher.tplComingSoon },
+                              { value: 'maintenance', label: copy.sitePublisher.tplMaintenance },
+                              { value: 'business-card', label: copy.sitePublisher.tplBusinessCard },
+                            ]}
+                          />
+                        )}
+                      </Field>
+                      <Field label={copy.sitePublisher.pageLanguage} required>
+                        {({ id }) => (
+                          <Select
+                            id={id}
+                            value={pageLang}
+                            onValueChange={v => setPageLang(v as 'en' | 'ar')}
+                            options={[
+                              { value: 'en', label: copy.sitePublisher.langEn },
+                              { value: 'ar', label: copy.sitePublisher.langAr },
+                            ]}
+                          />
+                        )}
+                      </Field>
+                    </div>
+
+                    <Field label={copy.sitePublisher.pageTitle} required>
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          value={title}
+                          onChange={e => setTitle(e.target.value)}
+                          maxLength={120}
+                        />
+                      )}
+                    </Field>
+
+                    <TextareaField
+                      label={copy.sitePublisher.pageMessage}
+                      required
+                      value={message}
+                      onChange={setMessage}
+                      rows={4}
+                      maxLength={2000}
+                    />
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <Field label={copy.sitePublisher.contactEmail}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="email"
+                            value={email}
+                            onChange={e => setEmail(e.target.value)}
+                            maxLength={254}
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                      <Field label={copy.sitePublisher.contactPhone}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="tel"
+                            value={phone}
+                            onChange={e => setPhone(e.target.value)}
+                            maxLength={40}
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                id: 'preview',
+                title: copy.sitePublisher.stepPreview,
+                content: (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[14px] leading-[22px] text-text-2">
+                        {copy.sitePublisher.previewEmpty}
+                      </span>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        leadingIcon={<Eye className="size-4" />}
+                        loading={previewing}
+                        onClick={() => {
+                          void handleGeneratePreview()
+                        }}
+                      >
+                        {copy.sitePublisher.generatePreview}
+                      </Button>
+                    </div>
+
+                    {previewHtml && (
+                      <iframe
+                        title={copy.sitePublisher.previewTitle}
+                        sandbox=""
+                        referrerPolicy="no-referrer"
+                        srcDoc={previewHtml}
+                        className="w-full min-h-[320px] rounded-control border border-line bg-surface"
+                      />
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={rollbackOpen}
+        onOpenChange={setRollbackOpen}
+        title={copy.sitePublisher.restoreTitle}
+        description={copy.sitePublisher.restoreDesc}
+        targetLabel={selectedDomain?.name}
+        confirmLabel={copy.sitePublisher.restoreBackup}
+        onConfirm={handleRollback}
+      />
+    </div>
+  )
+}

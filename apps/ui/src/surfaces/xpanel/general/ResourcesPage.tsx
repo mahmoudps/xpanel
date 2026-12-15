@@ -1,0 +1,625 @@
+import { FolderSearch, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
+import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
+import { apiGet } from '../../../lib/api-client.ts'
+import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import {
+  bi,
+  buildBreadcrumbs,
+  computeQuotaPercent,
+  extractErrorMessage,
+  formatLimitValue,
+  formatMibLimit,
+  QuotaMeter,
+  type AccountHomePayload,
+  type AccountUsageObservation,
+  type PlanCaps,
+  type PlanResources,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+interface LiveResourcesSnapshot {
+  readonly observedAt: string
+  readonly state: 'read' | 'unavailable'
+  readonly account: {
+    readonly username: string
+    readonly primaryDomain: string
+    readonly configuredSlice: string
+  }
+  readonly plan: {
+    readonly name: string
+    readonly resources: PlanResources
+    readonly caps: PlanCaps
+  } | null
+  readonly usage: AccountUsageObservation | null
+  readonly counts: {
+    readonly addonDomains: number
+    readonly mailboxes: number
+    readonly mariadbDatabases: number
+  }
+}
+
+interface FolderUsageRow {
+  readonly path: string
+  readonly sizeBytes: number
+  readonly sharePercent: number
+  readonly itemCount: number
+}
+
+interface FolderUsageResponse {
+  readonly observedAt: string
+  readonly state: 'read' | 'unavailable'
+  readonly totalBytes: number | null
+  readonly truncated: boolean
+  readonly folders: readonly FolderUsageRow[]
+}
+
+interface ResourceTableRow {
+  readonly id: string
+  readonly group: string
+  readonly name: string
+  readonly planLimit: string
+  readonly currentReading: string
+  readonly readState: 'verified' | 'host-gated' | 'unavailable'
+}
+
+export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
+  const { locale, t, tPage, tSection } = useI18n()
+
+  const [home, setHome] = useState<AccountHomePayload | null>(null)
+  const [live, setLive] = useState<LiveResourcesSnapshot | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+
+  const [folders, setFolders] = useState<FolderUsageResponse | null>(null)
+  const [foldersLoading, setFoldersLoading] = useState(false)
+  const [foldersError, setFoldersError] = useState<string | null>(null)
+  const [activeTab, setActiveTab] = useState('meters')
+
+  const pageTitle = tPage(surface, page.id, page.name)
+  const sectionTitle = tSection(surface, section.id, section.name)
+  const breadcrumbs = useMemo(
+    () => buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route),
+    [surface, sectionTitle, pageTitle, page.route],
+  )
+
+  const loadResources = useCallback(async (isRefresh = false, signal?: AbortSignal) => {
+    if (isRefresh) setRefreshing(true)
+    else setLoading(true)
+    setError(null)
+    try {
+      const [homeRes, liveRes] = await Promise.all([
+        apiGet<AccountHomePayload>('/api/account/home', { signal }),
+        apiGet<LiveResourcesSnapshot>('/api/account/resources/live', { signal }).catch(() => null),
+      ])
+      if (signal?.aborted) return
+      setHome(homeRes)
+      setLive(liveRes)
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      setError(extractErrorMessage(err, locale))
+    } finally {
+      if (!signal?.aborted) {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    }
+  }, [locale])
+
+  const loadFolders = useCallback(async () => {
+    setFoldersLoading(true)
+    setFoldersError(null)
+    try {
+      const res = await apiGet<FolderUsageResponse>('/api/account/resources/folders')
+      setFolders(res)
+    } catch (err) {
+      setFoldersError(extractErrorMessage(err, locale).message)
+    } finally {
+      setFoldersLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadResources(false, controller.signal)
+    return () => controller.abort()
+  }, [loadResources])
+
+  useEffect(() => {
+    if (activeTab === 'folders' && folders === null && !foldersLoading && !foldersError) {
+      void loadFolders()
+    }
+  }, [activeTab, folders, foldersError, foldersLoading, loadFolders])
+
+  const planResources = live?.plan?.resources ?? home?.plan.resources
+  const planCaps = live?.plan?.caps ?? home?.plan.caps
+  const usage = live?.usage ?? home?.usage ?? null
+
+  const addonCount = live?.counts.addonDomains ?? (home?.domains.filter(d => d.kind === 'addon').length ?? 0)
+  const mailboxCount = live?.counts.mailboxes ?? (home?.serviceUsers.filter(u => u.services.email).length ?? 0)
+  const dbCount = live?.counts.mariadbDatabases ?? (home?.databases.filter(db => db.engine === 'mariadb' && db.trashedAt === null).length ?? 0)
+
+  const diskLimitBytes = typeof planResources?.diskMb === 'number' ? planResources.diskMb * 1024 * 1024 : undefined
+  const memoryLimitBytes = typeof planResources?.memoryMb === 'number' ? planResources.memoryMb * 1024 * 1024 : undefined
+  const bandwidthLimitBytes = typeof planResources?.bandwidthMbMonth === 'number' ? planResources.bandwidthMbMonth * 1024 * 1024 : undefined
+
+  const stats = useMemo<StatItem[]>(() => {
+    const diskBytes = usage?.diskBytes
+    const memBytes = usage?.memoryBytes
+    const procs = usage?.processCount
+
+    return [
+      {
+        id: 'cpu',
+        label: bi(locale, 'CPU cap', 'حد المعالج'),
+        value: formatLimitValue(planResources?.cpuPercent, locale, '%'),
+        helper: bi(locale, 'Configured slice cap', 'الحد المُهيأ للشريحة'),
+        badge: {
+          tone: live?.state === 'read' ? 'info' : 'neutral',
+          label: live?.state === 'read' ? t('states.verified') : t('states.hostGated'),
+        },
+      },
+      {
+        id: 'memory',
+        label: bi(locale, 'Memory', 'الذاكرة'),
+        value: typeof memBytes === 'number' ? formatBytes(memBytes, locale) : t('common.unavailable'),
+        helper: (
+          <span>
+            {bi(locale, 'Cap', 'الحد')}: {formatMibLimit(planResources?.memoryMb, locale)}
+          </span>
+        ),
+        badge: typeof memBytes === 'number'
+          ? { tone: 'ok', label: t('states.verified') }
+          : { tone: 'neutral', label: t('states.hostGated') },
+      },
+      {
+        id: 'disk',
+        label: bi(locale, 'Disk usage', 'استخدام القرص'),
+        value: typeof diskBytes === 'number' ? formatBytes(diskBytes, locale) : t('common.unavailable'),
+        helper: (
+          <span>
+            {bi(locale, 'Quota', 'الحصة')}: {formatMibLimit(planResources?.diskMb, locale)}
+          </span>
+        ),
+        badge: typeof diskBytes === 'number'
+          ? { tone: 'ok', label: t('states.verified') }
+          : { tone: 'neutral', label: t('states.hostGated') },
+      },
+      {
+        id: 'processes',
+        label: bi(locale, 'Processes', 'العمليات'),
+        value: typeof procs === 'number' ? formatNumber(procs, locale) : t('common.unavailable'),
+        helper: (
+          <span>
+            {bi(locale, 'Max', 'الأقصى')}: {formatLimitValue(planResources?.maxProcesses, locale)}
+          </span>
+        ),
+        badge: typeof procs === 'number'
+          ? { tone: 'ok', label: t('states.verified') }
+          : { tone: 'neutral', label: t('states.hostGated') },
+      },
+    ]
+  }, [live?.state, locale, planResources, t, usage])
+
+  const limitRows = useMemo<ResourceTableRow[]>(() => {
+    const sliceGroup = bi(locale, 'Cgroup & slice limits', 'حدود الشريحة والموارد')
+    const capGroup = bi(locale, 'Account capacities', 'سعات الحساب')
+
+    const mState = (measured: boolean): 'verified' | 'host-gated' => (measured ? 'verified' : 'host-gated')
+    const bwUsed = usage?.bandwidthMonth?.totalBytes
+
+    return [
+      {
+        id: 'disk',
+        group: sliceGroup,
+        name: bi(locale, 'Disk space', 'مساحة القرص'),
+        planLimit: formatMibLimit(planResources?.diskMb, locale),
+        currentReading: typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable'),
+        readState: mState(typeof usage?.diskBytes === 'number'),
+      },
+      {
+        id: 'bandwidth',
+        group: sliceGroup,
+        name: bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري'),
+        planLimit: formatMibLimit(planResources?.bandwidthMbMonth, locale),
+        currentReading: typeof bwUsed === 'number' ? formatBytes(bwUsed, locale) : bi(locale, 'Unmeasured', 'غير مقاس'),
+        readState: typeof bwUsed === 'number' ? 'verified' : 'host-gated',
+      },
+      {
+        id: 'memory',
+        group: sliceGroup,
+        name: bi(locale, 'Memory', 'الذاكرة'),
+        planLimit: formatMibLimit(planResources?.memoryMb, locale),
+        currentReading: typeof usage?.memoryBytes === 'number' ? formatBytes(usage.memoryBytes, locale) : t('common.unavailable'),
+        readState: mState(typeof usage?.memoryBytes === 'number'),
+      },
+      {
+        id: 'processes',
+        group: sliceGroup,
+        name: bi(locale, 'Processes', 'العمليات'),
+        planLimit: formatLimitValue(planResources?.maxProcesses, locale),
+        currentReading: typeof usage?.processCount === 'number' ? formatNumber(usage.processCount, locale) : t('common.unavailable'),
+        readState: mState(typeof usage?.processCount === 'number'),
+      },
+      {
+        id: 'cpu',
+        group: sliceGroup,
+        name: bi(locale, 'CPU quota', 'حصة المعالج'),
+        planLimit: formatLimitValue(planResources?.cpuPercent, locale, '%'),
+        currentReading: bi(locale, 'Configured on slice', 'مُهيأ على الشريحة'),
+        readState: 'host-gated',
+      },
+      {
+        id: 'io-read',
+        group: sliceGroup,
+        name: bi(locale, 'Disk read cap', 'حد القراءة من القرص'),
+        planLimit: typeof planResources?.ioReadBps === 'number'
+          ? formatRate(planResources.ioReadBps, locale)
+          : formatLimitValue(planResources?.ioReadBps, locale),
+        currentReading: usage?.ioEnforced === true
+          ? bi(locale, 'Enforced', 'مُطبّق')
+          : usage?.ioEnforced === false
+            ? bi(locale, 'Mismatch', 'غير متطابق')
+            : t('common.pending'),
+        readState: usage?.ioEnforced === true ? 'verified' : 'host-gated',
+      },
+      {
+        id: 'io-write',
+        group: sliceGroup,
+        name: bi(locale, 'Disk write cap', 'حد الكتابة على القرص'),
+        planLimit: typeof planResources?.ioWriteBps === 'number'
+          ? formatRate(planResources.ioWriteBps, locale)
+          : formatLimitValue(planResources?.ioWriteBps, locale),
+        currentReading: usage?.ioEnforced === true
+          ? bi(locale, 'Enforced', 'مُطبّق')
+          : usage?.ioEnforced === false
+            ? bi(locale, 'Mismatch', 'غير متطابق')
+            : t('common.pending'),
+        readState: usage?.ioEnforced === true ? 'verified' : 'host-gated',
+      },
+      {
+        id: 'addon-domains',
+        group: capGroup,
+        name: bi(locale, 'Addon domains', 'النطاقات الإضافية'),
+        planLimit: formatLimitValue(planCaps?.addonDomains, locale),
+        currentReading: formatNumber(addonCount, locale),
+        readState: 'verified',
+      },
+      {
+        id: 'mailboxes',
+        group: capGroup,
+        name: bi(locale, 'Mailboxes', 'صناديق البريد'),
+        planLimit: formatLimitValue(planCaps?.mailboxes, locale),
+        currentReading: formatNumber(mailboxCount, locale),
+        readState: 'verified',
+      },
+      {
+        id: 'databases',
+        group: capGroup,
+        name: bi(locale, 'MariaDB databases', 'قواعد بيانات MariaDB'),
+        planLimit: formatLimitValue(planCaps?.databases, locale),
+        currentReading: formatNumber(dbCount, locale),
+        readState: 'verified',
+      },
+    ]
+  }, [addonCount, dbCount, locale, mailboxCount, planCaps, planResources, t, usage])
+
+  const limitColumns = useMemo<DataTableColumn<ResourceTableRow>[]>(() => [
+    {
+      id: 'name',
+      header: bi(locale, 'Resource', 'المورد'),
+      sortValue: row => row.name,
+      mobileRole: 'primary',
+      cell: row => (
+        <div>
+          <span className="font-medium text-text">{row.name}</span>
+          <p className="m-0 text-[12px] leading-[18px] text-muted">{row.group}</p>
+        </div>
+      ),
+    },
+    {
+      id: 'planLimit',
+      header: bi(locale, 'Plan limit', 'حد الخطة'),
+      sortValue: row => row.planLimit,
+      mobileRole: 'secondary',
+      cell: row => (
+        <span className="font-mono text-[13px] leading-[20px] tabular-nums">
+          <Bdi>{row.planLimit}</Bdi>
+        </span>
+      ),
+    },
+    {
+      id: 'currentReading',
+      header: bi(locale, 'Current reading', 'القراءة الحالية'),
+      sortValue: row => row.currentReading,
+      mobileRole: 'metric',
+      cell: row => (
+        <span className="font-mono text-[13px] leading-[20px] font-semibold text-text tabular-nums">
+          <Bdi>{row.currentReading}</Bdi>
+        </span>
+      ),
+    },
+    {
+      id: 'state',
+      header: bi(locale, 'Reading state', 'حالة القراءة'),
+      cell: row => <LiveReadState state={row.readState} />,
+    },
+  ], [locale])
+
+  const folderColumns = useMemo<DataTableColumn<FolderUsageRow>[]>(() => [
+    {
+      id: 'path',
+      header: bi(locale, 'Folder path', 'مسار المجلد'),
+      sortValue: row => row.path,
+      mobileRole: 'primary',
+      cell: row => (
+        <span className="font-mono text-[13px] leading-[20px] text-text">
+          <Bdi>{row.path}</Bdi>
+        </span>
+      ),
+    },
+    {
+      id: 'items',
+      header: bi(locale, 'Items', 'العناصر'),
+      numeric: true,
+      sortValue: row => row.itemCount,
+      mobileRole: 'secondary',
+      cell: row => <span className="tabular-nums">{formatNumber(row.itemCount, locale)}</span>,
+    },
+    {
+      id: 'size',
+      header: bi(locale, 'Size', 'الحجم'),
+      numeric: true,
+      sortValue: row => row.sizeBytes,
+      mobileRole: 'metric',
+      cell: row => <span className="font-semibold tabular-nums"><Bdi>{formatBytes(row.sizeBytes, locale)}</Bdi></span>,
+    },
+    {
+      id: 'share',
+      header: bi(locale, 'Share', 'النسبة'),
+      numeric: true,
+      sortValue: row => row.sharePercent,
+      cell: row => <span className="tabular-nums">{formatPercent(row.sharePercent, locale, 1)}</span>,
+    },
+  ], [locale])
+
+  const headerCapability = live?.state === 'read' ? 'verified' : live?.state === 'unavailable' ? 'host-gated' : home?.usage ? 'verified' : 'host-gated'
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={home || live ? <LiveReadState state={headerCapability} /> : undefined}
+        primaryAction={{
+          label: refreshing ? bi(locale, 'Refreshing...', 'جارٍ التحديث...') : t('common.refresh'),
+          icon: <RefreshCw className="size-4" aria-hidden="true" />,
+          disabled: refreshing || loading,
+          onClick: () => { void loadResources(true) },
+        }}
+      />
+
+      {loading && !home && !live ? (
+        <div className="space-y-6" aria-busy="true">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+            <Skeleton heightClass="h-28" />
+          </div>
+          <TableSkeleton rows={6} columns={4} />
+        </div>
+      ) : error && !home ? (
+        <ErrorState
+          message={error.message}
+          unknownOutcome={error.unknownOutcome}
+          onRetry={() => { void loadResources(false) }}
+        />
+      ) : (
+        <>
+          <StatStrip items={stats} />
+
+          <Tabs
+            value={activeTab}
+            onValueChange={setActiveTab}
+            items={[
+              {
+                value: 'meters',
+                label: bi(locale, 'Live meters & slice', 'المؤشرات الحية والشريحة'),
+                content: (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <div className="lg:col-span-8">
+                      <Card>
+                        <CardHeader
+                          title={bi(locale, 'Quota meters', 'مؤشرات الحصص')}
+                          subtitle={live?.plan?.name ?? home?.plan.name}
+                          actions={<LiveReadState state={usage ? 'verified' : 'host-gated'} />}
+                        />
+                        <CardBody className="space-y-5">
+                          <QuotaMeter
+                            label={bi(locale, 'Disk space', 'مساحة القرص')}
+                            usedLabel={typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable')}
+                            limitLabel={formatMibLimit(planResources?.diskMb, locale)}
+                            percent={computeQuotaPercent(usage?.diskBytes, diskLimitBytes)}
+                            locale={locale}
+                            badge={<LiveReadState state={typeof usage?.diskBytes === 'number' ? 'verified' : 'host-gated'} />}
+                          />
+                          <QuotaMeter
+                            label={bi(locale, 'Memory', 'الذاكرة')}
+                            usedLabel={typeof usage?.memoryBytes === 'number' ? formatBytes(usage.memoryBytes, locale) : t('common.unavailable')}
+                            limitLabel={formatMibLimit(planResources?.memoryMb, locale)}
+                            percent={computeQuotaPercent(usage?.memoryBytes, memoryLimitBytes)}
+                            locale={locale}
+                            badge={<LiveReadState state={typeof usage?.memoryBytes === 'number' ? 'verified' : 'host-gated'} />}
+                          />
+                          <QuotaMeter
+                            label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
+                            usedLabel={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
+                            limitLabel={formatMibLimit(planResources?.bandwidthMbMonth, locale)}
+                            percent={computeQuotaPercent(usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
+                            locale={locale}
+                            badge={<LiveReadState state={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? 'verified' : 'host-gated'} />}
+                          />
+                          <QuotaMeter
+                            label={bi(locale, 'Processes', 'العمليات')}
+                            usedLabel={typeof usage?.processCount === 'number' ? formatNumber(usage.processCount, locale) : t('common.unavailable')}
+                            limitLabel={formatLimitValue(planResources?.maxProcesses, locale)}
+                            percent={computeQuotaPercent(usage?.processCount, planResources?.maxProcesses)}
+                            locale={locale}
+                            badge={<LiveReadState state={typeof usage?.processCount === 'number' ? 'verified' : 'host-gated'} />}
+                          />
+                          <QuotaMeter
+                            label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
+                            usedLabel={formatNumber(addonCount, locale)}
+                            limitLabel={formatLimitValue(planCaps?.addonDomains, locale)}
+                            percent={computeQuotaPercent(addonCount, planCaps?.addonDomains)}
+                            locale={locale}
+                          />
+                          <QuotaMeter
+                            label={bi(locale, 'Mailboxes', 'صناديق البريد')}
+                            usedLabel={formatNumber(mailboxCount, locale)}
+                            limitLabel={formatLimitValue(planCaps?.mailboxes, locale)}
+                            percent={computeQuotaPercent(mailboxCount, planCaps?.mailboxes)}
+                            locale={locale}
+                          />
+                          <QuotaMeter
+                            label={bi(locale, 'MariaDB databases', 'قواعد بيانات MariaDB')}
+                            usedLabel={formatNumber(dbCount, locale)}
+                            limitLabel={formatLimitValue(planCaps?.databases, locale)}
+                            percent={computeQuotaPercent(dbCount, planCaps?.databases)}
+                            locale={locale}
+                          />
+                        </CardBody>
+                      </Card>
+                    </div>
+
+                    <div className="lg:col-span-4 space-y-6">
+                      <Card>
+                        <CardHeader title={bi(locale, 'Isolation & telemetry', 'العزل والقياس')} />
+                        <CardBody>
+                          <dl className="grid grid-cols-1 gap-4 m-0">
+                            <div>
+                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Configured cgroup slice', 'شريحة cgroup المهيأة')}</dt>
+                              <dd className="m-0 mt-1 text-[14px] leading-[22px] font-mono text-text">
+                                <Bdi>{live?.account.configuredSlice ?? (home ? `xpanel-${home.account.uid}.slice` : '—')}</Bdi>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Default PHP', 'إصدار PHP الافتراضي')}</dt>
+                              <dd className="m-0 mt-1 text-[14px] leading-[22px] font-mono text-text">
+                                <Bdi>{usage?.phpVersion ?? t('common.unavailable')}</Bdi>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'IO cap enforcement', 'فرض حدود الإدخال/الإخراج')}</dt>
+                              <dd className="m-0 mt-1">
+                                <StatusBadge
+                                  tone={usage?.ioEnforced === true ? 'ok' : usage?.ioEnforced === false ? 'warn' : 'neutral'}
+                                  label={
+                                    usage?.ioEnforced === true
+                                      ? bi(locale, 'Verified', 'موثق')
+                                      : usage?.ioEnforced === false
+                                        ? bi(locale, 'Mismatch', 'غير متطابق')
+                                        : t('common.pending')
+                                  }
+                                />
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Observed at', 'وقت القراءة')}</dt>
+                              <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
+                                {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
+                              </dd>
+                            </div>
+                          </dl>
+                        </CardBody>
+                      </Card>
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                value: 'limits',
+                label: bi(locale, 'Plan limits table', 'جدول حدود الخطة'),
+                content: (
+                  <DataTable
+                    rows={limitRows}
+                    columns={limitColumns}
+                    getRowId={row => row.id}
+                    getRowLabel={row => row.name}
+                    searchable
+                    searchPlaceholder={bi(locale, 'Filter resources...', 'تصفية الموارد...')}
+                    searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.group.toLowerCase().includes(q)}
+                    pageSize={25}
+                  />
+                ),
+              },
+              {
+                value: 'folders',
+                label: bi(locale, 'Disk usage by folder', 'استخدام القرص حسب المجلد'),
+                content: (
+                  <div className="space-y-4">
+                    {foldersLoading ? (
+                      <TableSkeleton rows={5} columns={4} />
+                    ) : foldersError ? (
+                      <ErrorState message={foldersError} onRetry={() => { void loadFolders() }} />
+                    ) : (
+                      <DataTable
+                        rows={folders?.folders ?? []}
+                        columns={folderColumns}
+                        getRowId={row => row.path}
+                        getRowLabel={row => row.path}
+                        searchable
+                        searchPlaceholder={bi(locale, 'Filter folders...', 'تصفية المجلدات...')}
+                        searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
+                        pageSize={25}
+                        toolbarExtra={
+                          <div className="flex flex-wrap items-center gap-2">
+                            {folders?.totalBytes !== null && folders?.totalBytes !== undefined && (
+                              <span className="text-[13px] leading-[20px] text-text-2 tabular-nums">
+                                {bi(locale, 'Total', 'الإجمالي')}: <Bdi>{formatBytes(folders.totalBytes, locale)}</Bdi>
+                              </span>
+                            )}
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              leadingIcon={<FolderSearch className="size-4" aria-hidden="true" />}
+                              onClick={() => { void loadFolders() }}
+                              disabled={foldersLoading}
+                            >
+                              {bi(locale, 'Scan folders', 'فحص المجلدات')}
+                            </Button>
+                            <Link to="/files/manager" className="ds-btn ds-btn--ghost ds-btn--sm">
+                              {bi(locale, 'File manager', 'مدير الملفات')}
+                            </Link>
+                          </div>
+                        }
+                        emptyTitle={bi(locale, 'No folder breakdown available', 'لا تتوفر بيانات المجلدات')}
+                        emptyDescription={bi(locale, 'Run a folder scan to inspect disk usage inside your home directory.', 'شغّل فحص المجلدات لمعرفة توزيع المساحة في مجلدك الرئيسي.')}
+                      />
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </>
+      )}
+    </div>
+  )
+}
+
+export default ResourcesPage

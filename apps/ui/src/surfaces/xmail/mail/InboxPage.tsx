@@ -1,0 +1,1843 @@
+import {
+  Archive,
+  ChevronRight,
+  Download,
+  FileText,
+  Folder,
+  FolderInput,
+  Forward,
+  Image as ImageIcon,
+  Inbox,
+  Mail,
+  Paperclip,
+  PenSquare,
+  Reply,
+  ReplyAll,
+  RotateCcw,
+  RotateCw,
+  Search,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useLocation, useNavigate } from 'react-router'
+import {
+  ActionMenu,
+  type ActionMenuItem,
+  Bdi,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  PageHeader,
+  Skeleton,
+  StatusBadge,
+  useToast,
+} from '../../../components/index.ts'
+import { ApiError } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { liveWsClient } from '../../../lib/ws-client.ts'
+import {
+  formatMailBytes,
+  formatMailCount,
+  formatMailTimestamp,
+  mailFolderLabel,
+  mailText,
+  STANDARD_MAIL_FOLDERS,
+} from './i18n-mail.ts'
+import {
+  deleteMessage,
+  emptySpecialFolder,
+  fetchAttachmentManifest,
+  fetchFolderMessages,
+  fetchImapFolders,
+  fetchMessageDetail,
+  fetchWebmailContext,
+  isUncertainApiError,
+  moveMessage,
+  readSearchMessage,
+  reportSpamOrHam,
+  searchMailbox,
+  sendMailMessage,
+  updateMessageFlag,
+} from './mail-api.ts'
+import type {
+  AttachmentManifestItem,
+  MailFolderCount,
+  MailFolderView,
+  MailMessageDetail,
+  MailMessageSummary,
+  WebmailContextPayload,
+  WorkspacePageProps,
+} from './types.ts'
+
+type MailListFilter = 'all' | 'unread' | 'starred' | 'attachments'
+
+const PAGE_LIMIT = 25
+
+function resolveFolderFromLocation(pathname: string, search: string): string {
+  const params = new URLSearchParams(search)
+  const queryFolder = params.get('folder')?.trim()
+  if (queryFolder) return queryFolder
+  if (pathname === '/mail/sent') return 'Sent'
+  if (pathname === '/mail/drafts') return 'Drafts'
+  if (pathname === '/mail/trash') return 'Trash'
+  return 'INBOX'
+}
+
+function folderIconFor(folder: string) {
+  switch (folder.toLowerCase()) {
+    case 'inbox':
+      return <Inbox className="size-4 shrink-0" aria-hidden="true" />
+    case 'sent':
+      return <Send className="size-4 shrink-0" aria-hidden="true" />
+    case 'drafts':
+      return <FileText className="size-4 shrink-0" aria-hidden="true" />
+    case 'junk':
+    case 'spam':
+      return <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
+    case 'trash':
+      return <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+    case 'archive':
+      return <Archive className="size-4 shrink-0" aria-hidden="true" />
+    default:
+      return <Folder className="size-4 shrink-0" aria-hidden="true" />
+  }
+}
+
+function senderInitials(fromName?: string, fromAddr?: string): string {
+  const source = (fromName || fromAddr || '?').trim()
+  const parts = source.split(/\s+/).filter(Boolean)
+  if (parts.length >= 2) {
+    return `${parts[0]?.charAt(0) ?? ''}${parts[1]?.charAt(0) ?? ''}`.toUpperCase()
+  }
+  return source.slice(0, 2).toUpperCase() || '?'
+}
+
+export function InboxPage({ surface, page }: WorkspacePageProps) {
+  const { locale, t, tPage } = useI18n()
+  const { mailbox: authMailbox, me } = useAuth()
+  const { pushToast } = useToast()
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  const pageTitle = tPage(surface, page.id, page.name)
+  const activeFolder = resolveFolderFromLocation(location.pathname, location.search)
+  const initialQuery = new URLSearchParams(location.search).get('q') ?? ''
+  const initialUidParam = new URLSearchParams(location.search).get('uid')
+
+  const [contextData, setContextData] = useState<WebmailContextPayload | null>(null)
+  const [imapFolders, setImapFolders] = useState<readonly MailFolderView[]>([])
+
+  const [messages, setMessages] = useState<readonly MailMessageSummary[]>([])
+  const [totalMessages, setTotalMessages] = useState<number>(0)
+  const [hasMore, setHasMore] = useState<boolean>(false)
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
+  const [canMove, setCanMove] = useState<boolean>(false)
+  const [canFlag, setCanFlag] = useState<boolean>(false)
+
+  const [listLoading, setListLoading] = useState<boolean>(true)
+  const [loadingOlder, setLoadingOlder] = useState<boolean>(false)
+  const [listError, setListError] = useState<{ message: string; uncertain: boolean } | null>(null)
+
+  const [filterMode, setFilterMode] = useState<MailListFilter>('all')
+  const [searchInput, setSearchInput] = useState<string>(initialQuery)
+  const [serverSearchState, setServerSearchState] = useState<{
+    active: boolean
+    query: string
+    uidValidity: number
+    totalMatches: number
+    nextCursor: string | null
+  } | null>(null)
+
+  const [selectedUids, setSelectedUids] = useState<ReadonlySet<number>>(() => new Set())
+  const [activeUid, setActiveUid] = useState<number | null>(() => {
+    if (initialUidParam && /^[1-9]\d*$/.test(initialUidParam)) return Number(initialUidParam)
+    return null
+  })
+  const [activeMessage, setActiveMessage] = useState<MailMessageDetail | null>(null)
+  const [readerLoading, setReaderLoading] = useState<boolean>(false)
+  const [readerError, setReaderError] = useState<string | null>(null)
+
+  const [attachments, setAttachments] = useState<readonly AttachmentManifestItem[] | null>(null)
+  const [attachmentsLoading, setAttachmentsLoading] = useState<boolean>(false)
+  const [attachmentsError, setAttachmentsError] = useState<string | null>(null)
+
+  const [actionBusy, setActionBusy] = useState<boolean>(false)
+  const [uncertainOutcome, setUncertainOutcome] = useState<boolean>(false)
+
+  const [quickReplyText, setQuickReplyText] = useState<string>('')
+  const [quickReplySending, setQuickReplySending] = useState<boolean>(false)
+
+  const [confirmPermanentDelete, setConfirmPermanentDelete] = useState<
+    | { kind: 'single'; uid: number; uidValidity: number; subject: string }
+    | { kind: 'bulk'; targets: readonly { uid: number; uidValidity: number }[] }
+    | { kind: 'empty'; folder: 'Trash' | 'Junk' }
+    | null
+  >(null)
+
+  const listGenerationRef = useRef(0)
+  const readGenerationRef = useRef(0)
+  const timeZone = me?.personalPreferences?.timeZone ?? null
+  const activeMailbox = contextData?.mailbox || authMailbox || ''
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [ctx, foldersRes] = await Promise.all([
+        fetchWebmailContext(locale).catch(() => null),
+        fetchImapFolders().catch(() => null),
+      ])
+      if (ctx) setContextData(ctx)
+      if (foldersRes) setImapFolders(foldersRes.folders)
+    } catch {
+      // Metadata failure is surfaced truthfully by primary data calls.
+    }
+  }, [locale])
+
+  const openMessageByUid = useCallback(
+    async (
+      uid: number,
+      folder: string,
+      options?: { allowRemoteImages?: boolean; searchUidValidity?: number },
+    ) => {
+      const token = ++readGenerationRef.current
+      setActiveUid(uid)
+      setReaderLoading(true)
+      setReaderError(null)
+      setAttachments(null)
+      setAttachmentsError(null)
+      setQuickReplyText('')
+
+      try {
+        let detail: MailMessageDetail
+        if (options?.searchUidValidity !== undefined && !options.allowRemoteImages) {
+          const searchRes = await readSearchMessage({
+            uid,
+            folder,
+            uidValidity: options.searchUidValidity,
+          })
+          detail = { ...searchRes.message, uidValidity: searchRes.context.uidValidity, uidValidityObserved: true }
+        } else {
+          const res = await fetchMessageDetail(uid, folder, options?.allowRemoteImages === true)
+          detail = res.message
+        }
+        if (token !== readGenerationRef.current) return
+        setActiveMessage(detail)
+        setMessages(prev =>
+          prev.map(item => (item.uid === uid ? { ...item, unread: detail.unread, flagged: detail.flagged } : item)),
+        )
+
+        if (detail.attachments && detail.attachments.length > 0 && detail.uidValidityObserved && detail.uidValidity) {
+          setAttachmentsLoading(true)
+          fetchAttachmentManifest(uid, folder, detail.uidValidity)
+            .then((manifest) => {
+              if (token !== readGenerationRef.current) return
+              setAttachments(manifest.attachments)
+            })
+            .catch(() => {
+              if (token !== readGenerationRef.current) return
+              setAttachmentsError(mailText(locale, 'attachmentExpired'))
+            })
+            .finally(() => {
+              if (token === readGenerationRef.current) setAttachmentsLoading(false)
+            })
+        }
+      } catch (err) {
+        if (token !== readGenerationRef.current) return
+        const msg = err instanceof Error ? err.message : t('states.errorDefaultBody')
+        setReaderError(msg)
+      } finally {
+        if (token === readGenerationRef.current) setReaderLoading(false)
+      }
+    },
+    [locale, t],
+  )
+
+  const loadFolder = useCallback(
+    async (folder: string, preserveSelection = false) => {
+      const token = ++listGenerationRef.current
+      setListLoading(true)
+      setListError(null)
+      setServerSearchState(null)
+      if (!preserveSelection) {
+        setSelectedUids(new Set())
+      }
+
+      try {
+        const res = await fetchFolderMessages(folder, 0, PAGE_LIMIT)
+        if (token !== listGenerationRef.current) return
+        const messagesList = Array.isArray(res.messages) ? res.messages : []
+        setMessages(messagesList)
+        setTotalMessages(res.total ?? messagesList.length)
+        setHasMore(res.hasMore === true)
+        setNextOffset(res.nextOffset ?? null)
+        setCanMove(res.capabilities?.move === true)
+        setCanFlag(res.capabilities?.flag === true)
+
+        const targetUid =
+          preserveSelection && activeUid && messagesList.some(m => m.uid === activeUid)
+            ? activeUid
+            : messagesList[0]?.uid ?? null
+
+        if (targetUid !== null) {
+          void openMessageByUid(targetUid, folder)
+        } else {
+          setActiveUid(null)
+          setActiveMessage(null)
+        }
+      } catch (err) {
+        if (token !== listGenerationRef.current) return
+        const uncertain = isUncertainApiError(err)
+        const msg =
+          err instanceof ApiError && err.status === 503
+            ? mailText(locale, 'handoffMailUnavailable')
+            : err instanceof Error
+              ? err.message
+              : t('states.errorDefaultBody')
+        setListError({ message: msg, uncertain })
+      } finally {
+        if (token === listGenerationRef.current) setListLoading(false)
+      }
+    },
+    [activeUid, locale, openMessageByUid, t],
+  )
+
+  const runServerSearch = useCallback(
+    async (queryText: string, folder: string, cursor?: string | null) => {
+      const q = queryText.trim()
+      if (!q) {
+        void loadFolder(folder)
+        return
+      }
+      const token = ++listGenerationRef.current
+      if (!cursor) {
+        setListLoading(true)
+        setSelectedUids(new Set())
+      } else {
+        setLoadingOlder(true)
+      }
+      setListError(null)
+
+      try {
+        const res = await searchMailbox({
+          query: q,
+          folder,
+          limit: PAGE_LIMIT,
+          cursor,
+        })
+        if (token !== listGenerationRef.current) return
+        const withValidity = res.messages.map(m => ({
+          ...m,
+          uidValidity: res.context.uidValidity,
+          uidValidityObserved: true,
+        }))
+        setMessages(prev => (cursor ? [...prev, ...withValidity] : withValidity))
+        setTotalMessages(res.page.totalMatches)
+        setHasMore(res.page.nextCursor !== null)
+        setNextOffset(null)
+        setServerSearchState({
+          active: true,
+          query: res.context.query,
+          uidValidity: res.context.uidValidity,
+          totalMatches: res.page.totalMatches,
+          nextCursor: res.page.nextCursor,
+        })
+        if (!cursor) {
+          const first = withValidity[0]
+          if (first) {
+            void openMessageByUid(first.uid, folder, { searchUidValidity: res.context.uidValidity })
+          } else {
+            setActiveUid(null)
+            setActiveMessage(null)
+          }
+        }
+      } catch (err) {
+        if (token !== listGenerationRef.current) return
+        const msg = err instanceof Error ? err.message : t('states.errorDefaultBody')
+        setListError({ message: msg, uncertain: isUncertainApiError(err) })
+      } finally {
+        if (token === listGenerationRef.current) {
+          setListLoading(false)
+          setLoadingOlder(false)
+        }
+      }
+    },
+    [loadFolder, openMessageByUid, t],
+  )
+
+  useEffect(() => {
+    void loadMeta()
+    if (initialQuery.trim()) {
+      void runServerSearch(initialQuery, activeFolder)
+    } else {
+      void loadFolder(activeFolder)
+    }
+    // Run on folder route change only; initialQuery handled on initial mount or explicit search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFolder])
+
+  useEffect(() => {
+    let timer: number | undefined
+    const unsub = liveWsClient.subscribe((event) => {
+      if (event.type.startsWith('mail.') || event.type.startsWith('webmail.')) {
+        if (actionBusy || listLoading || uncertainOutcome || serverSearchState?.active) return
+        window.clearTimeout(timer)
+        timer = window.setTimeout(() => {
+          void loadMeta()
+          void loadFolder(activeFolder, true)
+        }, 400)
+      }
+    })
+    return () => {
+      window.clearTimeout(timer)
+      unsub()
+    }
+  }, [actionBusy, activeFolder, listLoading, loadFolder, loadMeta, serverSearchState?.active, uncertainOutcome])
+
+  const selectFolder = (folder: string) => {
+    setSearchInput('')
+    setFilterMode('all')
+    navigate(`/mail/inbox?folder=${encodeURIComponent(folder)}`)
+  }
+
+  const handleLoadOlder = async () => {
+    if (loadingOlder || !hasMore) return
+    if (serverSearchState?.active && serverSearchState.nextCursor) {
+      await runServerSearch(serverSearchState.query, activeFolder, serverSearchState.nextCursor)
+      return
+    }
+    if (nextOffset === null) return
+    setLoadingOlder(true)
+    try {
+      const res = await fetchFolderMessages(activeFolder, nextOffset, PAGE_LIMIT)
+      const incoming = Array.isArray(res.messages) ? res.messages : []
+      setMessages((prev) => {
+        const seen = new Set(prev.map(m => m.uid))
+        return [...prev, ...incoming.filter(m => !seen.has(m.uid))]
+      })
+      setTotalMessages(res.total ?? totalMessages)
+      setHasMore(res.hasMore === true)
+      setNextOffset(res.nextOffset ?? null)
+    } catch (err) {
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: 'bad',
+      })
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  const folderEntries = useMemo(() => {
+    const countMap = new Map<string, MailFolderCount>()
+    for (const row of contextData?.folderCounts ?? []) {
+      countMap.set(row.folder, row)
+    }
+    for (const row of imapFolders) {
+      if (!countMap.has(row.folder) && row.messages !== null && row.unseen !== null) {
+        countMap.set(row.folder, { folder: row.folder, total: row.messages, unread: row.unseen })
+      }
+    }
+
+    const standardSet = new Set<string>(STANDARD_MAIL_FOLDERS)
+    const systemList = STANDARD_MAIL_FOLDERS.map(name => ({
+      folder: name,
+      label: mailFolderLabel(name, locale),
+      unread: countMap.get(name)?.unread ?? null,
+      total: countMap.get(name)?.total ?? null,
+    }))
+
+    const customNames = new Set<string>()
+    for (const row of imapFolders) {
+      if (row.selectable && !standardSet.has(row.folder)) {
+        customNames.add(row.folder)
+      }
+    }
+    for (const row of contextData?.folderCounts ?? []) {
+      if (!standardSet.has(row.folder)) {
+        customNames.add(row.folder)
+      }
+    }
+    if (!standardSet.has(activeFolder)) {
+      customNames.add(activeFolder)
+    }
+
+    const customList = [...customNames]
+      .sort((a, b) => a.localeCompare(b, locale))
+      .map(name => ({
+        folder: name,
+        label: name,
+        unread: countMap.get(name)?.unread ?? null,
+        total: countMap.get(name)?.total ?? null,
+      }))
+
+    return { systemList, customList, allTargetFolders: [...systemList, ...customList] }
+  }, [activeFolder, contextData?.folderCounts, imapFolders, locale])
+
+  const visibleMessages = useMemo(() => {
+    const localQuery = serverSearchState?.active ? '' : searchInput.trim().toLowerCase()
+    return messages.filter((msg) => {
+      if (filterMode === 'unread' && !msg.unread) return false
+      if (filterMode === 'starred' && msg.flagged !== true) return false
+      if (filterMode === 'attachments' && !(msg.attachments && msg.attachments.length > 0)) return false
+      if (localQuery) {
+        const hay = `${msg.fromName ?? ''} ${msg.from} ${msg.subject} ${msg.preview ?? ''}`.toLowerCase()
+        if (!hay.includes(localQuery)) return false
+      }
+      return true
+    })
+  }, [filterMode, messages, searchInput, serverSearchState?.active])
+
+  const cappedVisibleMessages = useMemo(() => visibleMessages.slice(0, PAGE_LIMIT), [visibleMessages])
+
+  const allVisibleSelected =
+    cappedVisibleMessages.length > 0 && cappedVisibleMessages.every(m => selectedUids.has(m.uid))
+
+  const toggleSelectAll = (checked: boolean) => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev)
+      for (const msg of cappedVisibleMessages) {
+        if (checked) next.add(msg.uid)
+        else next.delete(msg.uid)
+      }
+      return next
+    })
+  }
+
+  const toggleSelectOne = (uid: number, checked: boolean) => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(uid)
+      else next.delete(uid)
+      return next
+    })
+  }
+
+  const handleToggleStar = async (msg: MailMessageSummary) => {
+    if (actionBusy || uncertainOutcome || !canFlag) return
+    if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    const nextFlagged = !(msg.flagged === true)
+    setActionBusy(true)
+    try {
+      await updateMessageFlag(msg.uid, activeFolder, msg.uidValidity, nextFlagged)
+      setMessages(prev => prev.map(item => (item.uid === msg.uid ? { ...item, flagged: nextFlagged } : item)))
+      setActiveMessage(prev => (prev && prev.uid === msg.uid ? { ...prev, flagged: nextFlagged } : prev))
+      pushToast({ title: mailText(locale, 'flagUpdated'), tone: 'ok' })
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleMoveSingle = async (msg: MailMessageSummary, targetFolder: string) => {
+    if (actionBusy || uncertainOutcome || !canMove || targetFolder === activeFolder) return
+    if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    setActionBusy(true)
+    try {
+      const res = await moveMessage(msg.uid, activeFolder, targetFolder, msg.uidValidity)
+      if (res.unknownOutcome || res.verificationRequired) {
+        setUncertainOutcome(true)
+        pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
+        return
+      }
+      const movedUid = res.uid
+      const movedValidity = res.uidValidity
+      const fromFolder = activeFolder
+      const targetLabel = mailFolderLabel(targetFolder, locale)
+      await Promise.all([loadMeta(), loadFolder(activeFolder)])
+      pushToast({
+        title: mailText(locale, 'moveSuccessTitle'),
+        description: mailText(locale, 'moveSuccessDesc', { folder: targetLabel }),
+        tone: 'ok',
+        onUndo:
+          res.destinationUidKnown && typeof movedUid === 'number' && typeof movedValidity === 'number'
+            ? async () => {
+                await moveMessage(movedUid, targetFolder, fromFolder, movedValidity)
+                await Promise.all([loadMeta(), loadFolder(fromFolder)])
+              }
+            : undefined,
+      })
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleReportJunkSingle = async (msg: MailMessageSummary) => {
+    if (actionBusy || uncertainOutcome) return
+    if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    const destination: 'Junk' | 'INBOX' = activeFolder === 'Junk' ? 'INBOX' : 'Junk'
+    setActionBusy(true)
+    try {
+      const res = await reportSpamOrHam(msg.uid, activeFolder, destination, msg.uidValidity)
+      if (res.unknownOutcome || res.verificationRequired) {
+        setUncertainOutcome(true)
+      }
+      await Promise.all([loadMeta(), loadFolder(activeFolder)])
+      pushToast({
+        title: destination === 'Junk' ? mailText(locale, 'reportSuccessJunk') : mailText(locale, 'reportSuccessHam'),
+        tone: 'ok',
+      })
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleDeleteSingle = async (msg: MailMessageSummary) => {
+    if (actionBusy || uncertainOutcome) return
+    if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    if (activeFolder === 'Trash') {
+      setConfirmPermanentDelete({
+        kind: 'single',
+        uid: msg.uid,
+        uidValidity: msg.uidValidity,
+        subject: msg.subject || mailText(locale, 'noSubject'),
+      })
+      return
+    }
+    await handleMoveSingle(msg, 'Trash')
+  }
+
+  const handleBulkMove = async (targetFolder: string) => {
+    if (actionBusy || uncertainOutcome || selectedUids.size === 0) return
+    const targets = messages
+      .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
+      .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
+    if (targets.length === 0) {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    setActionBusy(true)
+    try {
+      for (const item of targets) {
+        await moveMessage(item.uid, activeFolder, targetFolder, item.uidValidity)
+      }
+      setSelectedUids(new Set())
+      await Promise.all([loadMeta(), loadFolder(activeFolder)])
+      pushToast({
+        title: mailText(locale, 'moveBulkSuccess', {
+          count: formatMailCount(targets.length, locale),
+          folder: mailFolderLabel(targetFolder, locale),
+        }),
+        tone: 'ok',
+      })
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleBulkReportJunk = async () => {
+    if (actionBusy || uncertainOutcome || selectedUids.size === 0) return
+    const targets = messages
+      .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
+      .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
+    if (targets.length === 0) {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    const destination: 'Junk' | 'INBOX' = activeFolder === 'Junk' ? 'INBOX' : 'Junk'
+    setActionBusy(true)
+    try {
+      for (const item of targets) {
+        await reportSpamOrHam(item.uid, activeFolder, destination, item.uidValidity)
+      }
+      setSelectedUids(new Set())
+      await Promise.all([loadMeta(), loadFolder(activeFolder)])
+      pushToast({
+        title: destination === 'Junk' ? mailText(locale, 'reportSuccessJunk') : mailText(locale, 'reportSuccessHam'),
+        tone: 'ok',
+      })
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleBulkDelete = () => {
+    const targets = messages
+      .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
+      .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
+    if (targets.length === 0) {
+      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      return
+    }
+    if (activeFolder === 'Trash') {
+      setConfirmPermanentDelete({ kind: 'bulk', targets })
+      return
+    }
+    void handleBulkMove('Trash')
+  }
+
+  const handleConfirmAction = async () => {
+    if (!confirmPermanentDelete) return
+    setActionBusy(true)
+    try {
+      if (confirmPermanentDelete.kind === 'single') {
+        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity, true)
+        await Promise.all([loadMeta(), loadFolder(activeFolder)])
+        pushToast({ title: mailText(locale, 'trashBulkSuccess', { count: '1' }), tone: 'ok' })
+      } else if (confirmPermanentDelete.kind === 'bulk') {
+        for (const item of confirmPermanentDelete.targets) {
+          await deleteMessage(item.uid, 'Trash', item.uidValidity, true)
+        }
+        setSelectedUids(new Set())
+        await Promise.all([loadMeta(), loadFolder(activeFolder)])
+        pushToast({
+          title: mailText(locale, 'trashBulkSuccess', {
+            count: formatMailCount(confirmPermanentDelete.targets.length, locale),
+          }),
+          tone: 'ok',
+        })
+      } else {
+        const deleted = await emptySpecialFolder(confirmPermanentDelete.folder)
+        setSelectedUids(new Set())
+        await Promise.all([loadMeta(), loadFolder(activeFolder)])
+        pushToast({
+          title: mailText(locale, 'trashBulkSuccess', { count: formatMailCount(deleted, locale) }),
+          tone: 'ok',
+        })
+      }
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      throw err
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleQuickReply = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!activeMessage || quickReplySending || !quickReplyText.trim()) return
+    const rawSubject = activeMessage.subject.trim()
+    const replySubject = /^re:/i.test(rawSubject) ? rawSubject : `Re: ${rawSubject || mailText(locale, 'noSubject')}`
+    setQuickReplySending(true)
+    try {
+      const res = await sendMailMessage({
+        to: activeMessage.from,
+        cc: '',
+        bcc: '',
+        subject: replySubject,
+        text: quickReplyText,
+      })
+      setQuickReplyText('')
+      pushToast({
+        title: res.savedToSent ? mailText(locale, 'replySentSaved') : mailText(locale, 'replySentNoCopy'),
+        tone: 'ok',
+      })
+    } catch (err) {
+      if (isUncertainApiError(err)) setUncertainOutcome(true)
+      pushToast({
+        title: t('states.errorDefaultTitle'),
+        description: err instanceof Error ? err.message : undefined,
+        tone: isUncertainApiError(err) ? 'warn' : 'bad',
+      })
+    } finally {
+      setQuickReplySending(false)
+    }
+  }
+
+  const quotaInfo = useMemo(() => {
+    const usedMb = contextData?.quotaUsedMb
+    const limitMb = contextData?.quotaLimitMb
+    if (usedMb === null || usedMb === undefined) {
+      return { text: mailText(locale, 'quotaUnknown'), pct: null }
+    }
+    const usedBytes = contextData?.quotaUsedBytes ?? usedMb * 1024 * 1024
+    const usedLabel = formatMailBytes(usedBytes, locale)
+    if (limitMb === 'unlimited' || limitMb === null || limitMb === undefined) {
+      return { text: `${usedLabel} · ${mailText(locale, 'quotaUnlimited')}`, pct: null }
+    }
+    const limitBytes = limitMb * 1024 * 1024
+    const pct = limitBytes > 0 ? Math.min(100, Math.round((usedBytes / limitBytes) * 100)) : 0
+    return {
+      text: mailText(locale, 'quotaUsedOf', { used: usedLabel, limit: formatMailBytes(limitBytes, locale) }),
+      pct,
+    }
+  }, [contextData, locale])
+
+  const secondaryHeaderActions = useMemo(() => {
+    const items: ActionMenuItem[] = [
+      {
+        id: 'refresh',
+        label: mailText(locale, 'refresh'),
+        icon: <RotateCw className="size-4" />,
+        onSelect: () => {
+          setUncertainOutcome(false)
+          void loadMeta()
+          if (serverSearchState?.active) void runServerSearch(serverSearchState.query, activeFolder)
+          else void loadFolder(activeFolder, true)
+        },
+      },
+      {
+        id: 'folders',
+        label: mailText(locale, 'manageFolders'),
+        icon: <Folder className="size-4" />,
+        onSelect: () => {
+          void navigate('/mail/folders')
+        },
+      },
+    ]
+    if (activeFolder === 'Trash' || activeFolder === 'Junk') {
+      items.push({
+        id: 'empty-special',
+        label: activeFolder === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk'),
+        icon: <Trash2 className="size-4" />,
+        destructive: true,
+        onSelect: () => setConfirmPermanentDelete({ kind: 'empty', folder: activeFolder }),
+      })
+    }
+    return items
+  }, [activeFolder, loadFolder, loadMeta, locale, navigate, runServerSearch, serverSearchState])
+
+  const activeFolderUnread =
+    folderEntries.allTargetFolders.find(item => item.folder === activeFolder)?.unread ?? null
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={[{ label: pageTitle }]}
+        statusPill={
+          activeMailbox ? (
+            <StatusBadge
+              tone={uncertainOutcome ? 'warn' : 'ok'}
+              label={activeMailbox}
+            />
+          ) : undefined
+        }
+        primaryAction={{
+          label: mailText(locale, 'compose'),
+          icon: <PenSquare className="size-4" />,
+          onClick: () => {
+            void navigate('/mail/compose')
+          },
+        }}
+        secondaryActions={secondaryHeaderActions}
+      />
+
+      {uncertainOutcome && (
+        <ErrorState
+          unknownOutcome
+          message={t('states.unknownOutcomeBody')}
+          onRetry={() => {
+            setUncertainOutcome(false)
+            void loadMeta()
+            void loadFolder(activeFolder, true)
+          }}
+        />
+      )}
+
+      {/* 3-Pane xMail Workbench */}
+      <div className="rounded-card border border-line bg-surface shadow-[var(--shadow)] overflow-hidden">
+        {/* Mobile folder switcher */}
+        <div className="lg:hidden border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2">
+          <label htmlFor="xmail-mobile-folder" className="text-[13px] leading-[20px] font-medium text-text-2">
+            {mailText(locale, 'folders')}
+          </label>
+          <select
+            id="xmail-mobile-folder"
+            value={activeFolder}
+            onChange={(e) => selectFolder(e.target.value)}
+            className="ds-input flex-1 min-w-[160px]"
+          >
+            {folderEntries.allTargetFolders.map(item => (
+              <option key={item.folder} value={item.folder}>
+                {item.label}
+                {item.unread && item.unread > 0 ? ` (${formatMailCount(item.unread, locale)})` : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-[216px_minmax(0,360px)_minmax(0,1fr)] xl:grid-cols-[224px_minmax(0,390px)_minmax(0,1fr)] min-h-[560px]">
+          {/* Pane 1: Folders Sidebar */}
+          <aside
+            aria-label={mailText(locale, 'folders')}
+            className="hidden lg:flex flex-col border-e border-line bg-subtle p-3 gap-4"
+          >
+            <div>
+              <h2 className="m-0 px-2 pb-2 text-[12px] leading-[18px] font-semibold uppercase tracking-wide text-muted">
+                {mailText(locale, 'systemFolders')}
+              </h2>
+              <ul className="m-0 p-0 list-none space-y-1">
+                {folderEntries.systemList.map((item) => {
+                  const isActive = activeFolder === item.folder
+                  return (
+                    <li key={item.folder}>
+                      <button
+                        type="button"
+                        onClick={() => selectFolder(item.folder)}
+                        aria-current={isActive ? 'true' : undefined}
+                        className={`w-full flex items-center justify-between gap-2 min-h-[36px] px-2.5 py-1.5 rounded-control text-[14px] leading-[22px] text-start cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-accent-soft text-accent font-semibold'
+                            : 'text-text-2 hover:bg-surface hover:text-text'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          {folderIconFor(item.folder)}
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.unread !== null && item.unread > 0 ? (
+                          <span className="rounded-pill bg-accent-fill text-on-accent px-2 py-0.5 text-[11px] leading-[16px] font-semibold tabular-nums">
+                            <Bdi>{formatMailCount(item.unread, locale)}</Bdi>
+                          </span>
+                        ) : item.total !== null && item.total > 0 ? (
+                          <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+                            <Bdi>{formatMailCount(item.total, locale)}</Bdi>
+                          </span>
+                        ) : null}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+
+            {folderEntries.customList.length > 0 && (
+              <div className="border-t border-line pt-3">
+                <h2 className="m-0 px-2 pb-2 text-[12px] leading-[18px] font-semibold uppercase tracking-wide text-muted">
+                  {mailText(locale, 'customFolders')}
+                </h2>
+                <ul className="m-0 p-0 list-none space-y-1">
+                  {folderEntries.customList.map((item) => {
+                    const isActive = activeFolder === item.folder
+                    return (
+                      <li key={item.folder}>
+                        <button
+                          type="button"
+                          onClick={() => selectFolder(item.folder)}
+                          aria-current={isActive ? 'true' : undefined}
+                          className={`w-full flex items-center justify-between gap-2 min-h-[36px] px-2.5 py-1.5 rounded-control text-[14px] leading-[22px] text-start cursor-pointer transition-colors ${
+                            isActive
+                              ? 'bg-accent-soft text-accent font-semibold'
+                              : 'text-text-2 hover:bg-surface hover:text-text'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            {folderIconFor(item.folder)}
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.unread !== null && item.unread > 0 && (
+                            <span className="rounded-pill bg-accent-fill text-on-accent px-2 py-0.5 text-[11px] leading-[16px] font-semibold tabular-nums">
+                              <Bdi>{formatMailCount(item.unread, locale)}</Bdi>
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )}
+
+            <div className="mt-auto border-t border-line pt-3 space-y-2 px-2">
+              <div className="flex items-center justify-between gap-2 text-[12px] leading-[18px]">
+                <span className="font-semibold text-text-2">{mailText(locale, 'quota')}</span>
+              </div>
+              <p className="m-0 text-[12px] leading-[18px] text-muted tabular-nums">
+                <Bdi>{quotaInfo.text}</Bdi>
+              </p>
+              {quotaInfo.pct !== null && (
+                <progress
+                  value={quotaInfo.pct}
+                  max={100}
+                  aria-label={mailText(locale, 'quota')}
+                  className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
+                />
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start px-0"
+                onClick={() => void navigate('/mail/folders')}
+              >
+                {mailText(locale, 'manageFolders')}
+              </Button>
+            </div>
+          </aside>
+
+          {/* Pane 2: Message List */}
+          <section
+            aria-label={mailFolderLabel(activeFolder, locale)}
+            className="flex flex-col border-b lg:border-b-0 lg:border-e border-line min-w-0"
+          >
+            {/* List Toolbar */}
+            <div className="p-3 border-b border-line space-y-2 bg-surface">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={(e) => toggleSelectAll(e.target.checked)}
+                      aria-label={mailText(locale, 'selectAllMessages')}
+                      className="size-4 accent-accent cursor-pointer"
+                    />
+                  </label>
+                  <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text truncate">
+                    {mailFolderLabel(activeFolder, locale)}
+                  </h2>
+                  {activeFolderUnread !== null && activeFolderUnread > 0 && (
+                    <StatusBadge
+                      tone="info"
+                      label={mailText(locale, 'unreadCount', { count: formatMailCount(activeFolderUnread, locale) })}
+                    />
+                  )}
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label={mailText(locale, 'refresh')}
+                  disabled={listLoading || actionBusy}
+                  onClick={() => {
+                    if (serverSearchState?.active) void runServerSearch(serverSearchState.query, activeFolder)
+                    else void loadFolder(activeFolder, true)
+                  }}
+                >
+                  <RotateCw className={`size-4 ${listLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                </Button>
+              </div>
+
+              <form
+                role="search"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void runServerSearch(searchInput, activeFolder)
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative flex-1 min-w-0">
+                  <Search
+                    className="pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 size-4 text-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder={mailText(locale, 'searchPlaceholder')}
+                    aria-label={mailText(locale, 'searchPlaceholder')}
+                    className="ds-input ps-9 pe-9"
+                  />
+                  {searchInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput('')
+                        if (serverSearchState?.active) void loadFolder(activeFolder)
+                      }}
+                      aria-label={mailText(locale, 'clearSearch')}
+                      className="absolute inset-e-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-control text-muted hover:text-text cursor-pointer"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
+                  aria-label={mailText(locale, 'searchSubmit')}
+                  disabled={listLoading || !searchInput.trim()}
+                >
+                  <Search className="size-4" aria-hidden="true" />
+                </Button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('common.filter')}>
+                {(
+                  [
+                    ['all', mailText(locale, 'filterAll')],
+                    ['unread', mailText(locale, 'filterUnread')],
+                    ['starred', mailText(locale, 'filterStarred')],
+                    ['attachments', mailText(locale, 'filterAttachments')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={filterMode === key}
+                    onClick={() => setFilterMode(key)}
+                    className={`min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-pill text-[12px] leading-[18px] font-medium cursor-pointer transition-colors ${
+                      filterMode === key
+                        ? 'bg-accent-soft text-accent font-semibold border border-accent-line'
+                        : 'bg-subtle text-text-2 border border-line hover:text-text'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {serverSearchState?.active && (
+              <div className="px-3 py-2 bg-info-soft border-b border-info-line flex items-center justify-between gap-2 text-[12px] leading-[18px] text-text">
+                <span>
+                  {mailText(locale, 'searchResultsBanner', {
+                    folder: mailFolderLabel(activeFolder, locale),
+                    query: serverSearchState.query,
+                    count: formatMailCount(serverSearchState.totalMatches, locale),
+                  })}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSearchInput('')
+                    void loadFolder(activeFolder)
+                  }}
+                >
+                  {mailText(locale, 'clearSearch')}
+                </Button>
+              </div>
+            )}
+
+            {/* Contextual Bulk Bar — mounted ONLY when >= 1 message is selected */}
+            {selectedUids.size > 0 && (
+              <div
+                data-bulk-bar="true"
+                className="ds-bulk-bar px-3 py-2"
+                role="region"
+                aria-label={t('table.selectedCount', { count: formatMailCount(selectedUids.size, locale) })}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-[12px] leading-[18px] font-semibold text-accent tabular-nums">
+                    {t('table.selectedCount', { count: formatMailCount(selectedUids.size, locale) })}
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={() => setSelectedUids(new Set())}>
+                    {t('table.clearSelection')}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canMove && activeFolder !== 'Archive' && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={actionBusy || uncertainOutcome}
+                      onClick={() => void handleBulkMove('Archive')}
+                    >
+                      {mailFolderLabel('Archive', locale)}
+                    </Button>
+                  )}
+                  {canMove && activeFolder !== 'Trash' && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={actionBusy || uncertainOutcome}
+                      onClick={() => void handleBulkReportJunk()}
+                    >
+                      {activeFolder === 'Junk' ? mailText(locale, 'notJunk') : mailText(locale, 'markJunk')}
+                    </Button>
+                  )}
+                  {canMove && (
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={actionBusy || uncertainOutcome}
+                      onClick={handleBulkDelete}
+                    >
+                      {activeFolder === 'Trash' ? mailText(locale, 'deletePermanently') : t('common.delete')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* List Body */}
+            <div className="flex-1 overflow-y-auto max-h-[620px]">
+              {listLoading ? (
+                <div className="p-4 space-y-3" aria-busy="true">
+                  {Array.from({ length: 6 }, (_, i) => (
+                    <div key={i} className="space-y-2 border-b border-line pb-3">
+                      <Skeleton heightClass="h-4" widthClass="w-3/5" />
+                      <Skeleton heightClass="h-3.5" widthClass="w-4/5" />
+                      <Skeleton heightClass="h-3" widthClass="w-2/3" />
+                    </div>
+                  ))}
+                </div>
+              ) : listError ? (
+                <div className="p-4">
+                  <ErrorState
+                    unknownOutcome={listError.uncertain}
+                    message={listError.message}
+                    onRetry={() => {
+                      if (serverSearchState?.active) void runServerSearch(serverSearchState.query, activeFolder)
+                      else void loadFolder(activeFolder)
+                    }}
+                  />
+                </div>
+              ) : cappedVisibleMessages.length === 0 ? (
+                <EmptyState
+                  title={
+                    messages.length === 0
+                      ? mailText(locale, 'emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })
+                      : mailText(locale, 'emptyFilterTitle')
+                  }
+                  description={
+                    messages.length === 0
+                      ? mailText(locale, 'emptyFolderBody')
+                      : mailText(locale, 'emptyFilterBody')
+                  }
+                  action={
+                    messages.length > 0 ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setFilterMode('all')
+                          setSearchInput('')
+                        }}
+                      >
+                        {t('common.clearAll')}
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <ul className="m-0 p-0 list-none divide-y divide-line" aria-label={mailFolderLabel(activeFolder, locale)}>
+                  {cappedVisibleMessages.map((msg) => {
+                    const isCurrent = activeUid === msg.uid
+                    const isChecked = selectedUids.has(msg.uid)
+                    const isStarred = msg.flagged === true
+                    const hasAttachments = Boolean(msg.attachments && msg.attachments.length > 0)
+                    const displayName = msg.fromName || msg.from
+                    const displaySubject = msg.subject || mailText(locale, 'noSubject')
+
+                    return (
+                      <li
+                        key={msg.uid}
+                        className={`flex items-stretch gap-1 px-2 py-2 transition-colors ${
+                          isCurrent ? 'bg-accent-soft' : 'bg-surface hover:bg-subtle'
+                        }`}
+                      >
+                        <div className="flex flex-col items-center justify-start pt-1 shrink-0">
+                          <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              data-row-select="true"
+                              checked={isChecked}
+                              onChange={(e) => toggleSelectOne(msg.uid, e.target.checked)}
+                              aria-label={mailText(locale, 'selectMessage', { subject: displaySubject })}
+                              className="size-4 accent-accent cursor-pointer"
+                            />
+                          </label>
+                          {canFlag && (
+                            <button
+                              type="button"
+                              disabled={actionBusy || uncertainOutcome || msg.uidValidityObserved !== true}
+                              onClick={() => void handleToggleStar(msg)}
+                              aria-label={isStarred ? mailText(locale, 'removeStar') : mailText(locale, 'starMessage')}
+                              aria-pressed={isStarred}
+                              className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] rounded-control cursor-pointer disabled:opacity-40 ${
+                                isStarred ? 'text-warn' : 'text-muted hover:text-text'
+                              }`}
+                            >
+                              <Star className={`size-3.5 ${isStarred ? 'fill-current' : ''}`} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openMessageByUid(
+                              msg.uid,
+                              activeFolder,
+                              serverSearchState?.active ? { searchUidValidity: serverSearchState.uidValidity } : undefined,
+                            )
+                          }}
+                          aria-current={isCurrent ? 'true' : undefined}
+                          className="flex-1 min-w-0 text-start px-2 py-1 rounded-control cursor-pointer space-y-0.5 focus-visible:outline-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              {msg.unread && (
+                                <span
+                                  className="size-2 rounded-pill bg-accent-fill shrink-0"
+                                  aria-label={mailText(locale, 'unreadLabel')}
+                                />
+                              )}
+                              <span
+                                className={`truncate text-[14px] leading-[22px] text-text ${
+                                  msg.unread ? 'font-semibold' : 'font-normal'
+                                }`}
+                              >
+                                <Bdi>{displayName}</Bdi>
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 shrink-0 text-[12px] leading-[18px] text-muted tabular-nums">
+                              {hasAttachments && (
+                                <Paperclip className="size-3.5 shrink-0" aria-label={mailText(locale, 'attachmentClip')} />
+                              )}
+                              <span data-ds-ts="true"><Bdi>{formatMailTimestamp(msg.receivedAt, locale, timeZone)}</Bdi></span>
+                            </span>
+                          </div>
+                          <div
+                            dir="auto"
+                            className={`truncate text-[13px] leading-[20px] ${
+                              msg.unread ? 'font-semibold text-text' : 'font-medium text-text-2'
+                            }`}
+                          >
+                            {displaySubject}
+                          </div>
+                          {msg.preview && (
+                            <div dir="auto" className="truncate text-[12px] leading-[18px] text-muted">
+                              {msg.preview}
+                            </div>
+                          )}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* List Footer */}
+            <div className="mt-auto px-3 py-2 border-t border-line bg-subtle flex items-center justify-between gap-2 text-[12px] leading-[18px] text-muted">
+              <span className="tabular-nums">
+                <Bdi>
+                  {mailText(locale, 'showingRange', {
+                    shown: formatMailCount(cappedVisibleMessages.length, locale),
+                    total: formatMailCount(totalMessages, locale),
+                  })}
+                </Bdi>
+              </span>
+              {hasMore && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={loadingOlder}
+                  onClick={() => void handleLoadOlder()}
+                >
+                  {mailText(locale, 'loadOlder')}
+                </Button>
+              )}
+            </div>
+          </section>
+
+          {/* Pane 3: Message Reader */}
+          <article
+            aria-label={activeMessage?.subject || mailText(locale, 'noSelectionTitle')}
+            className="flex flex-col min-w-0 bg-surface"
+          >
+            {readerLoading ? (
+              <div className="p-6 space-y-4" aria-busy="true">
+                <Skeleton heightClass="h-8" widthClass="w-3/4" />
+                <Skeleton heightClass="h-12" />
+                <Skeleton heightClass="h-48" />
+              </div>
+            ) : readerError ? (
+              <div className="p-6">
+                <ErrorState
+                  message={readerError}
+                  onRetry={() => {
+                    if (activeUid !== null) void openMessageByUid(activeUid, activeFolder)
+                  }}
+                />
+              </div>
+            ) : !activeMessage ? (
+              <div className="flex-1 flex items-center justify-center p-6">
+                <EmptyState
+                  icon={<Mail className="size-5" />}
+                  title={mailText(locale, 'noSelectionTitle')}
+                  description={mailText(locale, 'noSelectionBody')}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col flex-1 min-w-0">
+                {/* Reader Toolbar */}
+                <div
+                  role="toolbar"
+                  aria-label={t('common.actions')}
+                  className="px-4 py-2.5 border-b border-line flex flex-wrap items-center gap-2 bg-subtle"
+                >
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Reply className="size-4 rtl:-scale-x-100" />}
+                    onClick={() => {
+                      void navigate(
+                        `/mail/compose?mode=reply&uid=${activeMessage.uid}&folder=${encodeURIComponent(activeFolder)}`,
+                      )
+                    }}
+                  >
+                    {mailText(locale, 'reply')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<ReplyAll className="size-4 rtl:-scale-x-100" />}
+                    onClick={() => {
+                      void navigate(
+                        `/mail/compose?mode=reply-all&uid=${activeMessage.uid}&folder=${encodeURIComponent(activeFolder)}`,
+                      )
+                    }}
+                  >
+                    {mailText(locale, 'replyAll')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Forward className="size-4 rtl:-scale-x-100" />}
+                    onClick={() => {
+                      void navigate(
+                        `/mail/compose?mode=forward&uid=${activeMessage.uid}&folder=${encodeURIComponent(activeFolder)}`,
+                      )
+                    }}
+                  >
+                    {mailText(locale, 'forward')}
+                  </Button>
+
+                  {canFlag && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
+                      leadingIcon={
+                        <Star
+                          className={`size-4 ${activeMessage.flagged ? 'fill-current text-warn' : ''}`}
+                        />
+                      }
+                      onClick={() => void handleToggleStar(activeMessage)}
+                    >
+                      {activeMessage.flagged ? mailText(locale, 'removeStar') : mailText(locale, 'starMessage')}
+                    </Button>
+                  )}
+
+                  {canMove && (
+                    <ActionMenu
+                      label={mailText(locale, 'move')}
+                      trigger={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          leadingIcon={<FolderInput className="size-4" />}
+                          disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
+                        >
+                          {mailText(locale, 'move')}
+                        </Button>
+                      }
+                      items={folderEntries.allTargetFolders
+                        .filter(item => item.folder !== activeFolder)
+                        .map(item => ({
+                          id: item.folder,
+                          label: item.label,
+                          icon: folderIconFor(item.folder),
+                          onSelect: () => {
+                            void handleMoveSingle(activeMessage, item.folder)
+                          },
+                        }))}
+                    />
+                  )}
+
+                  {canMove && activeFolder !== 'Trash' && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
+                      leadingIcon={
+                        activeFolder === 'Junk' ? (
+                          <ShieldCheck className="size-4" />
+                        ) : (
+                          <ShieldAlert className="size-4" />
+                        )
+                      }
+                      onClick={() => void handleReportJunkSingle(activeMessage)}
+                    >
+                      {activeFolder === 'Junk' ? mailText(locale, 'notJunk') : mailText(locale, 'markJunk')}
+                    </Button>
+                  )}
+
+                  <div className="ms-auto flex items-center gap-2">
+                    {canMove && activeFolder === 'Trash' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
+                        leadingIcon={<RotateCcw className="size-4" />}
+                        onClick={() => void handleMoveSingle(activeMessage, 'INBOX')}
+                      >
+                        {mailText(locale, 'restoreToInbox')}
+                      </Button>
+                    )}
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
+                      leadingIcon={<Trash2 className="size-4" />}
+                      onClick={() => void handleDeleteSingle(activeMessage)}
+                    >
+                      {activeFolder === 'Trash'
+                        ? mailText(locale, 'deletePermanently')
+                        : mailText(locale, 'moveToTrash')}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Headers */}
+                <header className="p-6 border-b border-line space-y-4">
+                  <h2 dir="auto" className="m-0 text-[20px] leading-[26px] font-semibold text-text break-words">
+                    {activeMessage.subject || mailText(locale, 'noSubject')}
+                  </h2>
+
+                  <div className="flex flex-wrap items-start gap-3">
+                    <span
+                      aria-hidden="true"
+                      className="size-10 rounded-pill bg-accent-soft text-accent border border-accent-line flex items-center justify-center text-[13px] font-semibold shrink-0"
+                    >
+                      {senderInitials(activeMessage.fromName, activeMessage.from)}
+                    </span>
+
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        {activeMessage.fromName && (
+                          <span dir="auto" className="text-[14px] leading-[22px] font-semibold text-text">
+                            {activeMessage.fromName}
+                          </span>
+                        )}
+                        <span className="font-mono text-[13px] leading-[20px] text-text-2 break-all">
+                          <Bdi>{`<${activeMessage.from}>`}</Bdi>
+                        </span>
+                      </div>
+
+                      <dl className="m-0 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] leading-[20px]">
+                        <div className="space-y-0.5 min-w-0">
+                          <dt className="text-muted">{mailText(locale, 'to')}</dt>
+                          <dd className="m-0 font-mono text-text-2 break-all">
+                            <Bdi>{activeMessage.to || '—'}</Bdi>
+                          </dd>
+                        </div>
+                        {activeMessage.cc && (
+                          <div className="space-y-0.5 min-w-0">
+                            <dt className="text-muted">{mailText(locale, 'cc')}</dt>
+                            <dd className="m-0 font-mono text-text-2 break-all">
+                              <Bdi>{activeMessage.cc}</Bdi>
+                            </dd>
+                          </div>
+                        )}
+                        <div className="space-y-0.5 min-w-0">
+                          <dt className="text-muted">{mailText(locale, 'received')}</dt>
+                          <dd className="m-0 text-text-2 tabular-nums">
+                            <span data-ds-ts="true">
+                              <Bdi>{formatMailTimestamp(activeMessage.receivedAt, locale, timeZone)}</Bdi>
+                            </span>
+                          </dd>
+                        </div>
+                        <div className="space-y-0.5 min-w-0">
+                          <dt className="text-muted">{mailText(locale, 'size')}</dt>
+                          <dd className="m-0 text-text-2 tabular-nums">
+                            <Bdi>{formatMailBytes(activeMessage.sizeBytes, locale)}</Bdi>
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </div>
+                </header>
+
+                {/* Remote images privacy notice */}
+                {activeMessage.hasRemoteImages && activeMessage.remoteImages === undefined && (
+                  <div
+                    role="note"
+                    className="mx-6 mt-4 rounded-card border border-info-line bg-info-soft px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] leading-[20px] text-text"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <ImageIcon className="size-4 text-info shrink-0" aria-hidden="true" />
+                      <span>{mailText(locale, 'remoteImagesBlocked')}</span>
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        void openMessageByUid(activeMessage.uid, activeFolder, { allowRemoteImages: true })
+                      }}
+                    >
+                      {mailText(locale, 'loadRemoteImages')}
+                    </Button>
+                  </div>
+                )}
+
+                {activeMessage.remoteImages && activeMessage.remoteImages.length > 0 && (
+                  <div className="mx-6 mt-4 flex flex-wrap gap-3">
+                    {activeMessage.remoteImages.map((img, idx) => (
+                      <img
+                        key={`${img.src}-${idx}`}
+                        src={img.src}
+                        alt={img.alt}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="max-w-full max-h-64 rounded-control border border-line"
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {activeMessage.remoteImages && activeMessage.remoteImages.length === 0 && (
+                  <p className="mx-6 mt-4 mb-0 text-[13px] leading-[20px] text-muted" role="status">
+                    {mailText(locale, 'noSafeRemoteImages')}
+                  </p>
+                )}
+
+                {/* Message Plain Text Body */}
+                <div className="p-6 flex-1">
+                  <div
+                    dir="auto"
+                    className="whitespace-pre-wrap break-words text-[14px] leading-[22px] text-text max-w-[72ch]"
+                  >
+                    {activeMessage.body}
+                  </div>
+                </div>
+
+                {/* Attachments */}
+                {((activeMessage.attachments && activeMessage.attachments.length > 0) ||
+                  (attachments && attachments.length > 0)) && (
+                  <section
+                    aria-label={mailText(locale, 'attachmentsHeading')}
+                    className="px-6 pb-6 space-y-3 border-t border-line pt-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                        {attachments
+                          ? mailText(locale, 'attachmentsCountSize', {
+                              count: formatMailCount(attachments.length, locale),
+                              size: formatMailBytes(
+                                attachments.reduce((sum, item) => sum + item.sizeBytes, 0),
+                                locale,
+                              ),
+                            })
+                          : mailText(locale, 'attachmentsHeading')}
+                      </h3>
+                      {activeMessage.uidValidityObserved && activeMessage.uidValidity && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={attachmentsLoading}
+                          onClick={() => {
+                            if (!activeMessage.uidValidity) return
+                            setAttachmentsLoading(true)
+                            setAttachmentsError(null)
+                            fetchAttachmentManifest(activeMessage.uid, activeFolder, activeMessage.uidValidity)
+                              .then(res => setAttachments(res.attachments))
+                              .catch(err => setAttachmentsError(err instanceof Error ? err.message : t('states.errorDefaultBody')))
+                              .finally(() => setAttachmentsLoading(false))
+                          }}
+                        >
+                          {mailText(locale, 'readAttachments')}
+                        </Button>
+                      )}
+                    </div>
+
+                    {attachmentsError && <ErrorState message={attachmentsError} />}
+
+                    {attachments && attachments.length > 0 ? (
+                      <>
+                        <ul className="m-0 p-0 list-none grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {attachments.map((item) => {
+                            const expired = Date.parse(item.expiresAt) <= Date.now()
+                            return (
+                              <li key={item.downloadPath}>
+                                <a
+                                  href={expired ? undefined : item.downloadPath}
+                                  download={item.filename}
+                                  onClick={(e) => {
+                                    if (Date.parse(item.expiresAt) <= Date.now()) {
+                                      e.preventDefault()
+                                      setAttachmentsError(mailText(locale, 'attachmentExpired'))
+                                    }
+                                  }}
+                                  className="ds-btn ds-btn--secondary w-full justify-between px-3 py-2 text-start no-underline"
+                                >
+                                  <span className="inline-flex items-center gap-2 min-w-0">
+                                    <Paperclip className="size-4 text-muted shrink-0" aria-hidden="true" />
+                                    <span className="truncate font-medium text-text">
+                                      <Bdi>{item.filename}</Bdi>
+                                    </span>
+                                  </span>
+                                  <span className="inline-flex items-center gap-2 shrink-0 text-[12px] text-muted tabular-nums">
+                                    <Bdi>{formatMailBytes(item.sizeBytes, locale)}</Bdi>
+                                    <Download className="size-4" aria-hidden="true" />
+                                  </span>
+                                </a>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                        <p className="m-0 text-[12px] leading-[18px] text-muted">
+                          {mailText(locale, 'attachmentDownloadHint')}
+                        </p>
+                      </>
+                    ) : (
+                      !attachmentsLoading &&
+                      activeMessage.attachments && (
+                        <ul className="m-0 p-0 list-none flex flex-wrap gap-2">
+                          {activeMessage.attachments.map((item, idx) => (
+                            <li
+                              key={`${item.name}-${idx}`}
+                              className="inline-flex items-center gap-2 rounded-control border border-line bg-subtle px-3 py-1.5 text-[13px] leading-[20px] text-text-2"
+                            >
+                              <Paperclip className="size-3.5 text-muted shrink-0" aria-hidden="true" />
+                              <Bdi>{item.name}</Bdi>
+                              <span className="text-muted tabular-nums">
+                                <Bdi>{formatMailBytes(item.sizeBytes, locale)}</Bdi>
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )
+                    )}
+                  </section>
+                )}
+
+                {/* Quick Reply */}
+                <section
+                  aria-label={mailText(locale, 'quickReply')}
+                  className="p-6 border-t border-line bg-subtle"
+                >
+                  <form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
+                    <label
+                      htmlFor="xmail-quick-reply-body"
+                      className="block text-[13px] leading-[20px] font-semibold text-text-2"
+                    >
+                      {mailText(locale, 'quickReply')}
+                    </label>
+                    <textarea
+                      id="xmail-quick-reply-body"
+                      rows={3}
+                      dir="auto"
+                      value={quickReplyText}
+                      onChange={(e) => setQuickReplyText(e.target.value)}
+                      placeholder={mailText(locale, 'quickReplyPlaceholder')}
+                      disabled={quickReplySending}
+                      className="ds-input min-h-[84px] py-2"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        trailingIcon={<ChevronRight className="size-4 rtl:-scale-x-100" />}
+                        onClick={() => {
+                          void navigate(
+                            `/mail/compose?mode=reply&uid=${activeMessage.uid}&folder=${encodeURIComponent(activeFolder)}`,
+                          )
+                        }}
+                      >
+                        {mailText(locale, 'openFullEditor')}
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="sm"
+                        loading={quickReplySending}
+                        disabled={quickReplySending || !quickReplyText.trim()}
+                        leadingIcon={<Send className="size-4" />}
+                      >
+                        {quickReplySending ? mailText(locale, 'sendingReply') : mailText(locale, 'sendReply')}
+                      </Button>
+                    </div>
+                  </form>
+                </section>
+              </div>
+            )}
+          </article>
+        </div>
+      </div>
+
+      {/* Confirm Permanent Delete / Empty Folder */}
+      <ConfirmDialog
+        open={confirmPermanentDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmPermanentDelete(null)
+        }}
+        title={
+          confirmPermanentDelete?.kind === 'empty'
+            ? mailText(locale, 'emptyFolderConfirmTitle', {
+                folder: mailFolderLabel(confirmPermanentDelete.folder, locale),
+              })
+            : confirmPermanentDelete?.kind === 'bulk'
+              ? mailText(locale, 'bulkDeleteConfirmTitle', {
+                  count: formatMailCount(confirmPermanentDelete.targets.length, locale),
+                })
+              : mailText(locale, 'deletePermanentConfirmTitle')
+        }
+        description={
+          confirmPermanentDelete?.kind === 'empty'
+            ? mailText(locale, 'emptyFolderConfirmBody', {
+                folder: mailFolderLabel(confirmPermanentDelete.folder, locale),
+              })
+            : confirmPermanentDelete?.kind === 'bulk'
+              ? mailText(locale, 'bulkDeleteConfirmBody')
+              : mailText(locale, 'deletePermanentConfirmBody')
+        }
+        targetLabel={
+          confirmPermanentDelete?.kind === 'single'
+            ? confirmPermanentDelete.subject
+            : confirmPermanentDelete?.kind === 'empty'
+              ? confirmPermanentDelete.folder
+              : undefined
+        }
+        confirmLabel={
+          confirmPermanentDelete?.kind === 'empty'
+            ? confirmPermanentDelete.folder === 'Trash'
+              ? mailText(locale, 'emptyTrash')
+              : mailText(locale, 'emptyJunk')
+            : mailText(locale, 'deletePermanently')
+        }
+        destructive
+        onConfirm={handleConfirmAction}
+      />
+    </div>
+  )
+}

@@ -1,0 +1,479 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { RefreshCw, Save, ShieldCheck } from 'lucide-react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  DataTable,
+  Select,
+  StatusBadge,
+  Switch,
+  Tabs,
+  useToast,
+  type DataTableColumn,
+  type StatusTone,
+} from '../../../components/index.ts'
+import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
+import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
+import type { WorkspacePageProps } from './types.ts'
+
+interface IsolationCheck {
+  readonly id: string
+  readonly state: 'ok' | 'drift' | 'unavailable'
+  readonly expected: string | null
+  readonly observed: string | null
+}
+
+interface IsolationReport {
+  readonly username: string
+  readonly uid: number
+  readonly status: string
+  readonly observedAt: string
+  readonly state: 'ok' | 'drift' | 'unavailable'
+  readonly counts: { readonly ok: number; readonly drift: number; readonly unavailable: number }
+  readonly checks: readonly IsolationCheck[]
+}
+
+interface IsolationResponse {
+  readonly accounts: readonly { readonly username: string; readonly status: string }[]
+  readonly report: IsolationReport | null
+}
+
+interface ShellJailPolicy {
+  readonly privateTmp: boolean
+  readonly hiddenHomes: boolean
+  readonly systemView: boolean
+  readonly exceptions: readonly { readonly username: string; readonly reason: string }[]
+}
+
+interface ShellJailResponse {
+  readonly policy: ShellJailPolicy
+  readonly revision: string
+}
+
+interface CompilerAccessResponse {
+  readonly revision: string
+  readonly policy: { readonly restricted: boolean; readonly accountIds: readonly string[] } | null
+  readonly accounts?: readonly { readonly id: string; readonly username: string; readonly jailedShell: boolean }[]
+}
+
+interface ForkBombResponse {
+  readonly revision: string
+  readonly policy: { readonly enabled: boolean } | null
+}
+
+interface PhpFunctionsResponse {
+  readonly revision: string
+  readonly disabled: readonly string[] | null
+  readonly available: readonly string[]
+}
+
+export function AccountIsolationPage(props: WorkspacePageProps) {
+  const { locale, text, formatNum } = useSecurityText()
+  const { pushToast } = useToast()
+
+  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php'>('inspect')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+
+  const [selectedAccount, setSelectedAccount] = useState<string>('')
+  const [isolation, setIsolation] = useState<IsolationResponse | null>(null)
+  const [jailResp, setJailResp] = useState<ShellJailResponse | null>(null)
+  const [compilerResp, setCompilerResp] = useState<CompilerAccessResponse | null>(null)
+  const [forkBombResp, setForkBombResp] = useState<ForkBombResponse | null>(null)
+  const [phpFuncsResp, setPhpFuncsResp] = useState<PhpFunctionsResponse | null>(null)
+
+  // Editable policy toggles
+  const [privateTmp, setPrivateTmp] = useState(true)
+  const [hiddenHomes, setHiddenHomes] = useState(true)
+  const [systemView, setSystemView] = useState(true)
+  const [compilerRestricted, setCompilerRestricted] = useState(true)
+  const [forkBombEnabled, setForkBombEnabled] = useState(true)
+  const [disabledPhpFuncs, setDisabledPhpFuncs] = useState<string[]>([])
+
+  const loadAccountReport = useCallback(async (username: string) => {
+    try {
+      const qs = username ? `?account=${encodeURIComponent(username)}` : ''
+      const res = await apiGet<IsolationResponse>(`/api/server/security-tools/isolation${qs}`)
+      setIsolation(res)
+      if (!username && res.accounts.length > 0) {
+        const first = res.accounts[0]!.username
+        setSelectedAccount(first)
+        const reportRes = await apiGet<IsolationResponse>(
+          `/api/server/security-tools/isolation?account=${encodeURIComponent(first)}`,
+        )
+        setIsolation(reportRes)
+      }
+    } catch {
+      setIsolation(null)
+    }
+  }, [])
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    const [jailR, compR, fbR, phpR] = await Promise.allSettled([
+      apiGet<ShellJailResponse>('/api/server/security-tools/isolation/policy'),
+      apiGet<CompilerAccessResponse>('/api/server/sec/compiler-access'),
+      apiGet<ForkBombResponse>('/api/server/sec/fork-bomb'),
+      apiGet<PhpFunctionsResponse>('/api/server/sec/php-functions'),
+    ])
+    if (jailR.status === 'fulfilled') {
+      setJailResp(jailR.value)
+      setPrivateTmp(jailR.value.policy.privateTmp)
+      setHiddenHomes(jailR.value.policy.hiddenHomes)
+      setSystemView(jailR.value.policy.systemView)
+    } else if (compR.status === 'rejected') {
+      setError(jailR.reason)
+    }
+    if (compR.status === 'fulfilled') {
+      setCompilerResp(compR.value)
+      if (compR.value.policy) setCompilerRestricted(compR.value.policy.restricted)
+    }
+    if (fbR.status === 'fulfilled') {
+      setForkBombResp(fbR.value)
+      if (fbR.value.policy) setForkBombEnabled(fbR.value.policy.enabled)
+    }
+    if (phpR.status === 'fulfilled') {
+      setPhpFuncsResp(phpR.value)
+      if (phpR.value.disabled) setDisabledPhpFuncs([...phpR.value.disabled])
+    }
+    await loadAccountReport(selectedAccount)
+    setLoading(false)
+  }, [loadAccountReport, selectedAccount])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  const handleSaveBoundaries = async () => {
+    setSaving(true)
+    try {
+      if (jailResp) {
+        const nextJail = await apiPut<ShellJailResponse>('/api/server/security-tools/isolation/policy', {
+          privateTmp,
+          hiddenHomes,
+          systemView,
+          exceptions: jailResp.policy.exceptions,
+          expectedRevision: jailResp.revision,
+        })
+        setJailResp(nextJail)
+      }
+      if (compilerResp?.policy) {
+        await apiPut('/api/server/sec/compiler-access', {
+          expectedRevision: compilerResp.revision,
+          policy: {
+            restricted: compilerRestricted,
+            accountIds: compilerResp.policy.accountIds,
+          },
+        })
+      }
+      if (forkBombResp?.policy) {
+        await apiPut('/api/server/sec/fork-bomb', {
+          expectedRevision: forkBombResp.revision,
+          policy: { enabled: forkBombEnabled },
+        })
+      }
+      pushToast({
+        tone: 'ok',
+        title: text('Account isolation policies applied', 'تم تطبيق سياسات عزل الحسابات'),
+      })
+      await loadData()
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: text('Save failed', 'فشل الحفظ'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleSavePhpFunctions = async () => {
+    if (!phpFuncsResp) return
+    setSaving(true)
+    try {
+      const res = await apiPut<PhpFunctionsResponse & { reconcile?: string }>('/api/server/sec/php-functions', {
+        expectedRevision: phpFuncsResp.revision,
+        disabled: disabledPhpFuncs,
+      })
+      setPhpFuncsResp(res)
+      const rec = describeReconcile(res.reconcile ?? 'requested', locale)
+      pushToast({
+        tone: rec.tone === 'bad' ? 'warn' : 'ok',
+        title: text('Disabled PHP functions updated', 'تم تحديث دوال PHP المعطلة'),
+        description: rec.label,
+      })
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: text('Save failed', 'فشل الحفظ'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleVerifyJail = async () => {
+    if (!selectedAccount) return
+    setSaving(true)
+    try {
+      const res = await apiPost<{ checks: readonly IsolationCheck[] }>('/api/server/security-tools/isolation/verify', {
+        account: selectedAccount,
+      })
+      const driftCount = res.checks.filter((c) => c.state === 'drift').length
+      pushToast({
+        tone: driftCount === 0 ? 'ok' : 'warn',
+        title:
+          driftCount === 0
+            ? text('Live shell jail verified', 'تم التحقق من حبس الصدفة الحي')
+            : text('Shell jail drift detected', 'تم رصد اختلاف في حبس الصدفة'),
+        description: selectedAccount,
+      })
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: text('Verification failed', 'فشل التحقق'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const checkColumns = useMemo<DataTableColumn<IsolationCheck>[]>(
+    () => [
+      {
+        id: 'id',
+        header: text('Kernel / cgroup check', 'فحص النواة / cgroup'),
+        sortValue: (row) => row.id,
+        mobileRole: 'primary',
+        cell: (row) => (
+          <span className="font-mono font-semibold text-text">
+            <Bdi>{row.id}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'expected',
+        header: text('Expected boundary', 'الحد المتوقع'),
+        mobileRole: 'secondary',
+        cell: (row) => (
+          <span className="font-mono text-[13px] text-text-2">
+            <Bdi>{row.expected ?? '—'}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'observed',
+        header: text('Observed on host', 'المرصود على المضيف'),
+        cell: (row) => (
+          <span className="font-mono text-[13px] text-text-2">
+            <Bdi>{row.observed ?? '—'}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'state',
+        header: text('Status', 'الحالة'),
+        sortValue: (row) => row.state,
+        mobileRole: 'metric',
+        cell: (row) => {
+          const tone: StatusTone =
+            row.state === 'ok' ? 'ok' : row.state === 'drift' ? 'bad' : 'warn'
+          const label =
+            row.state === 'ok'
+              ? text('Isolated', 'معزول')
+              : row.state === 'drift'
+                ? text('Drift', 'اختلاف')
+                : text('Unavailable', 'غير متاح')
+          return <StatusBadge tone={tone} label={label} />
+        },
+      },
+    ],
+    [text],
+  )
+
+  return (
+    <SecurityPageShell
+      {...props}
+      loading={loading}
+      error={error}
+      onRetry={() => void loadData()}
+      primaryAction={{
+        label: text('Review & apply', 'مراجعة وتطبيق'),
+        icon: <Save className="size-4" aria-hidden="true" />,
+        disabled: saving,
+        onClick: () => void (tab === 'php' ? handleSavePhpFunctions() : handleSaveBoundaries()),
+      }}
+      secondaryActions={[
+        {
+          id: 'refresh',
+          label: text('Refresh', 'تحديث'),
+          icon: <RefreshCw className="size-4" aria-hidden="true" />,
+          onSelect: () => void loadData(),
+        },
+      ]}
+    >
+      <Tabs
+        value={tab}
+        onValueChange={(next) => setTab(next as 'inspect' | 'boundaries' | 'php')}
+        items={[
+          {
+            value: 'inspect',
+            label: text('Cgroup & UID verification', 'التحقق من cgroup وUID'),
+            content: isolation ? (
+              <DataTable
+                rows={isolation.report?.checks ?? []}
+                columns={checkColumns}
+                getRowId={(row) => row.id}
+                getRowLabel={(row) => row.id}
+                searchPlaceholder={text('Search checks...', 'ابحث في الفحوصات...')}
+                searchMatcher={(row, q) => row.id.toLowerCase().includes(q)}
+                toolbarExtra={
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={selectedAccount}
+                      onValueChange={(nextAcc) => {
+                        setSelectedAccount(nextAcc)
+                        void loadAccountReport(nextAcc)
+                      }}
+                      ariaLabel={text('Inspect account', 'فحص حساب')}
+                      placeholder={text('Select account', 'اختر حسابًا')}
+                      options={isolation.accounts.map((a) => ({
+                        value: a.username,
+                        label: `${a.username} (${a.status})`,
+                      }))}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<ShieldCheck className="size-3.5" aria-hidden="true" />}
+                      disabled={!selectedAccount || saving}
+                      onClick={() => void handleVerifyJail()}
+                    >
+                      {text('Verify live shell jail', 'فحص حبس الصدفة الحي')}
+                    </Button>
+                  </div>
+                }
+                emptyTitle={text('Select an account to verify isolation', 'اختر حسابًا للتحقق من العزل')}
+                emptyDescription={text(
+                  'Per-account systemd slice limits, home directory modes, and passwd entries appear here.',
+                  'تظهر حدود شرائح systemd وصلاحيات المجلد الرئيسي وسجلات النظام لكل حساب هنا.',
+                )}
+              />
+            ) : (
+              <HostNoticeCard
+                title={text('Host isolation inspection unavailable', 'فحص العزل من المضيف غير متاح')}
+                message={text(
+                  'Connect the host agent to inspect live per-account cgroup v2 slices and kernel boundaries.',
+                  'قم بتوصيل وكيل المضيف لفحص حدود cgroup v2 وحدود النواة لكل حساب.',
+                )}
+                onRefresh={() => void loadData()}
+              />
+            ),
+          },
+          {
+            value: 'boundaries',
+            label: text('Shell jail & kernel limits', 'حبس الصدفة وحدود النواة'),
+            content: (
+              <Card>
+                <CardHeader
+                  title={text('Multi-tenant isolation boundaries', 'حدود عزل الحسابات المتعددة')}
+                  subtitle={text(
+                    'Control mount namespace isolation, compiler access, and fork-bomb process caps.',
+                    'التحكم في عزل مساحات الأسماء وتقييد المترجمات والحد من استنزاف العمليات.',
+                  )}
+                />
+                <CardBody>
+                  <div className="ds-form max-w-2xl">
+                    <Switch
+                      checked={privateTmp}
+                      onCheckedChange={setPrivateTmp}
+                      label={text('Private /tmp namespace per account', 'مساحة /tmp خاصة لكل حساب')}
+                    />
+                    <Switch
+                      checked={hiddenHomes}
+                      onCheckedChange={setHiddenHomes}
+                      label={text('Hide peer account directories in /home', 'إخفاء مجلدات الحسابات الأخرى في /home')}
+                    />
+                    <Switch
+                      checked={systemView}
+                      onCheckedChange={setSystemView}
+                      label={text('Restrict /proc visibility to own processes (hidepid)', 'تقييد رؤية /proc لعمليات الحساب فقط')}
+                    />
+                    <Switch
+                      checked={compilerRestricted}
+                      onCheckedChange={setCompilerRestricted}
+                      label={text('Restrict C/C++ compilers (gcc, cc, as, ld) to root', 'تقييد المترجمات (gcc, cc, as, ld) لـ root')}
+                    />
+                    <Switch
+                      checked={forkBombEnabled}
+                      onCheckedChange={setForkBombEnabled}
+                      label={text('Enable shell fork-bomb protection (RLIMIT_NPROC)', 'تفعيل الحماية من انفجار العمليات في الصدفة')}
+                    />
+                  </div>
+                </CardBody>
+                <CardFooter>
+                  <Button variant="primary" loading={saving} onClick={() => void handleSaveBoundaries()}>
+                    {text('Review & apply', 'مراجعة وتطبيق')}
+                  </Button>
+                </CardFooter>
+              </Card>
+            ),
+          },
+          {
+            value: 'php',
+            label: text('Global disabled PHP functions ({count})', 'دوال PHP المعطلة ({count})', {
+              count: formatNum(disabledPhpFuncs.length),
+            }),
+            content: (
+              <Card>
+                <CardHeader
+                  title={text('Global PHP disable_functions baseline', 'القائمة العامة لدوال PHP المعطلة')}
+                  subtitle={text(
+                    'Functions disabled across all PHP-FPM pools unless explicitly exempted per account.',
+                    'الدوال المعطلة في جميع تجمعات PHP-FPM ما لم يُستثنَ حساب محدد.',
+                  )}
+                />
+                <CardBody>
+                  <div className="flex flex-wrap gap-2">
+                    {(phpFuncsResp?.available ?? []).map((fnName) => {
+                      const active = disabledPhpFuncs.includes(fnName)
+                      return (
+                        <Button
+                          key={fnName}
+                          variant={active ? 'primary' : 'secondary'}
+                          size="sm"
+                          onClick={() =>
+                            setDisabledPhpFuncs((prev) =>
+                              prev.includes(fnName) ? prev.filter((item) => item !== fnName) : [...prev, fnName],
+                            )
+                          }
+                        >
+                          <Bdi>{fnName}</Bdi>
+                        </Button>
+                      )
+                    })}
+                  </div>
+                </CardBody>
+                <CardFooter>
+                  <Button variant="primary" loading={saving} onClick={() => void handleSavePhpFunctions()}>
+                    {text('Save disabled functions', 'حفظ الدوال المعطلة')}
+                  </Button>
+                </CardFooter>
+              </Card>
+            ),
+          },
+        ]}
+      />
+    </SecurityPageShell>
+  )
+}

@@ -1,0 +1,1508 @@
+//! Distribution profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9/10`,
+//! `rocky-9/10`, `centos-stream-9/10`), package/install planner, and ACME helpers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use xpanel_core::{ApacheMpm, Engine, ErrorCode, OsFamily, Result, XpanelError};
+
+use crate::os_release::{classify_release, parse_os_release, read_os_release};
+use crate::types::{
+    HostAction, InstallWarning, InstallWarningCode, OsBinaries, OsPaths, PackageManager,
+    PackageRole, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions, ServiceRole,
+    SystemdVerb, XpanelOsProfile,
+};
+use crate::validate::{
+    SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path, assert_package_name,
+    assert_php_version, assert_php_version_list, assert_safe_argv, assert_system_user,
+    assert_trusted_package_url, assert_unit_name, php_compact,
+};
+use crate::{InstallBundle, InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
+
+pub const ONDREJ_PHP_PPA: &str = "ppa:ondrej/php";
+const EPEL_BASE: &str = "https://dl.fedoraproject.org/pub/epel";
+const REMI_BASE: &str = "https://rpms.remirepo.net/enterprise";
+const DPKG_LOCK_TIMEOUT_SEC: u32 = 600;
+pub const DISTRO_DAEMONS_OFF: &[&str] = &["lighttpd"];
+
+pub const ACME_PARENT: &str = "/var/lib/xpanel";
+pub const ACME_DIR: &str = "/var/lib/xpanel/acme";
+
+const APT_PHP_MODULES: &[&str] = &[
+    "fpm", "cgi", "cli", "common", "mysql", "curl", "gd", "mbstring", "xml", "zip", "intl",
+    "bcmath", "soap", "opcache", "readline", "sqlite3",
+];
+
+const DNF_PHP_MODULES: &[&str] = &[
+    "fpm", "cli", "common", "mysqlnd", "pdo", "gd", "mbstring", "xml", "intl", "bcmath", "soap",
+    "opcache", "process", "pecl-zip", "sodium", "pear",
+];
+
+const DEBIAN_APACHE_MODULES: &[&str] = &[
+    "alias",
+    "dir",
+    "mime",
+    "authz_core",
+    "authz_host",
+    "setenvif",
+    "rewrite",
+    "headers",
+    "remoteip",
+    "ssl",
+    "proxy",
+    "proxy_fcgi",
+    "actions",
+    "cgi",
+    "suexec",
+    "fcgid",
+    "auth_basic",
+    "authn_core",
+    "authn_file",
+    "authz_user",
+    "include",
+    "negotiation",
+];
+const DEBIAN_DISABLED_MODULES: &[&str] = &["status"];
+const DEBIAN_DISABLED_CONFS: &[&str] = &["serve-cgi-bin"];
+const DEBIAN_DISABLED_SITES: &[&str] = &["000-default"];
+
+const BASE_ROLES: &[PackageRole] = &[
+    PackageRole::Mariadb,
+    PackageRole::Postgresql,
+    PackageRole::Redis,
+    PackageRole::Sshd,
+    PackageRole::Nftables,
+    PackageRole::Quota,
+    PackageRole::Acme,
+    PackageRole::WebStats,
+    PackageRole::Webdav,
+    PackageRole::Caldav,
+];
+
+const DATA_SERVICES: &[ServiceRole] = &[
+    ServiceRole::Mariadb,
+    ServiceRole::Postgresql,
+    ServiceRole::Redis,
+];
+
+fn str_vec(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn postgresql_major(version_id: &str) -> Result<u16> {
+    match version_id {
+        "22.04" => Ok(14),
+        "24.04" => Ok(16),
+        _ => Err(XpanelError::new(
+            ErrorCode::UnsupportedOs,
+            format!("no PostgreSQL release is known for Ubuntu {version_id}"),
+        )),
+    }
+}
+
+pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
+    if os.family != OsFamily::Debian {
+        return Err(XpanelError::new(
+            ErrorCode::UnsupportedOs,
+            format!("{:?} {} does not use apt", os.id, os.version_id),
+        ));
+    }
+    let pg_major = postgresql_major(&os.version_id)?;
+    let mut packages = BTreeMap::new();
+    packages.insert(PackageRole::Nginx, str_vec(&["nginx"]));
+    packages.insert(PackageRole::Apache, str_vec(&["apache2"]));
+    packages.insert(PackageRole::Openlitespeed, str_vec(&["openlitespeed"]));
+    packages.insert(PackageRole::Mariadb, str_vec(&["mariadb-server"]));
+    packages.insert(PackageRole::Postgresql, str_vec(&["postgresql"]));
+    packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
+    packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
+    packages.insert(
+        PackageRole::Dovecot,
+        str_vec(&[
+            "dovecot-core",
+            "dovecot-imapd",
+            "dovecot-pop3d",
+            "dovecot-lmtpd",
+            "dovecot-sieve",
+            "dovecot-managesieved",
+            "dovecot-fts-xapian",
+        ]),
+    );
+    packages.insert(
+        PackageRole::Powerdns,
+        str_vec(&[
+            "pdns-server",
+            "pdns-backend-bind",
+            "bind9-utils",
+            "dnsutils",
+        ]),
+    );
+    packages.insert(PackageRole::Redis, str_vec(&["redis-server"]));
+    packages.insert(PackageRole::Ftp, str_vec(&["pure-ftpd"]));
+    packages.insert(PackageRole::Sshd, str_vec(&["openssh-server", "sudo"]));
+    packages.insert(PackageRole::Nftables, str_vec(&["nftables"]));
+    packages.insert(PackageRole::ApacheItk, str_vec(&["libapache2-mpm-itk"]));
+    packages.insert(
+        PackageRole::ApacheSuexec,
+        str_vec(&["apache2-suexec-custom"]),
+    );
+    packages.insert(PackageRole::ApacheFcgi, str_vec(&["libapache2-mod-fcgid"]));
+    packages.insert(PackageRole::Quota, str_vec(&["quota"]));
+    packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
+    packages.insert(
+        PackageRole::Modsecurity,
+        str_vec(&["libapache2-mod-security2", "modsecurity-crs"]),
+    );
+    packages.insert(
+        PackageRole::WebStats,
+        str_vec(&["awstats", "webalizer", "libgeoip2-perl"]),
+    );
+    packages.insert(
+        PackageRole::Webdav,
+        str_vec(&["lighttpd", "lighttpd-mod-webdav"]),
+    );
+    packages.insert(PackageRole::Caldav, str_vec(&["python3-radicale"]));
+
+    let mut services = BTreeMap::new();
+    services.insert(ServiceRole::Nginx, "nginx".to_string());
+    services.insert(ServiceRole::Apache, "apache2".to_string());
+    services.insert(ServiceRole::Openlitespeed, "lshttpd".to_string());
+    services.insert(ServiceRole::Mariadb, "mariadb".to_string());
+    services.insert(ServiceRole::Postgresql, "postgresql".to_string());
+    services.insert(ServiceRole::Postfix, "postfix".to_string());
+    services.insert(ServiceRole::Dovecot, "dovecot".to_string());
+    services.insert(ServiceRole::Opendkim, "opendkim".to_string());
+    services.insert(ServiceRole::Powerdns, "pdns".to_string());
+    services.insert(ServiceRole::Redis, "redis-server".to_string());
+    services.insert(ServiceRole::Ftp, "pure-ftpd".to_string());
+    services.insert(ServiceRole::Sshd, "ssh".to_string());
+    services.insert(ServiceRole::Nftables, "nftables".to_string());
+
+    Ok(XpanelOsProfile {
+        family: OsFamily::Debian,
+        id: os.id,
+        version_id: os.version_id.clone(),
+        major: os.major,
+        codename: os.codename.clone(),
+        package_manager: PackageManager::Apt,
+        bootstrap_packages: str_vec(&[
+            "software-properties-common",
+            "ca-certificates",
+            "gnupg",
+            "adduser",
+            "acl",
+            "openssl",
+            "zstd",
+            "logrotate",
+            "python3",
+        ]),
+        extra_system_users: str_vec(&["nginx"]),
+        packages,
+        services,
+        php_fpm_socket_dir: XPANEL_FPM_SOCKET_DIR.to_string(),
+        ssh_socket_unit: if os.version_id == "24.04" {
+            Some("ssh.socket".to_string())
+        } else {
+            None
+        },
+        paths: OsPaths {
+            apache_root: "/etc/apache2".to_string(),
+            apache_vhost_dir: "/etc/apache2/sites-enabled".to_string(),
+            apache_modules_conf: "/etc/apache2/mods-enabled".to_string(),
+            apache_user: "www-data".to_string(),
+            apache_ctl: "/usr/sbin/apachectl".to_string(),
+            nginx_root: "/etc/nginx".to_string(),
+            nginx_vhost_dir: "/etc/nginx/conf.d".to_string(),
+            nginx_user: "nginx".to_string(),
+            ols_root: "/usr/local/lsws".to_string(),
+            suexec_docroot: "/home".to_string(),
+            systemd_dir: "/etc/systemd/system".to_string(),
+            nftables_conf: "/etc/nftables.conf".to_string(),
+            sshd_config: "/etc/ssh/sshd_config".to_string(),
+            powerdns_conf: "/etc/powerdns/pdns.conf".to_string(),
+            postfix_dir: "/etc/postfix".to_string(),
+            dovecot_dir: "/etc/dovecot".to_string(),
+            apache_main_conf: "/etc/apache2/apache2.conf".to_string(),
+            apache_ports_conf: "/etc/apache2/ports.conf".to_string(),
+            apache_ssl_conf: None,
+            apache_welcome_conf: None,
+            apache_sites_available_dir: Some("/etc/apache2/sites-available".to_string()),
+            apache_log_dir: "/var/log/apache2".to_string(),
+            nginx_log_dir: "/var/log/nginx".to_string(),
+            suexec_config_file: Some("/etc/apache2/suexec/www-data".to_string()),
+            sshd_config_dir: "/etc/ssh/sshd_config.d".to_string(),
+            powerdns_conf_dir: "/etc/powerdns".to_string(),
+            postgresql_data_dir: format!("/var/lib/postgresql/{pg_major}/main"),
+        },
+        bin: OsBinaries {
+            env: "/usr/bin/env".to_string(),
+            systemctl: "/usr/bin/systemctl".to_string(),
+            nginx: "/usr/sbin/nginx".to_string(),
+            apt_get: Some("/usr/bin/apt-get".to_string()),
+            add_apt_repository: Some("/usr/bin/add-apt-repository".to_string()),
+            a2enmod: Some("/usr/sbin/a2enmod".to_string()),
+            a2dismod: Some("/usr/sbin/a2dismod".to_string()),
+            a2disconf: Some("/usr/sbin/a2disconf".to_string()),
+            a2dissite: Some("/usr/sbin/a2dissite".to_string()),
+            adduser: Some("/usr/sbin/adduser".to_string()),
+            dnf: None,
+            postgresql_setup: None,
+        },
+    })
+}
+
+pub fn apt_profile(release: &OsRelease) -> Result<XpanelOsProfile> {
+    let os = classify_release(release)?;
+    apt_profile_for_os(&os)
+}
+
+pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
+    if os.family != OsFamily::Rhel {
+        return Err(XpanelError::new(
+            ErrorCode::UnsupportedOs,
+            format!("{:?} {} does not use dnf", os.id, os.version_id),
+        ));
+    }
+    let redis_pkg = if os.major >= 10 { "valkey" } else { "redis" };
+    let mut web_stats = vec![
+        "perl-GeoIP2",
+        "gd-devel",
+        "libpng-devel",
+        "zlib-devel",
+        "make",
+    ];
+    if os.major == 9 {
+        web_stats.push("awstats");
+    } else {
+        web_stats.extend_from_slice(&[
+            "perl-interpreter",
+            "perl-vars",
+            "perl-Time-Local",
+            "perl-Socket",
+            "perl-Encode",
+            "perl-PathTools",
+            "perl-JSON-XS",
+            "perl-Try-Tiny",
+        ]);
+    }
+
+    let mut packages = BTreeMap::new();
+    packages.insert(PackageRole::Nginx, str_vec(&["nginx"]));
+    packages.insert(PackageRole::Apache, str_vec(&["httpd", "mod_ssl"]));
+    packages.insert(PackageRole::Openlitespeed, str_vec(&["openlitespeed"]));
+    packages.insert(PackageRole::Mariadb, str_vec(&["mariadb-server"]));
+    packages.insert(PackageRole::Postgresql, str_vec(&["postgresql-server"]));
+    packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
+    packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
+    packages.insert(
+        PackageRole::Dovecot,
+        str_vec(&[
+            "dovecot",
+            "dovecot-pigeonhole",
+            "dovecot-devel",
+            "xapian-core-devel",
+            "libicu-devel",
+            "sqlite-devel",
+            "gcc-c++",
+            "make",
+            "autoconf",
+            "automake",
+            "libtool",
+        ]),
+    );
+    packages.insert(PackageRole::Powerdns, str_vec(&["pdns", "bind-utils"]));
+    packages.insert(PackageRole::Redis, str_vec(&[redis_pkg]));
+    packages.insert(PackageRole::Ftp, str_vec(&["pure-ftpd"]));
+    packages.insert(PackageRole::Sshd, str_vec(&["openssh-server", "sudo"]));
+    packages.insert(PackageRole::Nftables, str_vec(&["nftables"]));
+    packages.insert(
+        PackageRole::ApacheItk,
+        str_vec(&["httpd-devel", "libcap-devel", "redhat-rpm-config", "make"]),
+    );
+    packages.insert(PackageRole::ApacheSuexec, str_vec(&["httpd"]));
+    packages.insert(PackageRole::ApacheFcgi, str_vec(&["mod_fcgid"]));
+    packages.insert(PackageRole::Quota, str_vec(&["quota"]));
+    packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
+    packages.insert(
+        PackageRole::Modsecurity,
+        str_vec(&["mod_security", "mod_security_crs"]),
+    );
+    packages.insert(PackageRole::WebStats, str_vec(&web_stats));
+    packages.insert(
+        PackageRole::Webdav,
+        str_vec(&["lighttpd", "lighttpd-mod_webdav"]),
+    );
+    packages.insert(PackageRole::Caldav, str_vec(&["python3-radicale3"]));
+
+    let mut services = BTreeMap::new();
+    services.insert(ServiceRole::Nginx, "nginx".to_string());
+    services.insert(ServiceRole::Apache, "httpd".to_string());
+    services.insert(ServiceRole::Openlitespeed, "lshttpd".to_string());
+    services.insert(ServiceRole::Mariadb, "mariadb".to_string());
+    services.insert(ServiceRole::Postgresql, "postgresql".to_string());
+    services.insert(ServiceRole::Postfix, "postfix".to_string());
+    services.insert(ServiceRole::Dovecot, "dovecot".to_string());
+    services.insert(ServiceRole::Opendkim, "opendkim".to_string());
+    services.insert(ServiceRole::Powerdns, "pdns".to_string());
+    services.insert(ServiceRole::Redis, redis_pkg.to_string());
+    services.insert(ServiceRole::Ftp, "pure-ftpd".to_string());
+    services.insert(ServiceRole::Sshd, "sshd".to_string());
+    services.insert(ServiceRole::Nftables, "nftables".to_string());
+
+    Ok(XpanelOsProfile {
+        family: OsFamily::Rhel,
+        id: os.id,
+        version_id: os.version_id.clone(),
+        major: os.major,
+        codename: String::new(),
+        package_manager: PackageManager::Dnf,
+        bootstrap_packages: str_vec(&[
+            "dnf-plugins-core",
+            "acl",
+            "policycoreutils-python-utils",
+            "openssl",
+            "zstd",
+            "python3-dnf-plugin-post-transaction-actions",
+            "logrotate",
+        ]),
+        extra_system_users: Vec::new(),
+        packages,
+        services,
+        php_fpm_socket_dir: XPANEL_FPM_SOCKET_DIR.to_string(),
+        ssh_socket_unit: None,
+        paths: OsPaths {
+            apache_root: "/etc/httpd".to_string(),
+            apache_vhost_dir: "/etc/httpd/conf.d".to_string(),
+            apache_modules_conf: "/etc/httpd/conf.modules.d".to_string(),
+            apache_user: "apache".to_string(),
+            apache_ctl: "/usr/sbin/apachectl".to_string(),
+            nginx_root: "/etc/nginx".to_string(),
+            nginx_vhost_dir: "/etc/nginx/conf.d".to_string(),
+            nginx_user: "nginx".to_string(),
+            ols_root: "/usr/local/lsws".to_string(),
+            suexec_docroot: "/var/www".to_string(),
+            systemd_dir: "/etc/systemd/system".to_string(),
+            nftables_conf: "/etc/sysconfig/nftables.conf".to_string(),
+            sshd_config: "/etc/ssh/sshd_config".to_string(),
+            powerdns_conf: "/etc/pdns/pdns.conf".to_string(),
+            postfix_dir: "/etc/postfix".to_string(),
+            dovecot_dir: "/etc/dovecot".to_string(),
+            apache_main_conf: "/etc/httpd/conf/httpd.conf".to_string(),
+            apache_ports_conf: "/etc/httpd/conf/httpd.conf".to_string(),
+            apache_ssl_conf: Some("/etc/httpd/conf.d/ssl.conf".to_string()),
+            apache_welcome_conf: Some("/etc/httpd/conf.d/welcome.conf".to_string()),
+            apache_sites_available_dir: None,
+            apache_log_dir: "/var/log/httpd".to_string(),
+            nginx_log_dir: "/var/log/nginx".to_string(),
+            suexec_config_file: None,
+            sshd_config_dir: "/etc/ssh/sshd_config.d".to_string(),
+            powerdns_conf_dir: "/etc/pdns".to_string(),
+            postgresql_data_dir: "/var/lib/pgsql/data".to_string(),
+        },
+        bin: OsBinaries {
+            env: "/usr/bin/env".to_string(),
+            systemctl: "/usr/bin/systemctl".to_string(),
+            nginx: "/usr/sbin/nginx".to_string(),
+            apt_get: None,
+            add_apt_repository: None,
+            a2enmod: None,
+            a2dismod: None,
+            a2disconf: None,
+            a2dissite: None,
+            adduser: None,
+            dnf: Some("/usr/bin/dnf".to_string()),
+            postgresql_setup: Some("/usr/bin/postgresql-setup".to_string()),
+        },
+    })
+}
+
+pub fn dnf_profile(release: &OsRelease) -> Result<XpanelOsProfile> {
+    let os = classify_release(release)?;
+    dnf_profile_for_os(&os)
+}
+
+pub fn profile_for_supported_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
+    match os.family {
+        OsFamily::Debian => apt_profile_for_os(os),
+        OsFamily::Rhel => dnf_profile_for_os(os),
+    }
+}
+
+pub fn profile_for_release(release: &OsRelease) -> Result<XpanelOsProfile> {
+    let os = classify_release(release)?;
+    profile_for_supported_os(&os)
+}
+
+pub fn profile_for_raw(raw_os_release: &str) -> Result<XpanelOsProfile> {
+    let release = parse_os_release(raw_os_release)?;
+    profile_for_release(&release)
+}
+
+pub fn detect_os() -> Result<XpanelOsProfile> {
+    let release = read_os_release()?;
+    profile_for_release(&release)
+}
+
+impl XpanelOsProfile {
+    pub fn service_unit(&self, role: ServiceRole) -> &str {
+        self.services.get(&role).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn role_packages(&self, role: PackageRole) -> &[String] {
+        self.packages.get(&role).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn php_packages(&self, version: &str) -> Result<Vec<String>> {
+        let ver = assert_php_version(version)?;
+        match self.family {
+            OsFamily::Debian => {
+                let mut pkgs: Vec<String> = APT_PHP_MODULES
+                    .iter()
+                    .map(|m| format!("php{ver}-{m}"))
+                    .collect();
+                pkgs.push("php-pear".to_string());
+                if ver == "7.4" {
+                    pkgs.push("php7.4-json".to_string());
+                }
+                Ok(pkgs)
+            }
+            OsFamily::Rhel => {
+                let scl = format!("php{}", php_compact(ver)?);
+                let mut pkgs: Vec<String> = DNF_PHP_MODULES
+                    .iter()
+                    .map(|m| format!("{scl}-php-{m}"))
+                    .collect();
+                if scl == "php74" {
+                    pkgs.push("php74-php-json".to_string());
+                }
+                Ok(pkgs)
+            }
+        }
+    }
+
+    pub fn php_fpm_service(&self, version: &str) -> Result<String> {
+        let ver = assert_php_version(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => format!("php{ver}-fpm"),
+            OsFamily::Rhel => format!("php{}-php-fpm", php_compact(ver)?),
+        })
+    }
+
+    pub fn php_fpm_pool_dir(&self, version: &str) -> Result<String> {
+        let ver = assert_php_version(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => format!("/etc/php/{ver}/fpm/pool.d"),
+            OsFamily::Rhel => format!("/etc/opt/remi/php{}/php-fpm.d", php_compact(ver)?),
+        })
+    }
+
+    pub fn php_binary(&self, version: &str) -> Result<String> {
+        let ver = assert_php_version(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => format!("/usr/bin/php{ver}"),
+            OsFamily::Rhel => format!("/opt/remi/php{}/root/usr/bin/php", php_compact(ver)?),
+        })
+    }
+
+    pub fn php_fpm_binary(&self, version: &str) -> Result<String> {
+        let ver = assert_php_version(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => format!("/usr/sbin/php-fpm{ver}"),
+            OsFamily::Rhel => format!("/opt/remi/php{}/root/usr/sbin/php-fpm", php_compact(ver)?),
+        })
+    }
+
+    pub fn php_cgi_binary(&self, version: &str) -> Result<String> {
+        let ver = assert_php_version(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => format!("/usr/bin/php-cgi{ver}"),
+            OsFamily::Rhel => format!("/opt/remi/php{}/root/usr/bin/php-cgi", php_compact(ver)?),
+        })
+    }
+
+    pub fn php_ini_file(&self, version: &str) -> Result<String> {
+        let ver = assert_php_version(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => format!("/etc/php/{ver}/fpm/php.ini"),
+            OsFamily::Rhel => format!("/etc/opt/remi/php{}/php.ini", php_compact(ver)?),
+        })
+    }
+
+    pub fn lsphp_packages(&self, version: &str) -> Result<Vec<String>> {
+        let c = php_compact(version)?;
+        Ok(match self.family {
+            OsFamily::Debian => vec![
+                format!("lsphp{c}"),
+                format!("lsphp{c}-common"),
+                format!("lsphp{c}-mysql"),
+            ],
+            OsFamily::Rhel => vec![
+                format!("lsphp{c}"),
+                format!("lsphp{c}-common"),
+                format!("lsphp{c}-mysqlnd"),
+            ],
+        })
+    }
+
+    pub fn lsphp_binary(&self, version: &str) -> Result<String> {
+        let c = php_compact(version)?;
+        Ok(format!("/usr/local/lsws/lsphp{c}/bin/lsphp"))
+    }
+}
+
+// ---- Install planner ----------------------------------------------------------------------------
+
+pub fn itk_available(profile: &XpanelOsProfile) -> bool {
+    !profile.role_packages(PackageRole::ApacheItk).is_empty()
+}
+
+pub fn resolve_install_options(
+    raw: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<ResolvedInstallOptions> {
+    let php_versions = assert_php_version_list(&raw.php_versions)?;
+    let apache_mpm = raw.apache_mpm.unwrap_or(ApacheMpm::Itk);
+    let with_mod_security = raw.with_mod_security.unwrap_or(false);
+    Ok(ResolvedInstallOptions {
+        engine: raw.engine,
+        php_versions,
+        with_mail: raw.with_mail,
+        with_dns: raw.with_dns,
+        with_ftp: raw.with_ftp,
+        apache_mpm,
+        with_mod_security,
+        with_mariadb,
+    })
+}
+
+fn assert_profile(p: &XpanelOsProfile) -> Result<()> {
+    let ok = (p.family == OsFamily::Debian && p.package_manager == PackageManager::Apt)
+        || (p.family == OsFamily::Rhel
+            && p.package_manager == PackageManager::Dnf
+            && (p.major == 9 || p.major == 10));
+    if ok {
+        Ok(())
+    } else {
+        Err(XpanelError::new(
+            ErrorCode::UnsupportedOs,
+            "not an xPanel OS profile",
+        ))
+    }
+}
+
+fn assert_mpm_available(p: &XpanelOsProfile, mpm: ApacheMpm) -> Result<()> {
+    if mpm == ApacheMpm::Itk && !itk_available(p) {
+        return Err(XpanelError::new(
+            ErrorCode::EngineUnavailable,
+            format!(
+                "Apache mpm_itk is not packaged for {:?} {}",
+                p.id, p.version_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_engine_available(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> Result<()> {
+    if o.engine == Engine::Openlitespeed {
+        return Err(XpanelError::new(
+            ErrorCode::EngineUnavailable,
+            "OpenLiteSpeed needs the LiteSpeed vendor repository, which the install planner cannot set up yet",
+        ));
+    }
+    assert_mpm_available(p, o.apache_mpm)
+}
+
+fn prepare(
+    profile: &XpanelOsProfile,
+    options: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<ResolvedInstallOptions> {
+    assert_profile(profile)?;
+    let o = resolve_install_options(options, with_mariadb)?;
+    assert_engine_available(profile, &o)?;
+    Ok(o)
+}
+
+fn require_bin<'a>(path: &'a Option<String>, name: &str) -> Result<&'a str> {
+    let p = path.as_deref().ok_or_else(|| {
+        XpanelError::new(
+            ErrorCode::UnsupportedOs,
+            format!("{name} is not available on this OS profile"),
+        )
+    })?;
+    assert_absolute_path(p)
+}
+
+fn exec_action(argv: Vec<String>, creates: Option<&str>) -> Result<HostAction> {
+    let clean = assert_safe_argv(&argv)?;
+    let creates_clean = match creates {
+        Some(c) => Some(assert_absolute_path(c)?.to_string()),
+        None => None,
+    };
+    Ok(HostAction::Exec {
+        argv: clean,
+        run_as_user: None,
+        creates: creates_clean,
+    })
+}
+
+fn systemd_action(verb: SystemdVerb, unit: &str) -> Result<HostAction> {
+    Ok(HostAction::Systemd {
+        verb,
+        unit: assert_unit_name(unit)?.to_string(),
+    })
+}
+
+fn unique_strings(xs: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(xs.len());
+    for x in xs {
+        if seen.insert(x.clone()) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+fn without_strings(xs: Vec<String>, drop: &[String]) -> Vec<String> {
+    xs.into_iter().filter(|x| !drop.contains(x)).collect()
+}
+
+fn collect_role_packages(p: &XpanelOsProfile, roles: &[PackageRole]) -> Vec<String> {
+    roles
+        .iter()
+        .flat_map(|r| p.role_packages(*r).iter().cloned())
+        .collect()
+}
+
+fn collect_php_packages(p: &XpanelOsProfile, versions: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for v in versions {
+        out.extend(p.php_packages(v)?);
+    }
+    Ok(out)
+}
+
+fn apt_update_action(p: &XpanelOsProfile) -> Result<HostAction> {
+    let bin = require_bin(&p.bin.apt_get, "apt-get")?;
+    exec_action(
+        vec![
+            p.bin.env.clone(),
+            "DEBIAN_FRONTEND=noninteractive".to_string(),
+            "NEEDRESTART_MODE=l".to_string(),
+            bin.to_string(),
+            "update".to_string(),
+        ],
+        None,
+    )
+}
+
+fn apt_install_actions(p: &XpanelOsProfile, names: &[String]) -> Result<Vec<HostAction>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bin = require_bin(&p.bin.apt_get, "apt-get")?;
+    let mut argv = vec![
+        p.bin.env.clone(),
+        "DEBIAN_FRONTEND=noninteractive".to_string(),
+        "NEEDRESTART_MODE=l".to_string(),
+        bin.to_string(),
+        "-y".to_string(),
+        "-o".to_string(),
+        format!("DPkg::Lock::Timeout={DPKG_LOCK_TIMEOUT_SEC}"),
+        "-o".to_string(),
+        "Dpkg::Options::=--force-confdef".to_string(),
+        "-o".to_string(),
+        "Dpkg::Options::=--force-confold".to_string(),
+        "install".to_string(),
+        "--no-install-recommends".to_string(),
+    ];
+    for n in names {
+        argv.push(assert_package_name(OsFamily::Debian, n)?.to_string());
+    }
+    Ok(vec![exec_action(argv, None)?])
+}
+
+fn dnf_install_actions(
+    p: &XpanelOsProfile,
+    names: &[String],
+    urls: &[String],
+) -> Result<Vec<HostAction>> {
+    if names.is_empty() && urls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bin = require_bin(&p.bin.dnf, "dnf")?;
+    let mut argv = vec![
+        bin.to_string(),
+        "install".to_string(),
+        "-y".to_string(),
+        "--setopt=install_weak_deps=False".to_string(),
+    ];
+    for n in names {
+        argv.push(assert_package_name(OsFamily::Rhel, n)?.to_string());
+    }
+    for u in urls {
+        argv.push(assert_trusted_package_url(u)?.to_string());
+    }
+    Ok(vec![exec_action(argv, None)?])
+}
+
+fn debian_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
+    let add_repo_bin = require_bin(&p.bin.add_apt_repository, "add-apt-repository")?;
+    let base_add = vec![
+        p.bin.env.clone(),
+        "LC_ALL=C.UTF-8".to_string(),
+        add_repo_bin.to_string(),
+        "-y".to_string(),
+        "-n".to_string(),
+    ];
+    let mut actions = vec![apt_update_action(p)?];
+    actions.extend(apt_install_actions(p, &p.bootstrap_packages)?);
+    let mut univ = base_add.clone();
+    univ.push("universe".to_string());
+    actions.push(exec_action(univ, None)?);
+    if php {
+        let mut ppa = base_add;
+        ppa.push(ONDREJ_PHP_PPA.to_string());
+        actions.push(exec_action(ppa, None)?);
+    }
+    actions.push(apt_update_action(p)?);
+    Ok(actions)
+}
+
+fn rhel_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
+    let dnf_bin = require_bin(&p.bin.dnf, "dnf")?;
+    let (epel_names, epel_urls) = if p.id == SupportedOsId::Centos {
+        let mut urls = vec![format!(
+            "{EPEL_BASE}/epel-release-latest-{}.noarch.rpm",
+            p.major
+        )];
+        if p.major == 9 {
+            urls.push(format!("{EPEL_BASE}/epel-next-release-latest-9.noarch.rpm"));
+        }
+        (Vec::new(), urls)
+    } else {
+        (vec!["epel-release".to_string()], Vec::new())
+    };
+    let mut actions = dnf_install_actions(p, &p.bootstrap_packages, &[])?;
+    actions.push(exec_action(
+        vec![
+            dnf_bin.to_string(),
+            "config-manager".to_string(),
+            "--set-enabled".to_string(),
+            "crb".to_string(),
+        ],
+        None,
+    )?);
+    actions.extend(dnf_install_actions(p, &epel_names, &epel_urls)?);
+    if php {
+        actions.extend(dnf_install_actions(
+            p,
+            &[],
+            &[format!("{REMI_BASE}/remi-release-{}.rpm", p.major)],
+        )?);
+    }
+    Ok(actions)
+}
+
+fn engine_roles(o: &ResolvedInstallOptions) -> Vec<PackageRole> {
+    let mut roles = vec![PackageRole::Apache];
+    if o.apache_mpm == ApacheMpm::Itk {
+        roles.push(PackageRole::ApacheItk);
+    }
+    roles.push(PackageRole::ApacheSuexec);
+    roles.push(PackageRole::ApacheFcgi);
+    if o.with_mod_security {
+        roles.push(PackageRole::Modsecurity);
+    }
+    roles
+}
+
+fn optional_roles(o: &ResolvedInstallOptions) -> Vec<ServiceRole> {
+    let mut roles = Vec::new();
+    if o.with_mail {
+        roles.push(ServiceRole::Postfix);
+        roles.push(ServiceRole::Opendkim);
+        roles.push(ServiceRole::Dovecot);
+    }
+    if o.with_dns {
+        roles.push(ServiceRole::Powerdns);
+    }
+    if o.with_ftp {
+        roles.push(ServiceRole::Ftp);
+    }
+    roles
+}
+
+fn base_roles(o: &ResolvedInstallOptions) -> Vec<PackageRole> {
+    BASE_ROLES
+        .iter()
+        .copied()
+        .filter(|r| o.with_mariadb != Some(false) || *r != PackageRole::Mariadb)
+        .collect()
+}
+
+fn data_services(o: &ResolvedInstallOptions) -> Vec<ServiceRole> {
+    DATA_SERVICES
+        .iter()
+        .copied()
+        .filter(|r| o.with_mariadb != Some(false) || *r != ServiceRole::Mariadb)
+        .collect()
+}
+
+fn distro_fpm_off(p: &XpanelOsProfile, versions: &[String]) -> Result<Vec<HostAction>> {
+    let mut out = Vec::new();
+    for v in versions {
+        let svc = p.php_fpm_service(v)?;
+        out.push(systemd_action(SystemdVerb::Stop, &svc)?);
+        out.push(systemd_action(SystemdVerb::Disable, &svc)?);
+    }
+    Ok(out)
+}
+
+fn distro_daemons_off() -> Result<Vec<HostAction>> {
+    let mut out = Vec::new();
+    for &unit in DISTRO_DAEMONS_OFF {
+        out.push(systemd_action(SystemdVerb::Stop, unit)?);
+        out.push(systemd_action(SystemdVerb::Disable, unit)?);
+    }
+    Ok(out)
+}
+
+fn service_actions(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> Result<Vec<HostAction>> {
+    let mut enabled = vec![ServiceRole::Nginx, ServiceRole::Apache];
+    enabled.extend(data_services(o));
+    enabled.push(ServiceRole::Nftables);
+    enabled.extend(optional_roles(o));
+
+    let mut out = Vec::new();
+    for r in enabled {
+        out.push(systemd_action(SystemdVerb::Enable, p.service_unit(r))?);
+    }
+    for r in data_services(o) {
+        out.push(systemd_action(SystemdVerb::Start, p.service_unit(r))?);
+    }
+    Ok(out)
+}
+
+pub fn apache_mpm_actions(profile: &XpanelOsProfile, mpm: ApacheMpm) -> Result<Vec<HostAction>> {
+    assert_profile(profile)?;
+    assert_mpm_available(profile, mpm)?;
+    if profile.family == OsFamily::Rhel {
+        return Ok(Vec::new());
+    }
+    let en = require_bin(&profile.bin.a2enmod, "a2enmod")?;
+    let dis = require_bin(&profile.bin.a2dismod, "a2dismod")?;
+    let mut actions = vec![
+        exec_action(
+            vec![
+                dis.to_string(),
+                "mpm_event".to_string(),
+                "mpm_worker".to_string(),
+            ],
+            None,
+        )?,
+        exec_action(vec![en.to_string(), "mpm_prefork".to_string()], None)?,
+    ];
+    if mpm == ApacheMpm::Itk {
+        actions.push(exec_action(
+            vec![en.to_string(), "mpm_itk".to_string()],
+            None,
+        )?);
+    }
+    Ok(actions)
+}
+
+pub fn apache_mpm_files(profile: &XpanelOsProfile, mpm: ApacheMpm) -> Result<Vec<RenderedFile>> {
+    assert_profile(profile)?;
+    assert_mpm_available(profile, mpm)?;
+    if profile.family == OsFamily::Debian {
+        return Ok(Vec::new());
+    }
+    let path = assert_absolute_path(&format!(
+        "{}/00-mpm.conf",
+        profile.paths.apache_modules_conf
+    ))?
+    .to_string();
+    let mut content = String::from(
+        "# Managed by xPanel: Apache MPM selection.\nLoadModule mpm_prefork_module modules/mod_mpm_prefork.so\n",
+    );
+    if mpm == ApacheMpm::Itk {
+        content.push_str("LoadModule mpm_itk_module modules/mpm_itk.so\n");
+    }
+    Ok(vec![RenderedFile {
+        path,
+        content,
+        mode: 0o644,
+    }])
+}
+
+fn apache_module_actions(p: &XpanelOsProfile) -> Result<Vec<HostAction>> {
+    if p.family != OsFamily::Debian {
+        return Ok(Vec::new());
+    }
+    let mut en = vec![require_bin(&p.bin.a2enmod, "a2enmod")?.to_string()];
+    en.extend(DEBIAN_APACHE_MODULES.iter().map(|s| (*s).to_string()));
+    let mut dismod = vec![require_bin(&p.bin.a2dismod, "a2dismod")?.to_string()];
+    dismod.extend(DEBIAN_DISABLED_MODULES.iter().map(|s| (*s).to_string()));
+    let mut disconf = vec![require_bin(&p.bin.a2disconf, "a2disconf")?.to_string()];
+    disconf.extend(DEBIAN_DISABLED_CONFS.iter().map(|s| (*s).to_string()));
+    let mut dissite = vec![require_bin(&p.bin.a2dissite, "a2dissite")?.to_string()];
+    dissite.extend(DEBIAN_DISABLED_SITES.iter().map(|s| (*s).to_string()));
+    Ok(vec![
+        exec_action(en, None)?,
+        exec_action(dismod, None)?,
+        exec_action(disconf, None)?,
+        exec_action(dissite, None)?,
+    ])
+}
+
+fn system_user_actions(p: &XpanelOsProfile) -> Result<Vec<HostAction>> {
+    if p.extra_system_users.is_empty() {
+        return Ok(Vec::new());
+    }
+    let adduser = require_bin(&p.bin.adduser, "adduser")?;
+    let mut out = Vec::new();
+    for name in unique_strings(p.extra_system_users.clone()) {
+        assert_system_user(&name, "system user")?;
+        out.push(exec_action(
+            vec![
+                adduser.to_string(),
+                "--system".to_string(),
+                "--group".to_string(),
+                "--no-create-home".to_string(),
+                "--home".to_string(),
+                "/nonexistent".to_string(),
+                "--shell".to_string(),
+                "/usr/sbin/nologin".to_string(),
+                "--quiet".to_string(),
+                name,
+            ],
+            None,
+        )?);
+    }
+    Ok(out)
+}
+
+fn configuration_actions(
+    p: &XpanelOsProfile,
+    o: &ResolvedInstallOptions,
+) -> Result<Vec<HostAction>> {
+    let mut out = Vec::new();
+    if p.family == OsFamily::Debian {
+        out.extend(apache_mpm_actions(p, o.apache_mpm)?);
+        out.extend(apache_module_actions(p)?);
+    } else {
+        let pg_setup = require_bin(&p.bin.postgresql_setup, "postgresql-setup")?;
+        out.push(exec_action(
+            vec![pg_setup.to_string(), "--initdb".to_string()],
+            Some(&format!("{}/PG_VERSION", p.paths.postgresql_data_dir)),
+        )?);
+    }
+    out.extend(distro_fpm_off(p, &o.php_versions)?);
+    out.extend(distro_daemons_off()?);
+    out.extend(service_actions(p, o)?);
+    Ok(out)
+}
+
+pub fn install_plan(
+    profile: &XpanelOsProfile,
+    options: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<Vec<HostAction>> {
+    let o = prepare(profile, options, with_mariadb)?;
+    let mut actions = Vec::new();
+    if profile.family == OsFamily::Debian {
+        let nginx = unique_strings(collect_role_packages(profile, &[PackageRole::Nginx]));
+        let engine = without_strings(
+            unique_strings(collect_role_packages(profile, &engine_roles(&o))),
+            &nginx,
+        );
+        let mut combined_drop = nginx.clone();
+        combined_drop.extend(engine.clone());
+        let mut rest_roles = base_roles(&o);
+        for r in optional_roles(&o) {
+            rest_roles.push(r.into());
+        }
+        let mut rest_raw = collect_role_packages(profile, &rest_roles);
+        rest_raw.extend(collect_php_packages(profile, &o.php_versions)?);
+        let rest = without_strings(unique_strings(rest_raw), &combined_drop);
+
+        actions.extend(debian_repos(profile, !o.php_versions.is_empty())?);
+        actions.extend(system_user_actions(profile)?);
+        actions.extend(apt_install_actions(profile, &nginx)?);
+        actions.push(systemd_action(
+            SystemdVerb::Stop,
+            profile.service_unit(ServiceRole::Nginx),
+        )?);
+        actions.extend(apt_install_actions(profile, &engine)?);
+        actions.push(systemd_action(
+            SystemdVerb::Stop,
+            profile.service_unit(ServiceRole::Apache),
+        )?);
+        actions.extend(apt_install_actions(profile, &rest)?);
+        for r in optional_roles(&o) {
+            actions.push(systemd_action(SystemdVerb::Stop, profile.service_unit(r))?);
+        }
+        actions.extend(configuration_actions(profile, &o)?);
+    } else {
+        let mut roles = vec![PackageRole::Nginx];
+        roles.extend(engine_roles(&o));
+        roles.extend(base_roles(&o));
+        for r in optional_roles(&o) {
+            roles.push(r.into());
+        }
+        let mut all_pkgs = collect_role_packages(profile, &roles);
+        all_pkgs.extend(collect_php_packages(profile, &o.php_versions)?);
+        let all = unique_strings(all_pkgs);
+
+        actions.extend(rhel_repos(profile, !o.php_versions.is_empty())?);
+        actions.extend(system_user_actions(profile)?);
+        actions.extend(dnf_install_actions(profile, &all, &[])?);
+        actions.extend(configuration_actions(profile, &o)?);
+    }
+    Ok(actions)
+}
+
+fn root_file(path: &str, lines: &[&str]) -> Result<RenderedFile> {
+    Ok(RenderedFile {
+        path: assert_absolute_path(path)?.to_string(),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    })
+}
+
+const NO_LISTEN_NOTE: &[&str] = &[
+    "# Nginx owns ports 80 and 443. Apache listens only on the loopback backend ports",
+    "# declared in xPanel's base configuration, so this file carries no Listen directive.",
+];
+
+pub fn rhel_awstats_file(p: &XpanelOsProfile) -> Result<Vec<RenderedFile>> {
+    if p.role_packages(PackageRole::WebStats)
+        .iter()
+        .any(|pkg| pkg == "awstats")
+    {
+        let dir = assert_absolute_path(&p.paths.apache_vhost_dir)?.trim_end_matches('/');
+        Ok(vec![root_file(
+            &format!("{dir}/awstats.conf"),
+            &[
+                "# Managed by xPanel: the AWStats CGI is not published; reports are generated per account and shown in the panel.",
+                "# Kept in place so that awstats package updates do not restore the stock file.",
+            ],
+        )?])
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+pub fn install_files(
+    profile: &XpanelOsProfile,
+    options: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<Vec<RenderedFile>> {
+    let o = prepare(profile, options, with_mariadb)?;
+    let suexec = match &profile.paths.suexec_config_file {
+        None => Vec::new(),
+        Some(path) => {
+            let docroot = assert_absolute_path(&profile.paths.suexec_docroot)?;
+            vec![root_file(path, &[docroot, "public_html"])?]
+        }
+    };
+    if profile.family == OsFamily::Rhel {
+        let mut files = apache_mpm_files(profile, o.apache_mpm)?;
+        let user = assert_system_user(&profile.paths.apache_user, "apacheUser")?;
+        let root = assert_absolute_path(&profile.paths.apache_root)?;
+        let mod_glob = format!(
+            "\"{}/*.conf\"",
+            assert_absolute_path(&profile.paths.apache_modules_conf)?.trim_end_matches('/')
+        );
+        let vhost_glob = format!(
+            "\"{}/*.conf\"",
+            assert_absolute_path(&profile.paths.apache_vhost_dir)?.trim_end_matches('/')
+        );
+        let err_log = format!(
+            "\"{}\"",
+            assert_absolute_path(&format!("{}/error_log", profile.paths.apache_log_dir))?
+        );
+        let acc_log = format!(
+            "\"{}\"",
+            assert_absolute_path(&format!("{}/access_log", profile.paths.apache_log_dir))?
+        );
+        let main_lines = [
+            "# Managed by xPanel: Apache main configuration.".to_string(),
+            NO_LISTEN_NOTE[0].to_string(),
+            NO_LISTEN_NOTE[1].to_string(),
+            format!("ServerRoot \"{root}\""),
+            format!("Include {mod_glob}"),
+            format!("User {user}"),
+            format!("Group {user}"),
+            "ServerAdmin root@localhost".to_string(),
+            "<Directory />".to_string(),
+            "    AllowOverride None".to_string(),
+            "    Require all denied".to_string(),
+            "</Directory>".to_string(),
+            "DocumentRoot \"/var/www/html\"".to_string(),
+            "<Files \".ht*\">".to_string(),
+            "    Require all denied".to_string(),
+            "</Files>".to_string(),
+            format!("ErrorLog {err_log}"),
+            "LogLevel warn".to_string(),
+            "<IfModule log_config_module>".to_string(),
+            "    LogFormat \"%h %l %u %t \\\"%r\\\" %>s %b \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" combined".to_string(),
+            format!("    CustomLog {acc_log} combined"),
+            "</IfModule>".to_string(),
+            "<IfModule mime_module>".to_string(),
+            "    TypesConfig /etc/mime.types".to_string(),
+            "</IfModule>".to_string(),
+            "AddDefaultCharset UTF-8".to_string(),
+            "EnableSendfile on".to_string(),
+            format!("IncludeOptional {vhost_glob}"),
+        ];
+        files.push(RenderedFile {
+            path: assert_absolute_path(&profile.paths.apache_main_conf)?.to_string(),
+            content: format!("{}\n", main_lines.join("\n")),
+            mode: 0o644,
+        });
+        if let Some(ssl_conf) = &profile.paths.apache_ssl_conf {
+            files.push(root_file(
+                ssl_conf,
+                &[
+                    "# Managed by xPanel: mod_ssl globals only.",
+                    NO_LISTEN_NOTE[0],
+                    NO_LISTEN_NOTE[1],
+                    "SSLSessionCache shmcb:/run/httpd/sslcache(512000)",
+                    "SSLSessionCacheTimeout 300",
+                ],
+            )?);
+        }
+        if let Some(welcome) = &profile.paths.apache_welcome_conf {
+            files.push(root_file(
+                welcome,
+                &[
+                    "# Managed by xPanel: the distribution test page is disabled.",
+                    "# Kept in place so that httpd package updates do not restore the stock file.",
+                ],
+            )?);
+        }
+        files.extend(rhel_awstats_file(profile)?);
+        files.extend(suexec);
+        Ok(files)
+    } else {
+        let mut files = vec![root_file(
+            &profile.paths.apache_ports_conf,
+            &["# Managed by xPanel.", NO_LISTEN_NOTE[0], NO_LISTEN_NOTE[1]],
+        )?];
+        files.extend(suexec);
+        Ok(files)
+    }
+}
+
+pub fn install_warnings(
+    profile: &XpanelOsProfile,
+    options: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<Vec<InstallWarning>> {
+    let o = prepare(profile, options, with_mariadb)?;
+    let mut w = vec![InstallWarning {
+        code: InstallWarningCode::EdgeNotStarted,
+        message: format!(
+            "{} and {} are installed and enabled but left stopped; the reconciler starts them after the first config generation passes its tests",
+            profile.service_unit(ServiceRole::Nginx),
+            profile.service_unit(ServiceRole::Apache),
+        ),
+    }];
+    let opt_units: Vec<&str> = optional_roles(&o)
+        .into_iter()
+        .map(|r| profile.service_unit(r))
+        .collect();
+    if !opt_units.is_empty() {
+        w.push(InstallWarning {
+            code: InstallWarningCode::ServicesNotStarted,
+            message: format!(
+                "{} are installed and enabled but left stopped until the reconciler writes their configuration",
+                opt_units.join(", ")
+            ),
+        });
+    }
+    if o.apache_mpm == ApacheMpm::Prefork {
+        w.push(InstallWarning {
+            code: InstallWarningCode::ApacheSharedIdentity,
+            message: format!(
+                "Apache children run as {}, not the account UID; per-account FPM pools and suexec keep PHP and CGI isolated",
+                profile.paths.apache_user
+            ),
+        });
+    }
+    if profile.family == OsFamily::Rhel {
+        w.push(InstallWarning {
+            code: InstallWarningCode::SelinuxUnmanaged,
+            message: "SELinux booleans and file contexts for /home vhosts, the backend port and FPM sockets are not set by this plan".to_string(),
+        });
+        w.push(InstallWarning {
+            code: InstallWarningCode::FirewalldConflict,
+            message: "firewalld must be disabled once the xPanel nftables ruleset is loaded"
+                .to_string(),
+        });
+        w.push(InstallWarning {
+            code: InstallWarningCode::SuexecDocrootFixed,
+            message: format!(
+                "EL suexec only runs CGI below its compiled docroot {}",
+                profile.paths.suexec_docroot
+            ),
+        });
+    }
+    if let Some(sock) = &profile.ssh_socket_unit {
+        w.push(InstallWarning {
+            code: InstallWarningCode::SshSocketActivation,
+            message: format!(
+                "SSH listens through {sock}; port changes need daemon-reload and a restart of that socket"
+            ),
+        });
+    }
+    if profile.family == OsFamily::Debian && o.with_dns {
+        w.push(InstallWarning {
+            code: InstallWarningCode::ResolvedStubPort53,
+            message: "systemd-resolved holds 127.0.0.53:53; PowerDNS must bind explicit public addresses or the stub listener must be disabled".to_string(),
+        });
+    }
+    Ok(w)
+}
+
+pub fn install_configuration(
+    profile: &XpanelOsProfile,
+    options: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<(Vec<HostAction>, Vec<RenderedFile>)> {
+    let o = prepare(profile, options, with_mariadb)?;
+    Ok((
+        configuration_actions(profile, &o)?,
+        install_files(profile, options, with_mariadb)?,
+    ))
+}
+
+pub fn install_bundle(
+    profile: &XpanelOsProfile,
+    options: &InstallOptions,
+    with_mariadb: Option<bool>,
+) -> Result<InstallBundle> {
+    Ok(InstallBundle {
+        actions: install_plan(profile, options, with_mariadb)?,
+        files: install_files(profile, options, with_mariadb)?,
+        warnings: install_warnings(profile, options, with_mariadb)?,
+    })
+}
+
+pub fn php_install_plan(profile: &XpanelOsProfile, versions: &[String]) -> Result<Vec<HostAction>> {
+    assert_profile(profile)?;
+    let vs = assert_php_version_list(versions)?;
+    if vs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let packages = unique_strings(collect_php_packages(profile, &vs)?);
+    let mut actions = if profile.family == OsFamily::Debian {
+        let mut a = debian_repos(profile, true)?;
+        a.extend(apt_install_actions(profile, &packages)?);
+        a
+    } else {
+        let mut a = rhel_repos(profile, true)?;
+        a.extend(dnf_install_actions(profile, &packages, &[])?);
+        a
+    };
+    actions.extend(distro_fpm_off(profile, &vs)?);
+    Ok(actions)
+}
+
+pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
+    let el = p.family == OsFamily::Rhel;
+    let mut out = vec![
+        ReleaseFeature {
+            id: "tools".to_string(),
+            packages: p.bootstrap_packages.clone(),
+            selected_by: Vec::new(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "web-server".to_string(),
+            packages: unique_strings(collect_role_packages(
+                p,
+                &[
+                    PackageRole::Nginx,
+                    PackageRole::Apache,
+                    PackageRole::ApacheItk,
+                    PackageRole::ApacheSuexec,
+                    PackageRole::ApacheFcgi,
+                ],
+            )),
+            selected_by: Vec::new(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "core-services".to_string(),
+            packages: unique_strings(collect_role_packages(
+                p,
+                &[
+                    PackageRole::Postgresql,
+                    PackageRole::Redis,
+                    PackageRole::Sshd,
+                    PackageRole::Nftables,
+                    PackageRole::Quota,
+                    PackageRole::Acme,
+                ],
+            )),
+            selected_by: Vec::new(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "web-stats".to_string(),
+            packages: p.role_packages(PackageRole::WebStats).to_vec(),
+            selected_by: Vec::new(),
+            builds: if el {
+                let mut b = vec![ReleaseSourceBuild {
+                    id: "webalizer".to_string(),
+                    path: "/usr/bin/webalizer".to_string(),
+                }];
+                if p.major >= 10 {
+                    b.push(ReleaseSourceBuild {
+                        id: "awstats".to_string(),
+                        path: "/usr/share/awstats/wwwroot/cgi-bin/awstats.pl".to_string(),
+                    });
+                }
+                b
+            } else {
+                Vec::new()
+            },
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "web-disk".to_string(),
+            packages: p.role_packages(PackageRole::Webdav).to_vec(),
+            selected_by: Vec::new(),
+            builds: Vec::new(),
+            daemons_off: str_vec(DISTRO_DAEMONS_OFF),
+        },
+        ReleaseFeature {
+            id: "calendars".to_string(),
+            packages: p.role_packages(PackageRole::Caldav).to_vec(),
+            selected_by: Vec::new(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "mariadb".to_string(),
+            packages: p.role_packages(PackageRole::Mariadb).to_vec(),
+            selected_by: p.role_packages(PackageRole::Mariadb).to_vec(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "mail".to_string(),
+            packages: unique_strings(collect_role_packages(
+                p,
+                &[
+                    PackageRole::Postfix,
+                    PackageRole::Opendkim,
+                    PackageRole::Dovecot,
+                ],
+            )),
+            selected_by: p
+                .role_packages(PackageRole::Dovecot)
+                .iter()
+                .take(1)
+                .cloned()
+                .collect(),
+            builds: if el {
+                vec![ReleaseSourceBuild {
+                    id: "fts-xapian".to_string(),
+                    path: "/usr/lib64/dovecot/lib21_fts_xapian_plugin.so".to_string(),
+                }]
+            } else {
+                Vec::new()
+            },
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "dns".to_string(),
+            packages: p.role_packages(PackageRole::Powerdns).to_vec(),
+            selected_by: p
+                .role_packages(PackageRole::Powerdns)
+                .iter()
+                .take(1)
+                .cloned()
+                .collect(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "ftp".to_string(),
+            packages: p.role_packages(PackageRole::Ftp).to_vec(),
+            selected_by: p.role_packages(PackageRole::Ftp).to_vec(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+        ReleaseFeature {
+            id: "modsecurity".to_string(),
+            packages: p.role_packages(PackageRole::Modsecurity).to_vec(),
+            selected_by: p
+                .role_packages(PackageRole::Modsecurity)
+                .iter()
+                .take(1)
+                .cloned()
+                .collect(),
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        },
+    ];
+    for &version in SUPPORTED_PHP_VERSIONS {
+        let pkgs = p.php_packages(version)?;
+        let selected_by = pkgs.iter().take(1).cloned().collect();
+        out.push(ReleaseFeature {
+            id: format!("php-{version}"),
+            packages: pkgs,
+            selected_by,
+            builds: Vec::new(),
+            daemons_off: Vec::new(),
+        });
+    }
+    Ok(out)
+}
+
+pub fn acme_traverse_acl_argv(nginx_user: &str) -> Result<Vec<String>> {
+    let user = assert_system_user(nginx_user, "nginx user")?;
+    Ok(vec![
+        "/usr/bin/setfacl".to_string(),
+        "-m".to_string(),
+        format!("u:{user}:x"),
+        ACME_PARENT.to_string(),
+    ])
+}
+
+pub fn acme_traverse_probe_argv(nginx_user: &str) -> Result<Vec<Vec<String>>> {
+    let user = assert_system_user(nginx_user, "nginx user")?;
+    let run = |check: &str, path: &str| {
+        vec![
+            "/usr/sbin/runuser".to_string(),
+            "-u".to_string(),
+            user.to_string(),
+            "--".to_string(),
+            "/usr/bin/test".to_string(),
+            check.to_string(),
+            path.to_string(),
+        ]
+    };
+    Ok(vec![
+        run("-x", ACME_PARENT),
+        run("-x", ACME_DIR),
+        run("-r", ACME_DIR),
+    ])
+}
+
+pub fn acme_dir_action() -> HostAction {
+    HostAction::EnsureDir {
+        path: ACME_DIR.to_string(),
+        mode: 0o755,
+        owner: "root".to_string(),
+        group: "root".to_string(),
+    }
+}

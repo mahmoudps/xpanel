@@ -1,0 +1,1499 @@
+import { CheckCircle2, ExternalLink, RefreshCw, RotateCcw, ShieldCheck, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Field } from '../../../components/Field.tsx'
+import { Input } from '../../../components/Input.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { Skeleton } from '../../../components/Skeleton.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
+import { useToast } from '../../../components/Toast.tsx'
+import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { DbServicePanel } from './db-service-panel.tsx'
+import {
+  ApiErrorBanner,
+  FactGrid,
+  parseApiFailure,
+  ServiceStateBadge,
+  stateTone,
+  Tech,
+  TimestampCell,
+  useWhmPageMeta,
+  type ParsedApiFailure,
+  type WorkspacePageProps,
+} from './shared.tsx'
+import { bi, biTpl } from './shared.tsx'
+
+interface WebClientPayload {
+  readonly client: 'phpmyadmin'
+  readonly installed: boolean | null
+  readonly signon: { readonly state: string; readonly reason: string | null }
+  readonly ticketSeconds: number
+  readonly sessionSeconds: number
+  readonly phppgadmin?: boolean | null
+}
+
+interface PmaAccessPayload {
+  readonly revision: string
+  readonly state: 'read' | 'invalid'
+  readonly publicAccess: boolean
+  readonly httpPort: number | null
+  readonly httpsPort: number | null
+  readonly phpVersion: string | null
+  readonly basicAuthUser: string | null
+  readonly host?: {
+    readonly installed?: boolean
+    readonly phpVersions?: readonly string[]
+    readonly allowedPorts?: readonly number[] | null
+  }
+}
+
+export function PhpMyAdminPage(props: WorkspacePageProps) {
+  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [webClient, setWebClient] = useState<WebClientPayload | null>(null)
+  const [access, setAccess] = useState<PmaAccessPayload | null>(null)
+
+  const [publicAccess, setPublicAccess] = useState(false)
+  const [httpPort, setHttpPort] = useState('')
+  const [httpsPort, setHttpsPort] = useState('')
+  const [phpVersion, setPhpVersion] = useState('')
+  const [basicAuthUser, setBasicAuthUser] = useState('')
+  const [basicAuthPassword, setBasicAuthPassword] = useState('')
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [clientRes, accessRes] = await Promise.all([
+        apiGet<WebClientPayload>('/api/server/databases/web-clients'),
+        apiGet<PmaAccessPayload>('/api/server/databases/phpmyadmin-access').catch(() => null),
+      ])
+      setWebClient(clientRes)
+      if (accessRes) {
+        setAccess(accessRes)
+        setPublicAccess(accessRes.publicAccess)
+        setHttpPort(accessRes.httpPort === null ? '' : String(accessRes.httpPort))
+        setHttpsPort(accessRes.httpsPort === null ? '' : String(accessRes.httpsPort))
+        setPhpVersion(accessRes.phpVersion ?? '')
+        setBasicAuthUser(accessRes.basicAuthUser ?? '')
+        setBasicAuthPassword('')
+      }
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const openPhpMyAdmin = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const issued = await apiPost<{ action: string; ticket: string }>(
+        '/api/server/databases/web-clients/phpmyadmin/sign-on',
+        {},
+      )
+      const form = document.createElement('form')
+      form.method = 'post'
+      form.action = issued.action
+      form.target = '_blank'
+      form.rel = 'noopener noreferrer'
+      const input = document.createElement('input')
+      input.type = 'hidden'
+      input.name = 'ticket'
+      input.value = issued.ticket
+      form.append(input)
+      document.body.append(form)
+      try {
+        form.submit()
+      } finally {
+        form.remove()
+      }
+      pushToast({
+        title: bi(locale, 'phpMyAdmin opened in a new tab.', 'تم فتح phpMyAdmin في تبويب جديد.'),
+        description: biTpl(locale, 'Single-use link expires in {sec}.', 'ينتهي الرابط أحادي الاستخدام خلال {sec}.', {
+          sec: formatDuration(webClient?.ticketSeconds ?? 60, locale),
+        }),
+        tone: 'ok',
+      })
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveAccess = async () => {
+    if (!access) return
+    setBusy(true)
+    setError(null)
+    try {
+      const updated = await apiPut<PmaAccessPayload & { application?: { status?: string } }>(
+        '/api/server/databases/phpmyadmin-access',
+        {
+          publicAccess,
+          httpPort: httpPort.trim() ? Number(httpPort.trim()) : null,
+          httpsPort: Number(httpsPort),
+          phpVersion: phpVersion || null,
+          basicAuthUser: basicAuthUser.trim() || null,
+          basicAuthPassword: basicAuthUser.trim() && basicAuthPassword ? basicAuthPassword : null,
+          expectedRevision: access.revision,
+        },
+      )
+      setAccess(updated)
+      setBasicAuthPassword('')
+      pushToast({
+        title:
+          updated.application?.status === 'failed'
+            ? bi(locale, 'Saved, but host apply reported an error.', 'تم الحفظ، لكن تطبيق الإعدادات على الخادم أبلغ عن خطأ.')
+            : bi(locale, 'phpMyAdmin access settings applied.', 'تم حفظ وتطبيق إعدادات الوصول إلى phpMyAdmin.'),
+        tone: updated.application?.status === 'failed' ? 'warn' : 'ok',
+      })
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const ssoReady = webClient?.signon.state === 'ready'
+
+  const checks = useMemo(() => {
+    const reason = webClient?.signon.reason ?? null
+    const items = [
+      { keys: ['packages-unread', 'package-missing'], label: bi(locale, 'phpMyAdmin package installed', 'حزمة phpMyAdmin مثبتة') },
+      { keys: ['config-missing', 'config-invalid'], label: bi(locale, 'Sign-on configuration valid', 'إعدادات الدخول الموحد صالحة') },
+      { keys: ['bridge-missing', 'bridge-modified'], label: bi(locale, 'Reviewed sign-on bridge installed', 'جسر الدخول الموحد مثبت') },
+      { keys: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'], label: bi(locale, 'phpMyAdmin sign-on config installed', 'ملف ربط phpMyAdmin مثبت') },
+      { keys: ['ticket-directory-unsafe'], label: bi(locale, 'Ticket directory permissions verified', 'صلاحيات مجلد التذاكر سليمة') },
+      { keys: ['database-admin-unavailable'], label: bi(locale, 'MariaDB administration connected', 'إدارة MariaDB متصلة') },
+    ]
+    const failIdx = reason === null ? items.length : items.findIndex(item => item.keys.includes(reason))
+    return items.map((item, idx) => ({
+      label: item.label,
+      status: idx < failIdx ? 'ok' : idx === failIdx ? 'bad' : 'neutral',
+    }))
+  }, [locale, webClient])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          <LiveReadState
+            state={ssoReady ? 'verified' : webClient?.installed === false ? 'unavailable' : 'host-gated'}
+          />
+        }
+        primaryAction={{
+          label: bi(locale, 'Open phpMyAdmin', 'فتح phpMyAdmin'),
+          icon: <ExternalLink className="size-4" />,
+          disabled: loading || busy || !ssoReady,
+          onClick: () => void openPhpMyAdmin(),
+        }}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: bi(locale, 'Refresh', 'تحديث'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => void load(),
+          },
+        ]}
+      />
+
+      <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+
+      {loading && !webClient ? (
+        <Card>
+          <Skeleton heightClass="h-40" />
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7 space-y-6">
+            <Card>
+              <CardHeader title={bi(locale, 'Single sign-on status', 'حالة الدخول الموحد')} />
+              <CardBody className="space-y-4">
+                <FactGrid
+                  columns={2}
+                  items={[
+                    {
+                      id: 'installed',
+                      label: bi(locale, 'phpMyAdmin package', 'حزمة phpMyAdmin'),
+                      value: webClient?.installed ? bi(locale, 'Installed', 'مثبتة') : bi(locale, 'Not installed', 'غير مثبتة'),
+                    },
+                    {
+                      id: 'signon',
+                      label: bi(locale, 'Sign-on state', 'حالة الجلسة'),
+                      value: <ServiceStateBadge state={webClient?.signon.state ?? 'unavailable'} locale={locale} />,
+                    },
+                    {
+                      id: 'session',
+                      label: bi(locale, 'Session length', 'مدة الجلسة'),
+                      value: formatDuration(webClient?.sessionSeconds ?? 1800, locale),
+                    },
+                    {
+                      id: 'ticket',
+                      label: bi(locale, 'Link validity', 'صلاحية الرابط'),
+                      value: formatDuration(webClient?.ticketSeconds ?? 60, locale),
+                    },
+                    {
+                      id: 'pga',
+                      label: 'phpPgAdmin',
+                      value: webClient?.phppgadmin ? bi(locale, 'Installed (account-scoped)', 'مثبت (على مستوى الحساب)') : bi(locale, 'Not installed', 'غير مثبت'),
+                    },
+                  ]}
+                />
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title={bi(locale, 'Public listener & basic auth', 'الوصول العام والمصادقة الأساسية')}
+                subtitle={bi(
+                  locale,
+                  'Keep public access off to restrict phpMyAdmin to panel single sign-on.',
+                  'اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.',
+                )}
+              />
+              <CardBody className="space-y-4">
+                <Switch
+                  checked={publicAccess}
+                  onCheckedChange={setPublicAccess}
+                  disabled={busy || !access?.host?.installed}
+                  label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <Field label={bi(locale, 'HTTPS port', 'منفذ HTTPS')}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        type="number"
+                        technicalLtr
+                        value={httpsPort}
+                        onChange={e => setHttpsPort(e.target.value)}
+                        disabled={busy || !access?.host?.installed}
+                      />
+                    )}
+                  </Field>
+                  <Field label={bi(locale, 'HTTP port (optional)', 'منفذ HTTP (اختياري)')}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        type="number"
+                        technicalLtr
+                        value={httpPort}
+                        onChange={e => setHttpPort(e.target.value)}
+                        disabled={busy || !access?.host?.installed}
+                      />
+                    )}
+                  </Field>
+                  <Field label={bi(locale, 'PHP-FPM version', 'إصدار PHP-FPM')}>
+                    {({ id }) => (
+                      <Select
+                        id={id}
+                        value={phpVersion}
+                        onValueChange={setPhpVersion}
+                        disabled={busy || !access?.host?.installed}
+                        options={[
+                          { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
+                          ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
+                        ]}
+                      />
+                    )}
+                  </Field>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label={bi(locale, 'Basic auth username (optional)', 'اسم مستخدم المصادقة الأساسية (اختياري)')}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        technicalLtr
+                        value={basicAuthUser}
+                        onChange={e => setBasicAuthUser(e.target.value)}
+                        disabled={busy || !access?.host?.installed}
+                      />
+                    )}
+                  </Field>
+                  <Field label={bi(locale, 'Basic auth password', 'كلمة مرور المصادقة الأساسية')}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        type="password"
+                        allowPasswordToggle
+                        technicalLtr
+                        value={basicAuthPassword}
+                        onChange={e => setBasicAuthPassword(e.target.value)}
+                        disabled={busy || !access?.host?.installed}
+                        autoComplete="new-password"
+                      />
+                    )}
+                  </Field>
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || !access || !access.host?.installed}
+                  onClick={() => void saveAccess()}
+                >
+                  {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
+                </Button>
+              </CardBody>
+            </Card>
+          </div>
+
+          <aside className="lg:col-span-5">
+            <Card>
+              <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
+              <CardBody>
+                <ol className="m-0 p-0 list-none space-y-3">
+                  {checks.map(item => (
+                    <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
+                      <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
+                      {item.status === 'ok' ? (
+                        <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={bi(locale, 'Passed', 'ناجح')} />
+                      ) : item.status === 'bad' ? (
+                        <XCircle className="size-4 text-bad shrink-0" aria-label={bi(locale, 'Failed', 'فشل')} />
+                      ) : (
+                        <span className="text-[12px] text-muted">—</span>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </CardBody>
+            </Card>
+          </aside>
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface TuningView {
+  readonly engine: 'mariadb'
+  readonly state: 'read' | 'partial' | 'unavailable'
+  readonly observedAt: string | null
+  readonly version: string | null
+  readonly variables: Record<string, number | 'ON' | 'OFF'> | null
+  readonly status: Record<string, number> | null
+  readonly plan: {
+    readonly state: 'ready' | 'unavailable'
+    readonly checks: readonly {
+      readonly id: string
+      readonly state: 'review' | 'observe' | 'unavailable'
+      readonly evidence: readonly { readonly name: string; readonly value: number | string }[]
+      readonly next: string
+    }[]
+  }
+  readonly capabilities: { readonly apply: boolean }
+  readonly dropIn: {
+    readonly path: string
+    readonly present: boolean
+    readonly revision: string
+    readonly content: string | null
+    readonly rollbackAvailable: boolean
+  }
+}
+
+const TUNING_FIELDS = [
+  'innodb_buffer_pool_size',
+  'max_connections',
+  'tmp_table_size',
+  'max_heap_table_size',
+  'table_open_cache',
+  'thread_cache_size',
+  'innodb_log_file_size',
+  'query_cache_type',
+  'slow_query_log',
+  'long_query_time',
+] as const
+
+export function DatabaseTuningPage(props: WorkspacePageProps) {
+  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [view, setView] = useState<TuningView | null>(null)
+  const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [diffText, setDiffText] = useState<string | null>(null)
+  const [confirmMode, setConfirmMode] = useState<'apply' | 'rollback' | null>(null)
+
+  const seedInputs = useCallback((nextView: TuningView) => {
+    const parsed: Record<string, string> = {}
+    if (nextView.dropIn.content) {
+      for (const line of nextView.dropIn.content.split(/\r?\n/)) {
+        const m = /^([A-Za-z0-9_]+)\s*=\s*([^\s#;]+)$/.exec(line.trim())
+        if (m?.[1] && m[2]) parsed[m[1]] = m[2]
+      }
+    }
+    const merged: Record<string, string> = {}
+    for (const key of TUNING_FIELDS) {
+      if (parsed[key] !== undefined) {
+        merged[key] = parsed[key]
+      } else if (nextView.variables && nextView.variables[key] !== undefined) {
+        const val = nextView.variables[key]
+        merged[key] = key === 'slow_query_log' ? (val === 'ON' ? '1' : '0') : String(val)
+      } else {
+        merged[key] = ''
+      }
+    }
+    setInputs(merged)
+  }, [])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await apiGet<TuningView>('/api/server/databases/tuning')
+      setView(res)
+      seedInputs(res)
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale, seedInputs])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const collectSettings = (): Record<string, number> => {
+    const out: Record<string, number> = {}
+    for (const key of TUNING_FIELDS) {
+      const raw = (inputs[key] ?? '').trim()
+      if (!raw) continue
+      const num = Number(raw)
+      if (Number.isFinite(num)) out[key] = num
+    }
+    return out
+  }
+
+  const runPreview = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await apiPost<{ diff: string; proposedContent: string; changed: boolean }>(
+        '/api/server/databases/tuning/preview',
+        { settings: collectSettings() },
+      )
+      setDiffText(res.changed ? res.diff || res.proposedContent : bi(locale, 'No changes against current drop-in.', 'لا توجد تغييرات مقارنة بالملف الحالي.'))
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runApply = async () => {
+    if (!view) return
+    setBusy(true)
+    setError(null)
+    try {
+      await apiPost('/api/server/databases/tuning/apply', {
+        settings: collectSettings(),
+        expectedRevision: view.dropIn.revision,
+      })
+      pushToast({ title: bi(locale, 'Tuning drop-in applied and verified.', 'تم تطبيق إعدادات الضبط والتحقق منها.'), tone: 'ok' })
+      setDiffText(null)
+      await load()
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runRollback = async () => {
+    if (!view) return
+    setBusy(true)
+    setError(null)
+    try {
+      await apiPost('/api/server/databases/tuning/rollback', {
+        expectedRevision: view.dropIn.revision,
+      })
+      pushToast({ title: bi(locale, 'Tuning drop-in rolled back.', 'تم التراجع عن ملف الضبط.'), tone: 'ok' })
+      setDiffText(null)
+      await load()
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const varRows = useMemo(
+    () => Object.entries(view?.variables ?? {}).map(([name, val]) => ({ name, value: String(val) })),
+    [view],
+  )
+  const counterRows = useMemo(
+    () => Object.entries(view?.status ?? {}).map(([name, val]) => ({ name, value: formatNumber(val, locale) })),
+    [view, locale],
+  )
+
+  const kvColumns: DataTableColumn<{ name: string; value: string }>[] = useMemo(() => [
+    {
+      id: 'name',
+      header: bi(locale, 'Metric / setting', 'المقياس / الإعداد'),
+      cell: r => <Tech>{r.name}</Tech>,
+      sortValue: r => r.name,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'value',
+      header: bi(locale, 'Observed value', 'القيمة المرصودة'),
+      numeric: true,
+      cell: r => <Bdi className="font-mono tabular-nums">{r.value}</Bdi>,
+      mobileRole: 'metric',
+    },
+  ], [locale])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          <LiveReadState
+            state={view?.state === 'read' ? 'verified' : view?.state === 'partial' ? 'host-gated' : 'unavailable'}
+          />
+        }
+        primaryAction={{
+          label: bi(locale, 'Review & apply', 'مراجعة وتطبيق'),
+          disabled: loading || busy || !view?.capabilities.apply,
+          onClick: () => setConfirmMode('apply'),
+        }}
+        secondaryActions={[
+          {
+            id: 'preview',
+            label: bi(locale, 'Preview drop-in', 'معاينة الملف'),
+            disabled: loading || busy || !view?.capabilities.apply,
+            onSelect: () => void runPreview(),
+          },
+          {
+            id: 'rollback',
+            label: bi(locale, 'Roll back', 'تراجع'),
+            icon: <RotateCcw className="size-4" />,
+            disabled: loading || busy || !view?.dropIn.rollbackAvailable,
+            onSelect: () => setConfirmMode('rollback'),
+          },
+          {
+            id: 'refresh',
+            label: bi(locale, 'Refresh', 'تحديث'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => void load(),
+          },
+        ]}
+      />
+
+      <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+
+      {loading && !view ? (
+        <Card>
+          <Skeleton heightClass="h-48" />
+        </Card>
+      ) : (
+        <Tabs
+          items={[
+            {
+              value: 'editor',
+              label: bi(locale, 'Drop-in tuning', 'ضبط الإعدادات'),
+              content: (
+                <div className="space-y-6">
+                  <Card>
+                    <CardBody>
+                      <FactGrid
+                        columns={4}
+                        items={[
+                          { id: 'version', label: bi(locale, 'MariaDB version', 'إصدار MariaDB'), value: view?.version ?? '—', technical: Boolean(view?.version) },
+                          { id: 'observedAt', label: bi(locale, 'Observed at', 'وقت الرصد'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
+                          { id: 'dropIn', label: bi(locale, 'Drop-in path', 'مسار الملف'), value: view?.dropIn.path ?? '—', technical: true },
+                          {
+                            id: 'rollback',
+                            label: bi(locale, 'Rollback snapshot', 'نسخة التراجع'),
+                            value: view?.dropIn.rollbackAvailable ? bi(locale, 'Available', 'متاحة') : bi(locale, 'None', 'لا يوجد'),
+                          },
+                        ]}
+                      />
+                    </CardBody>
+                  </Card>
+
+                  <Card>
+                    <CardHeader
+                      title={bi(locale, 'MariaDB parameters (95-xpanel-tuning.cnf)', 'معاملات MariaDB (95-xpanel-tuning.cnf)')}
+                      subtitle={bi(
+                        locale,
+                        'Validated with mariadbd before reload and automatically reverted if MariaDB fails to answer SELECT 1.',
+                        'يتم التحقق عبر mariadbd قبل إعادة التحميل مع التراجع التلقائي إذا تعذرت استجابة MariaDB.',
+                      )}
+                    />
+                    <CardBody className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {TUNING_FIELDS.map(key => (
+                          <Field key={key} label={key}>
+                            {({ id }) =>
+                              key === 'query_cache_type' ? (
+                                <Select
+                                  id={id}
+                                  value={inputs[key] ?? '0'}
+                                  onValueChange={val => setInputs(prev => ({ ...prev, [key]: val }))}
+                                  disabled={busy || !view?.capabilities.apply}
+                                  options={[
+                                    { value: '0', label: bi(locale, 'Off (0)', 'معطل (0)') },
+                                    { value: '1', label: bi(locale, 'On (1)', 'مفعل (1)') },
+                                    { value: '2', label: bi(locale, 'Demand (2)', 'عند الطلب (2)') },
+                                  ]}
+                                />
+                              ) : key === 'slow_query_log' ? (
+                                <Select
+                                  id={id}
+                                  value={inputs[key] ?? '0'}
+                                  onValueChange={val => setInputs(prev => ({ ...prev, [key]: val }))}
+                                  disabled={busy || !view?.capabilities.apply}
+                                  options={[
+                                    { value: '0', label: bi(locale, 'Off (0)', 'معطل (0)') },
+                                    { value: '1', label: bi(locale, 'On (1)', 'مفعل (1)') },
+                                  ]}
+                                />
+                              ) : (
+                                <Input
+                                  id={id}
+                                  type="number"
+                                  step={key === 'long_query_time' ? '0.1' : '1'}
+                                  technicalLtr
+                                  value={inputs[key] ?? ''}
+                                  onChange={e => setInputs(prev => ({ ...prev, [key]: e.target.value }))}
+                                  disabled={busy || !view?.capabilities.apply}
+                                />
+                              )
+                            }
+                          </Field>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="secondary" disabled={busy || !view?.capabilities.apply} onClick={() => void runPreview()}>
+                          {bi(locale, 'Preview drop-in', 'معاينة التعديلات')}
+                        </Button>
+                        <Button size="sm" variant="primary" disabled={busy || !view?.capabilities.apply} onClick={() => setConfirmMode('apply')}>
+                          {bi(locale, 'Apply tuning', 'تطبيق الضبط')}
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busy || !view?.dropIn.rollbackAvailable} onClick={() => setConfirmMode('rollback')}>
+                          {bi(locale, 'Roll back', 'تراجع')}
+                        </Button>
+                      </div>
+
+                      {diffText !== null && (
+                        <pre dir="ltr" className="m-0 rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
+                          {diffText}
+                        </pre>
+                      )}
+                    </CardBody>
+                  </Card>
+                </div>
+              ),
+            },
+            {
+              value: 'advisory',
+              label: bi(locale, 'Advisory checks', 'فحوصات إرشادية'),
+              content: (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {(view?.plan.checks ?? []).map(check => (
+                    <Card key={check.id}>
+                      <CardHeader
+                        title={<Tech>{check.id}</Tech>}
+                        actions={<StatusBadge tone={stateTone(check.state)} label={check.state} />}
+                      />
+                      <CardBody className="space-y-3">
+                        <div className="space-y-1">
+                          {check.evidence.map(ev => (
+                            <div key={ev.name} className="flex items-center justify-between text-[13px]">
+                              <Tech>{ev.name}</Tech>
+                              <Bdi className="font-mono tabular-nums">{String(ev.value)}</Bdi>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="m-0 text-[13px] text-muted">{check.next}</p>
+                      </CardBody>
+                    </Card>
+                  ))}
+                </div>
+              ),
+            },
+            {
+              value: 'variables',
+              label: bi(locale, 'Variables & counters', 'المتغيرات والعدادات'),
+              content: (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <DataTable rows={varRows} columns={kvColumns} getRowId={r => r.name} getRowLabel={r => r.name} />
+                  <DataTable rows={counterRows} columns={kvColumns} getRowId={r => r.name} getRowLabel={r => r.name} />
+                </div>
+              ),
+            },
+          ]}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmMode !== null}
+        onOpenChange={open => {
+          if (!open) setConfirmMode(null)
+        }}
+        title={
+          confirmMode === 'rollback'
+            ? bi(locale, 'Roll back MariaDB tuning?', 'التراجع عن ضبط MariaDB؟')
+            : bi(locale, 'Apply MariaDB tuning drop-in?', 'تطبيق ملف ضبط MariaDB؟')
+        }
+        description={bi(
+          locale,
+          'MariaDB restarts if required and automatically restores the previous configuration if verification fails.',
+          'تُعاد تشغيل MariaDB عند الحاجة مع الاستعادة التلقائية للإعدادات السابقة إذا فشل التحقق.',
+        )}
+        destructive={confirmMode === 'rollback'}
+        confirmLabel={confirmMode === 'rollback' ? bi(locale, 'Roll back', 'تراجع') : bi(locale, 'Apply tuning', 'تطبيق الضبط')}
+        onConfirm={confirmMode === 'rollback' ? runRollback : runApply}
+      />
+    </div>
+  )
+}
+
+interface DbProfileRow {
+  readonly name: string
+  readonly host: string
+  readonly port: number
+  readonly user: string
+  readonly description: string
+  readonly validation: {
+    readonly state: string
+    readonly reason: string | null
+    readonly version: string | null
+  } | null
+}
+
+interface DbProfilesPayload {
+  readonly active: string
+  readonly localProfile: string
+  readonly profiles: readonly DbProfileRow[]
+}
+
+interface DbServersPayload {
+  readonly engines: readonly {
+    readonly engine: string
+    readonly label: string
+    readonly savedDatabases: number
+    readonly service: { readonly state: string; readonly unit: string | null } | null
+    readonly configuration: { readonly protocol: string; readonly socket: string | null } | null
+    readonly observed: {
+      readonly state: string
+      readonly observedAt: string | null
+      readonly version: string | null
+      readonly variables: {
+        readonly port: number
+        readonly socket: string
+        readonly bind_address: string
+        readonly skip_networking: string
+        readonly max_connections: number
+      } | null
+    }
+  }[]
+}
+
+interface DbSettingsPayload {
+  readonly revision: string
+  readonly state: string
+  readonly autotuneLimits: boolean | null
+  readonly innodbBufferPoolByRam: boolean | null
+}
+
+interface PgToolsPayload {
+  readonly installed: boolean | null
+  readonly running: boolean
+  readonly version: string | null
+  readonly accounts: number
+  readonly accountsWithoutRole: readonly string[]
+  readonly clientFile: string
+}
+
+interface RootPasswordState {
+  readonly clientFile: { readonly path: string; readonly state: string }
+  readonly mariadb: string
+}
+
+export function DatabaseServersPage(props: WorkspacePageProps) {
+  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<ParsedApiFailure | null>(null)
+
+  const [servers, setServers] = useState<DbServersPayload | null>(null)
+  const [profiles, setProfiles] = useState<DbProfilesPayload | null>(null)
+  const [dbSettings, setDbSettings] = useState<DbSettingsPayload | null>(null)
+  const [pgTools, setPgTools] = useState<PgToolsPayload | null>(null)
+  const [rootPwdState, setRootPwdState] = useState<RootPasswordState | null>(null)
+
+  // Profile form state
+  const [editingProfile, setEditingProfile] = useState<string | null>(null)
+  const [profName, setProfName] = useState('')
+  const [profHost, setProfHost] = useState('')
+  const [profPort, setProfPort] = useState('3306')
+  const [profUser, setProfUser] = useState('')
+  const [profPass, setProfPass] = useState('')
+  const [profDesc, setProfDesc] = useState('')
+  const [profCa, setProfCa] = useState('')
+
+  // MariaDB settings
+  const [autotuneLimits, setAutotuneLimits] = useState(false)
+  const [innodbByRam, setInnodbByRam] = useState(false)
+
+  // Passwords
+  const [rootNewPwd, setRootNewPwd] = useState('')
+  const [rootConfirmPwd, setRootConfirmPwd] = useState('')
+  const [pgRolePassword, setPgRolePassword] = useState('')
+  const [pgRoleConfirm, setPgRoleConfirm] = useState('')
+
+  const [confirmAction, setConfirmAction] = useState<{
+    readonly title: string
+    readonly description: string
+    readonly targetLabel?: string
+    readonly destructive?: boolean
+    readonly onConfirm: () => Promise<void>
+  } | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [srv, prof, cfg, pg, rootPwd] = await Promise.all([
+        apiGet<DbServersPayload>('/api/server/databases/servers'),
+        apiGet<DbProfilesPayload>('/api/server/db-profiles').catch(() => null),
+        apiGet<DbSettingsPayload>('/api/server/databases/settings').catch(() => null),
+        apiGet<PgToolsPayload>('/api/server/databases/postgresql').catch(() => null),
+        apiGet<RootPasswordState>('/api/server/databases/root-password').catch(() => null),
+      ])
+      setServers(srv)
+      if (prof) setProfiles(prof)
+      if (cfg) {
+        setDbSettings(cfg)
+        setAutotuneLimits(cfg.autotuneLimits === true)
+        setInnodbByRam(cfg.innodbBufferPoolByRam === true)
+      }
+      if (pg) setPgTools(pg)
+      if (rootPwd) setRootPwdState(rootPwd)
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const saveProfile = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const body = {
+        name: profName.trim(),
+        host: profHost.trim().toLowerCase(),
+        port: Number(profPort),
+        user: profUser.trim(),
+        password: profPass || null,
+        description: profDesc.trim(),
+        ca: profCa.trim() || null,
+      }
+      const next = editingProfile
+        ? await apiPut<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(editingProfile)}`, body)
+        : await apiPost<DbProfilesPayload>('/api/server/db-profiles', body)
+      setProfiles(next)
+      setEditingProfile(null)
+      setProfName('')
+      setProfHost('')
+      setProfPort('3306')
+      setProfUser('')
+      setProfPass('')
+      setProfDesc('')
+      setProfCa('')
+      pushToast({ title: bi(locale, 'Server profile saved.', 'تم حفظ ملف الخادم.'), tone: 'ok' })
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const profileColumns = useMemo<DataTableColumn<DbProfileRow>[]>(() => [
+    {
+      id: 'name',
+      header: bi(locale, 'Profile', 'الملف'),
+      cell: row => <Tech>{row.name}</Tech>,
+      sortValue: row => row.name,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'endpoint',
+      header: bi(locale, 'Server', 'الخادم'),
+      cell: row => <Tech>{`${row.host}:${row.port}`}</Tech>,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'user',
+      header: bi(locale, 'User', 'المستخدم'),
+      cell: row => <Tech>{row.user}</Tech>,
+    },
+    {
+      id: 'state',
+      header: bi(locale, 'State', 'الحالة'),
+      cell: row =>
+        profiles?.active === row.name ? (
+          <StatusBadge tone="ok" label={bi(locale, 'Active', 'نشط')} />
+        ) : (
+          <StatusBadge tone="neutral" label={bi(locale, 'Saved', 'محفوظ')} />
+        ),
+      mobileRole: 'metric',
+    },
+    {
+      id: 'validation',
+      header: bi(locale, 'Validation', 'التحقق'),
+      cell: row =>
+        !row.validation ? (
+          <span className="text-muted">{bi(locale, 'Not validated', 'لم يتم التحقق')}</span>
+        ) : (
+          <StatusBadge
+            tone={stateTone(row.validation.state)}
+            label={row.validation.version ? `${row.validation.state} (${row.validation.version})` : row.validation.state}
+          />
+        ),
+    },
+    {
+      id: 'actions',
+      header: bi(locale, 'Actions', 'الإجراءات'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: row => {
+        const isActive = profiles?.active === row.name
+        const isLocal = row.name === profiles?.localProfile
+        return (
+          <div className="flex flex-wrap justify-end gap-2">
+            {!isLocal && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true)
+                  setError(null)
+                  try {
+                    const next = await apiPost<DbProfilesPayload>(
+                      `/api/server/db-profiles/${encodeURIComponent(row.name)}/validate`,
+                      {},
+                    )
+                    setProfiles(next)
+                    pushToast({ title: bi(locale, 'Profile validated.', 'تم التحقق من الملف.'), tone: 'ok' })
+                  } catch (err) {
+                    setError(parseApiFailure(err, locale))
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              >
+                {bi(locale, 'Validate', 'تحقق')}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy || isActive}
+              onClick={() =>
+                setConfirmAction({
+                  title: biTpl(locale, 'Activate profile {name}?', 'تفعيل الملف {name}؟', { name: row.name }),
+                  description: bi(
+                    locale,
+                    'New databases will be created on that server. Existing databases are never migrated automatically.',
+                    'سيتم إنشاء قواعد البيانات الجديدة على هذا الخادم. لن تُنقل القواعد الحالية تلقائياً.',
+                  ),
+                  targetLabel: row.name,
+                  onConfirm: async () => {
+                    const next = await apiPost<DbProfilesPayload>(
+                      `/api/server/db-profiles/${encodeURIComponent(row.name)}/activate`,
+                      {},
+                    )
+                    setProfiles(next)
+                    pushToast({ title: bi(locale, 'Active profile updated.', 'تم تحديث الملف النشط.'), tone: 'ok' })
+                  },
+                })
+              }
+            >
+              {bi(locale, 'Activate', 'تفعيل')}
+            </Button>
+            {!isLocal && (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || isActive}
+                  onClick={() => {
+                    setEditingProfile(row.name)
+                    setProfName(row.name)
+                    setProfHost(row.host)
+                    setProfPort(String(row.port))
+                    setProfUser(row.user)
+                    setProfDesc(row.description)
+                    setProfPass('')
+                    setProfCa('')
+                  }}
+                >
+                  {bi(locale, 'Edit', 'تعديل')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={busy || isActive}
+                  onClick={() =>
+                    setConfirmAction({
+                      title: biTpl(locale, 'Delete profile {name}?', 'حذف الملف {name}؟', { name: row.name }),
+                      description: bi(locale, 'Saved credentials will be removed.', 'سيتم حذف بيانات الاعتماد المحفوظة.'),
+                      targetLabel: row.name,
+                      destructive: true,
+                      onConfirm: async () => {
+                        const next = await apiDelete<DbProfilesPayload>(
+                          `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
+                        )
+                        setProfiles(next)
+                        pushToast({ title: bi(locale, 'Profile deleted.', 'تم حذف الملف.'), tone: 'ok' })
+                      },
+                    })
+                  }
+                >
+                  {bi(locale, 'Delete', 'حذف')}
+                </Button>
+              </>
+            )}
+          </div>
+        )
+      },
+    },
+  ], [busy, locale, profiles, pushToast])
+
+  const allProfiles = useMemo<DbProfileRow[]>(() => {
+    if (!profiles) return []
+    const localRow: DbProfileRow = {
+      name: profiles.localProfile,
+      host: 'localhost',
+      port: 3306,
+      user: 'root',
+      description: bi(locale, 'This server', 'هذا الخادم'),
+      validation: null,
+    }
+    return [localRow, ...profiles.profiles]
+  }, [locale, profiles])
+
+  const engine = servers?.engines[0]
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={
+          <LiveReadState
+            state={engine?.observed.state === 'read' ? 'verified' : engine?.observed.state === 'partial' ? 'host-gated' : 'unavailable'}
+          />
+        }
+        primaryAction={{
+          label: bi(locale, 'Refresh', 'تحديث'),
+          icon: <RefreshCw className="size-4" />,
+          disabled: loading || busy,
+          onClick: () => void load(),
+        }}
+      />
+
+      <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+
+      {loading && !servers ? (
+        <Card>
+          <Skeleton heightClass="h-48" />
+        </Card>
+      ) : (
+        <Tabs
+          items={[
+            {
+              value: 'profiles',
+              label: bi(locale, 'Server profiles', 'ملفات الخوادم'),
+              content: (
+                <div className="space-y-6">
+                  {engine && (
+                    <Card>
+                      <CardHeader title={bi(locale, 'Active MariaDB server', 'خادم MariaDB النشط')} />
+                      <CardBody>
+                        <FactGrid
+                          columns={4}
+                          items={[
+                            { id: 'svc', label: bi(locale, 'Service', 'الخدمة'), value: <ServiceStateBadge state={engine.service?.state} locale={locale} /> },
+                            { id: 'ver', label: bi(locale, 'Version', 'الإصدار'), value: engine.observed.version ?? '—', technical: Boolean(engine.observed.version) },
+                            { id: 'saved', label: bi(locale, 'Saved databases', 'القواعد المحفوظة'), value: formatNumber(engine.savedDatabases, locale) },
+                            {
+                              id: 'endpoint',
+                              label: bi(locale, 'Bind & port', 'الاستماع والمنفذ'),
+                              value: engine.observed.variables
+                                ? `${engine.observed.variables.bind_address}:${engine.observed.variables.port}`
+                                : '—',
+                              technical: Boolean(engine.observed.variables),
+                            },
+                          ]}
+                        />
+                      </CardBody>
+                    </Card>
+                  )}
+
+                  <DataTable
+                    rows={allProfiles}
+                    columns={profileColumns}
+                    getRowId={r => r.name}
+                    getRowLabel={r => r.name}
+                    searchable={false}
+                  />
+
+                  <Card>
+                    <CardHeader
+                      title={
+                        editingProfile
+                          ? biTpl(locale, 'Edit profile {name}', 'تعديل الملف {name}', { name: editingProfile })
+                          : bi(locale, 'Add remote MariaDB profile', 'إضافة ملف MariaDB بعيد')
+                      }
+                      actions={
+                        editingProfile ? (
+                          <Button size="sm" variant="ghost" onClick={() => { setEditingProfile(null); setProfName('') }}>
+                            {bi(locale, 'Cancel edit', 'إلغاء التعديل')}
+                          </Button>
+                        ) : null
+                      }
+                    />
+                    <CardBody className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <Field label={bi(locale, 'Profile name', 'اسم الملف')}>
+                          {({ id }) => <Input id={id} technicalLtr value={profName} onChange={e => setProfName(e.target.value)} disabled={busy || Boolean(editingProfile)} />}
+                        </Field>
+                        <Field label={bi(locale, 'Server host', 'عنوان الخادم')}>
+                          {({ id }) => <Input id={id} technicalLtr value={profHost} onChange={e => setProfHost(e.target.value)} disabled={busy} />}
+                        </Field>
+                        <Field label={bi(locale, 'Port', 'المنفذ')}>
+                          {({ id }) => <Input id={id} type="number" technicalLtr value={profPort} onChange={e => setProfPort(e.target.value)} disabled={busy} />}
+                        </Field>
+                        <Field label={bi(locale, 'Admin user', 'المستخدم الإداري')}>
+                          {({ id }) => <Input id={id} technicalLtr value={profUser} onChange={e => setProfUser(e.target.value)} disabled={busy} />}
+                        </Field>
+                        <Field label={bi(locale, 'Password', 'كلمة المرور')}>
+                          {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={profPass} onChange={e => setProfPass(e.target.value)} disabled={busy} autoComplete="new-password" />}
+                        </Field>
+                        <Field label={bi(locale, 'Description', 'الوصف')}>
+                          {({ id }) => <Input id={id} value={profDesc} onChange={e => setProfDesc(e.target.value)} disabled={busy} />}
+                        </Field>
+                      </div>
+                      <Field label={bi(locale, 'TLS CA certificate (PEM)', 'شهادة CA للاتصال المشفر (PEM)')}>
+                        {({ id }) => (
+                          <textarea
+                            id={id}
+                            dir="ltr"
+                            rows={4}
+                            value={profCa}
+                            onChange={e => setProfCa(e.target.value)}
+                            disabled={busy}
+                            className="ds-input font-mono text-[13px] leading-[20px]"
+                          />
+                        )}
+                      </Field>
+                      <Button size="sm" variant="primary" disabled={busy || !profName.trim() || !profHost.trim() || !profUser.trim()} onClick={() => void saveProfile()}>
+                        {bi(locale, 'Save profile', 'حفظ الملف')}
+                      </Button>
+                    </CardBody>
+                  </Card>
+                </div>
+              ),
+            },
+            {
+              value: 'mariadb-tools',
+              label: bi(locale, 'MariaDB setup & root password', 'إعداد MariaDB وكلمة مرور الجذر'),
+              content: (
+                <div className="space-y-6">
+                  <Card>
+                    <CardHeader title={bi(locale, 'MariaDB tweak settings', 'إعدادات تحسين MariaDB')} />
+                    <CardBody className="space-y-4">
+                      <Switch
+                        checked={autotuneLimits}
+                        onCheckedChange={setAutotuneLimits}
+                        disabled={busy || !dbSettings}
+                        label={bi(locale, 'Set open_files_limit and max_allowed_packet', 'ضبط open_files_limit وmax_allowed_packet')}
+                      />
+                      <Switch
+                        checked={innodbByRam}
+                        onCheckedChange={setInnodbByRam}
+                        disabled={busy || !dbSettings}
+                        label={bi(locale, 'Size InnoDB buffer pool from server memory', 'تقدير حجم مخزن InnoDB تلقائياً من ذاكرة الخادم')}
+                      />
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={busy || !dbSettings}
+                        onClick={() =>
+                          setConfirmAction({
+                            title: bi(locale, 'Apply MariaDB settings?', 'تطبيق إعدادات MariaDB؟'),
+                            description: bi(locale, 'MariaDB restarts if its configuration changed.', 'تُعاد تشغيل MariaDB عند تغير الإعدادات.'),
+                            onConfirm: async () => {
+                              if (!dbSettings) return
+                              const updated = await apiPut<DbSettingsPayload>('/api/server/databases/settings', {
+                                autotuneLimits,
+                                innodbBufferPoolByRam: innodbByRam,
+                                expectedRevision: dbSettings.revision,
+                              })
+                              setDbSettings(updated)
+                              pushToast({ title: bi(locale, 'Database settings saved.', 'تم حفظ إعدادات قاعدة البيانات.'), tone: 'ok' })
+                            },
+                          })
+                        }
+                      >
+                        {bi(locale, 'Save settings', 'حفظ الإعدادات')}
+                      </Button>
+                    </CardBody>
+                  </Card>
+
+                  <Card>
+                    <CardHeader
+                      title={bi(locale, 'MariaDB root password', 'كلمة مرور جذر MariaDB')}
+                      actions={
+                        rootPwdState ? (
+                          <StatusBadge
+                            tone={stateTone(rootPwdState.clientFile.state)}
+                            label={`${rootPwdState.clientFile.path}: ${rootPwdState.clientFile.state}`}
+                          />
+                        ) : null
+                      }
+                    />
+                    <CardBody className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field label={bi(locale, 'New password', 'كلمة المرور الجديدة')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="password"
+                              allowPasswordToggle
+                              technicalLtr
+                              value={rootNewPwd}
+                              onChange={e => setRootNewPwd(e.target.value)}
+                              disabled={busy || rootPwdState?.mariadb !== 'connected'}
+                              autoComplete="new-password"
+                            />
+                          )}
+                        </Field>
+                        <Field label={bi(locale, 'Confirm password', 'تأكيد كلمة المرور')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="password"
+                              allowPasswordToggle
+                              technicalLtr
+                              value={rootConfirmPwd}
+                              onChange={e => setRootConfirmPwd(e.target.value)}
+                              disabled={busy || rootPwdState?.mariadb !== 'connected'}
+                              autoComplete="new-password"
+                            />
+                          )}
+                        </Field>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        leadingIcon={<ShieldCheck className="size-4" />}
+                        disabled={busy || rootPwdState?.mariadb !== 'connected' || rootNewPwd.length < 8 || rootNewPwd !== rootConfirmPwd}
+                        onClick={() =>
+                          setConfirmAction({
+                            title: bi(locale, 'Change MariaDB root password?', 'تغيير كلمة مرور جذر MariaDB؟'),
+                            description: bi(
+                              locale,
+                              'Updates root@localhost and writes /root/.my.cnf with mode 0600.',
+                              'يحدث كلمة مرور root@localhost ويكتب /root/.my.cnf بصلاحيات 0600.',
+                            ),
+                            destructive: true,
+                            onConfirm: async () => {
+                              await apiPost('/api/server/databases/root-password', { password: rootNewPwd })
+                              setRootNewPwd('')
+                              setRootConfirmPwd('')
+                              pushToast({ title: bi(locale, 'MariaDB root password updated.', 'تم تحديث كلمة مرور جذر MariaDB.'), tone: 'ok' })
+                              await load()
+                            },
+                          })
+                        }
+                      >
+                        {bi(locale, 'Change root password', 'تغيير كلمة مرور الجذر')}
+                      </Button>
+                    </CardBody>
+                  </Card>
+
+                  <DbServicePanel engine="mysql" locale={locale} onChanged={() => void load()} />
+                </div>
+              ),
+            },
+            {
+              value: 'postgresql',
+              label: 'PostgreSQL',
+              content: (
+                <div className="space-y-6">
+                  {pgTools && (
+                    <Card>
+                      <CardHeader title={bi(locale, 'PostgreSQL account provisioning & admin password', 'تهيئة حسابات PostgreSQL وكلمة مرور المدير')} />
+                      <CardBody className="space-y-4">
+                        <FactGrid
+                          columns={3}
+                          items={[
+                            {
+                              id: 'pg-state',
+                              label: bi(locale, 'Service', 'الخدمة'),
+                              value: <ServiceStateBadge state={pgTools.installed ? (pgTools.running ? 'running' : 'stopped') : 'not-installed'} locale={locale} />,
+                            },
+                            { id: 'pg-ver', label: bi(locale, 'Version', 'الإصدار'), value: pgTools.version ?? '—', technical: Boolean(pgTools.version) },
+                            {
+                              id: 'pg-missing',
+                              label: bi(locale, 'Accounts without role', 'حسابات بدون دور'),
+                              value: formatNumber(pgTools.accountsWithoutRole.length, locale),
+                            },
+                          ]}
+                        />
+                        <div className="flex flex-wrap items-end gap-4 pt-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy || !pgTools.running || pgTools.accountsWithoutRole.length === 0}
+                            onClick={async () => {
+                              setBusy(true)
+                              setError(null)
+                              try {
+                                const res = await apiPost<{ created: readonly string[]; failed: readonly string[] }>(
+                                  '/api/server/databases/postgresql/roles',
+                                  {},
+                                )
+                                pushToast({
+                                  title: biTpl(locale, 'Created {n} roles', 'تم إنشاء {n} أدوار', { n: res.created.length }),
+                                  tone: res.failed.length ? 'warn' : 'ok',
+                                })
+                                await load()
+                              } catch (err) {
+                                setError(parseApiFailure(err, locale))
+                              } finally {
+                                setBusy(false)
+                              }
+                            }}
+                          >
+                            {bi(locale, 'Create missing roles', 'إنشاء الأدوار الناقصة')}
+                          </Button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                          <Field label={bi(locale, 'New postgres admin password', 'كلمة مرور مدير postgres الجديدة')}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="password"
+                                allowPasswordToggle
+                                technicalLtr
+                                value={pgRolePassword}
+                                onChange={e => setPgRolePassword(e.target.value)}
+                                disabled={busy || !pgTools.running}
+                                autoComplete="new-password"
+                              />
+                            )}
+                          </Field>
+                          <Field label={bi(locale, 'Confirm password', 'تأكيد كلمة المرور')}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="password"
+                                allowPasswordToggle
+                                technicalLtr
+                                value={pgRoleConfirm}
+                                onChange={e => setPgRoleConfirm(e.target.value)}
+                                disabled={busy || !pgTools.running}
+                                autoComplete="new-password"
+                              />
+                            )}
+                          </Field>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busy || !pgTools.running || pgRolePassword.length < 8 || pgRolePassword !== pgRoleConfirm}
+                          onClick={() =>
+                            setConfirmAction({
+                              title: bi(locale, 'Change PostgreSQL admin password?', 'تغيير كلمة مرور مدير PostgreSQL؟'),
+                              description: bi(locale, 'Updates the postgres password and writes /root/.pgpass.', 'يحدث كلمة مرور postgres ويكتب /root/.pgpass.'),
+                              destructive: true,
+                              onConfirm: async () => {
+                                await apiPost('/api/server/databases/postgresql/superuser-password', {
+                                  password: pgRolePassword,
+                                })
+                                setPgRolePassword('')
+                                setPgRoleConfirm('')
+                                pushToast({ title: bi(locale, 'PostgreSQL password updated.', 'تم تحديث كلمة مرور PostgreSQL.'), tone: 'ok' })
+                              },
+                            })
+                          }
+                        >
+                          {bi(locale, 'Change postgres password', 'تغيير كلمة مرور postgres')}
+                        </Button>
+                      </CardBody>
+                    </Card>
+                  )}
+
+                  <DbServicePanel engine="postgresql" locale={locale} onChanged={() => void load()} />
+                </div>
+              ),
+            },
+          ]}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={open => {
+          if (!open) setConfirmAction(null)
+        }}
+        title={confirmAction?.title ?? ''}
+        description={confirmAction?.description ?? ''}
+        targetLabel={confirmAction?.targetLabel}
+        destructive={confirmAction?.destructive}
+        onConfirm={async () => {
+          if (!confirmAction) return
+          setBusy(true)
+          setError(null)
+          try {
+            await confirmAction.onConfirm()
+          } catch (err) {
+            setError(parseApiFailure(err, locale))
+          } finally {
+            setBusy(false)
+          }
+        }}
+      />
+    </div>
+  )
+}

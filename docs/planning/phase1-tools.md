@@ -4,11 +4,11 @@ Every in-scope catalog tool stays `researched` in the shipped checkout. Register
 
 ## How a tool becomes visible
 
-`packages/catalog/src/data/delivery.ts` ships `deliveryEvidence = []` and `deliveryTarget = null`. `assessDelivery` therefore marks every in-scope tool `researched`. Production catalog tests keep that static result: nothing in the shipped catalog is `verified`. The current checkout has 536 in-scope tools and 63 out-of-scope declarations. The out-of-scope declarations are not navigation pages.
+`rust/crates/xpanel-core/src/catalog_manifest.json` (loaded by `rust/crates/xpanel-core/src/catalog.rs`) carries the static catalog declarations (`536` in-scope tools and `64` out-of-scope entries, `600` total) and baseline qualification data; when detached acceptance evidence is absent for an installed artifact, `assess_delivery` keeps unverified tools `researched` and non-live.
 
-`isVisible` (`packages/catalog/src/visibility.ts`) admits a tool only when both `tool.status` and `tool.delivery.status` are `verified`, the surface matches, and root, reseller ACL, and feature-list rules pass. `visibleNavigation` then keeps a page when every tool on that page is visible, or when the page's reviewed core tool is visible. xPanel `/home` also opens once the session names an account. Stuffing synthetic `CapabilityEvidence` into the static catalog would mark tools verified on every install, including ones this host cannot run. That is not the gate.
+`is_visible` (`rust/crates/xpanel-core/src/catalog.rs`) admits a tool only when both `tool.status` and delivery status are `verified`, the surface matches, and root, reseller ACL, and feature-list rules pass. `visible_navigation` then keeps a page when every tool on that page is visible, or when the page's reviewed core tool is visible. xPanel `/home` also opens once the session names an account. Stuffing synthetic `CapabilityEvidence` into the static catalog would mark tools verified on every install, including ones this host cannot run. That is not the gate.
 
-An admitted route that fails `visibleNavigation` renders the unverified V2 document. Mutation controls on that document stay disabled. The xPanel qualified shell lists registered owner pages and marks an unverified destination as not live. xWHM and xMail qualified shells omit pages that `visibleNavigation` rejects.
+An admitted route that fails `visible_navigation` renders the unverified page layout in `apps/ui/`. Mutation controls on that view stay disabled. The xPanel qualified shell lists registered owner pages and marks an unverified destination as not live. xWHM and xMail qualified shells omit pages that `visible_navigation` rejects.
 
 ## Runtime availability checks
 
@@ -35,7 +35,7 @@ The normal API process does not load a trusted evidence bundle, so this narrowin
 | `systemd` | `/usr/bin/systemctl` exists |
 | `host-info` | The agent read and parsed `/proc/loadavg` and `/proc/meminfo`. A path that exists but cannot be read fails the probe. The screen also reads `df -B1 -P /` |
 
-These probe definitions are the retention checklist for a tool that acceptance has already verified. Binary presence and agent reachability do not accept a tool or prove a completed tenant operation. `test:linux` supplies bounded executor evidence when its real prerequisites are met; it does not flip the static catalog or replace current target-host service, recovery and external-observer evidence.
+These probe definitions are the retention checklist for a tool that acceptance has already verified. Binary presence and agent reachability do not accept a tool or prove a completed tenant operation. Disposable-VM checks (`scripts/verify-isolation-linux.sh`) supply bounded executor evidence when real prerequisites are met; they do not flip the static catalog or replace current target-host service, recovery and external-observer evidence.
 
 ## Source paths admitted by the probes
 

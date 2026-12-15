@@ -1,0 +1,21 @@
+[Unit]
+Description=xPanel native lifecycle coordinator
+After=network-online.target
+Wants=network-online.target
+Requires=xpanel-lifecycle.socket
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/xpanel/current
+Environment=XPANEL_ENV=production
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/opt/xpanel/current/rust/bin/xpanel-lifecycle
+RuntimeDirectory=xpanel-lifecycle
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+Restart=no
+KillMode=control-group
+TimeoutStopSec=30

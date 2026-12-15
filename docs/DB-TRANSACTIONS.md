@@ -1,62 +1,32 @@
 # Database transactions and operational authority
 
-Use the registered runner returned by `createDb` from `@xpanel/db`. The raw
-SQLite connection is not an operational repository or authority interface.
-Before accepting work, explicitly run `await migrate(handle.runner)` followed
-by `await initializeOperationalMetadata(handle.db)`. Initialization is a startup
-write; reads must not create tables, initialize metadata, or allocate references.
+Use the registered `Db` handle (`Db::open` / `DbConfig` in `rust/crates/xpanel-db`) backed by bundled SQLite (`rusqlite`). A raw `rusqlite::Connection` is not an operational repository or authority interface. Before accepting work, explicitly run `migrate_conn` (or `xpanel-ctl db migrate`) with the reviewed embedded migrations (`0001_init.sql`..`0008_identity_factors.sql`) and `initialize_operational_metadata_tx`. Initialization is a startup write; reads must not create tables, initialize metadata, or allocate references.
 
 ## Ordinary transactions
 
-Pass the callback's transaction runner to every repository operation belonging
-to that transaction, and await those operations before returning:
+`Db` enforces WAL mode, `PRAGMA foreign_keys = ON`, and serializes write transactions (`BEGIN IMMEDIATE`) through its internal mutex and transaction runner (`Db::transaction` / `Db::with_tx`). Pass the active transaction handle to every repository operation belonging to that transaction:
 
-```ts
-await handle.db.transaction(async tx => {
-  await repositoryOperation(tx)
-})
+```rust
+db.transaction(|tx| {
+    repository_operation(tx)?;
+    Ok(())
+})?;
 ```
 
-Here `repositoryOperation` represents an application repository accepting a
-`SqlRunner`; it is not a separate exported helper. Public access to the same
-database owner from inside the callback is rejected rather than queued behind
-itself. Nested transactions are unsupported. A transaction runner expires when
-its callback ends and cannot be retained for later work. Exceptions roll back
-the transaction; callers must not report success after a rejected operation.
+Here `repository_operation` represents an application repository accepting `&Transaction<'_>`. Nested transactions and reentrant `Db` acquisition from inside the same transaction callback are rejected rather than queued behind themselves. Exceptions/errors roll back the transaction; callers must not report success after a rejected operation.
 
-Independent ordinary database work remains allowed inside an ordinary
-transaction on another database. This does not make two independent databases
-one atomic transaction. Ordinary test databases may be in memory; generic jobs
-and permanent reference allocation do not require a strict connection.
+Independent ordinary database work remains allowed on another database handle. This does not make two independent databases one atomic transaction. Ordinary test databases may use `:memory:`; generic jobs and permanent reference allocation do not require `DurabilityMode::Strict`.
 
 ## Strict operational transactions
 
-Privileged operation acknowledgments and audited reference repair require a
-genuine, active transaction from a registered strict connection. Construct it
-with `createDb(path, { durability: 'strict' })`; strict mode requires a real file,
-WAL, `synchronous = FULL`, and foreign keys. The implementation checks physical
-file identity, rejects unsafe hardlink aliases, and verifies the initialized
-issuer and reviewed migration checksums. A structurally similar object, raw
-driver, copied receipt, or transaction from another connection is not authority.
+Privileged operation acknowledgments and audited reference repair require a genuine, active transaction from a registered strict handle (`DurabilityMode::Strict`). Strict mode requires a real regular file (`nlink() == 1`), WAL, `PRAGMA synchronous = FULL`, and foreign keys. `xpanel-db` verifies physical file identity (`StrictDatabaseIdentity`: canonical path, device, and inode), rejects hardlink aliases, and verifies the initialized issuer and reviewed migration checksums (`matches_reviewed_operational_migrations`). A raw connection, copied receipt, or transaction from another connection is not authority.
 
-While a strict transaction is active, public calls, nested transactions and
-connection closure through another database are also rejected. Keep unrelated
-work outside this scope and use only its supplied transaction runner. The
-operation-specific binding must match the persisted intent, actor and purpose;
-strict durability alone does not authorize a host operation.
+Keep unrelated work outside a strict transaction scope. Operation-specific binding must match the persisted intent, actor, and purpose; strict durability alone does not authorize a host operation.
 
 ## References and recovery
 
-Public job references such as `XP-JOB-2026-000001` come from the persisted
-server-side reference ledger. Read paths reuse that value without allocating.
-Pruning a job must not make its reference reusable. Preserve existing official
-references; legacy metadata repair is explicit, audited and idempotent.
+Public job references such as `XP-JOB-2026-000001` come from the persisted server-side reference ledger (`official_reference_counters` / `official_reference_ledger`). Read paths reuse that value without allocating. Pruning a job must not make its reference reusable. Preserve existing official references; prior reference repairs (`legacy_reference_reviews` / `legacy_reference_repairs`) are explicit, audited, and idempotent.
 
-Keep the identity database, its consistent WAL/snapshot, desired state and
-operation evidence together during recovery. A successful SQL transaction or
-portable test does not establish host-side completion, filesystem durability
-after power loss, or native service qualification. Preserve uncertain operation
-and recovery records until the corresponding authority checks resolve them.
+Keep the identity database, its consistent WAL/snapshot, desired state and operation evidence together during recovery. A successful SQL transaction or unit test does not establish host-side completion, filesystem durability after power loss, or native service qualification. Preserve uncertain operation and recovery records until the corresponding authority checks resolve them.
 
-The executable contracts are in `packages/db/src/sql-runner.ts`,
-`client.ts`, and the operational repositories under `packages/db/src/repos/`.
+The executable contracts are in `rust/crates/xpanel-db/src/client.rs`, `migrate.rs`, `schema.rs`, and the operational repositories under `rust/crates/xpanel-db/src/repos/`.

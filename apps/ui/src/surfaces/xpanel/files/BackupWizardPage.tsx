@@ -1,0 +1,1171 @@
+import {
+  Archive,
+  ArrowUp,
+  CalendarClock,
+  CheckCircle2,
+  Download,
+  FileDiff,
+  Folder,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
+import { CronBuilder } from '../../../components/CronBuilder.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Drawer } from '../../../components/Drawer.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { Field } from '../../../components/Field.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { PageHeader } from '../../../components/PageHeader.tsx'
+import { Select } from '../../../components/Select.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
+import { useToast } from '../../../components/Toast.tsx'
+import { Wizard, type WizardStep } from '../../../components/Wizard.tsx'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
+import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import {
+  bi,
+  FilesCardLoading,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  useFilePageMeta,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+interface AccountBackupArchive {
+  readonly file: string
+  readonly bytes: number
+}
+
+interface AccountBackupPreviewRow {
+  readonly path: string
+  readonly state: 'add' | 'replace' | 'unchanged' | 'keep' | 'preserve-mail'
+  readonly archiveBytes: number | null
+  readonly currentBytes: number | null
+}
+
+interface AccountBackupPreview {
+  readonly file: string
+  readonly bytes: number
+  readonly revision: string
+  readonly archiveSha256: string
+  readonly rows: readonly AccountBackupPreviewRow[]
+  readonly counts: Readonly<Record<AccountBackupPreviewRow['state'], number>>
+}
+
+interface RestorationArchiveItem {
+  readonly file: string
+  readonly bytes: number
+  readonly createdAt: string
+  readonly integrity: 'unverified' | 'rejected'
+  readonly reason: string | null
+}
+
+interface RestorationBrowseView {
+  readonly archive: {
+    readonly file: string
+    readonly integrity: 'verified' | 'rejected'
+    readonly reason: string | null
+    readonly bytes: number | null
+    readonly sha256: string | null
+  }
+  readonly folder: string
+  readonly entries: readonly { readonly path: string; readonly bytes: number }[]
+}
+
+interface RestorationPreviewView {
+  readonly rows: readonly {
+    readonly path: string
+    readonly destination: string
+    readonly bytes: number
+    readonly action: 'restore' | 'refuse'
+    readonly reason: string | null
+    readonly exists: 'yes' | 'no' | 'unchecked'
+  }[]
+  readonly counts: { readonly restore: number; readonly present: number; readonly refused: number }
+  readonly quota: { readonly limitMb: number | 'unlimited'; readonly plannedBytes: number; readonly fits: boolean }
+  readonly writer: 'available' | 'unavailable'
+  readonly revision: string
+}
+
+interface RestorationResultView {
+  readonly results: readonly {
+    readonly path: string
+    readonly destination: string
+    readonly bytes: number
+    readonly result: 'restored' | 'skipped-exists' | 'failed' | 'not-attempted'
+    readonly reason: string | null
+    readonly verificationRequired: boolean
+  }[]
+  readonly counts: {
+    readonly restored: number
+    readonly 'skipped-exists': number
+    readonly failed: number
+    readonly 'not-attempted': number
+  }
+  readonly complete: boolean
+  readonly verificationRequired: boolean
+}
+
+interface WebsiteBackupView {
+  readonly domains: readonly { readonly id: string; readonly name: string }[]
+  readonly databases: readonly string[]
+  readonly contactEmail: string
+  readonly job: { readonly kind: string } | null
+  readonly selected: {
+    readonly domainId: string
+    readonly estimateBytes: number | null
+    readonly remainingBytes: number | null
+    readonly fits: boolean | null
+    readonly backups: readonly {
+      readonly id: string
+      readonly createdAt: string
+      readonly bytes: number
+      readonly databases: readonly string[]
+    }[]
+  } | null
+}
+
+interface CronListView {
+  readonly revision: string
+  readonly jobs: readonly {
+    readonly id: string
+    readonly schedule: string
+    readonly command: string
+    readonly comment: string
+    readonly enabled: boolean
+  }[]
+}
+
+function parseArchiveTimestamp(file: string): string | null {
+  const match = /-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z/.exec(file)
+  if (!match) return null
+  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`
+}
+
+export function BackupWizardPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
+  const { principal } = useAuth()
+  const { pushToast } = useToast()
+
+  const username = principal?.username ?? ''
+  const [tab, setTab] = useState('partial-restore')
+
+  // Partial Restore Wizard State (/api/account/file-restoration)
+  const [restoreArchives, setRestoreArchives] = useState<readonly RestorationArchiveItem[]>([])
+  const [loadingRestoreList, setLoadingRestoreList] = useState(true)
+  const [restoreListError, setRestoreListError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [openedArchive, setOpenedArchive] = useState<RestorationBrowseView | null>(null)
+  const [browseDir, setBrowseDir] = useState('')
+  const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set())
+  const [restoreDestMode, setRestoreDestMode] = useState<'new-folder' | 'in-place' | 'replace'>('new-folder')
+  const [restorePreview, setRestorePreview] = useState<RestorationPreviewView | null>(null)
+  const [restoreResult, setRestoreResult] = useState<RestorationResultView | null>(null)
+  const [restoreAck, setRestoreAck] = useState(false)
+  const [wizardBusy, setWizardBusy] = useState(false)
+  const [wizardError, setWizardError] = useState<string | null>(null)
+
+  // Account Archives State (/api/account/backups)
+  const [accountArchives, setAccountArchives] = useState<readonly AccountBackupArchive[]>([])
+  const [loadingArchives, setLoadingArchives] = useState(false)
+  const [archivesError, setArchivesError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [createConfirmOpen, setCreateConfirmOpen] = useState(false)
+  const [diffDrawerArchive, setDiffDrawerArchive] = useState<string | null>(null)
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffPreview, setDiffPreview] = useState<AccountBackupPreview | null>(null)
+  const [diffError, setDiffError] = useState<string | null>(null)
+  const [fullRestoreTarget, setFullRestoreTarget] = useState<AccountBackupPreview | null>(null)
+
+  // Website Backups & Cron Backup Schedule State
+  const [websiteView, setWebsiteView] = useState<WebsiteBackupView | null>(null)
+  const [websiteDomainId, setWebsiteDomainId] = useState('')
+  const [loadingWebsite, setLoadingWebsite] = useState(false)
+  const [cronRev, setCronRev] = useState<string | null>(null)
+  const [backupScheduleExpr, setBackupScheduleExpr] = useState('0 2 * * *')
+  const [existingBackupCron, setExistingBackupCron] = useState<string | null>(null)
+  const [scheduleBusy, setScheduleBusy] = useState(false)
+  const [scheduleError, setScheduleError] = useState<string | null>(null)
+
+  const loadRestoreArchives = useCallback(async () => {
+    setLoadingRestoreList(true)
+    setRestoreListError(null)
+    try {
+      const res = await apiGet<{ archives: RestorationArchiveItem[] }>('/api/account/file-restoration')
+      setRestoreArchives(res.archives)
+    } catch (err) {
+      setRestoreListError(formatApiError(err, locale))
+    } finally {
+      setLoadingRestoreList(false)
+    }
+  }, [locale])
+
+  const loadAccountArchives = useCallback(async () => {
+    setLoadingArchives(true)
+    setArchivesError(null)
+    try {
+      const res = await apiGet<{ backups: AccountBackupArchive[] }>('/api/account/backups')
+      setAccountArchives([...res.backups].sort((a, b) => b.file.localeCompare(a.file)))
+    } catch (err) {
+      setArchivesError(formatApiError(err, locale))
+    } finally {
+      setLoadingArchives(false)
+    }
+  }, [locale])
+
+  const loadWebsiteAndSchedule = useCallback(async (domainId = websiteDomainId) => {
+    setLoadingWebsite(true)
+    try {
+      const url = domainId
+        ? `/api/account/website-backups?domainId=${encodeURIComponent(domainId)}`
+        : '/api/account/website-backups'
+      const [webRes, cronRes] = await Promise.all([
+        apiGet<WebsiteBackupView>(url).catch(() => null),
+        apiGet<CronListView>('/api/account/cron').catch(() => null),
+      ])
+      if (webRes) {
+        setWebsiteView(webRes)
+        if (!domainId && webRes.domains[0]?.id) {
+          setWebsiteDomainId(webRes.domains[0].id)
+        }
+      }
+      if (cronRes) {
+        setCronRev(cronRes.revision)
+        const matched = cronRes.jobs.find(j => j.comment.toLowerCase().includes('backup') || j.command.includes('backup'))
+        if (matched) {
+          setBackupScheduleExpr(matched.schedule)
+          setExistingBackupCron(matched.schedule)
+        }
+      }
+    } finally {
+      setLoadingWebsite(false)
+    }
+  }, [websiteDomainId])
+
+  useEffect(() => {
+    void loadRestoreArchives()
+  }, [loadRestoreArchives])
+
+  useEffect(() => {
+    if (tab === 'archives' && accountArchives.length === 0 && !loadingArchives && !archivesError) {
+      void loadAccountArchives()
+    }
+    if (tab === 'schedule' && !websiteView && !loadingWebsite) {
+      void loadWebsiteAndSchedule()
+    }
+  }, [tab, accountArchives.length, loadingArchives, archivesError, loadAccountArchives, websiteView, loadingWebsite, loadWebsiteAndSchedule])
+
+  const handleOpenArchiveForBrowse = async (file: string) => {
+    if (wizardBusy) return
+    setWizardBusy(true)
+    setWizardError(null)
+    try {
+      const res = await apiPost<RestorationBrowseView>('/api/account/file-restoration/browse', { file })
+      setOpenedArchive(res)
+      setBrowseDir('')
+      setSelectedPaths(new Set())
+      setRestorePreview(null)
+      setRestoreResult(null)
+      setRestoreAck(false)
+      pushToast({
+        title: bi(locale, 'Archive opened', 'تم فتح الأرشيف'),
+        description: file,
+        tone: res.archive.integrity === 'verified' ? 'ok' : 'bad',
+      })
+    } catch (err) {
+      setWizardError(formatApiError(err, locale).message)
+    } finally {
+      setWizardBusy(false)
+    }
+  }
+
+  const handlePreviewPartialRestore = async () => {
+    if (!openedArchive || selectedPaths.size === 0 || wizardBusy) return
+    setWizardBusy(true)
+    setWizardError(null)
+    try {
+      const res = await apiPost<RestorationPreviewView>('/api/account/file-restoration/preview', {
+        file: openedArchive.archive.file,
+        paths: [...selectedPaths].sort(),
+        destination: restoreDestMode,
+      })
+      setRestorePreview(res)
+      setRestoreResult(null)
+      setRestoreAck(false)
+    } catch (err) {
+      setWizardError(formatApiError(err, locale).message)
+    } finally {
+      setWizardBusy(false)
+    }
+  }
+
+  const handleExecutePartialRestore = async () => {
+    if (!openedArchive || !restorePreview || selectedPaths.size === 0 || wizardBusy) return
+    setWizardBusy(true)
+    setWizardError(null)
+    try {
+      const res = await apiPost<RestorationResultView>('/api/account/file-restoration/restore', {
+        file: openedArchive.archive.file,
+        paths: [...selectedPaths].sort(),
+        destination: restoreDestMode,
+        expectedRevision: restorePreview.revision,
+      })
+      setRestoreResult(res)
+      pushToast({
+        title: bi(locale, 'Partial restore completed', 'اكتملت الاستعادة الجزئية'),
+        description: bi(
+          locale,
+          `${formatNumber(res.counts.restored, locale)} restored, ${formatNumber(res.counts['skipped-exists'], locale)} skipped`,
+          `تمت استعادة ${formatNumber(res.counts.restored, locale)} وتخطي ${formatNumber(res.counts['skipped-exists'], locale)}`,
+        ),
+        tone: res.counts.failed > 0 || res.verificationRequired ? 'warn' : 'ok',
+      })
+    } catch (err) {
+      setWizardError(formatApiError(err, locale).message)
+    } finally {
+      setWizardBusy(false)
+    }
+  }
+
+  const visibleArchiveEntries = useMemo(() => {
+    if (!openedArchive || openedArchive.archive.integrity !== 'verified') return []
+    const prefix = browseDir ? `${browseDir}/` : ''
+    const map = new Map<string, { name: string; path: string; folder: boolean; bytes: number; count: number }>()
+    for (const entry of openedArchive.entries) {
+      if (!entry.path.startsWith(prefix)) continue
+      const rest = entry.path.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      const name = slash < 0 ? rest : rest.slice(0, slash)
+      const full = `${prefix}${name}`
+      const existing = map.get(name) ?? { name, path: full, folder: slash >= 0, bytes: 0, count: 0 }
+      existing.bytes += entry.bytes
+      existing.count += 1
+      map.set(name, existing)
+    }
+    return [...map.values()].sort((a, b) => (a.folder !== b.folder ? (a.folder ? -1 : 1) : a.name.localeCompare(b.name)))
+  }, [openedArchive, browseDir])
+
+  const handleCreateAccountBackup = async () => {
+    const res = await apiPost<{ backup: AccountBackupArchive }>('/api/account/backups', {})
+    await loadAccountArchives()
+    pushToast({
+      title: bi(locale, 'Backup archive created', 'تم إنشاء نسخة احتياطية'),
+      description: `${res.backup.file} (${formatBytes(res.backup.bytes, locale)})`,
+      tone: 'ok',
+    })
+  }
+
+  const handleOpenArchiveDiff = async (file: string) => {
+    setDiffDrawerArchive(file)
+    setDiffLoading(true)
+    setDiffPreview(null)
+    setDiffError(null)
+    try {
+      const res = await apiPost<{ preview: AccountBackupPreview }>(
+        `/api/account/backups/${encodeURIComponent(file)}/preview`,
+        {},
+      )
+      setDiffPreview(res.preview)
+    } catch (err) {
+      setDiffError(formatApiError(err, locale).message)
+    } finally {
+      setDiffLoading(false)
+    }
+  }
+
+  const handleConfirmFullRestore = async () => {
+    if (!fullRestoreTarget || !username) return
+    await apiPost(`/api/account/backups/${encodeURIComponent(fullRestoreTarget.file)}/restore`, {
+      expectedRevision: fullRestoreTarget.revision,
+      confirmation: username,
+    })
+    setDiffDrawerArchive(null)
+    await loadAccountArchives()
+    pushToast({
+      title: bi(locale, 'Home files restored', 'تمت استعادة ملفات الحساب'),
+      description: bi(locale, 'A separate recovery archive was retained before replacement.', 'تم حفظ نسخة استرداد منفصلة قبل الاستبدال.'),
+      tone: 'ok',
+    })
+  }
+
+  const handleSaveBackupSchedule = async () => {
+    if (!cronRev || scheduleBusy) return
+    setScheduleBusy(true)
+    setScheduleError(null)
+    try {
+      await apiPost('/api/account/cron', {
+        expectedRevision: cronRev,
+        schedule: backupScheduleExpr,
+        command: '/usr/bin/true # xpanel scheduled backup reminder',
+        comment: 'xpanel backup schedule',
+        enabled: true,
+      })
+      setExistingBackupCron(backupScheduleExpr)
+      await loadWebsiteAndSchedule()
+      pushToast({ title: bi(locale, 'Backup schedule saved', 'تم حفظ جدول النسخ الاحتياطي'), tone: 'ok' })
+    } catch (err) {
+      setScheduleError(formatApiError(err, locale).message)
+    } finally {
+      setScheduleBusy(false)
+    }
+  }
+
+  const wizardSteps = useMemo<WizardStep[]>(() => [
+    {
+      id: 'archive',
+      title: bi(locale, 'Select backup', 'اختيار النسخة'),
+      description: bi(locale, 'Choose a server backup archive to browse and restore specific files or folders.', 'اختر أرشيف نسخ احتياطي لاستعراض واستعادة ملفات أو مجلدات محددة.'),
+      validate: () => {
+        if (!openedArchive || openedArchive.archive.integrity !== 'verified') {
+          setWizardError(bi(locale, 'Open a verified backup archive before continuing.', 'افتح أرشيف نسخ احتياطي موثق قبل المتابعة.'))
+          return false
+        }
+        return true
+      },
+      content: (
+        <div className="space-y-4">
+          {loadingRestoreList ? (
+            <FilesTableLoading rows={4} columns={4} />
+          ) : restoreListError ? (
+            <FilesLoadError error={restoreListError} onRetry={() => { void loadRestoreArchives() }} />
+          ) : (
+            <DataTable
+              rows={restoreArchives}
+              columns={[
+                {
+                  id: 'file',
+                  header: bi(locale, 'Archive', 'الأرشيف'),
+                  sortValue: row => row.file,
+                  mobileRole: 'primary',
+                  cell: row => (
+                    <div className="space-y-0.5">
+                      <Bdi className="font-mono text-[13px] font-semibold text-text block">{row.file}</Bdi>
+                      <Bdi className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
+                        {formatDateTime(row.createdAt, locale)}
+                      </Bdi>
+                    </div>
+                  ),
+                },
+                {
+                  id: 'bytes',
+                  header: bi(locale, 'Size', 'الحجم'),
+                  sortValue: row => row.bytes,
+                  align: 'end',
+                  numeric: true,
+                  mobileRole: 'metric',
+                  cell: row => <Bdi className="tabular-nums text-[13px]">{formatBytes(row.bytes, locale)}</Bdi>,
+                },
+                {
+                  id: 'status',
+                  header: t('common.status'),
+                  cell: row => (
+                    <StatusBadge
+                      tone={openedArchive?.archive.file === row.file ? 'ok' : row.integrity === 'rejected' ? 'bad' : 'info'}
+                      label={
+                        openedArchive?.archive.file === row.file
+                          ? bi(locale, 'Opened', 'مفتوح')
+                          : row.integrity === 'rejected'
+                            ? bi(locale, 'Rejected', 'مرفوض')
+                            : bi(locale, 'Ready to open', 'جاهز للفتح')
+                      }
+                    />
+                  ),
+                },
+                {
+                  id: 'action',
+                  header: t('common.actions'),
+                  align: 'end',
+                  mobileRole: 'actions',
+                  cell: row => (
+                    <Button
+                      variant={openedArchive?.archive.file === row.file ? 'primary' : 'secondary'}
+                      size="sm"
+                      loading={wizardBusy && openedArchive?.archive.file === row.file}
+                      disabled={wizardBusy || row.integrity === 'rejected'}
+                      onClick={() => {
+                        void handleOpenArchiveForBrowse(row.file)
+                      }}
+                    >
+                      {bi(locale, 'Open archive', 'فتح الأرشيف')}
+                    </Button>
+                  ),
+                },
+              ]}
+              getRowId={row => row.file}
+              getRowLabel={row => row.file}
+              searchable={false}
+              pageSize={10}
+              emptyTitle={bi(locale, 'No server backup archives found', 'لا توجد نسخ احتياطية على الخادم')}
+              emptyDescription={bi(locale, 'Create an account archive from the Account archives tab or wait for scheduled backups.', 'أنشئ نسخة من تبويب أرشيف الحساب أو انتظر النسخ المجدول.')}
+            />
+          )}
+          {wizardError && <ErrorState message={wizardError} />}
+        </div>
+      ),
+    },
+    {
+      id: 'files',
+      title: bi(locale, 'Select files', 'تحديد الملفات'),
+      description: bi(locale, 'Browse inside the verified archive and select up to 500 files or folders to restore.', 'تصفح داخل الأرشيف وحدد حتى 500 ملف أو مجلد للاستعادة.'),
+      validate: () => {
+        if (selectedPaths.size === 0) {
+          setWizardError(bi(locale, 'Select at least one file or folder.', 'حدد ملفاً أو مجلداً واحداً على الأقل.'))
+          return false
+        }
+        return true
+      },
+      content: (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={<ArrowUp className="size-3.5" />}
+                disabled={!browseDir}
+                onClick={() => {
+                  const idx = browseDir.lastIndexOf('/')
+                  setBrowseDir(idx < 0 ? '' : browseDir.slice(0, idx))
+                }}
+              >
+                {bi(locale, 'Up', 'أعلى')}
+              </Button>
+              <Bdi className="font-mono text-[13px] text-text-2">{`/${browseDir}`}</Bdi>
+            </div>
+            <span className="text-[12px] text-muted tabular-nums">
+              {bi(locale, `${formatNumber(selectedPaths.size, locale)} / 500 selected`, `${formatNumber(selectedPaths.size, locale)} / 500 محدد`)}
+            </span>
+          </div>
+
+          <div className="rounded-card border border-line overflow-hidden">
+            <table className="ds-table">
+              <thead>
+                <tr>
+                  <th scope="col" className="w-12">{bi(locale, 'Pick', 'تحديد')}</th>
+                  <th scope="col">{bi(locale, 'Entry', 'العنصر')}</th>
+                  <th scope="col" className="text-end">{bi(locale, 'Size', 'الحجم')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleArchiveEntries.slice(0, 25).map((item) => {
+                  const checked = selectedPaths.has(item.path)
+                  return (
+                    <tr key={item.path}>
+                      <td>
+                        <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            aria-label={item.path}
+                            onChange={(e) => {
+                              setSelectedPaths((prev) => {
+                                const next = new Set(prev)
+                                if (e.target.checked && next.size < 500) next.add(item.path)
+                                else next.delete(item.path)
+                                return next
+                              })
+                              setRestorePreview(null)
+                            }}
+                            className="size-4 accent-accent cursor-pointer"
+                          />
+                        </label>
+                      </td>
+                      <td>
+                        {item.folder ? (
+                          <button
+                            type="button"
+                            onClick={() => setBrowseDir(item.path)}
+                            className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent hover:underline cursor-pointer min-h-[44px] sm:min-h-0"
+                          >
+                            <Folder className="size-4 shrink-0" aria-hidden="true" />
+                            <Bdi>{`${item.name}/`}</Bdi>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-2 font-mono text-[13px] text-text">
+                            <FolderOpen className="size-4 shrink-0 text-muted" aria-hidden="true" />
+                            <Bdi>{item.name}</Bdi>
+                          </span>
+                        )}
+                      </td>
+                      <td className="text-end tabular-nums">
+                        <Bdi className="text-[13px] text-text-2">{formatBytes(item.bytes, locale)}</Bdi>
+                      </td>
+                    </tr>
+                  )
+                })}
+                {visibleArchiveEntries.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="text-center text-[13px] text-muted py-6">
+                      {bi(locale, 'No entries in this folder.', 'لا توجد عناصر في هذا المجلد.')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Field label={bi(locale, 'Restore destination', 'وجهة الاستعادة')}>
+            {({ id }) => (
+              <Select
+                id={id}
+                value={restoreDestMode}
+                onValueChange={(val) => {
+                  setRestoreDestMode(val as 'new-folder' | 'in-place' | 'replace')
+                  setRestorePreview(null)
+                }}
+                options={[
+                  { value: 'new-folder', label: bi(locale, 'Extract into a new restored-* folder (safest)', 'استخراج إلى مجلد جديد restored-* (الأكثر أماناً)') },
+                  { value: 'in-place', label: bi(locale, 'Original location (skip existing files)', 'الموقع الأصلي (تخطي الملفات الموجودة)') },
+                  { value: 'replace', label: bi(locale, 'Original location (replace existing files)', 'الموقع الأصلي (استبدال الملفات الموجودة)') },
+                ]}
+              />
+            )}
+          </Field>
+
+          {wizardError && <ErrorState message={wizardError} />}
+        </div>
+      ),
+    },
+    {
+      id: 'review',
+      title: bi(locale, 'Review plan', 'مراجعة الخطة'),
+      description: bi(locale, 'Verify quota fit and planned file actions before restoring.', 'تحقق من ملاءمة المساحة والإجراءات المخططة قبل الاستعادة.'),
+      content: (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={wizardBusy}
+              onClick={() => {
+                void handlePreviewPartialRestore()
+              }}
+            >
+              {bi(locale, 'Compute restore preview', 'حساب معاينة الاستعادة')}
+            </Button>
+            {restorePreview && (
+              <StatusBadge
+                tone={restorePreview.quota.fits && restorePreview.writer === 'available' ? 'ok' : 'bad'}
+                label={
+                  !restorePreview.quota.fits
+                    ? bi(locale, 'Exceeds disk quota', 'يتجاوز حصة القرص')
+                    : restorePreview.writer !== 'available'
+                      ? bi(locale, 'Writer unavailable', 'أداة الكتابة غير متاحة')
+                      : bi(locale, `${formatNumber(restorePreview.counts.restore, locale)} ready to restore`, `${formatNumber(restorePreview.counts.restore, locale)} جاهز للاستعادة`)
+                }
+              />
+            )}
+          </div>
+
+          {restorePreview && (
+            <>
+              <div className="rounded-card border border-line overflow-hidden max-h-64 overflow-y-auto">
+                <table className="ds-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">{bi(locale, 'Source', 'المصدر')}</th>
+                      <th scope="col">{bi(locale, 'Destination', 'الوجهة')}</th>
+                      <th scope="col">{bi(locale, 'Action', 'الإجراء')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {restorePreview.rows.slice(0, 25).map(row => (
+                      <tr key={row.path}>
+                        <td><Bdi className="font-mono text-[12px]">{row.path}</Bdi></td>
+                        <td><Bdi className="font-mono text-[12px] text-muted">{row.destination}</Bdi></td>
+                        <td>
+                          <StatusBadge
+                            tone={row.action === 'refuse' ? 'bad' : row.exists === 'yes' ? 'warn' : 'ok'}
+                            label={row.action === 'refuse' ? (row.reason ?? 'refused') : row.exists === 'yes' ? bi(locale, 'Existing', 'موجود') : bi(locale, 'Restore', 'استعادة')}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <label className="flex items-start gap-2 text-[13px] leading-[20px] text-text-2 cursor-pointer min-h-[44px] py-1">
+                <input
+                  type="checkbox"
+                  checked={restoreAck}
+                  onChange={e => setRestoreAck(e.target.checked)}
+                  className="mt-1 size-4 accent-accent cursor-pointer"
+                />
+                <span>
+                  {bi(
+                    locale,
+                    'I reviewed the planned restore list and destination mode.',
+                    'راجعت قائمة الاستعادة المخططة ووضع الوجهة.',
+                  )}
+                </span>
+              </label>
+            </>
+          )}
+
+          {restoreResult && (
+            <div className="rounded-card border border-ok-line bg-ok-soft p-4 space-y-2">
+              <div className="flex items-center gap-2 font-semibold text-ok text-[14px]">
+                <CheckCircle2 className="size-4" aria-hidden="true" />
+                <span>
+                  {bi(
+                    locale,
+                    `${formatNumber(restoreResult.counts.restored, locale)} restored · ${formatNumber(restoreResult.counts['skipped-exists'], locale)} skipped · ${formatNumber(restoreResult.counts.failed, locale)} failed`,
+                    `تمت استعادة ${formatNumber(restoreResult.counts.restored, locale)} · تخطي ${formatNumber(restoreResult.counts['skipped-exists'], locale)} · فشل ${formatNumber(restoreResult.counts.failed, locale)}`,
+                  )}
+                </span>
+              </div>
+              {restoreResult.counts['not-attempted'] > 0 && (
+                <Button variant="primary" size="sm" onClick={() => { void handleExecutePartialRestore() }}>
+                  {bi(locale, 'Continue remaining files', 'متابعة الملفات المتبقية')}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {wizardError && <ErrorState message={wizardError} />}
+        </div>
+      ),
+    },
+  ], [
+    locale,
+    t,
+    openedArchive,
+    loadingRestoreList,
+    restoreListError,
+    restoreArchives,
+    wizardBusy,
+    wizardError,
+    loadRestoreArchives,
+    browseDir,
+    visibleArchiveEntries,
+    selectedPaths,
+    restoreDestMode,
+    restorePreview,
+    restoreAck,
+    restoreResult,
+  ])
+
+  const archiveColumns = useMemo<DataTableColumn<AccountBackupArchive>[]>(() => [
+    {
+      id: 'file',
+      header: bi(locale, 'Archive file', 'ملف النسخة'),
+      sortValue: row => row.file,
+      mobileRole: 'primary',
+      cell: row => {
+        const ts = parseArchiveTimestamp(row.file)
+        return (
+          <div className="space-y-0.5">
+            <Bdi className="font-mono text-[13px] font-semibold text-text block">{row.file}</Bdi>
+            {ts && (
+              <Bdi className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
+                {formatDateTime(ts, locale)}
+              </Bdi>
+            )}
+          </div>
+        )
+      },
+    },
+    {
+      id: 'bytes',
+      header: bi(locale, 'Size', 'الحجم'),
+      sortValue: row => row.bytes,
+      align: 'end',
+      numeric: true,
+      mobileRole: 'metric',
+      cell: row => <Bdi className="tabular-nums text-[13px]">{formatBytes(row.bytes, locale)}</Bdi>,
+    },
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: row => (
+        <div className="inline-flex items-center justify-end gap-2">
+          <a
+            href={`/api/account/backups/${encodeURIComponent(row.file)}/download`}
+            download={row.file}
+            className="ds-btn ds-btn--secondary ds-btn--sm"
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            <span>{bi(locale, 'Download', 'تنزيل')}</span>
+          </a>
+          <Button
+            variant="ghost"
+            size="sm"
+            leadingIcon={<FileDiff className="size-3.5" />}
+            onClick={() => {
+              void handleOpenArchiveDiff(row.file)
+            }}
+          >
+            {bi(locale, 'Compare & restore', 'مقارنة واستعادة')}
+          </Button>
+        </div>
+      ),
+    },
+  ], [locale, t])
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        primaryAction={{
+          label: bi(locale, 'Back up now', 'نسخ احتياطي الآن'),
+          icon: <Plus className="size-4" />,
+          onClick: () => setCreateConfirmOpen(true),
+        }}
+        secondaryActions={[
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              if (tab === 'archives') void loadAccountArchives()
+              else if (tab === 'schedule') void loadWebsiteAndSchedule()
+              else void loadRestoreArchives()
+            },
+          },
+        ]}
+      />
+
+      <Tabs
+        value={tab}
+        onValueChange={setTab}
+        items={[
+          {
+            value: 'partial-restore',
+            label: bi(locale, 'Partial restore wizard', 'معالج الاستعادة الجزئية'),
+            content: (
+              <Wizard
+                steps={wizardSteps}
+                summaryItems={[
+                  {
+                    label: bi(locale, 'Selected archive', 'الأرشيف المحدد'),
+                    value: openedArchive ? <Bdi className="font-mono text-[12px]">{openedArchive.archive.file}</Bdi> : '—',
+                  },
+                  {
+                    label: bi(locale, 'Selected paths', 'المسارات المحددة'),
+                    value: <Bdi className="tabular-nums">{formatNumber(selectedPaths.size, locale)}</Bdi>,
+                  },
+                  {
+                    label: bi(locale, 'Destination mode', 'وجهة الاستعادة'),
+                    value: restoreDestMode,
+                  },
+                  {
+                    label: bi(locale, 'Mailbox & settings', 'البريد والإعدادات'),
+                    value: <StatusBadge tone="ok" label={bi(locale, 'Preserved separately', 'محفوظة بشكل منفصل')} />,
+                  },
+                ]}
+                dryRunPlan={
+                  restorePreview
+                    ? [
+                        bi(locale, `Files to restore: ${formatNumber(restorePreview.counts.restore, locale)}`, `الملفات للاستعادة: ${formatNumber(restorePreview.counts.restore, locale)}`),
+                        bi(locale, `Already present: ${formatNumber(restorePreview.counts.present, locale)}`, `موجودة مسبقاً: ${formatNumber(restorePreview.counts.present, locale)}`),
+                        bi(locale, `Planned size: ${formatBytes(restorePreview.quota.plannedBytes, locale)}`, `الحجم المخطط: ${formatBytes(restorePreview.quota.plannedBytes, locale)}`),
+                      ]
+                    : undefined
+                }
+                submitLabel={bi(locale, 'Restore selected files', 'استعادة الملفات المحددة')}
+                submitting={wizardBusy}
+                onSubmit={() => {
+                  if (!restorePreview) {
+                    return handlePreviewPartialRestore()
+                  }
+                  if (!restoreAck) {
+                    setWizardError(bi(locale, 'Confirm the planned restore review checkbox first.', 'حدد مربع تأكيد مراجعة الاستعادة أولاً.'))
+                    return
+                  }
+                  return handleExecutePartialRestore()
+                }}
+              />
+            ),
+          },
+          {
+            value: 'archives',
+            label: bi(locale, 'Account archives', 'أرشيف الحساب'),
+            content: loadingArchives ? (
+              <FilesTableLoading rows={4} columns={3} />
+            ) : archivesError ? (
+              <FilesLoadError error={archivesError} onRetry={() => { void loadAccountArchives() }} />
+            ) : (
+              <DataTable
+                rows={accountArchives}
+                columns={archiveColumns}
+                getRowId={row => row.file}
+                getRowLabel={row => row.file}
+                searchable
+                searchPlaceholder={bi(locale, 'Filter archives...', 'تصفية الأرشيف...')}
+                searchMatcher={(row, q) => row.file.toLowerCase().includes(q)}
+                pageSize={25}
+                emptyTitle={bi(locale, 'No account backup archives yet', 'لا توجد نسخ احتياطية للحساب بعد')}
+                emptyDescription={bi(locale, 'Create a full home-file archive up to 2 GiB to download or restore.', 'أنشئ أرشيفاً كاملاً لملفات الحساب حتى 2 GiB لتنزيله أو استعادته.')}
+                emptyAction={
+                  <Button variant="primary" size="sm" onClick={() => setCreateConfirmOpen(true)}>
+                    {bi(locale, 'Back up now', 'نسخ احتياطي الآن')}
+                  </Button>
+                }
+              />
+            ),
+          },
+          {
+            value: 'schedule',
+            label: bi(locale, 'Website backups & schedule', 'نسخ المواقع والجدولة'),
+            content: loadingWebsite ? (
+              <FilesCardLoading lines={5} />
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <Card className="lg:col-span-6">
+                  <CardHeader
+                    title={bi(locale, 'Backup schedule', 'جدول النسخ الاحتياطي')}
+                    subtitle={bi(locale, 'Configure an automated account schedule using systemd cron.', 'اضبط جدولاً زمنياً تلقائياً عبر المهام المجدولة.')}
+                    actions={
+                      existingBackupCron ? (
+                        <StatusBadge tone="ok" label={bi(locale, 'Scheduled', 'مجدول')} icon={<CalendarClock className="size-3.5" />} />
+                      ) : undefined
+                    }
+                  />
+                  <CardBody className="space-y-4">
+                    <CronBuilder
+                      value={backupScheduleExpr}
+                      onChange={setBackupScheduleExpr}
+                      disabled={!cronRev || scheduleBusy}
+                    />
+                    {scheduleError && <ErrorState message={scheduleError} />}
+                    <div className="flex justify-end">
+                      <Button
+                        variant="primary"
+                        loading={scheduleBusy}
+                        disabled={!cronRev || scheduleBusy}
+                        onClick={() => {
+                          void handleSaveBackupSchedule()
+                        }}
+                      >
+                        {bi(locale, 'Save schedule', 'حفظ الجدول')}
+                      </Button>
+                    </div>
+                  </CardBody>
+                </Card>
+
+                <Card className="lg:col-span-6">
+                  <CardHeader
+                    title={bi(locale, 'Per-website snapshots', 'لقطات المواقع الفردية')}
+                    subtitle={bi(locale, 'Site-scoped file and database snapshots.', 'نسخ احتياطية مخصصة لكل موقع وقواعد بياناته.')}
+                  />
+                  <CardBody className="space-y-4">
+                    {websiteView && websiteView.domains.length > 0 ? (
+                      <>
+                        <div className="flex flex-wrap items-end gap-3">
+                          <div className="flex-1 min-w-[200px]">
+                            <Field label={bi(locale, 'Domain', 'النطاق')}>
+                              {({ id }) => (
+                                <Select
+                                  id={id}
+                                  value={websiteDomainId}
+                                  onValueChange={(nextId) => {
+                                    setWebsiteDomainId(nextId)
+                                    void loadWebsiteAndSchedule(nextId)
+                                  }}
+                                  options={websiteView.domains.map(d => ({ value: d.id, label: d.name }))}
+                                />
+                              )}
+                            </Field>
+                          </div>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={Boolean(websiteView.job)}
+                            onClick={() => {
+                              void apiPost('/api/account/website-backups', {
+                                op: 'create',
+                                domainId: websiteDomainId,
+                                databases: websiteView.databases,
+                                notify: websiteView.contactEmail || null,
+                              }).then(() => {
+                                pushToast({ title: bi(locale, 'Website backup started', 'بدأ النسخ الاحتياطي للموقع'), tone: 'ok' })
+                                void loadWebsiteAndSchedule(websiteDomainId)
+                              })
+                            }}
+                          >
+                            {bi(locale, 'Snapshot site', 'لقطة للموقع')}
+                          </Button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {(websiteView.selected?.backups ?? []).map(snap => (
+                            <div
+                              key={snap.id}
+                              className="rounded-control border border-line px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="space-y-0.5">
+                                <Bdi className="text-[13px] font-medium text-text block" data-ds-ts="true">
+                                  {formatDateTime(snap.createdAt, locale)}
+                                </Bdi>
+                                <Bdi className="text-[12px] text-muted tabular-nums">
+                                  {formatBytes(snap.bytes, locale)}
+                                </Bdi>
+                              </div>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                leadingIcon={<RotateCcw className="size-3.5" />}
+                                disabled={Boolean(websiteView.job)}
+                                onClick={() => {
+                                  void apiPost('/api/account/website-backups', {
+                                    op: 'extract',
+                                    domainId: websiteDomainId,
+                                    id: snap.id,
+                                  }).then(() => {
+                                    pushToast({ title: bi(locale, 'Extraction started', 'بدأ الاستخراج إلى مجلد جديد'), tone: 'ok' })
+                                  })
+                                }}
+                              >
+                                {bi(locale, 'Extract', 'استخراج')}
+                              </Button>
+                            </div>
+                          ))}
+                          {(websiteView.selected?.backups ?? []).length === 0 && (
+                            <p className="m-0 text-[13px] text-muted">
+                              {bi(locale, 'No snapshots recorded for this site yet.', 'لا توجد لقطات مسجلة لهذا الموقع بعد.')}
+                            </p>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <p className="m-0 text-[13px] text-muted">
+                        {bi(locale, 'No site snapshots available for this account.', 'لا توجد لقطات مواقع متاحة لهذا الحساب.')}
+                      </p>
+                    )}
+                  </CardBody>
+                </Card>
+              </div>
+            ),
+          },
+        ]}
+      />
+
+      {/* Create Home Backup Confirmation */}
+      <ConfirmDialog
+        open={createConfirmOpen}
+        onOpenChange={setCreateConfirmOpen}
+        title={bi(locale, 'Create account home backup?', 'إنشاء نسخة احتياطية للحساب؟')}
+        description={bi(
+          locale,
+          'Creates a compressed archive (up to 2 GiB) of your home directory. Mailbox data and mail settings are preserved separately.',
+          'ينشئ أرشيفاً مضغوطاً (حتى 2 GiB) لمجلد الحساب. تبقى بيانات البريد وإعداداته منفصلة.',
+        )}
+        targetLabel={username}
+        confirmLabel={bi(locale, 'Create backup', 'إنشاء النسخة')}
+        onConfirm={handleCreateAccountBackup}
+      />
+
+      {/* Compare Diff & Full Home Restore Drawer */}
+      <Drawer
+        open={diffDrawerArchive !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiffDrawerArchive(null)
+        }}
+        title={diffDrawerArchive ?? ''}
+        description={bi(locale, 'Compare archive contents with your current home directory before restoring.', 'قارن محتويات الأرشيف مع المجلد الحالي قبل الاستعادة.')}
+        footer={
+          diffPreview ? (
+            <>
+              <a
+                href={`/api/account/backups/${encodeURIComponent(diffPreview.file)}/preview.csv?revision=${diffPreview.revision}`}
+                className="ds-btn ds-btn--secondary"
+              >
+                <Download className="size-4" aria-hidden="true" />
+                <span>{bi(locale, 'Download CSV diff', 'تنزيل الفروقات CSV')}</span>
+              </a>
+              <Button
+                variant="danger"
+                disabled={diffPreview.counts.add + diffPreview.counts.replace === 0}
+                onClick={() => setFullRestoreTarget(diffPreview)}
+              >
+                {bi(locale, 'Restore home files', 'استعادة ملفات الحساب')}
+              </Button>
+            </>
+          ) : (
+            <Button variant="secondary" onClick={() => setDiffDrawerArchive(null)}>
+              {t('common.close')}
+            </Button>
+          )
+        }
+      >
+        {diffLoading ? (
+          <FilesCardLoading lines={5} />
+        ) : diffError ? (
+          <ErrorState message={diffError} />
+        ) : diffPreview ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-control border border-line bg-subtle p-3">
+                <div className="text-[12px] text-muted">{bi(locale, 'Added', 'مضاف')}</div>
+                <div className="text-[18px] font-bold tabular-nums">{formatNumber(diffPreview.counts.add, locale)}</div>
+              </div>
+              <div className="rounded-control border border-line bg-subtle p-3">
+                <div className="text-[12px] text-muted">{bi(locale, 'Replaced', 'مستبدل')}</div>
+                <div className="text-[18px] font-bold tabular-nums">{formatNumber(diffPreview.counts.replace, locale)}</div>
+              </div>
+            </div>
+            <div className="rounded-card border border-line overflow-hidden max-h-80 overflow-y-auto">
+              <table className="ds-table">
+                <thead>
+                  <tr>
+                    <th scope="col">{bi(locale, 'Path', 'المسار')}</th>
+                    <th scope="col">{bi(locale, 'Change', 'التغيير')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {diffPreview.rows.slice(0, 25).map(row => (
+                    <tr key={row.path}>
+                      <td><Bdi className="font-mono text-[12px]">{row.path}</Bdi></td>
+                      <td>
+                        <StatusBadge
+                          tone={row.state === 'replace' ? 'warn' : row.state === 'add' ? 'info' : 'neutral'}
+                          label={row.state}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-muted text-[13px]">
+            <Archive className="size-4" aria-hidden="true" />
+            <span>{bi(locale, 'Select an archive to compare.', 'اختر أرشيفاً للمقارنة.')}</span>
+          </div>
+        )}
+      </Drawer>
+
+      <ConfirmDialog
+        open={fullRestoreTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setFullRestoreTarget(null)
+        }}
+        title={bi(locale, 'Restore home files from archive?', 'استعادة ملفات الحساب من الأرشيف؟')}
+        description={bi(
+          locale,
+          'A separate recovery archive of your current home files is created before replacing reviewed files. Type your account username to confirm.',
+          'تُنشأ نسخة استرداد منفصلة لملفاتك الحالية قبل الاستبدال. اكتب اسم المستخدم للتأكيد.',
+        )}
+        targetLabel={username}
+        requireTypedTarget
+        confirmLabel={bi(locale, 'Restore home files', 'استعادة الملفات')}
+        destructive
+        onConfirm={handleConfirmFullRestore}
+      />
+    </div>
+  )
+}

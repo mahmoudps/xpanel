@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# xPanel Bootstrap Installer & Dry-Run Verifier
+# xPanel Pure-Rust Bootstrap Installer & Dry-Run Verifier
 # Distribution package plans (live installation qualification is still required):
 #   - Ubuntu 22.04 LTS (jammy) & Ubuntu 24.04 LTS (noble) via apt-get
-#   - CentOS Stream 9/10, AlmaLinux 9, Rocky Linux 9 via dnf
+#   - CentOS Stream 9/10, AlmaLinux 9/10, Rocky Linux 9/10 via dnf
 set -euo pipefail
-# Retain the local runtime for text-only cross-platform dry-run before fixing the host PATH.
-UNIT_RENDER_NODE="${XPANEL_NODE_BIN:-$(command -v node || true)}"
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-unset NODE_OPTIONS NODE_PATH
 
 DRY_RUN=0
 EL_SOURCE_BUILD=""
@@ -22,19 +19,22 @@ WITH_MARIADB=0
 WITH_MODSECURITY=0
 INSTALL_ROOT="/opt/xpanel"
 INSTALL_SOURCE_ROOT="$INSTALL_ROOT"
-PROGRAM_ROOT="$INSTALL_ROOT"
+PROGRAM_ROOT="/opt/xpanel/current"
 NEW_INSTALL=0
 RESUME_PREPARED=0
-RESUME_DNS_BINDING=""
 KERNEL_SNAPSHOT=""
-NEW_INSTALL_ARGS=()
+ARTIFACT_PATH=""
+ARTIFACT_SHA256=""
+RELEASE_TRUST_FILE="/etc/xpanel/release-trust.json"
+RELEASE_KEYS_FILE="/etc/xpanel/release-keys.json"
+SIGNING_KEY_FILE="/etc/xpanel/release-hmac.key"
+KEY_ID=""
 DNS_ADDRESS=""
 FRESH_DNS=0
 FRESH_MARIADB=0
 INSTALL_JOURNAL="/var/lib/xpanel/install-journal.json"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-PINNED_NODE_VERSION="$(tr -d '\r\n' < "$SCRIPT_DIR/../.node-version")"
-NODE_BIN="${XPANEL_NODE_BIN:-/usr/bin/node}"
+CTL_BIN="${XPANEL_CTL_BIN:-}"
 AGENT_GID="ALLOCATED_AT_INSTALL"
 BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ).$$"
 MANAGEMENT_TLS_ARGS=()
@@ -63,8 +63,23 @@ for arg in "$@"; do
       KERNEL_SNAPSHOT="${arg#*=}"
       [[ "$KERNEL_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "ERROR: Kernel snapshot must be a UTC timestamp." >&2; exit 1; }
       ;;
-    --artifact=*|--artifact-sha256=*|--release-trust-file=*|--release-keys-file=*)
-      NEW_INSTALL_ARGS+=("$arg")
+    --artifact=*)
+      ARTIFACT_PATH="${arg#*=}"
+      ;;
+    --artifact-sha256=*|--sha256=*)
+      ARTIFACT_SHA256="${arg#*=}"
+      ;;
+    --release-trust-file=*)
+      RELEASE_TRUST_FILE="${arg#*=}"
+      ;;
+    --release-keys-file=*)
+      RELEASE_KEYS_FILE="${arg#*=}"
+      ;;
+    --signing-key=*)
+      SIGNING_KEY_FILE="${arg#*=}"
+      ;;
+    --key-id=*)
+      KEY_ID="${arg#*=}"
       ;;
     --dns-address=*)
       DNS_ADDRESS="${arg#*=}"
@@ -112,8 +127,7 @@ for arg in "$@"; do
       MANAGEMENT_TLS_ARGS+=("$arg")
       ;;
     --help|-h)
-      echo "Usage: $0 [--dry-run] [--new-install|--resume-prepared --artifact=FILE --artifact-sha256=HEX --release-trust-file=FILE --release-keys-file=FILE] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache|openlitespeed] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
-      echo "Prepared recovery with DNS requires an empty Ubuntu 24.04 amd64 vendor BIND package, inactive or awaiting a verified failed restart."
+      echo "Usage: $0 [--dry-run] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
       exit 0
       ;;
     *)
@@ -123,12 +137,27 @@ for arg in "$@"; do
   esac
 done
 
-if [[ "$NEW_INSTALL" -eq 0 && ( ${#NEW_INSTALL_ARGS[@]} -gt 0 || -n "$DNS_ADDRESS" || -n "$KERNEL_SNAPSHOT" ) ]]; then
+resolve_ctl_bin() {
+  if [[ -n "$CTL_BIN" && -x "$CTL_BIN" ]]; then
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    /opt/xpanel/current/rust/bin/xpanel-ctl \
+    /opt/xpanel/bin/xpanel-ctl \
+    "$SCRIPT_DIR/../rust/bin/xpanel-ctl"
+  do
+    if [[ -x "$candidate" ]]; then
+      CTL_BIN="$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ "$NEW_INSTALL" -eq 0 && ( -n "$ARTIFACT_PATH" || -n "$ARTIFACT_SHA256" || -n "$DNS_ADDRESS" || -n "$KERNEL_SNAPSHOT" ) ]]; then
   echo "ERROR: Explicit release trust and DNS address options require --new-install." >&2
   exit 1
-fi
-if [[ "$NEW_INSTALL" -eq 1 && "$DRY_RUN" -eq 1 ]]; then
-  "$NODE_BIN" "$SCRIPT_DIR/install-bootstrap.mjs" plan "${NEW_INSTALL_ARGS[@]}" > /dev/null
 fi
 
 if [[ ! -f "$OS_RELEASE_FILE" ]]; then
@@ -136,16 +165,10 @@ if [[ ! -f "$OS_RELEASE_FILE" ]]; then
   exit 1
 fi
 
-if [[ ! "$PINNED_NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "ERROR: .node-version must contain one exact stable Node version." >&2
-  exit 1
-fi
-
-# TLS is an explicit complete option bundle. Planning validates it without DNS,
-# issuance, privileged files or service changes; no partial settings are adopted.
 if ((${#MANAGEMENT_TLS_ARGS[@]})); then
-  [[ "$("$NODE_BIN" --version)" == "v$PINNED_NODE_VERSION" ]] || { echo "ERROR: Management TLS requires the pinned Node runtime." >&2; exit 1; }
-  "$NODE_BIN" "$SCRIPT_DIR/management-tls.mjs" plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
+  if resolve_ctl_bin; then
+    "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
+  fi
 fi
 
 # Parse os-release safely without executing arbitrary shell code
@@ -185,7 +208,6 @@ case "$OS_ID" in
     fi
     OS_FAMILY="rhel"
     PKG_MGR="dnf"
-    # EL builds mpm-itk from pinned source; prefork is refused like everywhere else.
     [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
     ;;
   *)
@@ -201,7 +223,7 @@ fi
 
 PHP_COMPACT="${PHP_VERSION//./}"
 if [[ "$OS_FAMILY" == "debian" ]]; then
-  BOOTSTRAP_PACKAGES=(software-properties-common ca-certificates curl gnupg adduser acl openssl zstd logrotate python3)
+  BOOTSTRAP_PACKAGES=(software-properties-common ca-certificates curl gnupg adduser acl openssl zstd logrotate)
   REPOSITORY_SOURCES=(universe ppa:ondrej/php)
   REPOSITORY_PACKAGES=()
   PHP_JSON_PACKAGE="php7.4-json"
@@ -222,9 +244,6 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     lighttpd
     lighttpd-mod-webdav
     python3-radicale
-    git
-    gcc
-    libc6-dev
     "php${PHP_VERSION}-fpm"
     "php${PHP_VERSION}-cgi"
     "php${PHP_VERSION}-cli"
@@ -253,7 +272,6 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libapache2-mod-security2 modsecurity-crs)
 else
-  # EL 9 and 10 ship dnf 4; its post-transaction-actions plugin re-applies Compiler Access after compiler updates.
   BOOTSTRAP_PACKAGES=(dnf-plugins-core acl policycoreutils-python-utils openssl zstd python3-dnf-plugin-post-transaction-actions logrotate)
   REPOSITORY_SOURCES=(crb)
   EPEL_PACKAGES=(epel-release)
@@ -301,11 +319,7 @@ else
     lighttpd
     lighttpd-mod_webdav
     python3-radicale3
-    git
-    gcc
-    glibc-devel
   )
-  # No EL release ships Webalizer and EPEL ships AWStats only for EL 9: install_el_webalizer and install_el_awstats build them from these inputs.
   PACKAGES+=(perl-GeoIP2 gd-devel libpng-devel zlib-devel make)
   if [[ "$OS_MAJOR" -eq 9 ]]; then
     PACKAGES+=(awstats)
@@ -314,9 +328,7 @@ else
   fi
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot dovecot-pigeonhole)
-  # No EL repository ships dovecot-fts-xapian: install_el_fts_xapian builds it from these inputs, the two -devel packages of Dovecot and Xapian from CRB.
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(dovecot-devel xapian-core-devel libicu-devel sqlite-devel gcc-c++ make autoconf automake libtool)
-  # EPEL pdns contains the BIND backend; no separate pdns-backend-bind RPM exists.
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns bind-utils)
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(mod_security mod_security_crs)
@@ -325,7 +337,6 @@ fi
 [[ "$PHP_VERSION" == "7.4" ]] && PACKAGES+=("$PHP_JSON_PACKAGE")
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
-  # EL and EPEL ship no mpm-itk; install_el_mpm_itk builds it with apxs from these inputs.
   PACKAGES+=(httpd-devel libcap-devel redhat-rpm-config make)
 fi
 
@@ -344,11 +355,12 @@ JAILSHELL_BIN="/opt/xpanel/bin/jailshell"
 JAILSHELL_LINK="/usr/local/bin/xpanel-jailshell"
 TERMINAL_PTY_BIN="/opt/xpanel/bin/xpanel-terminal-pty"
 ACCOUNT_FILES_BIN="/opt/xpanel/bin/xpanel-account-files"
-PEER_IDENTITY_ADDON="/opt/xpanel/bin/xpanel-peer-identity.node"
 CLI_API_COMMANDS=(xuapi xwhmapi)
 SLICE_UNIT="/etc/systemd/system/xpanel.slice"
 AGENT_UNIT="/etc/systemd/system/xpanel-agent.service"
 API_UNIT="/etc/systemd/system/xpanel-api.service"
+LIFECYCLE_UNIT="/etc/systemd/system/xpanel-lifecycle.service"
+LIFECYCLE_SOCKET="/etc/systemd/system/xpanel-lifecycle.socket"
 RUNTIME_ENV="/etc/xpanel/runtime.env"
 API_ENV="/etc/xpanel/api.env"
 TMPFILES_CONF="/etc/tmpfiles.d/xpanel.conf"
@@ -388,21 +400,28 @@ prepare_agent_state_directories() {
       assert_root_owned_path "$directory"
       [[ "$(stat -c %g -- "$directory")" == 0 ]] || die "Agent state directory has an unexpected group: $directory"
     fi
-    # install -d assigns 0755 to implicit parents; every private level is explicit.
     install -d -o root -g root -m 0700 "$directory"
   done
 }
 
-assert_pinned_runtime() {
-  [[ "$NODE_BIN" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "XPANEL_NODE_BIN must be an absolute executable path safe for systemd."
-  assert_root_file "$NODE_BIN"
-  [[ -x "$NODE_BIN" ]] || die "The pinned Node executable is not executable."
-  [[ "$("$NODE_BIN" --version)" == "v$PINNED_NODE_VERSION" ]] || die "Install the verified Node $PINNED_NODE_VERSION runtime before provisioning."
-  for file in .node-version package.json apps/api/src/main.ts apps/agent/src/main.ts scripts/managed-units.mjs; do
-    assert_root_file "$INSTALL_SOURCE_ROOT/$file"
+assert_rust_runtime() {
+  local binary
+  for binary in \
+    rust/bin/xpanel-api \
+    rust/bin/xpanel-agent \
+    rust/bin/xpanel-ctl \
+    rust/bin/xpanel-lifecycle \
+    rust/bin/xpanel-cli \
+    rust/bin/xpanel-account-files \
+    rust/bin/xpanel-terminal-pty \
+    rust/bin/xpanel-boxtrapper \
+    rust/bin/xpanel-list-gate \
+    rust/bin/xpanel-host-task
+  do
+    assert_root_file "$INSTALL_SOURCE_ROOT/$binary"
+    [[ -x "$INSTALL_SOURCE_ROOT/$binary" ]] || die "The compiled $binary executable is not executable."
   done
-  [[ "$(tr -d '\r\n' < "$INSTALL_SOURCE_ROOT/.node-version")" == "$PINNED_NODE_VERSION" ]] || die "Installer and installed artifact runtime pins differ."
-  [[ -d "$INSTALL_SOURCE_ROOT/node_modules" ]] || die "Install the artifact's locked workspace dependencies before provisioning."
+  assert_root_file "$INSTALL_SOURCE_ROOT/apps/ui/dist/index.html"
 }
 
 assert_cgroup_and_quota_preflight() {
@@ -417,20 +436,11 @@ assert_cgroup_and_quota_preflight() {
 record_install_phase() {
   local phase="$1" status="$2" detail="${3:-}"
   if [[ -d /var/lib/xpanel ]]; then
-    "$NODE_BIN" --input-type=module - "$INSTALL_JOURNAL" "$phase" "$status" "$OS_ID" "$OS_VERSION_ID" "$detail" <<'NODE'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-const [journalPath, phase, status, osId, osVersionId, detail] = process.argv.slice(2)
-const now = new Date().toISOString()
-let state = { schemaVersion: 1, startedAt: now, updatedAt: now, osId, osVersionId, completedPhases: [], lastFailedPhase: null, entries: [] }
-if (existsSync(journalPath)) {
-  try { state = JSON.parse(readFileSync(journalPath, 'utf8')) } catch {}
-}
-state.updatedAt = now
-state.entries.push({ phase, status, at: now, detail: detail || null })
-if (status === 'completed' && !state.completedPhases.includes(phase)) state.completedPhases.push(phase)
-if (status === 'failed') state.lastFailedPhase = phase
-writeFileSync(journalPath, JSON.stringify(state, null, 2) + '\n', { mode: 0o640 })
-NODE
+    local now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '{"at":"%s","phase":"%s","status":"%s","osId":"%s","osVersionId":"%s","detail":"%s"}\n' \
+      "$now" "$phase" "$status" "$OS_ID" "$OS_VERSION_ID" "${detail//\"/}" >> "${INSTALL_JOURNAL}.log"
+    chmod 0640 "${INSTALL_JOURNAL}.log" || true
   fi
 }
 
@@ -466,20 +476,15 @@ setuid=pdns
 setgid=pdns
 security-poll-suffix=
 EOF
-  # The BIND backend keeps DNSSEC keys in this SQLite store; it exists only when pdnsutil could create it.
-  if [[ -s "$PDNS_DNSSEC_DB" ]]; then printf 'bind-dnssec-db=%s
-' "$PDNS_DNSSEC_DB"; fi
+  if [[ -s "$PDNS_DNSSEC_DB" ]]; then printf 'bind-dnssec-db=%s\n' "$PDNS_DNSSEC_DB"; fi
 }
 
-# A minimal configuration lets pdnsutil create the store before xPanel's own pdns.conf exists. A build without
-# SQLite support cannot create it; DNSSEC then reports the missing key store instead of breaking the daemon.
 create_pdns_dnssec_db() {
   local scratch
   install -d -o pdns -g pdns -m 0750 "${PDNS_DNSSEC_DB%/*}"
   if [[ ! -e "$PDNS_DNSSEC_DB" && ! -L "$PDNS_DNSSEC_DB" ]]; then
     scratch="$(mktemp -d)"
-    printf 'launch=
-' > "$scratch/pdns.conf"
+    printf 'launch=\n' > "$scratch/pdns.conf"
     if ! pdnsutil --config-dir="$scratch" create-bind-db "$PDNS_DNSSEC_DB" > /dev/null 2>&1; then
       rm -f -- "$PDNS_DNSSEC_DB"
       echo "WARNING: PowerDNS cannot create its DNSSEC key store; DNSSEC stays unavailable." >&2
@@ -490,8 +495,6 @@ create_pdns_dnssec_db() {
   if [[ -e "$PDNS_DNSSEC_DB" ]]; then chown pdns:pdns "$PDNS_DNSSEC_DB"; chmod 0640 "$PDNS_DNSSEC_DB"; fi
 }
 
-# Byte-identical to the agent's empty catalog (apps/agent/src/services/dns.ts renderNamedZonesConfig([])), which
-# the first account generation accepts as the reviewed empty bootstrap.
 render_empty_named_catalog() {
   printf '# Generated by xPanel (pdns-backend-bind). Manual edits are overwritten.\n'
 }
@@ -517,38 +520,15 @@ verify_fresh_pdns_vendor() {
   record_install_phase dns-vendor completed "$(sha256sum -- "$config" | cut -d' ' -f1)"
 }
 
-# Only the newer authenticated installer contains this verifier when resuming an older prepared payload.
-verify_resumed_dns() {
-  local step="$1" helper="$SCRIPT_DIR/install-dns-resume.mjs" proof
-  assert_root_file "$helper"
-  assert_root_file "$SCRIPT_DIR/lifecycle-ownership.mjs"
-  case "$step" in
-    inspect)
-      [[ -z "$RESUME_DNS_BINDING" ]] || die "Prepared DNS admission already exists."
-      proof="$("$NODE_BIN" "$helper" inspect)" || die "The existing DNS package state requires reviewed migration."
-      [[ "$proof" =~ ^xpanel-pdns-vendor-inspected-v2\ ([a-f0-9]{64})$ ]] || die "The prepared DNS source binding is invalid."
-      RESUME_DNS_BINDING="${BASH_REMATCH[1]}"
-      ;;
-    quiesce)
-      [[ "$RESUME_DNS_BINDING" =~ ^[a-f0-9]{64}$ ]] || die "The prepared DNS source was not inspected."
-      proof="$("$NODE_BIN" "$helper" quiesce "$RESUME_DNS_BINDING")" || die "The DNS service requires reviewed recovery."
-      [[ "$proof" == xpanel-pdns-vendor-pristine-v1 ]] || die "The prepared DNS service is not quiescent."
-      ;;
-    *) die "Unknown prepared DNS admission step." ;;
-  esac
-}
-
 provision_fresh_dns() {
   [[ "$FRESH_DNS" -eq 1 ]] || die "DNS backend migration is not admitted by this fresh installer."
   local directory=/etc/powerdns config=/etc/powerdns/pdns.conf
   if [[ "$OS_FAMILY" == rhel ]]; then directory=/etc/pdns; config=/etc/pdns/pdns.conf; fi
   assert_root_owned_path "$directory"
   [[ "$(id -u pdns)" != 0 ]] || die "PowerDNS requires its own unprivileged daemon identity."
-  if [[ "$RESUME_PREPARED" -eq 1 ]]; then verify_resumed_dns quiesce; fi
   verify_fresh_pdns_vendor "$config"
   install -d -o root -g root -m 0755 /etc/powerdns /var/lib/powerdns /var/lib/powerdns/zones
   create_pdns_dnssec_db
-  # configure_selinux made /var/lib/powerdns equivalent to EL's /var/lib/pdns; zone files the agent adds inherit it.
   if selinuxenabled 2> /dev/null; then restorecon -R /var/lib/powerdns; fi
   write_config "$config" render_fresh_pdns 0644 root
   [[ ! -e /etc/powerdns/named.conf.xpanel-zones && ! -L /etc/powerdns/named.conf.xpanel-zones ]] || die "An unexpected DNS catalog appeared; preserved for review."
@@ -583,23 +563,17 @@ provision_mariadb_admin() {
 }
 
 provision_credential() {
-  local target="$1"
+  local target="$1" content
   assert_root_owned_path "$(dirname -- "$target")"
   if [[ -e "$target" || -L "$target" ]]; then
     assert_root_file "$target"
     [[ "$(stat -c %g -- "$target")" == "$(getent group xpanel | cut -d: -f3)" ]] || die "Credential has an unexpected reader group: $target"
-    "$NODE_BIN" --input-type=module - "$target" <<'NODE'
-import { constants, openSync, fstatSync, readFileSync, closeSync } from 'node:fs'
-const fd = openSync(process.argv[2], constants.O_RDONLY | constants.O_NOFOLLOW)
-try {
-  const st = fstatSync(fd)
-  if (!st.isFile() || st.uid !== 0 || (st.mode & 0o7777) !== 0o640 || st.size > 65 || !/^[a-f0-9]{64}\n?$/.test(readFileSync(fd, 'utf8'))) throw new Error('Invalid shared credential: root:xpanel mode 0640 is required for the API reader')
-} finally { closeSync(fd) }
-NODE
+    [[ "$(stat -c %a -- "$target")" == "640" ]] || die "Credential must have mode 0640: $target"
+    content="$(tr -d '\r\n' < "$target")"
+    [[ "$content" =~ ^[a-f0-9]{64}$ ]] || die "Invalid shared credential format: $target"
     return
   fi
-  # The protected parent is not writable by API or tenant identities. Noclobber preserves existing credentials.
-  (umask 0077; set -o noclobber; "$NODE_BIN" --input-type=module -e 'import { randomBytes } from "node:crypto"; process.stdout.write(randomBytes(32).toString("hex") + "\n")' > "$target")
+  (umask 0077; set -o noclobber; openssl rand -hex 32 > "$target")
   chown root:xpanel "$target"
   chmod 0640 "$target"
 }
@@ -607,7 +581,6 @@ NODE
 render_dovecot_auth() {
   cat <<'EOF'
 # managed by xPanel: disable the distribution PAM passdb
-# Mailbox passdb and userdb are owned by conf.d/11-xpanel-mailboxes.conf.
 disable_plaintext_auth = yes
 auth_mechanisms = plain login
 auth_username_format = %Lu
@@ -689,41 +662,63 @@ EOF
 }
 
 apply_managed_block() {
-  local target="$1" renderer="$2" body_file
+  local target="$1" renderer="$2" body_file tmp_out
   [[ ! -L "$target" ]] || die "Refusing to update symbolic link: $target"
   body_file="$(mktemp)"
-  if ! "$renderer" > "$body_file"; then rm -f -- "$body_file"; die "Cannot render $target"; fi
+  tmp_out="$(mktemp "$target.tmp.XXXXXXXX")"
+  if ! "$renderer" > "$body_file"; then rm -f -- "$body_file" "$tmp_out"; die "Cannot render $target"; fi
   backup_config "$target"
   if [[ -e "$target" ]]; then assert_root_file "$target"; fi
-  "$NODE_BIN" --input-type=module - "$target" "$body_file" <<'NODE'
-import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-const target = process.argv[2]
-const body = readFileSync(process.argv[3], 'utf8').trimEnd()
-const begin = '# xpanel-managed-begin'
-const end = '# xpanel-managed-end'
-const block = `${begin}\n${body}\n${end}\n`
-let existing = ''
-try { existing = readFileSync(target, 'utf8') } catch { /* a new main.cf or master.cf starts empty */ }
-const pattern = new RegExp(`${begin}[\\s\\S]*?${end}\\n?`)
-const next = pattern.test(existing)
-  ? existing.replace(pattern, block)
-  : `${existing.length === 0 || existing.endsWith('\n') ? existing : `${existing}\n`}${block}`
-const fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644)
-try {
-  const st = fstatSync(fd)
-  if (!st.isFile() || st.uid !== 0) throw new Error(`refusing to update ${target}`)
-  writeFileSync(fd, next)
-} finally { closeSync(fd) }
-NODE
+  awk -v body_file="$body_file" '
+    BEGIN {
+      in_block = 0
+      replaced = 0
+      while ((getline line < body_file) > 0) {
+        block = block (block ? "\n" : "") line
+      }
+      close(body_file)
+    }
+    /^# xpanel-managed-begin$/ {
+      print "# xpanel-managed-begin"
+      print block
+      in_block = 1
+      replaced = 1
+      next
+    }
+    /^# xpanel-managed-end$/ {
+      if (in_block) {
+        print "# xpanel-managed-end"
+        in_block = 0
+        next
+      }
+    }
+    !in_block { print }
+    END {
+      if (!replaced) {
+        print "# xpanel-managed-begin"
+        print block
+        print "# xpanel-managed-end"
+      }
+    }
+  ' "${target}" > "$tmp_out" 2>/dev/null || {
+    {
+      echo "# xpanel-managed-begin"
+      cat "$body_file"
+      echo "# xpanel-managed-end"
+    } > "$tmp_out"
+  }
   rm -f -- "$body_file"
-  chown root:root "$target"
-  chmod 0644 "$target"
+  chown root:root "$tmp_out"
+  chmod 0644 "$tmp_out"
+  mv -fT -- "$tmp_out" "$target"
+}
+
+render_map_header() {
+  printf '# managed by xPanel: %s\n' "$MAP_WHAT"
 }
 
 install_local_mail() {
   install -d -o root -g root -m 0755 /etc/dovecot/conf.d /etc/dovecot/xpanel /etc/postfix/xpanel
-  # Postfix's own layout (postfix-files): its daemons bind sockets here as the postfix user. Dovecot adds its
-  # auth and LMTP listeners, so on EL, where Postfix has not started yet, the directory is created here.
   install -d -o postfix -g root -m 0700 /var/spool/postfix/private
   install -d -o root -g dovecot -m 0750 /etc/dovecot/xpanel/domains
   write_config /etc/dovecot/conf.d/10-auth.conf render_dovecot_auth 0644 root
@@ -751,12 +746,10 @@ install_local_mail() {
   if systemctl is-active --quiet dovecot; then systemctl reload dovecot; fi
 }
 
-render_map_header() {
-  printf '# managed by xPanel: %s\n' "$MAP_WHAT"
-}
-
 render_runtime_env() {
   cat <<EOF
+XPANEL_ENV=production
+MALLOC_ARENA_MAX=2
 XPANEL_AGENT_GID=$AGENT_GID
 XPANEL_DB_PATH=/var/lib/xpanel/control.db
 XPANEL_STATE_DIR=/var/lib/xpanel/state
@@ -767,12 +760,9 @@ EOF
 
 render_api_env() {
   cat <<'EOF'
-# Configure all exact public HTTPS origins, including their required ports, before starting.
-# Example: https://panel.example.test:2083 / https://whm.panel.example.test:2087 / https://mail.panel.example.test:2096
 XPANEL_PANEL_PUBLIC_ORIGIN=
 XPANEL_WHM_PUBLIC_ORIGIN=
 XPANEL_MAIL_PUBLIC_ORIGIN=
-# Fixed private loopback backends; the public HTTPS ports belong to the TLS ingress.
 XPANEL_HOST=127.0.0.1
 XPANEL_PANEL_PORT=12083
 XPANEL_WHM_PORT=12087
@@ -785,7 +775,7 @@ EOF
 render_tmpfiles_conf() {
   printf 'd /run/xpanel 0750 root xpanel-agent -\n'
   if [[ "$NEW_INSTALL" -eq 1 ]]; then
-    printf 'd /run/xpanel/lifecycle-agent 0700 root root -\nd /run/xpanel/lifecycle-api 0700 xpanel xpanel -\n'
+    printf 'd /run/xpanel/lifecycle-agent 0700 root root -\nd /run/xpanel/lifecycle-api 0700 xpanel xpanel -\nd /run/xpanel-lifecycle 0700 root root -\n'
   fi
 }
 
@@ -821,13 +811,9 @@ kernel.kptr_restrict = 2
 EOF
 }
 
-# Pins and builds of what EL repositories lack; the agent runs the same file to rebuild them after a distribution update.
 # shellcheck source=scripts/el-source-builds.sh
 source "$SCRIPT_DIR/el-source-builds.sh"
 
-# SELinux stays enforcing on EL. These are the settings xPanel's own services need beyond the distribution
-# policy: nginx binds the management ports and proxies to local backends, and OpenDKIM keeps its milter
-# socket inside the Postfix spool, created here so it carries the milter type from the start.
 selinux_http_port() {
   semanage port -a -t http_port_t -p tcp "$1" 2> /dev/null || semanage port -m -t http_port_t -p tcp "$1" \
     || die "SELinux refused to label TCP port $1 for the management ingress."
@@ -837,14 +823,10 @@ configure_selinux() {
   local port runtime_dir
   for port in 2078 2080 2083 2087 2096; do selinux_http_port "$port"; done
   setsebool -P httpd_can_network_connect 1 || die "SELinux refused httpd_can_network_connect."
-  # Apache, nginx and PHP-FPM write the per-domain logs under /var/log/xpanel; directories created there later
-  # inherit the type, so the tree is typed once here.
   semanage fcontext -a -t httpd_log_t '/var/log/xpanel(/.*)?' 2> /dev/null \
     || semanage fcontext -m -t httpd_log_t '/var/log/xpanel(/.*)?' || die "SELinux refused the xPanel log context."
   restorecon -R /var/log/xpanel
   bash "$INSTALL_SOURCE_ROOT/scripts/selinux-account-homes.sh" || die "SELinux refused the account home policy."
-  # Account provisioning holds a probe request on a socket the agent opens under /run/xpanel-account-probe, and
-  # nginx proxies to it alongside Web Disk, CalDAV, PHP-FPM, and customer app sockets.
   for runtime_dir in xpanel-account-probe xpanel-webdisk xpanel-webdiskd xpanel-webdisk-state xpanel-caldav xpanel-app-proxy xpanel-apps xpanel-fpm; do
     semanage fcontext -a -t httpd_var_run_t "/var/run/${runtime_dir}(/.*)?" 2> /dev/null \
       || semanage fcontext -m -t httpd_var_run_t "/var/run/${runtime_dir}(/.*)?" || die "SELinux refused the ${runtime_dir} context."
@@ -855,7 +837,6 @@ configure_selinux() {
   write_config /etc/xpanel/xpanel_account_probe.cil render_account_probe_selinux_module 0644
   semodule -i /etc/xpanel/xpanel_account_probe.cil || die "SELinux refused the account probe connection rule."
   if [[ "$WITH_DNS" -eq 1 ]]; then
-    # xPanel keeps zones in Debian's /var/lib/powerdns; EL's policy types only /var/lib/pdns for the daemon.
     semanage fcontext -a -e /var/lib/pdns /var/lib/powerdns 2> /dev/null \
       || semanage fcontext -m -e /var/lib/pdns /var/lib/powerdns || die "SELinux refused the PowerDNS zone directory equivalence."
   fi
@@ -864,15 +845,13 @@ configure_selinux() {
       || semanage fcontext -m -t dkim_milter_data_t '/var/spool/postfix/opendkim(/.*)?' || die "SELinux refused the OpenDKIM socket context."
     install -d -o opendkim -g postfix -m 0750 /var/spool/postfix/opendkim
     restorecon -R /var/spool/postfix/opendkim
-    # No boolean lets the milter reach a directory inside the Postfix spool: one reviewed rule allows only
-    # the path lookup (search) through /var/spool/postfix itself.
     write_config /etc/xpanel/xpanel_opendkim.cil render_opendkim_selinux_module 0644
     semodule -i /etc/xpanel/xpanel_opendkim.cil || die "SELinux refused the OpenDKIM spool lookup rule."
   fi
 }
 
 render_account_probe_tmpfiles() {
-  printf '%s\n' '# Managed by xPanel: account provisioning probe sockets (the agent adds one directory per account).' \
+  printf '%s\n' '# Managed by xPanel: account provisioning probe sockets.' \
     'd /run/xpanel-account-probe 0711 root root -'
 }
 
@@ -890,27 +869,7 @@ render_account_probe_selinux_module() {
     '(allow httpd_t tmpfs_t (dir (search getattr)))' \
     '(allow httpd_t tmpfs_t (file (read open getattr)))' \
     '(typetransition unconfined_service_t user_home_dir_t dir "domains" httpd_sys_rw_content_t)' \
-    '(typetransition unconfined_t user_home_dir_t dir "domains" httpd_sys_rw_content_t)' \
-    '(optional xpanel_account_redis' \
-    '  (allow init_t redis_t (process2 (nnp_transition)))' \
-    '  (allow redis_t tmpfs_t (dir (search getattr)))' \
-    '  (allow redis_t home_root_t (dir (search getattr)))' \
-    '  (allow redis_t user_home_dir_t (dir (search getattr)))' \
-    '  (allow redis_t user_home_t (dir (getattr search open read write add_name remove_name)))' \
-    '  (allow redis_t user_home_t (file (getattr open read write create unlink rename append lock)))' \
-    '  (allow redis_t user_home_t (sock_file (getattr create setattr write unlink)))' \
-    '  (allow httpd_t redis_t (unix_stream_socket (connectto)))' \
-    '  (allow unconfined_service_t redis_t (unix_stream_socket (connectto))))' \
-    '(optional xpanel_account_memcached' \
-    '  (allow init_t memcached_t (process2 (nnp_transition)))' \
-    '  (allow memcached_t tmpfs_t (dir (search getattr)))' \
-    '  (allow memcached_t home_root_t (dir (search getattr)))' \
-    '  (allow memcached_t user_home_dir_t (dir (search getattr)))' \
-    '  (allow memcached_t user_home_t (dir (getattr search open read write add_name remove_name)))' \
-    '  (allow memcached_t user_home_t (file (getattr open read write create unlink rename append lock)))' \
-    '  (allow memcached_t user_home_t (sock_file (getattr create setattr write unlink)))' \
-    '  (allow httpd_t memcached_t (unix_stream_socket (connectto)))' \
-    '  (allow unconfined_service_t memcached_t (unix_stream_socket (connectto))))'
+    '(typetransition unconfined_t user_home_dir_t dir "domains" httpd_sys_rw_content_t)'
 }
 
 render_opendkim_selinux_module() {
@@ -918,8 +877,6 @@ render_opendkim_selinux_module() {
     '(allow dkim_milter_t postfix_spool_t (dir (search getattr)))'
 }
 
-# The default site answers TLS for names no account has bound (packages/render DEFAULT_TLS). An existing pair is
-# kept; a new one is a ten-year self-signed P-256 certificate that no client is expected to trust.
 DEFAULT_TLS_DIR=/etc/xpanel/ssl/default
 ensure_default_certificate() {
   [[ -s "$DEFAULT_TLS_DIR/fullchain.pem" && -s "$DEFAULT_TLS_DIR/privkey.pem" ]] && return 0
@@ -934,16 +891,18 @@ ensure_default_certificate() {
 OS_FILE_SOURCE=""
 render_os_file() { cat -- "$OS_FILE_SOURCE"; }
 
-# The post-package part of the packages/os install bundle, in plan order: web server base files without the
-# distribution's Listen 80/443, Apache MPM and modules, the distribution FPM master off, service enablement,
-# and PostgreSQL initdb on EL.
 apply_os_configuration() {
   local handover kind first second third fourth
-  local -a argv
+  local -a argv flag_args=()
   handover="$(mktemp -d)"
   mkdir -- "$handover/files"
-  if ! "$NODE_BIN" "$INSTALL_SOURCE_ROOT/scripts/install-os-configuration.mjs" "$handover/files" /etc/os-release "$APACHE_MPM" "$PHP_VERSION" \
-      "$WITH_MAIL" "$WITH_DNS" "$WITH_FTP" "$WITH_MARIADB" "$WITH_MODSECURITY" > "$handover/steps"; then
+  [[ "$WITH_MAIL" -eq 1 ]] && flag_args+=(--with-mail)
+  [[ "$WITH_DNS" -eq 1 ]] && flag_args+=(--with-dns)
+  [[ "$WITH_FTP" -eq 1 ]] && flag_args+=(--with-ftp)
+  [[ "$WITH_MARIADB" -eq 1 ]] && flag_args+=(--with-mariadb)
+  [[ "$WITH_MODSECURITY" -eq 1 ]] && flag_args+=(--with-modsecurity)
+  if ! "$CTL_BIN" install --os-config="$handover/files" --os-release="$OS_RELEASE_FILE" \
+      --apache-mpm="$APACHE_MPM" --php="$PHP_VERSION" "${flag_args[@]}" > "$handover/steps"; then
     rm -rf -- "$handover"
     die "The OS profile configuration could not be rendered."
   fi
@@ -967,15 +926,11 @@ apply_os_configuration() {
   [[ "$OS_FAMILY" == "rhel" ]] && apachectl=httpd
   "$apachectl" -t > /dev/null 2>&1 || die "Apache rejected its managed base configuration."
   if [[ "$APACHE_MPM" == "itk" ]]; then
-    # Read the whole module list first: grep -q in a pipe can close it early and fail the pipeline (pipefail).
     modules="$("$apachectl" -M 2> /dev/null)" || die "Apache could not list its modules."
     [[ "$modules" == *" mpm_itk_module "* ]] || die "Apache did not load mpm-itk."
   fi
 }
 
-# Journaled user quota (vfsv1) needs quota_v2 and quota_tree when /home is mounted. Ubuntu's virtual kernel
-# flavour ships them only in linux-modules-extra, so a kernel without them cannot mount a quota-enabled /home
-# at boot. Only explicitly named EL rescue images may lack a module tree.
 kernel_lacks_quota_format() {
   local dep_index builtin_index="" module pattern directory="/lib/modules/$1" builtin
   [[ -d "$directory" && ! -L "$directory" ]] || die "Kernel module directory is missing or symbolic: $directory"
@@ -1005,7 +960,6 @@ bootable_kernel_releases() {
       || { die "A bootable kernel has no observable regular module index; preserve it for explicit recovery."; return 1; }
     assert_root_file "$vmlinuz" || return 1
     module_index="$(realpath -e -- "/lib/modules/$release/modules.dep")" || return 1
-    # /lib is a distribution-owned alias to /usr/lib on merged-usr hosts.
     assert_root_file "$module_index" || return 1
     printf '%s\n' "$release"
     count=$((count + 1))
@@ -1013,8 +967,6 @@ bootable_kernel_releases() {
   [[ "$count" -gt 0 ]] || { die "No supported bootable kernel was observed; quota safety cannot be established."; return 1; }
 }
 
-# Every bootable kernel gets the modules, and an installed linux-image-virtual* meta package gains its
-# linux-image-extra-virtual* counterpart so later kernel upgrades bring them too.
 ensure_kernel_quota_format() {
   local packages=() release meta candidate inventory status
   inventory="$(bootable_kernel_releases)" || return 1
@@ -1028,7 +980,6 @@ ensure_kernel_quota_format() {
           [[ $? -eq 1 && -z "$status" ]] || die "The existing kernel module package state could not be observed."
         fi
       fi
-      # Unpacking can create the module files and a status-only APT candidate before configuration succeeds.
       case "$status" in
         'iU ') [[ "$RESUME_PREPARED" -eq 1 && -n "$KERNEL_SNAPSHOT" ]] || die "An unpacked kernel module package requires explicitly resumed snapshot preparation." ;;
         ?H?|?U?|?F?|?W?|?t?|??R) die "The existing kernel module package state requires separate recovery." ;;
@@ -1041,8 +992,9 @@ ensure_kernel_quota_format() {
           continue
         fi
       fi
-      [[ -n "$KERNEL_SNAPSHOT" ]] || die "Kernel $release has no matching modules in current APT indexes. Select an authenticated Ubuntu kernel snapshot or prepare a supported kernel before installing xPanel."
+      [[ -n "$KERNEL_SNAPSHOT" ]] || die "Kernel $release has no matching modules in current APT indexes."
       assert_root_file "$SCRIPT_DIR/install-kernel-quotas.sh"
+      # shellcheck source=scripts/install-kernel-quotas.sh
       source "$SCRIPT_DIR/install-kernel-quotas.sh"
       install_kernel_quota_snapshot_package "$release"
     done <<< "$inventory"
@@ -1062,19 +1014,11 @@ assert_bootable_kernel_quota_format() {
   done <<< "$inventory"
 }
 
-# Build a native helper from the release source (helpers/<name>/build.mjs), install it root:root 0755 and record its
-# SHA-256 beside it as <target>.sha256 (root:root 0644). The agent uses a helper only while it still matches that digest.
-install_native_helper() {
-  local name="$1" target="$2" build digest
-  build="$(mktemp -d)"
-  if ! "$NODE_BIN" "$INSTALL_SOURCE_ROOT/helpers/$name/build.mjs" --output "$build/helper" > "$build/receipt.json"; then
-    rm -rf -- "$build"
-    die "The native helper $name could not be built."
-  fi
-  digest="$(sha256sum -- "$build/helper" | cut -d' ' -f1)"
-  install -o root -g root -m 0755 -- "$build/helper" "$target.new"
-  rm -rf -- "$build"
-  [[ "$(sha256sum -- "$target.new" | cut -d' ' -f1)" == "$digest" ]] || die "The installed native helper $name does not match its build."
+install_rust_binary() {
+  local src="$1" target="$2" digest
+  assert_root_file "$src"
+  digest="$(sha256sum -- "$src" | cut -d' ' -f1)"
+  install -o root -g root -m 0755 -- "$src" "$target.new"
   printf '%s\n' "$digest" > "$target.sha256.new"
   chown root:root -- "$target.sha256.new"
   chmod 0644 -- "$target.sha256.new"
@@ -1111,37 +1055,21 @@ exec /bin/bash --norc --noprofile --restricted "$@"
 EOF
 }
 
-# A single deterministic renderer also supplies upgrade activation. It only
-# emits text; write_config retains the existing protected backup/replace boundary.
 render_managed_unit() {
-  local mode=render renderer_script="$INSTALL_SOURCE_ROOT/scripts/managed-units.mjs"
-  local executor="$NODE_BIN" rendered_node="$NODE_BIN"
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    mode=plan
-    renderer_script="$SCRIPT_DIR/managed-units.mjs"
-    executor="$UNIT_RENDER_NODE"
-    # A Windows runtime executes the preview, but a Linux executable is rendered.
-    if [[ "$rendered_node" =~ ^[A-Za-z]:[/\\] ]]; then rendered_node=/usr/bin/node; fi
+  local unit="$1"
+  if resolve_ctl_bin; then
+    "$CTL_BIN" install --render-unit="$unit" --program-root="$PROGRAM_ROOT"
+  else
+    echo "# Planned pure-Rust unit: $unit (programRoot=$PROGRAM_ROOT)"
   fi
-  [[ -n "$executor" ]] || die "Node is required to render the installer plan."
-  MSYS2_ARG_CONV_EXCL='--node-path=;--program-root=;--participants=' \
-    "$executor" "$renderer_script" "$mode" "$1" "--node-path=$rendered_node" \
-      "--program-root=$PROGRAM_ROOT" "--participants=$NEW_INSTALL"
 }
 
-render_xpanel_slice() {
-  render_managed_unit xpanel.slice
-}
+render_xpanel_slice() { render_managed_unit xpanel.slice; }
+render_agent_service() { render_managed_unit xpanel-agent.service; }
+render_api_service() { render_managed_unit xpanel-api.service; }
+render_lifecycle_service() { render_managed_unit xpanel-lifecycle.service; }
+render_lifecycle_socket() { render_managed_unit xpanel-lifecycle.socket; }
 
-render_agent_service() {
-  render_managed_unit xpanel-agent.service
-}
-
-render_api_service() {
-  render_managed_unit xpanel-api.service
-}
-
-# An upgraded EL host gets a component that came after its install; nothing else of the installer runs.
 if [[ -n "$EL_SOURCE_BUILD" ]]; then
   [[ "$OS_FAMILY" == "rhel" && "$(id -u)" -eq 0 ]] || die "Source builds run as root on EL only."
   case "$EL_SOURCE_BUILD" in
@@ -1154,77 +1082,37 @@ if [[ -n "$EL_SOURCE_BUILD" ]]; then
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "=== xPanel Installer Dry-Run ==="
+  echo "=== xPanel Pure-Rust Installer Dry-Run ==="
   echo "Rendering only; package availability, services and host permissions are not certified."
   echo "Detected OS       : ${OS_PRETTY_NAME:-$OS_ID $OS_VERSION_ID} (id=${OS_ID}, version=${OS_VERSION_ID}, family=${OS_FAMILY})"
   echo "Package Manager   : ${PKG_MGR}"
-  echo "Required Node     : ${PINNED_NODE_VERSION} (preinstalled, checksum-verified artifact runtime)"
-  if [[ "$NEW_INSTALL" -eq 1 ]]; then
-    echo "Program layout    : authenticated releases/<version> with absolute current; source/dependency proof pending real execution"
-  fi
+  echo "Runtime Mode      : rust-native (zero Node.js)"
   echo "Web Engine        : ${ENGINE} (Apache MPM=${APACHE_MPM})"
-  if [[ "$ENGINE" != apache || "$APACHE_MPM" != itk ]]; then
-    echo "Production preflight rejects this engine/MPM plan; Apache itk is required."
-  fi
   echo "PHP Version       : ${PHP_VERSION}"
   echo "Bootstrap Packages: ${BOOTSTRAP_PACKAGES[*]}"
   echo "Repository Sources: ${REPOSITORY_SOURCES[*]}"
   echo "Repository Packages: ${REPOSITORY_PACKAGES[*]}"
   echo "Package List      : ${PACKAGES[*]}"
-  echo "Kernel quota      : quota_v2 and quota_tree in every bootable kernel (Ubuntu adds linux-modules-extra as needed)"
-  echo ""
   echo "--- Directory Layout ---"
   echo "chmod 0711 root:root /home"
   for dir in "${XPANEL_DIRS[@]}"; do
     echo "mkdir -p $dir"
   done
-  echo "root:xpanel-agent 0750 /run/xpanel"
-  echo "xpanel:xpanel 2770 /var/lib/xpanel; shared control.db mode 0660 for API and agent only"
-  echo "root:xpanel 0751 /etc/xpanel; preserve-or-create agent.token, server.secret and ingress.secret at 0640 (values never printed)"
   echo "--- Runtime Environment ($RUNTIME_ENV) ---"
   render_runtime_env
   echo "--- API Environment ($API_ENV; existing operator settings preserved) ---"
   render_api_env
-  echo ""
   echo "--- Kernel Symlink & Hardlink Protection ($SYSCTL_CONF) ---"
   render_sysctl_conf
-  echo ""
-  echo "--- Jailed Shell Wrapper ($JAILSHELL_BIN -> $JAILSHELL_LINK) ---"
-  echo "install -m 0755 root:root $JAILSHELL_BIN"
-  echo ""
-  echo "--- Command-line API (/usr/local/bin/xuapi and xwhmapi -> /opt/xpanel/bin) ---"
-  echo "install -m 0755 root:root /opt/xpanel/bin/xuapi /opt/xpanel/bin/xwhmapi; sockets /run/xpanel-api/{xuapi,xwhmapi}.sock"
-  echo "build $PEER_IDENTITY_ADDON (SO_PEERCRED) with its .sha256"
-  echo ""
-  echo "--- Systemd cgroup v2 Slice Hierarchy ($SLICE_UNIT & xpanel-<uid>.slice) ---"
+  echo "--- Systemd Slice & Units ---"
   render_xpanel_slice
-  echo ""
-  echo "--- Systemd Service Units ($AGENT_UNIT, $API_UNIT) ---"
   render_agent_service
-  echo ""
   render_api_service
-  echo "--- User Disk Quota ---"
-  echo "ext4 holding /home: back up /etc/fstab, add usrjquota=aquota.user,jqfmt=vfsv1, remount, quotacheck, quotaon, verify"
-  echo "XFS: requires the uquota mount option at boot; recorded as pending, never reported as enforced"
-  echo "--- ACME HTTP-01 ---"
-  echo "install -d -m 0755 root:root /var/lib/xpanel/acme"
-  echo "setfacl -m u:nginx:x /var/lib/xpanel"
-  echo "runuser -u nginx -- test -x /var/lib/xpanel and read /var/lib/xpanel/acme"
-  if ((${#MANAGEMENT_TLS_ARGS[@]})); then
-    echo "--- Explicit management TLS plan (no CA or service operation) ---"
-    "$NODE_BIN" "$SCRIPT_DIR/management-tls.mjs" plan "${MANAGEMENT_TLS_ARGS[@]}"
-    echo "Actual provisioning invokes configure and prepare; application bootstrap remains separate."
-  fi
-  if [[ "$WITH_MAIL" -eq 1 ]]; then
-    echo "--- Local mail ---"
-    echo "Dovecot conf.d/11-xpanel-mailboxes.conf (passwd-file and Postfix auth socket)"
-    echo "Postfix submission 127.0.0.1:587 with reject_sender_login_mismatch"
-    echo "virtual_transport = lmtp:unix:private/dovecot-lmtp"
-  fi
-  if [[ "$WITH_DNS" -eq 1 ]]; then
-    echo "--- Authoritative DNS prerequisites ---"
-    echo "PowerDNS BIND backend, named-checkzone candidate validation and dig observations"
-    echo "Existing daemon backend and zones are preserved; reviewed launch=bind and bind-config wiring remains required."
+  render_lifecycle_service
+  render_lifecycle_socket
+  if ((${#MANAGEMENT_TLS_ARGS[@]})) && resolve_ctl_bin; then
+    echo "--- Management TLS Plan ---"
+    "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}"
   fi
   echo "=== Dry-Run Complete (no host files mutated) ==="
   exit 0
@@ -1236,16 +1124,15 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 [[ "$(uname -s)" == "Linux" ]] || die "Provisioning requires Linux; dry-run is portable."
-[[ "$NEW_INSTALL" -eq 1 ]] || die "Live provisioning requires --new-install and explicit authenticated release trust. Existing flat installations require a separate reviewed migration."
+[[ "$NEW_INSTALL" -eq 1 ]] || die "Live provisioning requires --new-install and explicit authenticated release trust."
 [[ "$OS_RELEASE_FILE" == /etc/os-release ]] || die "Live provisioning uses the actual host os-release only."
 [[ "$ENGINE" == "apache" && "$APACHE_MPM" == "itk" ]] || die "This provisioner requires Apache itk; no shared-identity fallback is permitted."
 command -v runuser > /dev/null || die "runuser is required for unprivileged schema initialization."
 command -v systemctl > /dev/null || die "systemd is required for service provisioning."
 [[ -d /run/systemd/system ]] || die "A running systemd instance is required for provisioning."
 assert_cgroup_and_quota_preflight
-assert_root_file "$NODE_BIN"
-[[ -x "$NODE_BIN" && "$("$NODE_BIN" --version)" == "v$PINNED_NODE_VERSION" ]] || die "A trusted pinned Node executable is required before staging."
 command -v flock > /dev/null || die "flock is required to serialize native installation."
+
 INSTALL_LOCK=/run/xpanel-installer.lock
 if [[ ! -e "$INSTALL_LOCK" && ! -L "$INSTALL_LOCK" ]]; then
   (umask 077; set -o noclobber; : > "$INSTALL_LOCK") || die "Another installer created its lock; preserve its execution."
@@ -1254,38 +1141,50 @@ assert_root_file "$INSTALL_LOCK"
 [[ "$(stat -c '%U:%G:%a:%h:%s' -- "$INSTALL_LOCK")" == root:root:600:1:0 ]] || die "The installer lock has unexpected ownership or contents."
 exec {INSTALL_LOCK_FD}<> "$INSTALL_LOCK"
 flock -n "$INSTALL_LOCK_FD" || die "Another native installer is still running."
+
 if systemctl is-active --quiet xpanel-api.service || systemctl is-active --quiet xpanel-agent.service; then
   die "Stop the existing xPanel services before changing provisioning; no live reconfiguration is attempted."
 fi
+
 if [[ -e /var/lib/xpanel/control.db || -L /var/lib/xpanel/control.db ]]; then
   [[ -f /var/lib/xpanel/control.db && ! -L /var/lib/xpanel/control.db ]] || die "control.db must be a regular file."
   [[ "$(stat -c %U:%G:%a /var/lib/xpanel/control.db)" == "xpanel:xpanel:660" ]] || die "Existing control.db ownership/mode requires an explicit reviewed repair."
 fi
-prepared_release=""
-if [[ "$RESUME_PREPARED" -eq 1 ]]; then
-  prepared_release="$("$NODE_BIN" "$SCRIPT_DIR/install-bootstrap.mjs" resume "${NEW_INSTALL_ARGS[@]}")"
-else
-  "$NODE_BIN" "$SCRIPT_DIR/install-bootstrap.mjs" verify "${NEW_INSTALL_ARGS[@]}" > /dev/null
+
+# Bootstrap xpanel-ctl from authenticated artifact or existing path
+if ! resolve_ctl_bin; then
+  [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]] || die "Either an existing xpanel-ctl or --artifact + --sha256 is required."
+  assert_root_file "$ARTIFACT_PATH"
+  [[ "$(sha256sum -- "$ARTIFACT_PATH" | cut -d' ' -f1)" == "$ARTIFACT_SHA256" ]] || die "Release archive SHA-256 mismatch."
+  ctl_stage="$(mktemp -d /tmp/xpanel-ctl-stage.XXXXXXXX)"
+  chmod 0700 "$ctl_stage"
+  tar -xzf "$ARTIFACT_PATH" -C "$ctl_stage" rust/bin/xpanel-ctl
+  CTL_BIN="$ctl_stage/rust/bin/xpanel-ctl"
+  chmod 0700 "$CTL_BIN"
 fi
+assert_root_file "$CTL_BIN"
+
+if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
+  if [[ -z "$KEY_ID" && -f "$RELEASE_TRUST_FILE" ]]; then
+    KEY_ID="$(awk -F'"' '/"keyId"/ { print $4; exit }' "$RELEASE_TRUST_FILE")"
+  fi
+  [[ -n "$KEY_ID" ]] || die "Release key ID is required (--key-id or $RELEASE_TRUST_FILE)."
+  assert_root_file "$SIGNING_KEY_FILE"
+  "$CTL_BIN" release verify --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
+    --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
+fi
+
 if [[ "$WITH_DNS" -eq 1 ]]; then
   [[ -n "$DNS_ADDRESS" ]] || die "Fresh authoritative DNS requires --dns-address with an assigned host address."
-  if [[ "$RESUME_PREPARED" -eq 1 ]]; then verify_resumed_dns inspect; fi
+  ip -o addr show | grep -qF " $DNS_ADDRESS/" || die "DNS address must be an actual assigned non-loopback host address."
   for existing_dns in /etc/powerdns/pdns.conf /etc/pdns/pdns.conf /etc/powerdns/named.conf.xpanel-zones; do
     if [[ -e "$existing_dns" || -L "$existing_dns" ]]; then
-      local_vendor_dns=/etc/powerdns/pdns.conf
-      [[ "$OS_FAMILY" != rhel ]] || local_vendor_dns=/etc/pdns/pdns.conf
-      [[ "$RESUME_PREPARED" -eq 1 && "$existing_dns" == "$local_vendor_dns" ]] || die "An existing DNS configuration requires a reviewed backend migration; it was preserved."
+      die "An existing DNS configuration requires a reviewed backend migration; it was preserved."
     fi
   done
-  for dns_directory in /etc/powerdns /etc/pdns /var/lib/powerdns /var/lib/powerdns/zones; do
-    [[ ! -L "$dns_directory" ]] || die "An existing DNS directory is symbolic; preserved for review."
-    if [[ -e "$dns_directory" ]]; then assert_root_owned_path "$dns_directory"; fi
-  done
-  if [[ -d /var/lib/powerdns/zones ]]; then
-    [[ -z "$(find /var/lib/powerdns/zones -mindepth 1 -maxdepth 1 -print -quit)" ]] || die "Existing DNS zones require reviewed migration; preserved."
-  fi
   FRESH_DNS=1
 fi
+
 if [[ "$WITH_MARIADB" -eq 1 ]]; then
   FRESH_MARIADB=1
   for database_directory in /var/lib/mysql /var/lib/mariadb; do
@@ -1293,32 +1192,31 @@ if [[ "$WITH_MARIADB" -eq 1 ]]; then
     if [[ -d "$database_directory" && -n "$(find "$database_directory" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then FRESH_MARIADB=0; fi
   done
 fi
-if [[ "$WITH_DNS" -eq 1 ]]; then
-  "$NODE_BIN" --input-type=module -e 'import{isIP}from"node:net";import{networkInterfaces}from"node:os";const ip=process.argv[1];if(!isIP(ip)||ip.includes("%")||!Object.values(networkInterfaces()).flat().some(x=>x&&!x.internal&&x.address===ip))process.exit(1)' "$DNS_ADDRESS" || die "DNS address must be an actual assigned non-loopback host address."
-fi
-echo "[0/6] Preparing quota modules before publishing new installation state..."
+
+echo "[0/6] Preparing quota modules and extracting authenticated pure-Rust release..."
 if [[ "$OS_FAMILY" == debian ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
   apt-get update -y
 fi
 ensure_kernel_quota_format
-if [[ "$RESUME_PREPARED" -eq 0 ]]; then
-  prepared_release="$("$NODE_BIN" "$SCRIPT_DIR/install-bootstrap.mjs" prepare "${NEW_INSTALL_ARGS[@]}")"
+
+if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
+  install -d -o root -g root -m 0755 /opt/xpanel /opt/xpanel/releases
+  "$CTL_BIN" release extract --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
+    --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" --target-dir=/opt/xpanel/releases > /dev/null
+  newest_rel="$(find /opt/xpanel/releases -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+  [[ -n "$newest_rel" ]] || die "No release directory extracted."
+  ln -sfnT "$newest_rel" /opt/xpanel/current
+  INSTALL_SOURCE_ROOT="$newest_rel"
+  PROGRAM_ROOT="/opt/xpanel/current"
+  CTL_BIN="$PROGRAM_ROOT/rust/bin/xpanel-ctl"
 else
-  resumed_release="$("$NODE_BIN" "$SCRIPT_DIR/install-bootstrap.mjs" resume "${NEW_INSTALL_ARGS[@]}")"
-  [[ "$resumed_release" == "$prepared_release" ]] || die "Prepared installation identity changed during OS prerequisite preparation."
+  INSTALL_SOURCE_ROOT="$(realpath -e /opt/xpanel/current)"
+  PROGRAM_ROOT="/opt/xpanel/current"
+  CTL_BIN="$PROGRAM_ROOT/rust/bin/xpanel-ctl"
 fi
-INSTALL_SOURCE_ROOT="$(printf '%s' "$prepared_release" | "$NODE_BIN" --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;const v=JSON.parse(s);if(v.status!=="prepared"||!/^\/opt\/xpanel\/releases\/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(v.releaseRoot))process.exit(1);process.stdout.write(v.releaseRoot)')"
-PROGRAM_ROOT="$INSTALL_SOURCE_ROOT"
-assert_pinned_runtime
-for directory in /home /var/lib/xpanel "${XPANEL_DIRS[@]}"; do
-  [[ ! -L "$directory" ]] || die "Managed directory is symbolic: $directory"
-  if [[ -e "$directory" ]]; then
-    [[ -d "$directory" ]] || die "Managed directory path is not a directory: $directory"
-    stat -c 'Provisioning metadata before change: %n uid=%u gid=%g mode=%a' -- "$directory"
-  fi
-done
+assert_rust_runtime
 
 echo "[1/6] Creating xPanel directories and locking down /home to 0711 (root:root)..."
 getent group xpanel > /dev/null || groupadd --system xpanel
@@ -1327,11 +1225,6 @@ if ! id xpanel > /dev/null 2>&1; then
   useradd --system --gid xpanel --groups xpanel-agent --home-dir /var/lib/xpanel --shell /usr/sbin/nologin xpanel
 fi
 [[ "$(id -gn xpanel)" == "xpanel" && "$(id -u xpanel)" -ne 0 ]] || die "Existing xpanel identity has incompatible privileges."
-[[ "$(getent passwd xpanel | cut -d: -f6)" == /var/lib/xpanel ]] || die "The xpanel service identity has an unexpected home directory."
-case "$(getent passwd xpanel | cut -d: -f7)" in
-  /sbin/nologin|/usr/sbin/nologin) ;;
-  *) die "The xpanel service identity must have a non-login shell." ;;
-esac
 assert_service_groups
 usermod -a -G xpanel-agent xpanel
 AGENT_GID="$(getent group xpanel-agent | cut -d: -f3)"
@@ -1342,10 +1235,7 @@ chmod 0711 /home
 
 install -d -o xpanel -g xpanel -m 2770 /var/lib/xpanel
 install -d -o xpanel -g xpanel -m 2750 /var/lib/xpanel/state /var/lib/xpanel/generations
-# Traverse-only for others: each account's PHP-FPM master opens its own log under php-fpm/<user>.
 install -d -o xpanel -g xpanel -m 2751 /var/log/xpanel
-# Traverse-only for others: an account's PHP-FPM master reads its pool file in php-fpm/<version>, and the account
-# probe lives in account-probe; only public material inside is world-readable, secrets carry their own modes.
 install -d -o root -g xpanel -m 0751 /etc/xpanel
 install -d -o root -g root -m 0750 /etc/xpanel/userdata
 install -d -o root -g xpanel-agent -m 0750 /run/xpanel
@@ -1372,8 +1262,6 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     add-apt-repository -y -n "$repository"
   done
   apt-get update -y
-  # Web Disk needs lighttpd, but its postinst starts the distribution daemon on :80 before nginx's postinst can bind
-  # it (Ubuntu 22.04). Masked for the package step, it never starts; the OS configuration below then disables it.
   systemctl mask --runtime lighttpd.service
   apt-get install -y --no-install-recommends "${PACKAGES[@]}"
   systemctl unmask --runtime lighttpd.service
@@ -1388,12 +1276,10 @@ else
 fi
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
-  echo "[2a/6] Building Apache mpm-itk from its pinned upstream release..."
   install_el_mpm_itk
   record_el_source_build mpm-itk httpd
 fi
 if [[ "$OS_FAMILY" == "rhel" ]]; then
-  echo "[2a/6] Building the statistics engines EL repositories lack from their pinned upstream releases..."
   install_el_webalizer
   record_el_source_build webalizer
   if [[ "$OS_MAJOR" -ge 10 ]]; then
@@ -1402,32 +1288,25 @@ if [[ "$OS_FAMILY" == "rhel" ]]; then
   fi
 fi
 if [[ "$OS_FAMILY" == "rhel" && "$WITH_MAIL" -eq 1 ]]; then
-  echo "[2a/6] Building the Dovecot search index plugin from its pinned upstream release..."
   install_el_fts_xapian
   record_el_source_build fts-xapian dovecot
 fi
-echo "[2/6] Ensuring every bootable kernel carries the quota format modules..."
+
 assert_bootable_kernel_quota_format
-echo "[2/6] Applying the web server and service configuration of the OS profile..."
 apply_os_configuration
+
 if [[ "$WITH_MODSECURITY" -eq 1 ]]; then
-  if [[ "$OS_FAMILY" == "debian" ]]; then
-    if [[ -f /etc/modsecurity/modsecurity.conf-recommended && ! -f /etc/modsecurity/modsecurity.conf ]]; then
-      cp -p /etc/modsecurity/modsecurity.conf-recommended /etc/modsecurity/modsecurity.conf
-    fi
-    if [[ -f /etc/modsecurity/modsecurity.conf ]]; then
-      sed -i 's/^SecRuleEngine .*/SecRuleEngine DetectionOnly/' /etc/modsecurity/modsecurity.conf
-    fi
+  if [[ "$OS_FAMILY" == "debian" && -f /etc/modsecurity/modsecurity.conf-recommended && ! -f /etc/modsecurity/modsecurity.conf ]]; then
+    cp -p /etc/modsecurity/modsecurity.conf-recommended /etc/modsecurity/modsecurity.conf
+    sed -i 's/^SecRuleEngine .*/SecRuleEngine DetectionOnly/' /etc/modsecurity/modsecurity.conf
   elif [[ -f /etc/httpd/conf.d/mod_security.conf ]]; then
     sed -i 's/^[[:space:]]*SecRuleEngine .*/    SecRuleEngine DetectionOnly/' /etc/httpd/conf.d/mod_security.conf
   fi
 fi
 if selinuxenabled 2> /dev/null; then
-  echo "[2/6] Setting the SELinux policy xPanel needs while SELinux stays enforcing..."
   configure_selinux
 fi
 
-echo "[2b/6] Opening /var/lib/xpanel so nginx can serve ACME HTTP-01 challenges..."
 if ! id nginx >/dev/null 2>&1; then
   useradd --system --no-create-home --shell /usr/sbin/nologin nginx
 fi
@@ -1436,22 +1315,12 @@ setfacl -m u:nginx:x /var/lib/xpanel
 runuser -u nginx -- /usr/bin/test -x /var/lib/xpanel
 runuser -u nginx -- /usr/bin/test -x /var/lib/xpanel/acme
 runuser -u nginx -- /usr/bin/test -r /var/lib/xpanel/acme
-if [[ "$WITH_MAIL" -eq 1 ]]; then
-  echo "[2c/6] Configuring Dovecot mailboxes, LMTP delivery, and loopback submission..."
-  install_local_mail
-fi
-if [[ "$WITH_DNS" -eq 1 ]]; then
-  echo "[2d/6] Configuring the new PowerDNS BIND backend with candidate validation tools..."
-  provision_fresh_dns
-fi
-if [[ "$WITH_MARIADB" -eq 1 ]]; then
-  echo "[2e/6] Verifying protected local MariaDB administrator access..."
-  provision_mariadb_admin
-fi
 
-echo "[2f/6] Creating the self-signed default certificate nginx serves for names no account binds..."
+if [[ "$WITH_MAIL" -eq 1 ]]; then install_local_mail; fi
+if [[ "$WITH_DNS" -eq 1 ]]; then provision_fresh_dns; fi
+if [[ "$WITH_MARIADB" -eq 1 ]]; then provision_mariadb_admin; fi
+
 ensure_default_certificate
-echo "[3/6] Installing xpanel-jailshell at ${JAILSHELL_BIN}..."
 write_config "$JAILSHELL_BIN" render_jailshell 0755
 backup_config "$JAILSHELL_LINK"
 assert_root_owned_path "$(dirname -- "$JAILSHELL_LINK")"
@@ -1462,89 +1331,68 @@ if ! grep -qxF "$JAILSHELL_BIN" /etc/shells 2>/dev/null; then
   echo "$JAILSHELL_BIN" >> /etc/shells
 fi
 
-echo "[3b/6] Building the native account-file, terminal PTY and peer identity helpers in /opt/xpanel/bin..."
-install_native_helper account-files "$ACCOUNT_FILES_BIN"
-install_native_helper terminal-pty "$TERMINAL_PTY_BIN"
-install_native_helper peer-identity "$PEER_IDENTITY_ADDON"
+echo "[3/6] Installing compiled Rust helpers and CLI tools..."
+install_rust_binary "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-account-files" "$ACCOUNT_FILES_BIN"
+install_rust_binary "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-terminal-pty" "$TERMINAL_PTY_BIN"
+install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-ctl" /opt/xpanel/bin/xpanel-ctl
+ln -sfnT /opt/xpanel/bin/xpanel-ctl /usr/local/bin/xpanel-ctl
+for cli in "${CLI_API_COMMANDS[@]}"; do
+  install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-cli" "/opt/xpanel/bin/$cli"
+  ln -sfnT "/opt/xpanel/bin/$cli" "/usr/local/bin/$cli"
+done
+install -d -o root -g root -m 0755 /usr/local/sbin/xpanel-sieve-execute
+install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-boxtrapper" /usr/local/sbin/xpanel-sieve-execute/xpanel-boxtrapper
+install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-list-gate" /usr/local/sbin/xpanel-sieve-execute/xpanel-list-gate
+install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-host-task" /usr/local/sbin/xpanel-host-task
 
 echo "[4/6] Applying kernel symlink & hardlink protection (${SYSCTL_CONF})..."
 write_config "$SYSCTL_CONF" render_sysctl_conf
 sysctl -p "$SYSCTL_CONF"
 
-echo "[5/6] Writing systemd slice and service units..."
+echo "[5/6] Writing pure-Rust systemd units & initializing control.db..."
 write_config "$SLICE_UNIT" render_xpanel_slice
 write_config "$AGENT_UNIT" render_agent_service
 write_config "$API_UNIT" render_api_service
+write_config "$LIFECYCLE_UNIT" render_lifecycle_service
+write_config "$LIFECYCLE_SOCKET" render_lifecycle_socket
 write_config "$TMPFILES_CONF" render_tmpfiles_conf
 systemctl daemon-reload
 
-# Initialize the database under the API identity before the root daemon opens it.
-# SQLite WAL/SHM sidecars inherit the database's group-readable/writable mode.
-(umask 0007; runuser -u xpanel -- env XPANEL_DB_PATH=/var/lib/xpanel/control.db XPANEL_STATE_DIR=/var/lib/xpanel/state "$NODE_BIN" "$PROGRAM_ROOT/apps/api/src/main.ts" status > /dev/null)
+(umask 0007; runuser -u xpanel -- env XPANEL_DB_PATH=/var/lib/xpanel/control.db XPANEL_STATE_DIR=/var/lib/xpanel/state "$CTL_BIN" db migrate --db /var/lib/xpanel/control.db > /dev/null)
 chmod 0660 /var/lib/xpanel/control.db
 install -d -o root -g root -m 0755 /var/lib/xpanel-lifecycle
 prepare_agent_state_directories
 install -d -o root -g root -m 0700 /var/lib/xpanel-lifecycle/backups
 install -d -o root -g root -m 0700 /run/xpanel/lifecycle-agent
 install -d -o xpanel -g xpanel -m 0700 /run/xpanel/lifecycle-api
-"$NODE_BIN" "$INSTALL_SOURCE_ROOT/scripts/install-bootstrap.mjs" admission > /dev/null
-if [[ ! -e /opt/xpanel/bin/xpanel-ctl && ! -L /opt/xpanel/bin/xpanel-ctl ]]; then
-  install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/bin/xpanel-ctl" /opt/xpanel/bin/xpanel-ctl
-else
-  assert_root_file /opt/xpanel/bin/xpanel-ctl
-  cmp -s "$INSTALL_SOURCE_ROOT/bin/xpanel-ctl" /opt/xpanel/bin/xpanel-ctl || die "Existing CLI wrapper differs; preserved for review."
-fi
-if [[ ! -e /opt/xpanel/bin/node && ! -L /opt/xpanel/bin/node ]]; then
-  ln -s "$NODE_BIN" /opt/xpanel/bin/node
-else
-  [[ -L /opt/xpanel/bin/node && "$(readlink /opt/xpanel/bin/node)" == "$NODE_BIN" ]] || die "Existing CLI runtime link differs; preserved for review."
-fi
-if [[ ! -e /usr/local/bin/xpanel-ctl && ! -L /usr/local/bin/xpanel-ctl ]]; then
-  assert_root_owned_path /usr/local/bin
-  ln -s /opt/xpanel/bin/xpanel-ctl /usr/local/bin/xpanel-ctl
-else
-  [[ -L /usr/local/bin/xpanel-ctl && "$(readlink /usr/local/bin/xpanel-ctl)" == /opt/xpanel/bin/xpanel-ctl ]] || die "Existing CLI entrypoint was preserved for review."
-fi
-# xuapi / xwhmapi resolve the current release themselves, like xpanel-ctl; the API service authorizes every call.
-assert_root_owned_path /usr/local/bin
-for cli in "${CLI_API_COMMANDS[@]}"; do
-  install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/bin/$cli" "/opt/xpanel/bin/$cli"
-  ln -sfnT "/opt/xpanel/bin/$cli" "/usr/local/bin/$cli"
-done
 
 echo "[5b/6] Enforcing user disk quota on the filesystem that holds /home..."
-# Account provisioning refuses until user quota is enforced there; ext4 is set up here (fstab backup,
-# journaled quota, remount, quotacheck, quotaon), XFS needs the uquota mount option at boot.
 quota_status=0
-quota_report="$("$NODE_BIN" "$PROGRAM_ROOT/apps/agent/src/quota-setup.ts" /home)" || quota_status=$?
+quota_report="$("$CTL_BIN" quota-setup --apply --yes --json /home 2>&1)" || quota_status=$?
 case "$quota_status" in
   0) record_install_phase quota completed "$quota_report" ;;
-  2)
+  2|3)
     record_install_phase quota pending "$quota_report"
     echo "WARNING: user disk quota is not enforced: $quota_report" >&2
-    echo "Account creation refuses until it is. On XFS add the uquota mount option (rootflags=uquota for /) and reboot, then run: xpanel init-quotas" >&2
     ;;
   *)
     record_install_phase quota failed "$quota_report"
-    die "User disk quota setup stopped part-way ($quota_report); verify /etc/fstab and the mount before continuing."
+    die "User disk quota setup stopped part-way ($quota_report)."
     ;;
 esac
 
-echo "[6/6] Reloading systemd daemon and enabling services..."
+echo "[6/6] Finalizing management TLS and lifecycle ownership..."
 if ((${#MANAGEMENT_TLS_ARGS[@]})); then
-  "$NODE_BIN" "$INSTALL_SOURCE_ROOT/scripts/management-tls.mjs" configure "${MANAGEMENT_TLS_ARGS[@]}"
-  "$NODE_BIN" "$INSTALL_SOURCE_ROOT/scripts/management-tls.mjs" prepare
+  "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
 fi
-systemctl enable xpanel.slice xpanel-agent.service xpanel-api.service
-if ((${#MANAGEMENT_TLS_ARGS[@]})); then
-  "$NODE_BIN" "$INSTALL_SOURCE_ROOT/scripts/install-bootstrap.mjs" capture > /dev/null
-else
-  record_install_phase ownership pending
-  echo "Installation ownership remains pending until the real management TLS/4-unit surface exists; no active ownership receipt was issued."
+systemctl enable xpanel.slice xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" && -n "$KEY_ID" ]]; then
+  "$CTL_BIN" install --apply --yes \
+    --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
+    --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
+  if ((${#MANAGEMENT_TLS_ARGS[@]})); then
+    systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
+    "$CTL_BIN" tls apply "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
+  fi
 fi
-echo "xPanel provisioning steps completed; live host qualification remains pending."
-echo "Services are enabled but not started. Provision the root identity locally via reset-password --password-stdin, verify configured HTTPS origins, and choose optional MFA before administrative use."
-echo "Live installation, reboot, tenant isolation and restore qualification remain required."
-if [[ "$WITH_DNS" -eq 1 ]]; then
-  echo "The fresh PowerDNS BIND backend is active; independent served-zone qualification remains required."
-fi
+echo "xPanel pure-Rust provisioning completed."

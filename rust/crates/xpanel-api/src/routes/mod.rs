@@ -1,0 +1,514 @@
+//! HTTP, WebSocket, and public hook route modules for `xpanel-api`.
+//!
+//! Covers 100% of `/api/*`, `/share/*`, `/mail/unsubscribe`, `/nic/update`,
+//! `/hook/*`, `/branding/*`, and `/login/{handoff,temporary/*}` endpoints across
+//! the three isolated listeners (`xpanel` `:12083`, `xwhm` `:12087`, `xmail` `:12096`).
+//!
+//! ## `crate::AppState` Contract (Wave 2D9)
+//! Every handler in `routes::{xpanel, xwhm, xmail, hooks}` expects `crate::AppState`
+//! to be `Clone + Send + Sync + 'static` and expose:
+//! - Listener & ingress inspection:
+//!   - `entry_point(&self) -> Option<EntryPoint>`
+//!   - `public_origin(&self) -> Option<&str>`
+//!   - `mfa_mode(&self) -> &str`
+//!   - `qualification_mode(&self) -> bool`
+//!   - `is_valid_ingress_secret(&self, headers: &HeaderMap) -> bool`
+//!   - `is_verified_https(&self, headers: &HeaderMap) -> bool`
+//!   - `extract_client_ip(&self, headers: &HeaderMap) -> Option<String>`
+//! - Authentication & authorization:
+//!   - `authenticate(&self, headers: &HeaderMap, method: &Method, path: &str) -> impl Future<Output = Result<CallerContext, ApiError>> + Send`
+//!   - `authenticate_allow_unverified(&self, headers: &HeaderMap, method: &Method, path: &str) -> impl Future<Output = Result<CallerContext, ApiError>> + Send`
+//!   - `assert_root(&self, caller: &CallerContext, action: &str) -> impl Future<Output = Result<(), ApiError>> + Send`
+//!   - `assert_can_access_account(&self, caller: &CallerContext, account_ref: &str, action: &str, allow_user_self: bool) -> impl Future<Output = Result<Account, ApiError>> + Send`
+//!   - `assert_account_features(&self, caller: &CallerContext, account: &Account, tool_ids: &[&str]) -> impl Future<Output = Result<(), ApiError>> + Send`
+//!   - `authorize_mailbox(&self, caller: &CallerContext, tool_ids: &[&str]) -> impl Future<Output = Result<MailboxContext, ApiError>> + Send`
+//! - State store, SQLite DB, agent RPC, mailbox transport, reconcile & audit:
+//!   - `read_state_json(&self, rel_path: &str) -> impl Future<Output = Result<Option<Value>, ApiError>> + Send`
+//!   - `write_state_json(&self, rel_path: &str, value: &Value) -> impl Future<Output = Result<(), ApiError>> + Send`
+//!   - `store_read(&self, op: &str, params: Value) -> impl Future<Output = Result<Value, ApiError>> + Send`
+//!   - `store_mutate(&self, caller: &CallerContext, op: &str, params: Value) -> impl Future<Output = Result<Value, ApiError>> + Send`
+//!   - `db_op(&self, caller: Option<&CallerContext>, op: &str, params: Value) -> impl Future<Output = Result<Value, ApiError>> + Send`
+//!   - `forward_agent_json(&self, caller: Option<&CallerContext>, method: Method, agent_path: &str, body: Option<Value>) -> impl Future<Output = Result<Value, ApiError>> + Send`
+//!   - `forward_agent_raw(&self, caller: Option<&CallerContext>, method: Method, agent_path: &str, body: Option<Bytes>, content_type: Option<&str>) -> impl Future<Output = Result<Response, ApiError>> + Send`
+//!   - `mailbox_op(&self, caller: Option<&CallerContext>, op: &str, params: Value) -> impl Future<Output = Result<Value, ApiError>> + Send`
+//!   - `reconcile(&self, caller: &CallerContext, force: bool, scope: Option<AuditScope>) -> impl Future<Output = Result<Value, ApiError>> + Send`
+//!   - `emit_audit(&self, entry: NewAuditEntry, scope: Option<AuditScope>) -> impl Future<Output = Result<(), ApiError>> + Send`
+//! - Auth, public hooks & WebSockets:
+//!   - `handle_auth_op(&self, op: &str, headers: &HeaderMap, query: &str, body: Option<Value>) -> impl Future<Output = Result<Response, ApiError>> + Send`
+//!   - `handle_hook_op(&self, op: &str, headers: &HeaderMap, query: &str, body: Bytes, path_param: Option<&str>) -> impl Future<Output = Result<Response, ApiError>> + Send`
+//!   - `handle_ws_upgrade(&self, kind: WsKind, ws: WebSocketUpgrade, headers: &HeaderMap, query: &str) -> impl Future<Output = Result<Response, ApiError>> + Send`
+
+pub mod hooks;
+pub mod xmail;
+pub mod xpanel;
+pub mod xwhm;
+
+use crate::AppState;
+use axum::Router;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+use xpanel_core::{Account, EntryPoint, ErrorCode, Principal, TeamPrincipal, XpanelError};
+
+/// WebSocket channel selector (`GET /api/ws` vs `GET /api/terminal/ws`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsKind {
+    Events,
+    Terminal,
+}
+
+/// Optional account/reseller scope attached to audit log emissions.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditScope {
+    pub account_id: Option<String>,
+    pub reseller_id: Option<String>,
+}
+
+/// Authenticated impersonation metadata for handed-off or temporary sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpersonatorInfo {
+    pub login: String,
+    pub target: Option<String>,
+}
+
+/// Authenticated caller context resolved by `AppState::authenticate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerContext {
+    pub principal: Principal,
+    pub team: Option<TeamPrincipal>,
+    pub session_id: Option<String>,
+    pub api_token_id: Option<String>,
+    pub scopes: Vec<String>,
+    pub mfa_verified: bool,
+    pub force_password_change: bool,
+    pub totp_enabled: bool,
+    pub is_mailbox: bool,
+    pub mailbox: Option<String>,
+    pub impersonator: Option<ImpersonatorInfo>,
+    pub cli_peer: bool,
+}
+
+impl CallerContext {
+    pub fn principal_id(&self) -> &str {
+        match &self.principal {
+            Principal::Root { id, .. }
+            | Principal::Reseller { id, .. }
+            | Principal::User { id, .. } => id,
+        }
+    }
+
+    pub fn username(&self) -> &str {
+        match &self.principal {
+            Principal::Root { username, .. }
+            | Principal::Reseller { username, .. }
+            | Principal::User { username, .. } => username,
+        }
+    }
+
+    pub fn is_root(&self) -> bool {
+        matches!(self.principal, Principal::Root { .. }) && !self.is_mailbox
+    }
+
+    pub fn is_reseller(&self) -> bool {
+        matches!(self.principal, Principal::Reseller { .. }) && !self.is_mailbox
+    }
+
+    pub fn is_user(&self) -> bool {
+        matches!(self.principal, Principal::User { .. }) && !self.is_mailbox
+    }
+
+    pub fn account_id(&self) -> Option<&str> {
+        match &self.principal {
+            Principal::User { account_id, .. } => Some(account_id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self.principal {
+            Principal::Root { .. } => "root",
+            Principal::Reseller { .. } => "reseller",
+            Principal::User { .. } => "user",
+        }
+    }
+}
+
+/// Verified sealed mailbox binding resolved by `AppState::authorize_mailbox`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxContext {
+    pub mailbox: String,
+    pub account_id: String,
+    pub service_user_id: String,
+    pub account: Account,
+}
+
+/// Canonical aliases shared across `AppState` & route modules.
+pub type AppResult<T> = std::result::Result<T, ApiError>;
+pub type AuthContext = CallerContext;
+
+/// Canonical RFC 9457 `application/problem+json` error returned by route handlers.
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: String,
+    pub message: String,
+    pub detail: BTreeMap<String, Value>,
+    pub extra_headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+impl ApiError {
+    pub fn from_xpanel(err: XpanelError) -> Self {
+        let locked_out = err.detail.get("lockedOut").and_then(Value::as_bool) == Some(true);
+        let status = if locked_out {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST)
+        };
+        Self {
+            status,
+            code: err.code.as_str().to_owned(),
+            message: err.message,
+            detail: err.detail,
+            extra_headers: Vec::new(),
+        }
+    }
+
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::from_xpanel(XpanelError::new(code, message))
+    }
+
+    pub fn unchanged(code: ErrorCode, message: impl Into<String>) -> Self {
+        let mut detail = BTreeMap::new();
+        detail.insert("stateChanged".to_owned(), Value::Bool(false));
+        Self::from_xpanel(XpanelError::with_detail(code, message, detail))
+    }
+
+    pub fn with_detail(
+        code: ErrorCode,
+        message: impl Into<String>,
+        detail: BTreeMap<String, Value>,
+    ) -> Self {
+        Self::from_xpanel(XpanelError::with_detail(code, message, detail))
+    }
+
+    pub fn custom_status(
+        status: StatusCode,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            status,
+            code: code.into(),
+            message: message.into(),
+            detail: BTreeMap::new(),
+            extra_headers: Vec::new(),
+        }
+    }
+
+    pub fn method_not_allowed(allow: &'static str) -> Self {
+        let mut err = Self::custom_status(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            format!("method not allowed; allowed: {allow}"),
+        );
+        if let Ok(val) = HeaderValue::from_str(allow) {
+            err.extra_headers.push((header::ALLOW, val));
+        }
+        err
+    }
+
+    pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.extra_headers.push((name, value));
+        self
+    }
+}
+
+impl From<XpanelError> for ApiError {
+    fn from(value: XpanelError) -> Self {
+        Self::from_xpanel(value)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut obj = Map::new();
+        obj.insert("type".to_owned(), json!("about:blank"));
+        obj.insert("title".to_owned(), json!(self.code));
+        obj.insert("status".to_owned(), json!(self.status.as_u16()));
+        obj.insert("code".to_owned(), json!(self.code));
+        obj.insert("detail".to_owned(), json!(self.message));
+        obj.insert("message".to_owned(), json!(self.message));
+        if !self.detail.is_empty() {
+            const PROMOTED_KEYS: &[&str] = &[
+                "mfaRequired",
+                "unknownOutcome",
+                "verificationRequired",
+                "stateChanged",
+                "lockedOut",
+                "lockedUntil",
+                "reason",
+                "fields",
+            ];
+            let mut details_map = Map::new();
+            for (k, v) in self.detail {
+                if PROMOTED_KEYS.contains(&k.as_str()) {
+                    obj.insert(k.clone(), v.clone());
+                }
+                details_map.insert(k, v);
+            }
+            obj.insert("details".to_owned(), Value::Object(details_map));
+        }
+
+        let body = serde_json::to_string(&Value::Object(obj)).unwrap_or_else(|_| {
+            r#"{"type":"about:blank","title":"INTERNAL","status":500,"code":"INTERNAL","detail":"serialization error"}"#.to_owned()
+        });
+        let mut response = (self.status, body).into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json; charset=utf-8"),
+        );
+        apply_security_headers(headers);
+        for (name, value) in self.extra_headers {
+            headers.insert(name, value);
+        }
+        response
+    }
+}
+
+/// Applies canonical private API security headers matching `apps/api/src/server.ts`.
+pub fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+}
+
+/// Serializes `body` as JSON with status `200` and canonical security headers.
+pub fn json_response(body: Value) -> Response {
+    json_status(body, StatusCode::OK)
+}
+
+/// Serializes `body` as JSON with the given `StatusCode` and canonical security headers.
+pub fn json_status(body: Value, status: StatusCode) -> Response {
+    let serialized = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_owned());
+    let mut response = (status, serialized).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    apply_security_headers(headers);
+    response
+}
+
+/// Returns an empty `405 Method Not Allowed` response with `Allow` and `Cache-Control: no-store`.
+pub fn method_not_allowed(allow: &'static str) -> Response {
+    let mut response = StatusCode::METHOD_NOT_ALLOWED.into_response();
+    let headers = response.headers_mut();
+    if let Ok(val) = HeaderValue::from_str(allow) {
+        headers.insert(header::ALLOW, val);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Parses raw request body bytes into a JSON object (empty bytes -> `{}`).
+pub fn parse_json_object(bytes: &Bytes) -> Result<Map<String, Value>, ApiError> {
+    if bytes.is_empty() {
+        return Ok(Map::new());
+    }
+    let parsed: Value = serde_json::from_slice(bytes).map_err(|_| {
+        ApiError::unchanged(ErrorCode::Validation, "request body must be valid JSON")
+    })?;
+    match parsed {
+        Value::Object(map) => Ok(map),
+        _ => Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "request body must be a JSON object",
+        )),
+    }
+}
+
+/// Parses raw request body bytes into any JSON value (rejects invalid JSON).
+pub fn parse_json_value(bytes: &Bytes) -> Result<Value, ApiError> {
+    if bytes.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    serde_json::from_slice(bytes)
+        .map_err(|_| ApiError::unchanged(ErrorCode::Validation, "request body must be valid JSON"))
+}
+
+/// Rejects any keys in `map` that are not present in `allowed`.
+pub fn reject_unknown_keys(
+    map: &Map<String, Value>,
+    allowed: &[&str],
+    what: &str,
+) -> Result<(), ApiError> {
+    if map.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            format!("{what} accepts only {}", allowed.join(", ")),
+        ));
+    }
+    Ok(())
+}
+
+/// Parses raw query string into `(key, value)` pairs, rejecting malformed percent-encoding.
+pub fn parse_query_pairs(raw_query: Option<&str>) -> Vec<(String, String)> {
+    let Some(q) = raw_query else {
+        return Vec::new();
+    };
+    if q.is_empty() {
+        return Vec::new();
+    }
+    url::form_urlencoded::parse(q.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+/// Rejects any query string parameters on routes that accept no query selectors.
+pub fn ensure_no_query(raw_query: Option<&str>, message: &str) -> Result<(), ApiError> {
+    if let Some(q) = raw_query
+        && !q.is_empty()
+    {
+        return Err(ApiError::unchanged(ErrorCode::Validation, message));
+    }
+    Ok(())
+}
+
+/// Validates that every query parameter belongs to `allowed` and appears at most once.
+pub fn ensure_allowed_single_query(
+    raw_query: Option<&str>,
+    allowed: &[&str],
+    message: &str,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    let mut out = BTreeMap::new();
+    for (k, v) in parse_query_pairs(raw_query) {
+        if !allowed.contains(&k.as_str()) || out.contains_key(&k) {
+            return Err(ApiError::unchanged(ErrorCode::Validation, message));
+        }
+        out.insert(k, v);
+    }
+    Ok(out)
+}
+
+/// Enforces listener entry-point confinement when the server is bound to a specific entry point.
+pub fn require_entry_point(state: &AppState, expected: EntryPoint) -> Result<(), ApiError> {
+    if let Some(ep) = state.entry_point()
+        && ep != expected
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "route is unavailable on this entry point",
+        ));
+    }
+    Ok(())
+}
+
+/// Enforces that the current listener is one of `allowed`.
+pub fn require_any_entry_point(state: &AppState, allowed: &[EntryPoint]) -> Result<(), ApiError> {
+    if let Some(ep) = state.entry_point()
+        && !allowed.contains(&ep)
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "route is unavailable on this entry point",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a canonical lowercase hyphenated UUID string.
+pub fn is_canonical_uuid(input: &str) -> bool {
+    let Ok(parsed) = Uuid::parse_str(input) else {
+        return false;
+    };
+    parsed.hyphenated().to_string() == input
+}
+
+/// Validates an account username (`^[a-z][a-z0-9]{0,15}$`).
+pub fn is_valid_username(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() > xpanel_core::rules::USERNAME_MAX {
+        return false;
+    }
+    bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// Validates an ASCII hostname / domain name (`<= 253` chars, non-empty labels).
+pub fn normalize_domain_name(input: &str) -> Result<String, ApiError> {
+    let trimmed = input.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.len() > xpanel_core::rules::DOMAIN_MAX
+        || !trimmed.contains('.')
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "domain name must be a valid FQDN",
+        ));
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > xpanel_core::rules::DOMAIN_LABEL_MAX {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "domain label length is invalid",
+            ));
+        }
+        let b = label.as_bytes();
+        if !b[0].is_ascii_alphanumeric() || !b[b.len() - 1].is_ascii_alphanumeric() {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "domain label must start and end with alphanumeric ASCII",
+            ));
+        }
+        if !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-') {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "domain label contains invalid characters",
+            ));
+        }
+    }
+    Ok(trimmed)
+}
+
+/// Rejects mailbox principals from non-webmail control-plane routes.
+pub fn forbid_mailbox_principal(caller: &CallerContext, message: &str) -> Result<(), ApiError> {
+    if caller.is_mailbox {
+        return Err(ApiError::unchanged(ErrorCode::Forbidden, message));
+    }
+    Ok(())
+}
+
+/// Validates a control-plane text token (bounded length, no ASCII control bytes).
+pub fn is_safe_bounded_text(s: &str, max_len: usize) -> bool {
+    !s.is_empty() && s.len() <= max_len && !s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+/// Composes the complete Axum router covering 100% of `/api/*` and public hook routes.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(hooks::router())
+        .merge(xpanel::router())
+        .merge(xwhm::router())
+        .merge(xmail::router())
+}

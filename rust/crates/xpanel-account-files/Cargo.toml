@@ -1,0 +1,31 @@
+[package]
+name = "xpanel-account-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Privilege-dropped per-account confined file helper (protocolVersion 2) for xPanel."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xpanel-account-files"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+bzip2.workspace = true
+flate2.workspace = true
+libc.workspace = true
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+time.workspace = true
+uuid.workspace = true
+xpanel-core.workspace = true
+zip.workspace = true
+zstd.workspace = true

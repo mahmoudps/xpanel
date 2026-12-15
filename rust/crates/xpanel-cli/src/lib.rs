@@ -1,0 +1,1536 @@
+//! Native CLI client library for `xuapi` and `xwhmapi` over the `xpanel-api` AF_UNIX socket.
+
+pub mod functions;
+
+use bytes::{Buf, Bytes};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
+use hyper::header::{HeaderName, HeaderValue};
+use hyper::{Method, Request};
+use hyper_util::rt::TokioIo;
+use serde_json::{Map, Value};
+use std::convert::Infallible;
+use std::future::{Future, poll_fn};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use thiserror::Error;
+use tokio::net::UnixStream;
+
+pub use functions::{
+    CliApiCommand, CliApiFunction, CliApiMethod, XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS, find_function,
+    functions_for,
+};
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_USAGE: i32 = 1;
+pub const EXIT_REFUSED: i32 = 2;
+pub const EXIT_FAILED: i32 = 3;
+
+pub const DEFAULT_SOCKET_DIR: &str = "/run/xpanel-api";
+pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{message}")]
+pub struct CliUsageError {
+    pub message: String,
+}
+
+impl CliUsageError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{message}")]
+pub struct CliTransportError {
+    pub message: String,
+}
+
+impl CliTransportError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActAsKind {
+    User,
+    Reseller,
+}
+
+impl ActAsKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Reseller => "reseller",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActAs {
+    pub kind: ActAsKind,
+    pub name: String,
+}
+
+impl ActAs {
+    pub fn header_value(&self) -> String {
+        format!("{}:{}", self.kind.as_str(), self.name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CliCall {
+    pub command: CliApiCommand,
+    pub act_as: Option<ActAs>,
+    pub method: CliApiMethod,
+    /// Path with its parameters filled and, for GET, the query string.
+    pub path: String,
+    pub body: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CliInvocation {
+    Help,
+    List {
+        command: CliApiCommand,
+        module: Option<String>,
+    },
+    Call(CliCall),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+pub trait CliIo {
+    fn write_stdout(&mut self, bytes: &[u8]);
+    fn write_stderr(&mut self, text: &str);
+    fn read_stdin(&mut self) -> io::Result<String>;
+    fn default_account(&self) -> Option<String>;
+}
+
+/// Resolves the CLI persona (`xuapi` or `xwhmapi`) from `XPANEL_CLI_COMMAND` or `argv[0]` basename.
+///
+/// Returns the command and the slice of arguments belonging to the invocation.
+pub fn resolve_command<'a>(
+    arg0: Option<&str>,
+    args: &'a [String],
+    env_command: Option<&str>,
+) -> Result<(CliApiCommand, &'a [String]), CliUsageError> {
+    if let Some(raw) = env_command.filter(|s| !s.is_empty()) {
+        let cmd = CliApiCommand::parse_name(raw)
+            .ok_or_else(|| CliUsageError::new("usage: xuapi|xwhmapi [arguments]"))?;
+        return Ok((cmd, args));
+    }
+    if let Some(base) = arg0
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(|s| s.to_str())
+        && let Some(cmd) = CliApiCommand::parse_name(base)
+    {
+        return Ok((cmd, args));
+    }
+    if let Some(first) = args.first()
+        && let Some(cmd) = CliApiCommand::parse_name(first)
+    {
+        return Ok((cmd, &args[1..]));
+    }
+    Err(CliUsageError::new("usage: xuapi|xwhmapi [arguments]"))
+}
+
+pub fn socket_path_for(command: CliApiCommand, socket_dir_override: Option<&str>) -> PathBuf {
+    let dir = socket_dir_override
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SOCKET_DIR);
+    Path::new(dir).join(format!("{}.sock", command.as_str()))
+}
+
+pub fn help_text(command: CliApiCommand) -> String {
+    let cmd = command.as_str();
+    let usage_line = match command {
+        CliApiCommand::Xuapi => {
+            "Usage: xuapi [--user=<account>] <Module> <function> [key=value | key:=<json> | key=@-] ..."
+        }
+        CliApiCommand::Xwhmapi => {
+            "Usage: xwhmapi [--reseller=<name>] <Module> <function> [key=value | key:=<json> | key=@-] ..."
+        }
+    };
+    let description = match command {
+        CliApiCommand::Xuapi => {
+            "Runs an account API function as the calling hosting account. Root names the account with --user."
+        }
+        CliApiCommand::Xwhmapi => {
+            "Runs a server API function as root. Root may act as a reseller with --reseller."
+        }
+    };
+    [
+        usage_line.to_string(),
+        format!("       {cmd} [options] <METHOD> <path> [params]"),
+        format!("       {cmd} [options] list [<Module>]"),
+        String::new(),
+        description.to_string(),
+        "key=value sends a string, key:=<json> a JSON value, key=@- one value read from standard input.".to_string(),
+        "Passwords, passphrases, secrets and tokens are accepted only through key=@-.".to_string(),
+        "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable.".to_string(),
+    ]
+    .join("\n")
+}
+
+pub fn list_functions(
+    command: CliApiCommand,
+    module: Option<&str>,
+) -> Result<String, CliUsageError> {
+    let rows: Vec<String> = functions_for(command)
+        .iter()
+        .filter(|entry| module.is_none_or(|m| entry.module == m))
+        .map(|entry| {
+            format!(
+                "{} {}\t{} {}",
+                entry.module,
+                entry.fn_name,
+                entry.method.as_str(),
+                entry.path
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        return Err(CliUsageError::new(format!(
+            "no functions in module {}",
+            module.unwrap_or("")
+        )));
+    }
+    Ok(rows.join("\n"))
+}
+
+fn is_valid_act_as_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+}
+
+fn is_valid_param_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-')
+}
+
+/// Matches `/(?:pass(?:word|phrase)?|secret|token)/i`.
+pub fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("pass") || lower.contains("secret") || lower.contains("token")
+}
+
+fn parse_param<F>(arg: &str, read_stdin: &mut F) -> Result<(String, Value), CliUsageError>
+where
+    F: FnMut() -> Result<String, CliUsageError>,
+{
+    let Some(eq_pos) = arg.find('=') else {
+        return Err(CliUsageError::new(format!(
+            "parameter \"{arg}\" must be key=value, key:=<json> or key=@-"
+        )));
+    };
+    let lhs = &arg[..eq_pos];
+    let raw = &arg[eq_pos + 1..];
+    let (typed, key) = if let Some(stripped) = lhs.strip_suffix(':') {
+        (true, stripped)
+    } else {
+        (false, lhs)
+    };
+    if !is_valid_param_key(key) {
+        return Err(CliUsageError::new(format!(
+            "parameter \"{arg}\" must be key=value, key:=<json> or key=@-"
+        )));
+    }
+    if raw == "@-" {
+        let value = read_stdin()?;
+        if !typed {
+            return Ok((key.to_string(), Value::String(value)));
+        }
+        return serde_json::from_str::<Value>(&value)
+            .map(|parsed| (key.to_string(), parsed))
+            .map_err(|_| {
+                CliUsageError::new(format!("standard input for {key} is not valid JSON"))
+            });
+    }
+    if is_secret_key(key) {
+        return Err(CliUsageError::new(format!(
+            "{key} must not appear on the command line; pass it as {key}=@- on standard input"
+        )));
+    }
+    if !typed {
+        return Ok((key.to_string(), Value::String(raw.to_string())));
+    }
+    serde_json::from_str::<Value>(raw)
+        .map(|parsed| (key.to_string(), parsed))
+        .map_err(|_| CliUsageError::new(format!("{key}:= needs a JSON value")))
+}
+
+struct OrderedParams {
+    entries: Vec<(String, Value)>,
+}
+
+impl OrderedParams {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, key: String, value: Value) {
+        if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| k == &key) {
+            *existing = value;
+        } else {
+            self.entries.push((key, value));
+        }
+    }
+
+    fn take(&mut self, key: &str) -> Option<Value> {
+        let idx = self.entries.iter().position(|(k, _)| k == key)?;
+        Some(self.entries.remove(idx).1)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn has_forbidden_path_syntax(path: &str) -> bool {
+    path.contains('?') || path.contains('#') || path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+/// Encodes a path component identically to ECMAScript `encodeURIComponent`.
+fn encode_uri_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let unescaped = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unescaped {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Encodes a query key or value identically to WHATWG `URLSearchParams`.
+fn encode_query_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b == b' ' {
+            out.push('+');
+        } else if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn substitute_path_placeholders(
+    template: &str,
+    command: CliApiCommand,
+    act_as: Option<&ActAs>,
+    params: &mut OrderedParams,
+    default_account: &mut dyn FnMut() -> Option<String>,
+) -> Result<String, CliUsageError> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open_idx) = rest.find('{') {
+        out.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + 1..];
+        if let Some(close_idx) = after_open.find('}') {
+            let name = &after_open[..close_idx];
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                let mut value = params.take(name);
+                if value.is_none()
+                    && command == CliApiCommand::Xuapi
+                    && (name == "account" || name == "username")
+                {
+                    let fallback = match act_as {
+                        Some(a) => Some(a.name.clone()),
+                        None => default_account(),
+                    };
+                    value = fallback.map(Value::String);
+                }
+                match value {
+                    Some(Value::String(s)) if !s.is_empty() => {
+                        out.push_str(&encode_uri_component(&s));
+                    }
+                    _ => {
+                        return Err(CliUsageError::new(format!("{name}=<value> is required")));
+                    }
+                }
+                rest = &after_open[close_idx + 1..];
+                continue;
+            }
+        }
+        out.push('{');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Parses everything after the command name. `io.read_stdin()` is called at most once.
+pub fn parse_cli_args<I: CliIo + ?Sized>(
+    command: CliApiCommand,
+    argv: &[String],
+    io: &mut I,
+) -> Result<CliInvocation, CliUsageError> {
+    let mut act_as: Option<ActAs> = None;
+    let mut rest: Vec<&str> = Vec::new();
+
+    for arg in argv {
+        if arg == "--help" || arg == "-h" {
+            return Ok(CliInvocation::Help);
+        }
+        if let Some(name) = arg.strip_prefix("--user=") {
+            if command != CliApiCommand::Xuapi {
+                return Err(CliUsageError::new(format!(
+                    "--user is not an option of {}",
+                    command.as_str()
+                )));
+            }
+            if act_as.is_some() {
+                return Err(CliUsageError::new("--user may be given once"));
+            }
+            if !is_valid_act_as_name(name) {
+                return Err(CliUsageError::new("--user needs a valid name"));
+            }
+            act_as = Some(ActAs {
+                kind: ActAsKind::User,
+                name: name.to_string(),
+            });
+        } else if let Some(name) = arg.strip_prefix("--reseller=") {
+            if command != CliApiCommand::Xwhmapi {
+                return Err(CliUsageError::new(format!(
+                    "--reseller is not an option of {}",
+                    command.as_str()
+                )));
+            }
+            if act_as.is_some() {
+                return Err(CliUsageError::new("--reseller may be given once"));
+            }
+            if !is_valid_act_as_name(name) {
+                return Err(CliUsageError::new("--reseller needs a valid name"));
+            }
+            act_as = Some(ActAs {
+                kind: ActAsKind::Reseller,
+                name: name.to_string(),
+            });
+        } else if arg.starts_with("--") {
+            return Err(CliUsageError::new(format!("unknown option {arg}")));
+        } else {
+            rest.push(arg);
+        }
+    }
+
+    if rest.is_empty() {
+        return Ok(CliInvocation::Help);
+    }
+    if rest[0] == "list" {
+        if rest.len() > 2 {
+            return Err(CliUsageError::new(format!(
+                "usage: {} list [<Module>]",
+                command.as_str()
+            )));
+        }
+        return Ok(CliInvocation::List {
+            command,
+            module: rest.get(1).map(|s| (*s).to_string()),
+        });
+    }
+    if rest.len() < 2 {
+        let cmd = command.as_str();
+        return Err(CliUsageError::new(format!(
+            "usage: {cmd} <Module> <function> [params] or {cmd} <METHOD> <path> [params]"
+        )));
+    }
+
+    let mut stdin_used = false;
+    let mut params = OrderedParams::new();
+    for arg in &rest[2..] {
+        let mut read_once = || -> Result<String, CliUsageError> {
+            if stdin_used {
+                return Err(CliUsageError::new(
+                    "only one parameter may read standard input",
+                ));
+            }
+            stdin_used = true;
+            let mut content = io.read_stdin().map_err(|err| {
+                CliUsageError::new(format!("failed to read standard input: {err}"))
+            })?;
+            if content.ends_with('\n') {
+                content.pop();
+                if content.ends_with('\r') {
+                    content.pop();
+                }
+            }
+            Ok(content)
+        };
+        let (k, v) = parse_param(arg, &mut read_once)?;
+        params.insert(k, v);
+    }
+
+    let (method, template) = if let Some(m) = CliApiMethod::parse(rest[0]) {
+        let raw_path = rest[1];
+        let templ = if raw_path.starts_with("/api/") {
+            raw_path.to_string()
+        } else {
+            format!("/api/{}", raw_path.trim_start_matches('/'))
+        };
+        if has_forbidden_path_syntax(&templ) {
+            return Err(CliUsageError::new(
+                "the path takes no query, fragment or dot segment; pass parameters as key=value",
+            ));
+        }
+        (m, templ)
+    } else {
+        let found = find_function(command, rest[0], rest[1]).ok_or_else(|| {
+            CliUsageError::new(format!(
+                "unknown function {} {}; run {} list {}",
+                rest[0],
+                rest[1],
+                command.as_str(),
+                rest[0]
+            ))
+        })?;
+        (found.method, found.path.to_string())
+    };
+
+    let mut default_account = || io.default_account();
+    let mut path = substitute_path_placeholders(
+        &template,
+        command,
+        act_as.as_ref(),
+        &mut params,
+        &mut default_account,
+    )?;
+
+    if method == CliApiMethod::Get && !params.is_empty() {
+        let mut query = String::new();
+        for (idx, (key, value)) in params.entries.iter().enumerate() {
+            if idx > 0 {
+                query.push('&');
+            }
+            let val_str = match value {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string(other).unwrap_or_default(),
+            };
+            query.push_str(&encode_query_component(key));
+            query.push('=');
+            query.push_str(&encode_query_component(&val_str));
+        }
+        path.push('?');
+        path.push_str(&query);
+    }
+
+    let body = if method == CliApiMethod::Get || params.is_empty() {
+        None
+    } else {
+        let mut map = Map::new();
+        for (k, v) in params.entries {
+            map.insert(k, v);
+        }
+        Some(map)
+    };
+
+    Ok(CliInvocation::Call(CliCall {
+        command,
+        act_as,
+        method,
+        path,
+        body,
+    }))
+}
+
+struct BytesBody {
+    data: Option<Bytes>,
+}
+
+impl BytesBody {
+    fn new(bytes: Bytes) -> Self {
+        if bytes.is_empty() {
+            Self { data: None }
+        } else {
+            Self { data: Some(bytes) }
+        }
+    }
+
+    fn empty() -> Self {
+        Self { data: None }
+    }
+}
+
+impl Body for BytesBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        match self.data.take() {
+            Some(bytes) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            None => Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_none()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let len = self.data.as_ref().map_or(0, Bytes::remaining) as u64;
+        SizeHint::with_exact(len)
+    }
+}
+
+async fn read_incoming_body(mut body: Incoming) -> Result<Vec<u8>, CliTransportError> {
+    let mut out = Vec::new();
+    while let Some(frame_res) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let frame = frame_res
+            .map_err(|err| CliTransportError::new(format!("failed to read response: {err}")))?;
+        if let Ok(chunk) = frame.into_data() {
+            if out.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err(CliTransportError::new(
+                    "response body exceeds transport limit",
+                ));
+            }
+            out.extend_from_slice(&chunk);
+        }
+    }
+    Ok(out)
+}
+
+/// Sends one HTTP/1.1 request over the local AF_UNIX socket of the running API service.
+pub async fn send_unix_http_request(
+    socket_path: &Path,
+    call: &CliCall,
+) -> Result<CliResponse, CliTransportError> {
+    let stream = UnixStream::connect(socket_path)
+        .await
+        .map_err(|err| CliTransportError::new(err.to_string()))?;
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|err| CliTransportError::new(err.to_string()))?;
+
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let method = Method::from_bytes(call.method.as_str().as_bytes())
+        .map_err(|err| CliTransportError::new(err.to_string()))?;
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(&call.path)
+        .header("host", "localhost")
+        .header("connection", "close")
+        .header("accept", "application/json");
+
+    if let Some(act_as) = &call.act_as {
+        let val = HeaderValue::from_str(&act_as.header_value())
+            .map_err(|err| CliTransportError::new(err.to_string()))?;
+        builder = builder.header(HeaderName::from_static(CLI_ACT_AS_HEADER), val);
+    }
+
+    let req_body = if let Some(body_map) = &call.body {
+        let encoded = serde_json::to_vec(&Value::Object(body_map.clone()))
+            .map_err(|err| CliTransportError::new(err.to_string()))?;
+        builder = builder
+            .header("content-type", "application/json")
+            .header("content-length", encoded.len().to_string());
+        BytesBody::new(Bytes::from(encoded))
+    } else {
+        BytesBody::empty()
+    };
+
+    let req = builder
+        .body(req_body)
+        .map_err(|err| CliTransportError::new(err.to_string()))?;
+
+    let resp = sender
+        .send_request(req)
+        .await
+        .map_err(|err| CliTransportError::new(err.to_string()))?;
+
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = read_incoming_body(resp.into_body()).await?;
+
+    Ok(CliResponse {
+        status,
+        content_type,
+        body,
+    })
+}
+
+fn is_json_content_type(content_type: &str) -> bool {
+    let lower = content_type.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("application/problem+json") {
+        r
+    } else if let Some(r) = lower.strip_prefix("application/json") {
+        r
+    } else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+}
+
+/// Runs one invocation against an arbitrary async transport and returns the exit status.
+pub async fn run_cli_api<I, T, Fut>(
+    command: CliApiCommand,
+    argv: &[String],
+    io: &mut I,
+    transport: T,
+) -> i32
+where
+    I: CliIo + ?Sized,
+    T: FnOnce(CliCall) -> Fut,
+    Fut: Future<Output = Result<CliResponse, CliTransportError>>,
+{
+    let call = {
+        let parsed = parse_cli_args(command, argv, io);
+        match parsed {
+            Ok(CliInvocation::Help) => {
+                let text = format!("{}\n", help_text(command));
+                io.write_stdout(text.as_bytes());
+                return EXIT_OK;
+            }
+            Ok(CliInvocation::List { command, module }) => {
+                match list_functions(command, module.as_deref()) {
+                    Ok(listing) => {
+                        let text = format!("{listing}\n");
+                        io.write_stdout(text.as_bytes());
+                        return EXIT_OK;
+                    }
+                    Err(err) => {
+                        io.write_stderr(&format!("{}: {}\n", command.as_str(), err.message));
+                        return EXIT_USAGE;
+                    }
+                }
+            }
+            Ok(CliInvocation::Call(call)) => call,
+            Err(err) => {
+                io.write_stderr(&format!("{}: {}\n", command.as_str(), err.message));
+                return EXIT_USAGE;
+            }
+        }
+    };
+
+    let response = match transport(call).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            io.write_stderr(&format!(
+                "{}: the xPanel API service is unreachable: {}\n",
+                command.as_str(),
+                err.message
+            ));
+            return EXIT_FAILED;
+        }
+    };
+
+    let exit = if (200..300).contains(&response.status) {
+        EXIT_OK
+    } else if (400..500).contains(&response.status) {
+        EXIT_REFUSED
+    } else {
+        EXIT_FAILED
+    };
+
+    if !is_json_content_type(&response.content_type) {
+        io.write_stdout(&response.body);
+        let ct = if response.content_type.is_empty() {
+            "without content type"
+        } else {
+            &response.content_type
+        };
+        io.write_stderr(&format!(
+            "{}: HTTP {} {}\n",
+            command.as_str(),
+            response.status,
+            ct
+        ));
+        return exit;
+    }
+
+    let text = String::from_utf8_lossy(&response.body);
+    let parsed: Value = if text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into_owned()))
+    };
+
+    let mut wrapper = Map::new();
+    wrapper.insert("status".to_string(), Value::from(response.status));
+    let payload_key = if exit == EXIT_OK { "data" } else { "error" };
+    wrapper.insert(payload_key.to_string(), parsed);
+
+    let formatted =
+        serde_json::to_string_pretty(&Value::Object(wrapper)).unwrap_or_else(|_| "{}".to_string());
+    io.write_stdout(formatted.as_bytes());
+    io.write_stdout(b"\n");
+    exit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::service::service_fn;
+    use serde_json::json;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex};
+    use tokio::net::UnixListener;
+
+    struct MockIo {
+        stdin_data: Option<String>,
+        account: Option<String>,
+        stdout: Vec<u8>,
+        stderr: String,
+    }
+
+    impl MockIo {
+        fn new(stdin_data: Option<&str>, account: Option<&str>) -> Self {
+            Self {
+                stdin_data: stdin_data.map(ToString::to_string),
+                account: account.map(ToString::to_string),
+                stdout: Vec::new(),
+                stderr: String::new(),
+            }
+        }
+
+        fn stdout_str(&self) -> String {
+            String::from_utf8_lossy(&self.stdout).into_owned()
+        }
+    }
+
+    impl CliIo for MockIo {
+        fn write_stdout(&mut self, bytes: &[u8]) {
+            self.stdout.extend_from_slice(bytes);
+        }
+
+        fn write_stderr(&mut self, text: &str) {
+            self.stderr.push_str(text);
+        }
+
+        fn read_stdin(&mut self) -> io::Result<String> {
+            match &self.stdin_data {
+                Some(data) => Ok(data.clone()),
+                None => panic!("stdin must not be read"),
+            }
+        }
+
+        fn default_account(&self) -> Option<String> {
+            self.account.clone()
+        }
+    }
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    fn parse_call(
+        command: CliApiCommand,
+        argv: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<CliCall, CliUsageError> {
+        let mut io = MockIo::new(stdin, Some("alice"));
+        match parse_cli_args(command, &s(argv), &mut io)? {
+            CliInvocation::Call(c) => Ok(c),
+            other => panic!("expected call, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn catalog_has_complete_unique_entries() {
+        assert_eq!(XUAPI_FUNCTIONS.len(), 252);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 681);
+        for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
+            let list = functions_for(cmd);
+            let mut names = HashSet::new();
+            let mut routes = HashSet::new();
+            for entry in list {
+                assert!(
+                    entry.path.starts_with("/api/"),
+                    "invalid path {}",
+                    entry.path
+                );
+                assert!(
+                    names.insert((entry.module, entry.fn_name)),
+                    "duplicate name {} {} in {:?}",
+                    entry.module,
+                    entry.fn_name,
+                    cmd
+                );
+                // Normalize {param} segments to {} to verify route uniqueness per command.
+                let mut norm = String::new();
+                let mut rest = entry.path;
+                while let Some(open) = rest.find('{') {
+                    norm.push_str(&rest[..open]);
+                    if let Some(close) = rest[open..].find('}') {
+                        norm.push_str("{}");
+                        rest = &rest[open + close + 1..];
+                    } else {
+                        break;
+                    }
+                }
+                norm.push_str(rest);
+                assert!(
+                    routes.insert((entry.method, norm.clone())),
+                    "duplicate route {:?} {} in {:?}",
+                    entry.method,
+                    norm,
+                    cmd
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_persona_from_env_or_argv0_basename() {
+        let args = s(&["cron", "list"]);
+        let (cmd, rest) = resolve_command(Some("/opt/xpanel/bin/xuapi"), &args, None).unwrap();
+        assert_eq!(cmd, CliApiCommand::Xuapi);
+        assert_eq!(rest, &args[..]);
+
+        let (cmd, rest) = resolve_command(Some("/usr/local/bin/xwhmapi"), &args, None).unwrap();
+        assert_eq!(cmd, CliApiCommand::Xwhmapi);
+        assert_eq!(rest, &args[..]);
+
+        let (cmd, rest) = resolve_command(Some("xpanel-cli"), &args, Some("xwhmapi")).unwrap();
+        assert_eq!(cmd, CliApiCommand::Xwhmapi);
+        assert_eq!(rest, &args[..]);
+
+        let (cmd, rest) =
+            resolve_command(Some("/usr/local/bin/xwhmapi"), &args, Some("xuapi")).unwrap();
+        assert_eq!(cmd, CliApiCommand::Xuapi);
+        assert_eq!(rest, &args[..]);
+
+        let prefixed = s(&["xuapi", "cron", "list"]);
+        let (cmd, rest) = resolve_command(Some("xpanel-cli"), &prefixed, None).unwrap();
+        assert_eq!(cmd, CliApiCommand::Xuapi);
+        assert_eq!(rest, &prefixed[1..]);
+
+        assert!(resolve_command(Some("xpanel-cli"), &args, None).is_err());
+        assert!(resolve_command(Some("xuapi"), &args, Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn maps_named_function_to_method_and_path_and_fills_params() {
+        let c1 = parse_call(CliApiCommand::Xuapi, &["cron", "list"], None).unwrap();
+        assert_eq!(c1.method, CliApiMethod::Get);
+        assert_eq!(c1.path, "/api/account/cron");
+        assert!(c1.act_as.is_none());
+        assert!(c1.body.is_none());
+
+        let c2 = parse_call(
+            CliApiCommand::Xuapi,
+            &["cron", "run", "id=0f6b5d3e-6c1a-4d3b-9a4f-2b7d1c9e8a01"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(c2.method, CliApiMethod::Post);
+        assert_eq!(
+            c2.path,
+            "/api/account/cron/0f6b5d3e-6c1a-4d3b-9a4f-2b7d1c9e8a01/run"
+        );
+        assert!(c2.body.is_none());
+
+        let c3 = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["accounts", "list", "status=active"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(c3.method, CliApiMethod::Get);
+        assert_eq!(c3.path, "/api/accounts?status=active");
+    }
+
+    #[test]
+    fn parses_strings_typed_json_and_single_stdin_secret() {
+        let c = parse_call(
+            CliApiCommand::Xuapi,
+            &[
+                "cron",
+                "create",
+                "command=php run.php",
+                "enabled:=true",
+                "minute:=5",
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Object(c.body.unwrap()),
+            json!({ "command": "php run.php", "enabled": true, "minute": 5 })
+        );
+
+        let c_stdin = parse_call(
+            CliApiCommand::Xuapi,
+            &["POST", "account/team", "password=@-", "name=dev"],
+            Some("s3cret pass\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Object(c_stdin.body.unwrap()),
+            json!({ "password": "s3cret pass", "name": "dev" })
+        );
+
+        let c_stdin_crlf = parse_call(
+            CliApiCommand::Xuapi,
+            &["POST", "account/team", "apiToken:=@-", "name=dev"],
+            Some("\"tok_123\"\r\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Object(c_stdin_crlf.body.unwrap()),
+            json!({ "apiToken": "tok_123", "name": "dev" })
+        );
+
+        let err = parse_call(
+            CliApiCommand::Xuapi,
+            &["POST", "account/team", "a=@-", "b=@-"],
+            Some("x"),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("only one parameter"));
+    }
+
+    #[test]
+    fn refuses_secrets_on_command_line() {
+        for arg in [
+            "password=hunter2",
+            "newPassword=x",
+            "apiToken=x",
+            "passphrase:=\"x\"",
+            "clientSecret=x",
+            "PASS_KEY=abc",
+        ] {
+            let err =
+                parse_call(CliApiCommand::Xuapi, &["POST", "account/team", arg], None).unwrap_err();
+            assert!(
+                err.message.contains("standard input"),
+                "expected secret rejection for {arg}, got {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn fills_account_from_user_or_default_account() {
+        let c1 = parse_call(
+            CliApiCommand::Xuapi,
+            &["accounts", "certificates_list"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(c1.path, "/api/accounts/alice/certificates");
+
+        let c2 = parse_call(
+            CliApiCommand::Xuapi,
+            &["--user=bobby", "accounts", "certificates_list"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            c2.act_as,
+            Some(ActAs {
+                kind: ActAsKind::User,
+                name: "bobby".to_string()
+            })
+        );
+        assert_eq!(c2.path, "/api/accounts/bobby/certificates");
+
+        let err = parse_call(CliApiCommand::Xuapi, &["accounts", "get"], None).unwrap_err();
+        assert!(err.message.contains("id=<value> is required"));
+    }
+
+    #[test]
+    fn rejects_query_fragment_and_dot_segments_in_raw_path() {
+        let c1 = parse_call(CliApiCommand::Xuapi, &["GET", "account/cron"], None).unwrap();
+        assert_eq!(c1.path, "/api/account/cron");
+
+        let c2 = parse_call(
+            CliApiCommand::Xuapi,
+            &["DELETE", "/api/account/ssh/keys", "fingerprint=SHA256:abc"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(c2.path, "/api/account/ssh/keys");
+        assert_eq!(
+            Value::Object(c2.body.unwrap()),
+            json!({ "fingerprint": "SHA256:abc" })
+        );
+
+        for bad in [
+            "account/cron?x=1",
+            "/api/files?path=/etc/passwd",
+            "account/../server",
+            "/api/./cron",
+            "/api/cron/..",
+            "/api/account/cron#a",
+        ] {
+            assert!(
+                parse_call(CliApiCommand::Xuapi, &["GET", bad], None).is_err(),
+                "path {bad} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn enforces_option_personas_and_validation() {
+        let e1 = parse_call(
+            CliApiCommand::Xuapi,
+            &["--reseller=r1", "cron", "list"],
+            None,
+        )
+        .unwrap_err();
+        assert!(e1.message.contains("not an option of xuapi"));
+
+        let e2 = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["--user=alice", "accounts", "list"],
+            None,
+        )
+        .unwrap_err();
+        assert!(e2.message.contains("not an option of xwhmapi"));
+
+        let c = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["--reseller=r1", "accounts", "list"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            c.act_as,
+            Some(ActAs {
+                kind: ActAsKind::Reseller,
+                name: "r1".to_string()
+            })
+        );
+
+        assert!(
+            parse_call(
+                CliApiCommand::Xuapi,
+                &["--user=Bad Name", "cron", "list"],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_call(
+                CliApiCommand::Xuapi,
+                &["--user=a", "--user=b", "cron", "list"],
+                None
+            )
+            .is_err()
+        );
+        assert!(parse_call(CliApiCommand::Xuapi, &["--bogus", "cron", "list"], None).is_err());
+
+        let e3 = parse_call(CliApiCommand::Xuapi, &["cron", "nosuch"], None).unwrap_err();
+        assert!(e3.message.contains("unknown function"));
+    }
+
+    #[test]
+    fn lists_module_functions_and_rejects_unknown_module() {
+        let out = list_functions(CliApiCommand::Xuapi, Some("cron")).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines.contains(&"cron list\tGET /api/account/cron"));
+        assert!(lines.contains(&"cron run\tPOST /api/account/cron/{id}/run"));
+
+        let all = list_functions(CliApiCommand::Xwhmapi, None).unwrap();
+        assert_eq!(all.lines().count(), XWHMAPI_FUNCTIONS.len());
+
+        assert!(list_functions(CliApiCommand::Xuapi, Some("nosuch")).is_err());
+    }
+
+    #[tokio::test]
+    async fn run_cli_api_maps_status_codes_and_formats_output() {
+        let mut io_ok = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron", "list"]),
+            &mut io_ok,
+            |_| async {
+                Ok(CliResponse {
+                    status: 200,
+                    content_type: "application/json; charset=utf-8".to_string(),
+                    body: br#"{"jobs":[]}"#.to_vec(),
+                })
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        let parsed: Value = serde_json::from_str(&io_ok.stdout_str()).unwrap();
+        assert_eq!(parsed, json!({ "status": 200, "data": { "jobs": [] } }));
+
+        let mut io_refused = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron", "list"]),
+            &mut io_refused,
+            |_| async {
+                Ok(CliResponse {
+                    status: 403,
+                    content_type: "application/problem+json".to_string(),
+                    body: br#"{"code":"FORBIDDEN"}"#.to_vec(),
+                })
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_REFUSED);
+        let parsed: Value = serde_json::from_str(&io_refused.stdout_str()).unwrap();
+        assert_eq!(
+            parsed,
+            json!({ "status": 403, "error": { "code": "FORBIDDEN" } })
+        );
+
+        let mut io_5xx = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron", "list"]),
+            &mut io_5xx,
+            |_| async {
+                Ok(CliResponse {
+                    status: 503,
+                    content_type: "application/json".to_string(),
+                    body: b"{}".to_vec(),
+                })
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_FAILED);
+
+        let mut io_err = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron", "list"]),
+            &mut io_err,
+            |_| async { Err(CliTransportError::new("connect ENOENT")) },
+        )
+        .await;
+        assert_eq!(code, EXIT_FAILED);
+        assert!(io_err.stderr.contains("unreachable"));
+
+        let mut io_raw = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron", "list"]),
+            &mut io_raw,
+            |_| async {
+                Ok(CliResponse {
+                    status: 200,
+                    content_type: "text/csv".to_string(),
+                    body: b"a,b\n".to_vec(),
+                })
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(io_raw.stdout_str(), "a,b\n");
+        assert!(io_raw.stderr.contains("HTTP 200 text/csv"));
+
+        let mut io_usage = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron"]),
+            &mut io_usage,
+            |_| async { panic!("must not connect") },
+        )
+        .await;
+        assert_eq!(code, EXIT_USAGE);
+
+        let mut io_help = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["--help"]),
+            &mut io_help,
+            |_| async { panic!("must not connect") },
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert!(io_help.stdout_str().contains("Usage: xuapi"));
+
+        let mut io_list = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["list", "cron"]),
+            &mut io_list,
+            |_| async { panic!("must not connect") },
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert!(
+            io_list
+                .stdout_str()
+                .contains("cron list\tGET /api/account/cron")
+        );
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let pid = std::process::id();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{nanos}"));
+            std::fs::create_dir_all(&dir).expect("create temp socket dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedRequest {
+        method: String,
+        uri: String,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    async fn spawn_mock_unix_server(
+        socket_path: &Path,
+        next_response: Arc<Mutex<(u16, String, Vec<u8>)>>,
+    ) -> (
+        Arc<Mutex<Vec<RecordedRequest>>>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let listener = UnixListener::bind(socket_path).expect("bind test unix socket");
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = recorded.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let rec = recorded_clone.clone();
+                        let resp_cfg = next_response.clone();
+                        tokio::spawn(async move {
+                            let io = TokioIo::new(stream);
+                            let svc = service_fn(move |req: Request<Incoming>| {
+                                let rec = rec.clone();
+                                let resp_cfg = resp_cfg.clone();
+                                async move {
+                                    let method = req.method().to_string();
+                                    let uri = req
+                                        .uri()
+                                        .path_and_query()
+                                        .map_or_else(|| "/".to_string(), |pq| pq.as_str().to_string());
+                                    let mut headers = HashMap::new();
+                                    for (k, v) in req.headers() {
+                                        if let Ok(vs) = v.to_str() {
+                                            headers.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
+                                        }
+                                    }
+                                    let body = read_incoming_body(req.into_body()).await.unwrap_or_default();
+                                    rec.lock().unwrap().push(RecordedRequest {
+                                        method,
+                                        uri,
+                                        headers,
+                                        body,
+                                    });
+                                    let (status, ct, resp_body) = resp_cfg.lock().unwrap().clone();
+                                    let resp = hyper::Response::builder()
+                                        .status(status)
+                                        .header("content-type", ct)
+                                        .body(BytesBody::new(Bytes::from(resp_body)))
+                                        .unwrap();
+                                    Ok::<_, Infallible>(resp)
+                                }
+                            });
+                            let _ = hyper::server::conn::http1::Builder::new()
+                                .serve_connection(io, svc)
+                                .await;
+                        });
+                    }
+                }
+            }
+        });
+
+        (recorded, stop_tx)
+    }
+
+    #[tokio::test]
+    async fn unix_socket_roundtrip_forwards_act_as_and_stdin_secret_and_exit_codes() {
+        let dir = TempDir::new("xpanel-cli-rt");
+        let xuapi_sock = socket_path_for(CliApiCommand::Xuapi, Some(dir.0.to_str().unwrap()));
+        let xwhmapi_sock = socket_path_for(CliApiCommand::Xwhmapi, Some(dir.0.to_str().unwrap()));
+
+        let next_resp = Arc::new(Mutex::new((
+            201u16,
+            "application/json; charset=utf-8".to_string(),
+            br#"{"created":true}"#.to_vec(),
+        )));
+        let (xuapi_rec, xuapi_stop) = spawn_mock_unix_server(&xuapi_sock, next_resp.clone()).await;
+        let (xwhmapi_rec, xwhmapi_stop) =
+            spawn_mock_unix_server(&xwhmapi_sock, next_resp.clone()).await;
+
+        // 1. xuapi --user=alice POST with key=@- secret -> exit 0, x-xpanel-act-as: user:alice
+        let mut io1 = MockIo::new(Some("super-secret-pw\n"), Some("root"));
+        let code1 = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&[
+                "--user=alice",
+                "database-engines",
+                "postgresql_users_create",
+                "name=alice_app",
+                "password=@-",
+            ]),
+            &mut io1,
+            |call| async move { send_unix_http_request(&xuapi_sock, &call).await },
+        )
+        .await;
+        assert_eq!(code1, EXIT_OK);
+        let out1: Value = serde_json::from_str(&io1.stdout_str()).unwrap();
+        assert_eq!(out1, json!({ "status": 201, "data": { "created": true } }));
+        {
+            let reqs = xuapi_rec.lock().unwrap();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].method, "POST");
+            assert_eq!(
+                reqs[0].uri,
+                "/api/account/database-engines/postgresql/users"
+            );
+            assert_eq!(
+                reqs[0].headers.get("x-xpanel-act-as").map(String::as_str),
+                Some("user:alice")
+            );
+            let sent_json: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+            assert_eq!(
+                sent_json,
+                json!({ "name": "alice_app", "password": "super-secret-pw" })
+            );
+        }
+
+        // 2. xwhmapi --reseller=res1 GET with 403 -> exit 2, x-xpanel-act-as: reseller:res1
+        *next_resp.lock().unwrap() = (
+            403,
+            "application/problem+json; charset=utf-8".to_string(),
+            br#"{"code":"FORBIDDEN","detail":"denied"}"#.to_vec(),
+        );
+        let mut io2 = MockIo::new(None, None);
+        let code2 = run_cli_api(
+            CliApiCommand::Xwhmapi,
+            &s(&["--reseller=res1", "accounts", "list", "status=active"]),
+            &mut io2,
+            |call| async move { send_unix_http_request(&xwhmapi_sock, &call).await },
+        )
+        .await;
+        assert_eq!(code2, EXIT_REFUSED);
+        let out2: Value = serde_json::from_str(&io2.stdout_str()).unwrap();
+        assert_eq!(
+            out2,
+            json!({ "status": 403, "error": { "code": "FORBIDDEN", "detail": "denied" } })
+        );
+        {
+            let reqs = xwhmapi_rec.lock().unwrap();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].method, "GET");
+            assert_eq!(reqs[0].uri, "/api/accounts?status=active");
+            assert_eq!(
+                reqs[0].headers.get("x-xpanel-act-as").map(String::as_str),
+                Some("reseller:res1")
+            );
+            assert!(reqs[0].body.is_empty());
+        }
+
+        // 3. 500 server error -> exit 3
+        *next_resp.lock().unwrap() = (
+            500,
+            "application/json".to_string(),
+            br#"{"code":"INTERNAL"}"#.to_vec(),
+        );
+        let mut io3 = MockIo::new(None, None);
+        let xwhmapi_sock2 = socket_path_for(CliApiCommand::Xwhmapi, Some(dir.0.to_str().unwrap()));
+        let code3 = run_cli_api(
+            CliApiCommand::Xwhmapi,
+            &s(&["accounts", "list"]),
+            &mut io3,
+            |call| async move { send_unix_http_request(&xwhmapi_sock2, &call).await },
+        )
+        .await;
+        assert_eq!(code3, EXIT_FAILED);
+        let out3: Value = serde_json::from_str(&io3.stdout_str()).unwrap();
+        assert_eq!(
+            out3,
+            json!({ "status": 500, "error": { "code": "INTERNAL" } })
+        );
+
+        // 4. Unreachable socket -> exit 3
+        let missing_sock = dir.0.join("missing.sock");
+        let mut io4 = MockIo::new(None, Some("alice"));
+        let code4 = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["cron", "list"]),
+            &mut io4,
+            |call| async move { send_unix_http_request(&missing_sock, &call).await },
+        )
+        .await;
+        assert_eq!(code4, EXIT_FAILED);
+        assert!(io4.stderr.contains("unreachable"));
+
+        // 5. Usage error (CLI secret) -> exit 1 without connecting
+        let mut io5 = MockIo::new(None, Some("alice"));
+        let code5 = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["POST", "/api/account/team", "password=plaintext"]),
+            &mut io5,
+            |_| async { panic!("must not connect on usage error") },
+        )
+        .await;
+        assert_eq!(code5, EXIT_USAGE);
+        assert!(io5.stderr.contains("standard input"));
+
+        let _ = xuapi_stop.send(());
+        let _ = xwhmapi_stop.send(());
+    }
+}

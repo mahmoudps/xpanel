@@ -2,6 +2,7 @@ node_modules/
 .pnpm-store/
 .tools/
 dist/
+target/
 coverage/
 *.tsbuildinfo
 .secrets/
@@ -10,7 +11,8 @@ coverage/
 .env.*
 !.env.example
 deploy/.data/
-apps/web/dist/
+apps/ui/dist/
+rust/bin/
 .vite/
 playwright-report/
 test-results/

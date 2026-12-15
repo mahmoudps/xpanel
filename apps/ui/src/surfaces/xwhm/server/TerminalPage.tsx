@@ -1,0 +1,416 @@
+import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  ErrorState,
+  Field,
+  Input,
+  LiveReadState,
+  PageHeader,
+  Skeleton,
+  StatStrip,
+  StatusBadge,
+  useToast,
+} from '../../../components/index.ts'
+import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { formatDuration } from '../../../lib/formatters.ts'
+import {
+  bi,
+  extractErrorInfo,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+interface TerminalStatusResponse {
+  readonly capability: {
+    readonly reauthentication: 'required'
+    readonly secondFactor: 'required' | 'not_enrolled'
+    readonly audit: 'enabled'
+  }
+  readonly execution:
+    | {
+        readonly state: 'available'
+        readonly idleTimeoutSeconds: number
+        readonly absoluteTimeoutSeconds: number
+        readonly maxInputBytes: number
+      }
+    | {
+        readonly state: 'unavailable'
+        readonly reason: string
+      }
+  readonly session: {
+    readonly open: boolean
+  }
+}
+
+interface TerminalTicketResponse {
+  readonly ticket: { readonly ticket: string; readonly expiresAt: string }
+  readonly execution: TerminalStatusResponse['execution']
+}
+
+type ConnectionPhase = 'idle' | 'authenticating' | 'connecting' | 'connected' | 'closed'
+
+export default function TerminalPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [status, setStatus] = useState<TerminalStatusResponse | null>(null)
+  const [password, setPassword] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [phase, setPhase] = useState<ConnectionPhase>('idle')
+  const [closeReason, setCloseReason] = useState<string | null>(null)
+
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const socketRef = useRef<WebSocket | null>(null)
+  const disposeTerminalRef = useRef<(() => void) | null>(null)
+
+  const loadStatus = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await apiGet<TerminalStatusResponse>('/api/server/terminal')
+      setStatus(res)
+    } catch (err) {
+      setError(extractErrorInfo(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void loadStatus()
+  }, [loadStatus])
+
+  const cleanupConnection = useCallback(() => {
+    if (socketRef.current) {
+      try {
+        if (socketRef.current.readyState === WebSocket.OPEN) {
+          socketRef.current.send(JSON.stringify({ type: 'close' }))
+        }
+        socketRef.current.close()
+      } catch {
+        // Ignore close errors.
+      }
+      socketRef.current = null
+    }
+    if (disposeTerminalRef.current) {
+      disposeTerminalRef.current()
+      disposeTerminalRef.current = null
+    }
+  }, [])
+
+  useEffect(() => cleanupConnection, [cleanupConnection])
+
+  const handleOpenTerminal = async () => {
+    if (!password) return
+    setPhase('authenticating')
+    setCloseReason(null)
+    try {
+      const issued = await apiPost<TerminalTicketResponse>('/api/server/terminal', {
+        password,
+        ...(totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
+      })
+      setPassword('')
+      setTotpCode('')
+      setPhase('connecting')
+
+      const [{ Terminal }, { FitAddon }] = await Promise.all([
+        import('@xterm/xterm'),
+        import('@xterm/addon-fit'),
+        import('@xterm/xterm/css/xterm.css'),
+      ])
+
+      const hostEl = containerRef.current
+      if (!hostEl) {
+        setPhase('closed')
+        return
+      }
+      hostEl.innerHTML = ''
+
+      const rootStyles = getComputedStyle(document.documentElement)
+      const bg = rootStyles.getPropertyValue('--code').trim() || undefined
+      const fg = rootStyles.getPropertyValue('--code-text').trim() || undefined
+      const cursor = rootStyles.getPropertyValue('--accent').trim() || undefined
+
+      const term = new Terminal({
+        cursorBlink: true,
+        fontFamily: rootStyles.getPropertyValue('--font-mono-stack').trim() || 'monospace',
+        fontSize: 13,
+        theme: {
+          ...(bg ? { background: bg } : {}),
+          ...(fg ? { foreground: fg } : {}),
+          ...(cursor ? { cursor } : {}),
+        },
+      })
+      const fitAddon = new FitAddon()
+      term.loadAddon(fitAddon)
+      term.open(hostEl)
+      fitAddon.fit()
+
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const ws = new WebSocket(`${protocol}//${window.location.host}/api/terminal/ws`)
+      socketRef.current = ws
+
+      const resizeObserver = new ResizeObserver(() => {
+        try {
+          fitAddon.fit()
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+          }
+        } catch {
+          // Ignore fit errors during teardown.
+        }
+      })
+      resizeObserver.observe(hostEl)
+
+      const dataDisposable = term.onData((data) => {
+        if (ws.readyState !== WebSocket.OPEN) return
+        const encoder = new TextEncoder()
+        const encoded = encoder.encode(data)
+        if (encoded.byteLength <= 4096) {
+          ws.send(JSON.stringify({ type: 'input', data }))
+          return
+        }
+        // Split large pastes within the 4096-byte frame cap.
+        for (let i = 0; i < data.length; i += 1024) {
+          ws.send(JSON.stringify({ type: 'input', data: data.slice(i, i + 1024) }))
+        }
+      })
+
+      ws.addEventListener('open', () => {
+        ws.send(
+          JSON.stringify({
+            type: 'open',
+            ticket: issued.ticket.ticket,
+            cols: Math.max(20, Math.min(500, term.cols)),
+            rows: Math.max(5, Math.min(200, term.rows)),
+          }),
+        )
+      })
+
+      ws.addEventListener('message', (event) => {
+        if (typeof event.data !== 'string') return
+        try {
+          const msg = JSON.parse(event.data) as { type?: string; data?: string; reason?: string }
+          if (msg.type === 'ready') {
+            setPhase('connected')
+            term.focus()
+          } else if (msg.type === 'output' && typeof msg.data === 'string') {
+            term.write(msg.data)
+          } else if (msg.type === 'end') {
+            setPhase('closed')
+            setCloseReason(msg.reason ?? 'closed')
+          }
+        } catch {
+          // Ignore malformed server frame.
+        }
+      })
+
+      ws.addEventListener('close', () => {
+        setPhase(prev => (prev === 'connected' || prev === 'connecting' ? 'closed' : prev))
+        void loadStatus()
+      })
+
+      disposeTerminalRef.current = () => {
+        resizeObserver.disconnect()
+        dataDisposable.dispose()
+        term.dispose()
+      }
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      setPhase('idle')
+      pushToast({ title: bi(locale, 'Terminal authentication failed', 'فشل التحقق للطرفية'), description: info.message, tone: 'bad' })
+    }
+  }
+
+  const handleCloseRemoteSession = async () => {
+    cleanupConnection()
+    try {
+      await apiDelete('/api/server/terminal')
+      setPhase('closed')
+      pushToast({ title: bi(locale, 'Terminal session closed', 'تم إغلاق جلسة الطرفية'), tone: 'ok' })
+      await loadStatus()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    }
+  }
+
+  const execution = status?.execution
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={execution?.state === 'available' ? capabilityState : 'host-gated'} />}
+        secondaryActions={[
+          ...(phase === 'connected' || status?.session.open
+            ? [
+                {
+                  id: 'close-session',
+                  label: bi(locale, 'Close active session', 'إغلاق الجلسة النشطة'),
+                  icon: <Power className="size-4" />,
+                  destructive: true,
+                  onSelect: () => {
+                    void handleCloseRemoteSession()
+                  },
+                },
+              ]
+            : []),
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              void loadStatus()
+            },
+          },
+        ]}
+      />
+
+      {error ? (
+        <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadStatus()} />
+      ) : loading ? (
+        <Skeleton heightClass="h-64" />
+      ) : (
+        <div className="space-y-6">
+          <StatStrip
+            items={[
+              {
+                id: 'execution',
+                label: bi(locale, 'PTY host runtime', 'بيئة الطرفية على الخادم'),
+                value: execution?.state === 'available' ? t('states.verified') : t('states.unavailable'),
+                badge: {
+                  tone: execution?.state === 'available' ? 'ok' : 'warn',
+                  label: execution?.state === 'available' ? 'PTY' : execution?.reason ?? 'unavailable',
+                },
+              },
+              {
+                id: 'session',
+                label: bi(locale, 'Session state', 'حالة الجلسة'),
+                value: phase === 'connected' ? bi(locale, 'Connected', 'متصل') : status?.session.open ? bi(locale, 'Open elsewhere', 'مفتوحة') : bi(locale, 'Idle', 'خاملة'),
+                badge: {
+                  tone: phase === 'connected' ? 'ok' : status?.session.open ? 'warn' : 'neutral',
+                  label: closeReason ?? phase,
+                },
+              },
+              {
+                id: 'idle-timeout',
+                label: bi(locale, 'Idle timeout', 'مهلة الخمول'),
+                value: execution?.state === 'available' ? formatDuration(execution.idleTimeoutSeconds, locale) : '—',
+              },
+              {
+                id: 'max-duration',
+                label: bi(locale, 'Maximum session', 'الحد الأقصى للجلسة'),
+                value: execution?.state === 'available' ? formatDuration(execution.absoluteTimeoutSeconds, locale) : '—',
+              },
+            ]}
+          />
+
+          {phase !== 'connected' && phase !== 'connecting' && (
+            <Card>
+              <CardHeader
+                title={bi(locale, 'Re-authenticate to open root terminal', 'أعد المصادقة لفتح طرفية الجذر')}
+                subtitle={bi(locale, 'Root shell sessions require your current password and are audited on open and close.', 'تتطلب جلسات الطرفية كلمة المرور الحالية ويتم تسجيلها في سجل التدقيق.')}
+              />
+              <CardBody>
+                <form
+                  className="ds-form max-w-md"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void handleOpenTerminal()
+                  }}
+                >
+                  <Field label={t('auth.passwordLabel')} required>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        type="password"
+                        allowPasswordToggle
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        autoComplete="current-password"
+                      />
+                    )}
+                  </Field>
+
+                  {status?.capability.secondFactor === 'required' && (
+                    <Field label={t('auth.totpLabel')} required>
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          technicalLtr
+                          value={totpCode}
+                          onChange={(e) => setTotpCode(e.target.value)}
+                          placeholder="000000"
+                          maxLength={6}
+                        />
+                      )}
+                    </Field>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      leadingIcon={<TerminalIcon className="size-4" />}
+                      loading={phase === 'authenticating'}
+                      disabled={!password || execution?.state !== 'available' || status?.session.open}
+                    >
+                      {bi(locale, 'Open root shell', 'فتح الطرفية')}
+                    </Button>
+                    {status?.session.open && (
+                      <Button variant="danger" onClick={() => void handleCloseRemoteSession()}>
+                        {bi(locale, 'Close existing session', 'إغلاق الجلسة الحالية')}
+                      </Button>
+                    )}
+                  </div>
+                </form>
+              </CardBody>
+            </Card>
+          )}
+
+          <Card flush>
+            <CardHeader
+              className="px-6 pt-5 pb-4"
+              title={bi(locale, 'Interactive console', 'وحدة التحكم التفاعلية')}
+              actions={
+                <div className="flex items-center gap-2">
+                  <StatusBadge
+                    tone={phase === 'connected' ? 'ok' : phase === 'connecting' ? 'info' : 'neutral'}
+                    label={phase}
+                  />
+                  {(phase === 'connected' || phase === 'connecting') && (
+                    <Button variant="danger" size="sm" onClick={() => void handleCloseRemoteSession()}>
+                      {bi(locale, 'Disconnect', 'قطع الاتصال')}
+                    </Button>
+                  )}
+                </div>
+              }
+            />
+            <div className="bg-code text-code-text p-3 min-h-[380px]">
+              <div
+                ref={containerRef}
+                dir="ltr"
+                className="w-full min-h-[356px]"
+                aria-label={bi(locale, 'Root terminal viewport', 'نافذة طرفية الخادم')}
+              />
+            </div>
+            {closeReason && (
+              <div className="px-6 py-3 border-t border-line text-[13px] text-muted">
+                {bi(locale, 'Session ended:', 'انتهت الجلسة:')} <Bdi>{closeReason}</Bdi>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+    </div>
+  )
+}

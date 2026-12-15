@@ -8,11 +8,12 @@ Type=simple
 User=xpanel
 Group=xpanel
 SupplementaryGroups=xpanel-agent
-WorkingDirectory=/opt/xpanel
-Environment=NODE_ENV=production
+WorkingDirectory=/opt/xpanel/current
+Environment=XPANEL_ENV=production
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=/etc/xpanel/runtime.env
 EnvironmentFile=/etc/xpanel/api.env
-ExecStart=/usr/bin/node --max-old-space-size=160 --max-semi-space-size=2 /opt/xpanel/apps/api/src/main.ts
+ExecStart=/opt/xpanel/current/rust/bin/xpanel-api
 RuntimeDirectory=xpanel-api
 RuntimeDirectoryMode=0755
 Restart=always

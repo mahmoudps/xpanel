@@ -1,0 +1,379 @@
+import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  DataTable,
+  Drawer,
+  ErrorState,
+  Field,
+  Input,
+  LiveReadState,
+  PageHeader,
+  Skeleton,
+  StatStrip,
+  StatusBadge,
+  Tabs,
+  useToast,
+  type DataTableColumn,
+} from '../../../components/index.ts'
+import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import {
+  bi,
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  parseCommaOrLineList,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
+
+interface NetworkObservationResponse {
+  readonly observedAt: string
+  readonly hostname: { readonly state: string; readonly value: string | null }
+  readonly resolvers: { readonly state: string; readonly value: readonly string[] }
+  readonly interfaces: {
+    readonly state: string
+    readonly items: readonly {
+      readonly name: string
+      readonly operstate: string
+      readonly mtu: number | null
+      readonly loopback: boolean
+      readonly addresses: readonly { readonly family: 4 | 6; readonly address: string; readonly prefixLength: number; readonly scope: string }[]
+    }[]
+  }
+  readonly routes4: {
+    readonly items: readonly { readonly destination: string; readonly gateway: string | null; readonly device: string | null; readonly metric: number | null }[]
+  }
+  readonly routes6: {
+    readonly items: readonly { readonly destination: string; readonly gateway: string | null; readonly device: string | null; readonly metric: number | null }[]
+  }
+  readonly hostnameComparison: string
+  readonly pool: readonly { readonly address: string; readonly interfaceName: string; readonly status: string }[]
+}
+
+interface DomainForwardRow {
+  readonly domain: string
+  readonly url: string
+  readonly ip: string
+  readonly createdAt: string
+}
+
+export default function NetworkingPage(props: WorkspacePageProps) {
+  const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const { pushToast } = useToast()
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [network, setNetwork] = useState<NetworkObservationResponse | null>(null)
+  const [forwards, setForwards] = useState<{ revision: string; items: readonly DomainForwardRow[] }>({
+    revision: '',
+    items: [],
+  })
+  const [remoteSmtp, setRemoteSmtp] = useState('')
+  const [remoteNs, setRemoteNs] = useState('')
+
+  const [forwardDrawer, setForwardDrawer] = useState(false)
+  const [fwdDomain, setFwdDomain] = useState('')
+  const [fwdUrl, setFwdUrl] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [netRes, fwdRes, remoteRes] = await Promise.all([
+        apiGet<NetworkObservationResponse>('/api/server/server-observation/network'),
+        apiGet<{ revision: string; forwards: readonly DomainForwardRow[] }>('/api/server/domain-forwards'),
+        apiGet<{ lists: { smtp: readonly string[]; nameservers: readonly string[] } }>('/api/server/remote-service-ips'),
+      ])
+      setNetwork(netRes)
+      setForwards({ revision: fwdRes.revision, items: fwdRes.forwards })
+      setRemoteSmtp(remoteRes.lists.smtp.join('\n'))
+      setRemoteNs(remoteRes.lists.nameservers.join('\n'))
+    } catch (err) {
+      setError(extractErrorInfo(err, locale))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleSaveRemoteIps = async () => {
+    setSubmitting(true)
+    try {
+      await apiPut('/api/server/remote-service-ips', {
+        smtp: parseCommaOrLineList(remoteSmtp),
+        nameservers: parseCommaOrLineList(remoteNs),
+      })
+      pushToast({ title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'), tone: 'ok' })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleAddForward = async () => {
+    setSubmitting(true)
+    try {
+      await apiPost('/api/server/domain-forwards', {
+        domain: fwdDomain.trim(),
+        url: fwdUrl.trim(),
+        expectedRevision: forwards.revision,
+      })
+      setForwardDrawer(false)
+      setFwdDomain('')
+      setFwdUrl('')
+      pushToast({ title: bi(locale, 'Domain forward created', 'تم إنشاء توجيه النطاق'), tone: 'ok' })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const ifaceColumns = useMemo<DataTableColumn<NetworkObservationResponse['interfaces']['items'][number]>[]>(() => [
+    {
+      id: 'name',
+      header: bi(locale, 'Interface', 'الواجهة'),
+      cell: row => <span className="font-mono font-semibold"><Bdi>{row.name}</Bdi></span>,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'addresses',
+      header: bi(locale, 'Addresses', 'العناوين'),
+      cell: row => (
+        <div className="font-mono text-[12px] text-text-2 space-y-0.5">
+          {row.addresses.map((a, idx) => (
+            <div key={idx}>
+              <Bdi>{a.address}/{a.prefixLength}</Bdi>
+            </div>
+          ))}
+        </div>
+      ),
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'mtu',
+      header: 'MTU',
+      cell: row => <span className="tabular-nums">{formatCount(row.mtu, locale)}</span>,
+      numeric: true,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'state',
+      header: t('common.status'),
+      cell: row => <StatusBadge tone={row.operstate === 'UP' ? 'ok' : 'neutral'} label={row.operstate} />,
+    },
+  ], [locale, t])
+
+  const forwardColumns = useMemo<DataTableColumn<DomainForwardRow>[]>(() => [
+    {
+      id: 'domain',
+      header: bi(locale, 'Domain', 'النطاق'),
+      cell: row => <span className="font-mono font-medium"><Bdi>{row.domain}</Bdi></span>,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'url',
+      header: bi(locale, 'Target URL', 'الرابط المستهدف'),
+      cell: row => <span className="font-mono text-[13px] text-text-2"><Bdi>{row.url}</Bdi></span>,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'ip',
+      header: 'IP',
+      cell: row => <span className="font-mono"><Bdi>{row.ip}</Bdi></span>,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Trash2 className="size-4" />}
+          onClick={() => {
+            void apiDelete(`/api/server/domain-forwards/${encodeURIComponent(row.domain)}`, {
+              expectedRevision: forwards.revision,
+            }).then(() => loadAll())
+          }}
+        >
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ], [locale, t, forwards.revision, loadAll])
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={breadcrumbs}
+        statusPill={<LiveReadState state={capabilityState} />}
+        primaryAction={{
+          label: bi(locale, 'Save remote IPs', 'حفظ العناوين البعيدة'),
+          icon: <Save className="size-4" />,
+          disabled: loading || submitting,
+          onClick: () => {
+            void handleSaveRemoteIps()
+          },
+        }}
+        secondaryActions={[
+          {
+            id: 'add-forward',
+            label: bi(locale, 'Add domain forward', 'إضافة توجيه نطاق'),
+            icon: <Plus className="size-4" />,
+            onSelect: () => setForwardDrawer(true),
+          },
+          {
+            id: 'refresh',
+            label: t('common.refresh'),
+            icon: <RefreshCw className="size-4" />,
+            onSelect: () => {
+              void loadAll()
+            },
+          },
+        ]}
+      />
+
+      {error ? (
+        <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAll()} />
+      ) : loading ? (
+        <div className="space-y-4">
+          <Skeleton heightClass="h-28" />
+          <Skeleton heightClass="h-64" />
+        </div>
+      ) : (
+        <>
+          <StatStrip
+            items={[
+              {
+                id: 'interfaces',
+                label: bi(locale, 'Network interfaces', 'واجهات الشبكة'),
+                value: formatCount(network?.interfaces.items.length ?? 0, locale),
+                badge: {
+                  tone: network?.interfaces.state === 'read' ? 'ok' : 'warn',
+                  label: network?.interfaces.state === 'read' ? t('states.verified') : t('states.hostGated'),
+                },
+              },
+              {
+                id: 'hostname',
+                label: bi(locale, 'Kernel hostname', 'اسم مضيف النواة'),
+                value: <Bdi>{network?.hostname.value ?? '—'}</Bdi>,
+                badge: {
+                  tone: network?.hostnameComparison === 'match' ? 'ok' : 'warn',
+                  label: network?.hostnameComparison ?? 'unverified',
+                },
+              },
+              {
+                id: 'routes',
+                label: bi(locale, 'Active routes', 'المسارات النشطة'),
+                value: formatCount((network?.routes4.items.length ?? 0) + (network?.routes6.items.length ?? 0), locale),
+              },
+              {
+                id: 'observedAt',
+                label: bi(locale, 'Observed', 'آخر قراءة'),
+                value: <span data-ds-ts="true" className="text-[16px]"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
+              },
+            ]}
+          />
+
+          <Tabs
+            defaultValue="interfaces"
+            items={[
+              {
+                value: 'interfaces',
+                label: bi(locale, 'Interfaces & Routes', 'الواجهات والمسارات'),
+                content: (
+                  <DataTable
+                    rows={network?.interfaces.items ?? []}
+                    columns={ifaceColumns}
+                    getRowId={r => r.name}
+                    getRowLabel={r => r.name}
+                    emptyTitle={bi(locale, 'Host network interfaces unavailable', 'واجهات الشبكة غير متاحة')}
+                  />
+                ),
+              },
+              {
+                value: 'forwards',
+                label: bi(locale, 'Domain forwards', 'توجيهات النطاقات'),
+                content: (
+                  <DataTable
+                    rows={forwards.items}
+                    columns={forwardColumns}
+                    getRowId={r => r.domain}
+                    getRowLabel={r => r.domain}
+                    emptyTitle={bi(locale, 'No domain forwards', 'لا توجد توجيهات نطاقات')}
+                  />
+                ),
+              },
+              {
+                value: 'remote',
+                label: bi(locale, 'Remote service IPs', 'عناوين الخدمات البعيدة'),
+                content: (
+                  <Card>
+                    <CardHeader title={bi(locale, 'External SMTP & nameserver peers', 'خوادم البريد والأسماء الخارجية')} />
+                    <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <Field label={bi(locale, 'Remote SMTP IPs (one per line)', 'عناوين SMTP البعيدة')}>
+                        {({ id }) => (
+                          <textarea id={id} rows={4} dir="ltr" value={remoteSmtp} onChange={(e) => setRemoteSmtp(e.target.value)} className="ds-input font-mono" />
+                        )}
+                      </Field>
+                      <Field label={bi(locale, 'Remote nameserver IPs (one per line)', 'عناوين خوادم الأسماء البعيدة')}>
+                        {({ id }) => (
+                          <textarea id={id} rows={4} dir="ltr" value={remoteNs} onChange={(e) => setRemoteNs(e.target.value)} className="ds-input font-mono" />
+                        )}
+                      </Field>
+                    </CardBody>
+                    <CardFooter>
+                      <Button variant="primary" loading={submitting} onClick={() => void handleSaveRemoteIps()}>
+                        {t('common.save')}
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                ),
+              },
+            ]}
+          />
+        </>
+      )}
+
+      <Drawer
+        open={forwardDrawer}
+        onOpenChange={setForwardDrawer}
+        title={bi(locale, 'Add domain forward', 'إضافة توجيه نطاق')}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setForwardDrawer(false)} disabled={submitting}>{t('common.cancel')}</Button>
+            <Button variant="primary" loading={submitting} onClick={() => void handleAddForward()}>{t('common.add')}</Button>
+          </>
+        }
+      >
+        <div className="ds-form">
+          <Field label={bi(locale, 'Domain name', 'اسم النطاق')} required>
+            {({ id }) => <Input id={id} technicalLtr value={fwdDomain} onChange={(e) => setFwdDomain(e.target.value)} placeholder="promo.example.com" />}
+          </Field>
+          <Field label={bi(locale, 'Destination URL', 'الرابط المستهدف')} required>
+            {({ id }) => <Input id={id} technicalLtr value={fwdUrl} onChange={(e) => setFwdUrl(e.target.value)} placeholder="https://example.com" />}
+          </Field>
+        </div>
+      </Drawer>
+    </div>
+  )
+}
