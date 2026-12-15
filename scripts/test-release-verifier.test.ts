@@ -239,6 +239,40 @@ describe('strict authenticated runtime release verifier, diagnostic archives onl
     await expect(stageAuthenticatedReleaseArchive('/protected/staging', { authenticatedArchive: report, signingKey: key, keyId, fd: 123 })).rejects.toMatchObject({ code: 'OPTIONS' })
     await expect(stageAuthenticatedReleaseArchive('/protected/staging', { authenticatedArchive: report, signingKey: key, keyId })).rejects.toMatchObject({ code: 'LIVE_ARCHIVE_REQUIRED' })
   })
+  it('admits historical Node-only archives without rust/bin/* while rejecting partial or mismatched daemon binaries', async () => {
+    const resignArchive = (mutateEntries: (entries: any[], manifest: any) => void) => rewrite(entries => {
+      const manifestEntry = entries.find(entry => entry.name === 'release-manifest.json')
+      const manifest = JSON.parse(manifestEntry.content.toString('utf8'))
+      mutateEntries(entries, manifest)
+      const { payloadSha256: _payload, signature: _signature, ...core } = manifest
+      const payload = JSON.stringify(core), digest = sha(Buffer.from(payload))
+      manifestEntry.content = Buffer.from(JSON.stringify({ ...core, payloadSha256: digest, signature: { algorithm: 'hmac-sha256', keyId, payloadSha256: digest, mac: createHmac('sha256', key).update(payload).digest('hex') } }, null, 2) + '\n')
+    })
+    const stripPaths = (entries: any[], manifest: any, paths: readonly string[]) => {
+      const drop = new Set(paths)
+      for (let i = entries.length - 1; i >= 0; i--) if (drop.has(entries[i].name)) entries.splice(i, 1)
+      manifest.files = manifest.files.filter((file: any) => !drop.has(file.path))
+      manifest.totalUnpackedBytes = manifest.files.reduce((sum: number, file: any) => sum + file.bytes, 0)
+    }
+    const historicalNodeOnly = resignArchive((entries, manifest) => stripPaths(entries, manifest, REQUIRED_DAEMON_BINARIES))
+    expect((await verify(historicalNodeOnly)).ok).toBe(true)
+
+    const partialDaemons = resignArchive((entries, manifest) => stripPaths(entries, manifest, ['rust/bin/xpanel-api']))
+    await expect(verify(partialDaemons)).rejects.toMatchObject({ code: 'MANIFEST_INVALID' })
+
+    const rustUnitWithoutDaemons = resignArchive((entries, manifest) => {
+      stripPaths(entries, manifest, REQUIRED_DAEMON_BINARIES)
+      const apiUnitEntry = entries.find(entry => entry.name === 'deploy/systemd/xpanel-api.service')
+      apiUnitEntry.content = Buffer.from(apiUnitEntry.content.toString('utf8').replace(/^ExecStart=.*$/m, 'ExecStart=/opt/xpanel/rust/bin/xpanel-api'))
+      const unitHash = sha(apiUnitEntry.content)
+      const fileMeta = manifest.files.find((file: any) => file.path === 'deploy/systemd/xpanel-api.service')
+      fileMeta.sha256 = unitHash; fileMeta.bytes = apiUnitEntry.content.byteLength
+      const unitMeta = manifest.systemdUnits.find((unit: any) => unit.name === 'xpanel-api.service')
+      unitMeta.execStart = '/opt/xpanel/rust/bin/xpanel-api'; unitMeta.sha256 = unitHash
+      manifest.totalUnpackedBytes = manifest.files.reduce((sum: number, file: any) => sum + file.bytes, 0)
+    })
+    await expect(verify(rustUnitWithoutDaemons)).rejects.toMatchObject({ code: 'MANIFEST_INVALID' })
+  })
 })
 
 describe('buffered diagnostic rejection retires its archive descriptor', () => {

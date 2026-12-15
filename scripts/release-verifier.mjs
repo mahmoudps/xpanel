@@ -172,7 +172,7 @@ const authenticateManifest = (bytes, trust) => {
   }
   if (total !== manifest.totalUnpackedBytes) refuse('MANIFEST_INVALID', 'Unpacked byte total does not match the file inventory')
   if ([...files.keys()].filter(path => /\.(?:ts|js|mjs|cjs)$/.test(path)).length !== manifest.sourcePolicy.sourceClosure.checkedSources) refuse('MANIFEST_INVALID', 'Source closure count does not match the inventory')
-  for (const path of [...REQUIRED_ROOT_FILES, ...REQUIRED_RELEASE_ENTRYPOINTS, ...REQUIRED_SYSTEMD_UNITS, ...REQUIRED_DAEMON_BINARIES, 'VERSION', 'sbom-provenance.json']) if (!files.has(path)) refuse('MANIFEST_INVALID', 'Required release file is missing')
+  for (const path of [...REQUIRED_ROOT_FILES, ...REQUIRED_RELEASE_ENTRYPOINTS, ...REQUIRED_SYSTEMD_UNITS, 'VERSION', 'sbom-provenance.json']) if (!files.has(path)) refuse('MANIFEST_INVALID', 'Required release file is missing')
   if (files.get('pnpm-lock.yaml').sha256 !== digest(manifest.lockfileSha256, 'Lockfile digest') || files.get('sbom-provenance.json').sha256 !== digest(manifest.sbomSha256, 'SBOM digest')) refuse('MANIFEST_INVALID', 'Manifest control-file digests do not match its inventory')
   if (!Array.isArray(manifest.migrations) || manifest.migrations.length !== manifest.controlDbSchemaVersion || manifest.migrations.length > bounds.members) refuse('MANIFEST_INVALID', 'Migration schema range does not match')
   const migrationPaths = [...files.keys()].filter(path => /^packages\/db\/src\/migrations\/\d{4}_[a-z0-9_]+\.sql$/.test(path))
@@ -194,6 +194,9 @@ const authenticateManifest = (bytes, trust) => {
     keys(unit, ['name', 'execStart', 'user', 'group', 'supplementaryGroups', 'umask', 'runtimeDirectory', 'runtimeDirectoryMode', 'runtimeDirectoryPreserve', 'noNewPrivileges', 'path', 'sha256'], 'systemd unit')
     if (unit.path !== REQUIRED_SYSTEMD_UNITS[index] || unit.name !== unit.path.split('/').at(-1) || files.get(unit.path)?.sha256 !== unit.sha256) refuse('MANIFEST_INVALID', 'Unit inventory differs')
   }
+  const requiresDaemons = [...files.keys()].some(path => path.startsWith('rust/bin/') || REQUIRED_DAEMON_BINARIES.includes(path))
+    || manifest.systemdUnits.some(unit => typeof unit.execStart === 'string' && (unit.execStart.endsWith('/rust/bin/xpanel-agent') || unit.execStart.endsWith('/rust/bin/xpanel-api')))
+  if (requiresDaemons) for (const path of REQUIRED_DAEMON_BINARIES) if (!files.has(path)) refuse('MANIFEST_INVALID', 'Required release file is missing')
   return freeze(manifest)
 }
 
