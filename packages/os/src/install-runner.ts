@@ -652,7 +652,7 @@ const programRoot = (layout: ProgramLayout): string => {
   return layout === 'current' ? '/opt/xpanel/current' : '/opt/xpanel'
 }
 
-export const renderSystemdAgentUnit = (nodeBin = '/usr/bin/node', layout: ProgramLayout = 'flat'): RenderedFile => ({
+export const renderSystemdAgentUnit = (_nodeBin = '/usr/bin/node', layout: ProgramLayout = 'flat'): RenderedFile => ({
   path: '/etc/systemd/system/xpanel-agent.service',
   mode: 0o644,
   owner: 'root',
@@ -682,7 +682,7 @@ export const renderSystemdAgentUnit = (nodeBin = '/usr/bin/node', layout: Progra
       'ExecStartPre=/usr/bin/install -d -o root -g root -m 0700 /run/xpanel/lifecycle-agent',
       'ExecStartPre=/usr/bin/install -d -o xpanel -g xpanel -m 0700 /run/xpanel/lifecycle-api',
     ] : []),
-    `ExecStart=${nodeBin} --max-old-space-size=48 --max-semi-space-size=1 ${programRoot(layout)}/apps/agent/src/main.ts`,
+    `ExecStart=${programRoot(layout)}/rust/bin/xpanel-agent`,
     'Restart=always',
     'RestartSec=2',
     'UMask=0007',
@@ -693,7 +693,7 @@ export const renderSystemdAgentUnit = (nodeBin = '/usr/bin/node', layout: Progra
   ].join('\n'),
 })
 
-export const renderSystemdApiUnit = (nodeBin = '/usr/bin/node', layout: ProgramLayout = 'flat'): RenderedFile => ({
+export const renderSystemdApiUnit = (_nodeBin = '/usr/bin/node', layout: ProgramLayout = 'flat'): RenderedFile => ({
   path: '/etc/systemd/system/xpanel-api.service',
   mode: 0o644,
   owner: 'root',
@@ -713,8 +713,7 @@ export const renderSystemdApiUnit = (nodeBin = '/usr/bin/node', layout: ProgramL
     'Environment=NODE_ENV=production',
     'EnvironmentFile=/etc/xpanel/runtime.env',
     'EnvironmentFile=/etc/xpanel/api.env',
-    // Node 26 grows the young generation to ~56 MB on its own; beside a 96 MB old space that keeps V8 marking without pause.
-    `ExecStart=${nodeBin} --max-old-space-size=80 --max-semi-space-size=1 ${programRoot(layout)}/apps/api/src/main.ts`,
+    `ExecStart=${programRoot(layout)}/rust/bin/xpanel-api`,
     'Restart=always',
     'RestartSec=2',
     'UMask=0007',

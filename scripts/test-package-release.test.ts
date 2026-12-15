@@ -224,7 +224,7 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
       runtimeDirectoryMode: '0750',
       runtimeDirectoryPreserve: 'no',
       umask: '0007',
-      execStart: '/usr/bin/node --max-old-space-size=48 --max-semi-space-size=1 /opt/xpanel/apps/agent/src/main.ts',
+      execStart: '/opt/xpanel/rust/bin/xpanel-agent',
     })
     expect(apiUnit).toMatchObject({
       name: 'xpanel-api.service',
@@ -233,7 +233,7 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
       supplementaryGroups: 'xpanel-agent',
       umask: '0007',
       noNewPrivileges: 'yes',
-      execStart: '/usr/bin/node --max-old-space-size=80 --max-semi-space-size=1 /opt/xpanel/apps/api/src/main.ts',
+      execStart: '/opt/xpanel/rust/bin/xpanel-api',
     })
   })
 
@@ -505,10 +505,10 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
     for (const role of ['api', 'agent']) {
       const name = `xpanel-${role}.service`
       const flat = readFileSync(join(workspace, 'deploy/systemd', name), 'utf8')
-      const current = flat.replaceAll('/opt/xpanel/apps/', '/opt/xpanel/current/apps/')
-      expect(parseSystemdUnitContract(name, flat).execStart).toContain(`/opt/xpanel/apps/${role}/src/main.ts`)
-      expect(parseSystemdUnitContract(name, current).execStart).toContain(`/opt/xpanel/current/apps/${role}/src/main.ts`)
-      expect(() => parseSystemdUnitContract(name, flat.replaceAll('/opt/xpanel/apps/', '/tmp/opt/xpanel/apps/'))).toThrow()
+      const current = flat.replaceAll('/opt/xpanel/rust/bin/', '/opt/xpanel/current/rust/bin/')
+      expect(parseSystemdUnitContract(name, flat).execStart).toBe(`/opt/xpanel/rust/bin/xpanel-${role}`)
+      expect(parseSystemdUnitContract(name, current).execStart).toBe(`/opt/xpanel/current/rust/bin/xpanel-${role}`)
+      expect(() => parseSystemdUnitContract(name, flat.replaceAll('/opt/xpanel/rust/bin/', '/tmp/opt/xpanel/rust/bin/'))).toThrow()
     }
   })
 
@@ -689,8 +689,8 @@ describe('H01 release artifact packager & pre-unpack verifier (A26, A28, A59)', 
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('source/dependency proof pending real execution')
     expect(result.stdout).toContain('WorkingDirectory=/opt/xpanel/current')
-    expect(result.stdout).toContain('/opt/xpanel/current/apps/agent/src/main.ts')
-    expect(result.stdout).toContain('/opt/xpanel/current/apps/api/src/main.ts')
+    expect(result.stdout).toContain('/opt/xpanel/current/rust/bin/xpanel-agent')
+    expect(result.stdout).toContain('/opt/xpanel/current/rust/bin/xpanel-api')
     expect(result.stdout).toContain('ExecStartPre=/usr/bin/install -d -o xpanel -g xpanel -m 0700 /run/xpanel/lifecycle-api')
     expect(result.stdout).toContain('ReadWritePaths=/var/lib/xpanel /var/log/xpanel /run/xpanel/lifecycle-api')
     expect(result.stdout).toContain('no host files mutated')

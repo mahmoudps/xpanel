@@ -7,20 +7,20 @@ import { renderRenewalUnits } from './management-tls.mjs'
 const options = (programRoot = '/opt/xpanel/releases/0.1.1', lifecycleParticipants = true) => ({ nodePath: '/usr/bin/node', programRoot, lifecycleParticipants })
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 
-// Frozen unit checksums for current heap limits; the API units size the V8 heap to
-// --max-old-space-size=80 --max-semi-space-size=1 (agent 48/1) while keeping prior vectors in API_HEAP_ARGUMENTS / AGENT_HEAP_ARGUMENTS.
+// Frozen unit checksums for compiled Rust daemons (rust/bin/xpanel-{agent,api})
+// while keeping Node heap vectors in API_HEAP_ARGUMENTS / AGENT_HEAP_ARGUMENTS for installed release transition observation.
 const legacy = {
   flat: [
     { unitName: 'xpanel.slice', contentSha256: 'ae4f6f23c8446818e3b6192c2a6c96a3906fbe749adf160ee06fc879d1bf6414' },
-    { unitName: 'xpanel-agent.service', contentSha256: '5d9f109c270355bac5a6fca3ad4c7c0b59a1cc627ae00e52a5cebb1550411c49' },
-    { unitName: 'xpanel-api.service', contentSha256: '1a1c368e14f787787a569a99ecf76deaafb0ec9f01c398b0330b5721b83846f5' },
+    { unitName: 'xpanel-agent.service', contentSha256: '9649bd20140fb49f80638932d20cb95c3f6a7d3892f4ad64a6e48c7271d4c020' },
+    { unitName: 'xpanel-api.service', contentSha256: '5c8fbecaeb742909081e1ea7f0f8d99a35e3072c7408164b53ec2f1acfcce98a' },
     { unitName: 'xpanel-management-tls.service', contentSha256: 'ac6f9a81099e8837ac41c6b7d73bf4ef6680636ed360d901eded7ad6dd5572f2' },
     { unitName: 'xpanel-management-tls.timer', contentSha256: 'db51768489a1636b96635c165727b9c64b0fc06d7029cb5fe47000711c856acc' },
   ],
   current: [
     { unitName: 'xpanel.slice', contentSha256: 'ae4f6f23c8446818e3b6192c2a6c96a3906fbe749adf160ee06fc879d1bf6414' },
-    { unitName: 'xpanel-agent.service', contentSha256: '2308c9db00c4b6b23ad2540ab676543c08fa3b301ee5a4ca99f075dcf189bbc3' },
-    { unitName: 'xpanel-api.service', contentSha256: '0d0153837d55588fd8388c339cf95fba33a02449c36af72885f608cad6e901a6' },
+    { unitName: 'xpanel-agent.service', contentSha256: 'e1634a825fe35c62e109d7fa12e5b5c934e939683abbbedaffc37b617e6878a5' },
+    { unitName: 'xpanel-api.service', contentSha256: 'b125d30b594a3d3120c4ba2b9e5cc1c82a13c693e5d9ca3cde34fa2e96a5fcd2' },
     { unitName: 'xpanel-management-tls.service', contentSha256: '020d5b946294bf638dc5e63ef140dbc02ec973d3c4c67b766ae703db4a16b3f6' },
     { unitName: 'xpanel-management-tls.timer', contentSha256: 'db51768489a1636b96635c165727b9c64b0fc06d7029cb5fe47000711c856acc' },
   ],
@@ -53,11 +53,11 @@ describe('managed unit rendering; no host, ownership or activation proof', () =>
     }
     for (const role of ['agent', 'api'] as const) {
       expect(after[`xpanel-${role}.service`]).toContain('WorkingDirectory=/opt/xpanel/releases/0.1.1\n')
-      expect(after[`xpanel-${role}.service`]).toContain(`/opt/xpanel/releases/0.1.1/apps/${role}/src/main.ts`)
+      expect(after[`xpanel-${role}.service`]).toContain(`ExecStart=/opt/xpanel/releases/0.1.1/rust/bin/xpanel-${role}\n`)
     }
-    const rustUnits = renderManagedUnits({ ...options('/opt/xpanel/releases/0.1.1'), runtime: 'rust' } as never)
+    const nodeUnits = renderManagedUnits({ ...options('/opt/xpanel/releases/0.1.1'), runtime: 'node' } as never)
     for (const role of ['agent', 'api'] as const) {
-      expect(rustUnits[`xpanel-${role}.service`]).toContain(`ExecStart=/opt/xpanel/releases/0.1.1/rust/bin/xpanel-${role}\n`)
+      expect(nodeUnits[`xpanel-${role}.service`]).toContain(`/opt/xpanel/releases/0.1.1/apps/${role}/src/main.ts`)
     }
     expect(after['xpanel-management-tls.service']).toContain('ExecStart=/usr/bin/node /opt/xpanel/releases/0.1.1/scripts/management-tls.mjs renew\n')
     expect(after['xpanel-api.service']).toContain('ReadWritePaths=/var/lib/xpanel /var/log/xpanel /run/xpanel/lifecycle-api\n')
@@ -119,7 +119,7 @@ describe('unit images installed releases wrote', () => {
     // A new release parses the completed transition journal and observes the writers an installed release left behind.
     const images = renderInstalledManagedUnitImages(options()).map(units => sha(units['xpanel-api.service']))
     expect(images[0]).toBe(sha(renderManagedUnits(options())['xpanel-api.service']))
-    expect(images).toContain(sha(renderManagedUnits({ ...options(), runtime: 'rust' } as never)['xpanel-api.service']))
+    expect(images).toContain(sha(renderManagedUnits({ ...options(), runtime: 'node' } as never)['xpanel-api.service']))
     // 0.1.24 through 0.1.47 (frozen from 99d20c99). Dropping it refuses acquisition from those releases.
     expect(images, 'Changing the API unit needs its previous heap arguments kept in API_HEAP_ARGUMENTS, or installed releases cannot acquire the new one (INSTALLATION_TRANSITION_UNIT_IMAGE_INVALID).')
       .toContain('097d9b88aff40319b594a38fb6af92ab7c5208a3c22c8c788f3d76490535ee93')

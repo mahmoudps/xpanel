@@ -243,7 +243,8 @@ describe('no-source-change history retires each DB/audit scope before descending
 
     const opts = { nodePath: '/usr/bin/node', programRoot: '/opt/xpanel/releases/0.1.77', lifecycleParticipants: true }
     const rustImages = renderInstalledManagedUnitImages(opts).find(image => image['xpanel-api.service'].includes('/rust/bin/xpanel-api'))!
-    const nodeImages = renderManagedUnits({ ...opts, programRoot: '/opt/xpanel/releases/0.1.76' })
+    const nodeImages = renderInstalledManagedUnitImages({ ...opts, programRoot: '/opt/xpanel/releases/0.1.76' }).find(image => image['xpanel-api.service'].includes('/apps/api/src/main.ts'))!
+    assert.ok(rustImages && nodeImages)
     assert.equal(unitFilesIndicateRust(rustImages['xpanel-api.service'], rustImages['xpanel-agent.service']), true)
     assert.equal(unitFilesIndicateRust(nodeImages['xpanel-api.service'], nodeImages['xpanel-agent.service']), false)
     assert.throws(() => unitFilesIndicateRust(rustImages['xpanel-api.service'], nodeImages['xpanel-agent.service']), /INSTALLATION_TRANSITION_TARGET_UNITS_INCONSISTENT/)

@@ -254,7 +254,22 @@ describe('strict authenticated runtime release verifier, diagnostic archives onl
       manifest.files = manifest.files.filter((file: any) => !drop.has(file.path))
       manifest.totalUnpackedBytes = manifest.files.reduce((sum: number, file: any) => sum + file.bytes, 0)
     }
-    const historicalNodeOnly = resignArchive((entries, manifest) => stripPaths(entries, manifest, REQUIRED_DAEMON_BINARIES))
+    const setUnitExecStart = (entries: any[], manifest: any, role: 'agent' | 'api', execStart: string) => {
+      const unitPath = `deploy/systemd/xpanel-${role}.service`
+      const unitEntry = entries.find(entry => entry.name === unitPath)
+      unitEntry.content = Buffer.from(unitEntry.content.toString('utf8').replace(/^ExecStart=.*$/m, `ExecStart=${execStart}`))
+      const unitHash = sha(unitEntry.content)
+      const fileMeta = manifest.files.find((file: any) => file.path === unitPath)
+      fileMeta.sha256 = unitHash; fileMeta.bytes = unitEntry.content.byteLength
+      const unitMeta = manifest.systemdUnits.find((unit: any) => unit.name === `xpanel-${role}.service`)
+      unitMeta.execStart = execStart; unitMeta.sha256 = unitHash
+      manifest.totalUnpackedBytes = manifest.files.reduce((sum: number, file: any) => sum + file.bytes, 0)
+    }
+    const historicalNodeOnly = resignArchive((entries, manifest) => {
+      stripPaths(entries, manifest, REQUIRED_DAEMON_BINARIES)
+      setUnitExecStart(entries, manifest, 'agent', '/usr/bin/node --max-old-space-size=48 --max-semi-space-size=1 /opt/xpanel/apps/agent/src/main.ts')
+      setUnitExecStart(entries, manifest, 'api', '/usr/bin/node --max-old-space-size=80 --max-semi-space-size=1 /opt/xpanel/apps/api/src/main.ts')
+    })
     expect((await verify(historicalNodeOnly)).ok).toBe(true)
 
     const partialDaemons = resignArchive((entries, manifest) => stripPaths(entries, manifest, ['rust/bin/xpanel-api']))
@@ -262,14 +277,7 @@ describe('strict authenticated runtime release verifier, diagnostic archives onl
 
     const rustUnitWithoutDaemons = resignArchive((entries, manifest) => {
       stripPaths(entries, manifest, REQUIRED_DAEMON_BINARIES)
-      const apiUnitEntry = entries.find(entry => entry.name === 'deploy/systemd/xpanel-api.service')
-      apiUnitEntry.content = Buffer.from(apiUnitEntry.content.toString('utf8').replace(/^ExecStart=.*$/m, 'ExecStart=/opt/xpanel/rust/bin/xpanel-api'))
-      const unitHash = sha(apiUnitEntry.content)
-      const fileMeta = manifest.files.find((file: any) => file.path === 'deploy/systemd/xpanel-api.service')
-      fileMeta.sha256 = unitHash; fileMeta.bytes = apiUnitEntry.content.byteLength
-      const unitMeta = manifest.systemdUnits.find((unit: any) => unit.name === 'xpanel-api.service')
-      unitMeta.execStart = '/opt/xpanel/rust/bin/xpanel-api'; unitMeta.sha256 = unitHash
-      manifest.totalUnpackedBytes = manifest.files.reduce((sum: number, file: any) => sum + file.bytes, 0)
+      setUnitExecStart(entries, manifest, 'api', '/opt/xpanel/rust/bin/xpanel-api')
     })
     await expect(verify(rustUnitWithoutDaemons)).rejects.toMatchObject({ code: 'MANIFEST_INVALID' })
   })

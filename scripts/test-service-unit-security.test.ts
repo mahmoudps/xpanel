@@ -56,8 +56,8 @@ describe('S03 installer service boundary (rendering only, no host proof)', () =>
   it('uses the pinned Node runtime and entrypoints that are actually present', async () => {
     const output = await render()
     expect(output).toContain(`Required Node     : ${pinnedNode}`)
-    expect(output).toContain('/opt/xpanel/apps/api/src/main.ts')
-    expect(output).toContain('/opt/xpanel/apps/agent/src/main.ts')
+    expect(output).toContain('/opt/xpanel/rust/bin/xpanel-api')
+    expect(output).toContain('/opt/xpanel/rust/bin/xpanel-agent')
     expect(output).not.toContain('/dist/index.js')
     expect(installer).toContain('assert_pinned_runtime')
     expect(installer).toContain('(8#$mode & 06022)')

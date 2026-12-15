@@ -398,8 +398,11 @@ assert_pinned_runtime() {
   assert_root_file "$NODE_BIN"
   [[ -x "$NODE_BIN" ]] || die "The pinned Node executable is not executable."
   [[ "$("$NODE_BIN" --version)" == "v$PINNED_NODE_VERSION" ]] || die "Install the verified Node $PINNED_NODE_VERSION runtime before provisioning."
-  for file in .node-version package.json apps/api/src/main.ts apps/agent/src/main.ts scripts/managed-units.mjs; do
+  for file in .node-version package.json apps/api/src/main.ts apps/agent/src/main.ts scripts/managed-units.mjs rust/bin/xpanel-api rust/bin/xpanel-agent; do
     assert_root_file "$INSTALL_SOURCE_ROOT/$file"
+  done
+  for binary in rust/bin/xpanel-api rust/bin/xpanel-agent; do
+    [[ -x "$INSTALL_SOURCE_ROOT/$binary" ]] || die "The compiled $binary executable is not executable."
   done
   [[ "$(tr -d '\r\n' < "$INSTALL_SOURCE_ROOT/.node-version")" == "$PINNED_NODE_VERSION" ]] || die "Installer and installed artifact runtime pins differ."
   [[ -d "$INSTALL_SOURCE_ROOT/node_modules" ]] || die "Install the artifact's locked workspace dependencies before provisioning."

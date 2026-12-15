@@ -41,14 +41,16 @@ const full: InstallOptions = { engine: 'apache', phpVersions: ['8.3'], withMail:
 describe('optional versioned program source paths', () => {
   it('keeps flat defaults and renders current startup with narrowly writable participant sockets', () => {
     expect(renderSystemdAgentUnit().content).toContain('WorkingDirectory=/opt/xpanel\n')
+    expect(renderSystemdAgentUnit().content).toContain('ExecStart=/opt/xpanel/rust/bin/xpanel-agent\n')
+    expect(renderSystemdApiUnit().content).toContain('ExecStart=/opt/xpanel/rust/bin/xpanel-api\n')
     expect(renderSystemdApiUnit().content).not.toContain('/run/xpanel/lifecycle-api')
     const agent = renderSystemdAgentUnit('/usr/bin/node', 'current').content
     const api = renderSystemdApiUnit('/usr/bin/node', 'current').content
     expect(agent).toContain('WorkingDirectory=/opt/xpanel/current\n')
-    expect(agent).toContain('/opt/xpanel/current/apps/agent/src/main.ts')
+    expect(agent).toContain('ExecStart=/opt/xpanel/current/rust/bin/xpanel-agent\n')
     expect(agent).toContain('ExecStartPre=/usr/bin/install -d -o root -g root -m 0700 /run/xpanel/lifecycle-agent')
     expect(agent).toContain('ExecStartPre=/usr/bin/install -d -o xpanel -g xpanel -m 0700 /run/xpanel/lifecycle-api')
-    expect(api).toContain('/opt/xpanel/current/apps/api/src/main.ts')
+    expect(api).toContain('ExecStart=/opt/xpanel/current/rust/bin/xpanel-api\n')
     expect(api).toContain('ReadWritePaths=/var/lib/xpanel /var/log/xpanel /run/xpanel/lifecycle-api\n')
     expect(api).toContain('ProtectSystem=strict')
     expect(() => renderSystemdAgentUnit('/usr/bin/node', 'arbitrary' as never)).toThrow()

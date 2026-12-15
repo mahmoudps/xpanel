@@ -37,7 +37,7 @@ function render(options, plan, runtime, apiHeap = API_HEAP_ARGUMENTS[0], agentHe
       && Object.hasOwn(Object.getOwnPropertyDescriptor(options, key) ?? {}, 'value'))
     || !requiredKeys.every(key => ownKeys.includes(key))) fail('UNIT_OPTIONS_INVALID')
   const { nodePath, programRoot, lifecycleParticipants, runtime: optionRuntime } = options
-  const effectiveRuntime = runtime ?? optionRuntime ?? 'node'
+  const effectiveRuntime = runtime ?? optionRuntime ?? 'rust'
   if (effectiveRuntime !== 'node' && effectiveRuntime !== 'rust') fail('UNIT_OPTIONS_INVALID')
   if (!safeExecutable(nodePath)) fail('NODE_PATH_INVALID')
   if (programRoot !== '/opt/xpanel' && !releaseRoot(programRoot)
@@ -170,9 +170,9 @@ export const renderManagedUnits = options => render(options, false)
 
 /** Every unit image a supported release renders for these options, current first; validates images an installed release wrote. */
 export const renderInstalledManagedUnitImages = options => [
-  render(options, false, 'node', API_HEAP_ARGUMENTS[0], AGENT_HEAP_ARGUMENTS[0]),
-  render(options, false, 'node', API_HEAP_ARGUMENTS[1], AGENT_HEAP_ARGUMENTS[0]),
   render(options, false, 'rust'),
+  render(options, false, 'node', API_HEAP_ARGUMENTS[1], AGENT_HEAP_ARGUMENTS[0]),
+  render(options, false, 'node', API_HEAP_ARGUMENTS[0], AGENT_HEAP_ARGUMENTS[0]),
   ...API_HEAP_ARGUMENTS.slice(2).map(heap => render(options, false, 'node', heap, AGENT_HEAP_ARGUMENTS[0])),
   ...AGENT_HEAP_ARGUMENTS.slice(1).flatMap(agentHeap => API_HEAP_ARGUMENTS.map(apiHeap => render(options, false, 'node', apiHeap, agentHeap))),
 ]
