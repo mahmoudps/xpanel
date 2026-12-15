@@ -1,0 +1,748 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use xpanel_core::{
+    AccountStatus, ApacheMpm, DomainKind, Engine, FpmMode, Limit, PhpHandler, PlanCaps,
+    ResourceLimits, ShellAccess, SiteType,
+};
+use xpanel_state::{
+    ApacheWorkers, CronJobState, DnsRecord, DnsRecordType, DnsZoneState, FpmSettings, IpOwnerKind,
+    IpRole, Ipv6Range, MailIpConfig, MailOutboundMode, MailRoutingState, MutationOptions,
+    NewAccount, NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList,
+    NewPlan, NewServiceUser, NginxWorkers, PhpSettings, ResellerAclList, ServerIpEntry,
+    ServerSettings, ServiceUserServices, StateStore, CertificateSource,
+};
+
+static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+struct TempStateDir {
+    path: PathBuf,
+}
+
+impl TempStateDir {
+    fn new() -> Self {
+        loop {
+            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "xpanel-state-canonical-{}-{seq}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self { path },
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("failed to create temp dir {}: {e}", path.display()),
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempStateDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn default_php() -> PhpSettings {
+    PhpSettings {
+        version: "8.3".to_owned(),
+        handler: PhpHandler::Fpm,
+        fpm: FpmSettings {
+            mode: FpmMode::Ondemand,
+            max_children: 4,
+            start_servers: 1,
+            min_spare_servers: 1,
+            max_spare_servers: 2,
+            max_requests: 500,
+            process_idle_timeout_sec: 10,
+        },
+        ini: BTreeMap::new(),
+    }
+}
+
+fn default_plan_resources() -> ResourceLimits {
+    ResourceLimits {
+        disk_mb: Limit::Bounded(10_240),
+        bandwidth_mb_month: Limit::Bounded(102_400),
+        io_read_bps: Limit::Bounded(10 * 1024 * 1024),
+        io_write_bps: Limit::Bounded(10 * 1024 * 1024),
+        io_read_iops: Limit::Bounded(1000),
+        io_write_iops: Limit::Bounded(1000),
+        memory_mb: Limit::Bounded(1024),
+        max_processes: Limit::Bounded(64),
+        cpu_percent: Limit::Bounded(100),
+    }
+}
+
+fn default_plan_caps() -> PlanCaps {
+    PlanCaps {
+        addon_domains: Limit::Bounded(5),
+        alias_domains: Limit::Bounded(5),
+        subdomains: Limit::Bounded(10),
+        mailboxes: Limit::Bounded(20),
+        forwarders: Limit::Bounded(20),
+        mailing_lists: Limit::Bounded(5),
+        ftp_accounts: Limit::Bounded(5),
+        databases: Limit::Bounded(10),
+        php_workers: Limit::Bounded(8),
+    }
+}
+
+fn sample_server_settings() -> ServerSettings {
+    ServerSettings {
+        hostname: "panel.example.com".to_owned(),
+        nameservers: vec!["ns1.example.com".to_owned(), "ns2.example.com".to_owned()],
+        admin_email: "admin@example.com".to_owned(),
+        engine: Engine::Apache,
+        apache_mpm: ApacheMpm::Itk,
+        panel_port: 2083,
+        ssh_port: 22,
+        nginx: NginxWorkers {
+            worker_processes: serde_json::json!("auto"),
+            worker_connections: 1024,
+            worker_rlimit_nofile: 65_535,
+            multi_accept: true,
+            keepalive_timeout_sec: 65,
+        },
+        apache: ApacheWorkers {
+            start_servers: 2,
+            min_spare_servers: 2,
+            max_spare_servers: 5,
+            max_request_workers: 150,
+            max_connections_per_child: 1000,
+            server_limit: 150,
+        },
+        backend_port: 8080,
+        backend_tls_port: 8443,
+        default_site: None,
+        default_php_version: None,
+        php_function_exceptions: None,
+        web: None,
+        ftp: None,
+        ssh: None,
+        default_ttl: None,
+    }
+}
+
+fn sample_scram() -> String {
+    format!(
+        "SCRAM-SHA-256$4096:{}${}:{}",
+        "AAAAAAAAAAAAAAAAAAAAAA==",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    )
+}
+
+#[test]
+fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+
+    store
+        .save_server_settings(&sample_server_settings(), None, &opts)
+        .expect("save server settings");
+    assert!(tmp.path().join("server.json").is_file());
+
+    let ip_entry = ServerIpEntry {
+        id: "11111111-1111-4111-8111-111111111111".to_owned(),
+        address: "192.0.2.10".to_owned(),
+        version: 4,
+        prefix_length: 24,
+        interface_name: "eth0".to_owned(),
+        role: IpRole::Shared,
+        owner_kind: IpOwnerKind::Root,
+        owner_id: None,
+        ptr_hostname: Some("panel.example.com".to_owned()),
+        is_primary: true,
+        notes: "primary".to_owned(),
+        reserved: None,
+        public_address: None,
+        releasing: None,
+    };
+    store
+        .save_ip_pool(&[ip_entry], &opts)
+        .expect("save ip pool");
+    let raw_pool: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmp.path().join("ip-pool.json")).expect("read ip-pool.json"),
+    )
+    .expect("parse ip-pool.json");
+    assert!(raw_pool.is_array(), "ip-pool.json must be a JSON array");
+
+    let range = Ipv6Range {
+        id: "22222222-2222-4222-8222-222222222222".to_owned(),
+        cidr: "2001:db8:1::/48".to_owned(),
+        owner_kind: IpOwnerKind::Root,
+        owner_id: None,
+        notes: "v6".to_owned(),
+    };
+    store
+        .save_ipv6_ranges(&[range], &opts)
+        .expect("save ip ranges");
+    assert!(!tmp.path().join("ipv6-ranges.json").exists());
+    let raw_ranges: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmp.path().join("ip-ranges.json")).expect("read ip-ranges.json"),
+    )
+    .expect("parse ip-ranges.json");
+    assert!(raw_ranges.is_array(), "ip-ranges.json must be a JSON array");
+
+    let mail_ip = MailIpConfig {
+        mode: MailOutboundMode::ServerDefault,
+        default_ipv4: Some("192.0.2.10".to_owned()),
+        default_ipv6: None,
+        default_helo: Some("mail.example.com".to_owned()),
+        domain_overrides: Vec::new(),
+    };
+    store
+        .save_mail_ip_config(&mail_ip, &opts)
+        .expect("save mail-ips.json");
+    assert!(tmp.path().join("mail-ips.json").is_file());
+    assert!(!tmp.path().join("mail-ip-config.json").exists());
+
+    let acl = ResellerAclList {
+        name: "standard".to_owned(),
+        acl: vec!["create-account".to_owned(), "list-accounts".to_owned()],
+    };
+    store
+        .upsert_reseller_acl_list(&acl, &opts)
+        .expect("save acl list");
+    assert!(tmp.path().join("acl-lists/standard.json").is_file());
+    assert!(!tmp.path().join("reseller-acls").exists());
+
+    let fl = store
+        .create_feature_list(
+            &NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            &opts,
+        )
+        .expect("create feature list");
+    let plan = store
+        .create_plan(
+            &NewPlan {
+                name: "starter".to_owned(),
+                owner_id: None,
+                feature_list_id: fl.id.clone(),
+                resources: default_plan_resources(),
+                caps: default_plan_caps(),
+                dedicated_ip: false,
+                shell: ShellAccess::None,
+                default_mailbox_quota_mb: Limit::Bounded(1024),
+                enforce_bandwidth: None,
+                updated_at: None,
+                updated_by: None,
+            },
+            &opts,
+        )
+        .expect("create plan");
+
+    let (acc, primary) = store
+        .create_account(
+            &NewAccount {
+                username: "alice".to_owned(),
+                primary_domain: "alice.example.com".to_owned(),
+                plan_id: plan.id.clone(),
+                owner_id: None,
+                contact_email: "alice@example.com".to_owned(),
+                ipv4: None,
+                ipv6: None,
+                extra_ips: None,
+                shell: ShellAccess::None,
+                home_base: None,
+                php: default_php(),
+            },
+            &opts,
+        )
+        .expect("create account");
+    assert!(tmp.path().join("accounts/alice/account.json").is_file());
+    assert!(
+        tmp.path()
+            .join("accounts/alice/domains/alice.example.com.json")
+            .is_file()
+    );
+    assert!(!tmp.path().join("domains").exists());
+
+    let addon = store
+        .create_domain(
+            &NewDomain {
+                account_id: acc.id.clone(),
+                name: "addon.example.com".to_owned(),
+                kind: DomainKind::Addon,
+                parent_id: None,
+                doc_root: "/home/alice/addon.example.com".to_owned(),
+                site_type: SiteType::Php,
+                upstream: None,
+                redirect: None,
+                php: default_php(),
+                wildcard: false,
+                certificate_id: None,
+                suspended: false,
+                expires_at: None,
+                path_quota_mb: Limit::Unlimited,
+                index_files: None,
+                ipv4: None,
+                ipv6: None,
+                proxy: None,
+                force_https: None,
+                site: None,
+            },
+            &opts,
+        )
+        .expect("create addon domain");
+    assert!(
+        tmp.path()
+            .join("accounts/alice/domains/addon.example.com.json")
+            .is_file()
+    );
+
+    store
+        .upsert_domain_custom_config(
+            &NewDomainCustomConfig {
+                domain_id: primary.id.clone(),
+                account_id: Some(acc.id.clone()),
+                domain_name: Some(primary.name.clone()),
+                nginx_include: "# custom".to_owned(),
+                apache_include: String::new(),
+                user_ini: BTreeMap::new(),
+                custom_headers: BTreeMap::new(),
+                cache_bypass_paths: Vec::new(),
+                updated_by: Some("user".to_owned()),
+                updated_at: None,
+            },
+            &opts,
+        )
+        .expect("upsert userdata");
+    assert!(
+        tmp.path()
+            .join(format!("accounts/alice/userdata/{}.json", primary.id))
+            .is_file()
+    );
+    assert!(!tmp.path().join("userdata").exists());
+
+    let su = store
+        .create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: acc.id.clone(),
+                login: "info@alice.example.com".to_owned(),
+                password_hash: "{ARGON2ID}$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHQ$hashvalue"
+                    .to_owned(),
+                services: ServiceUserServices {
+                    email: true,
+                    ftp: false,
+                    webdisk: false,
+                },
+                mailbox_quota_mb: Limit::Bounded(256),
+                ftp_dir: String::new(),
+                webdisk_read_only: None,
+            },
+            &opts,
+        )
+        .expect("create service user");
+    assert!(
+        tmp.path()
+            .join(format!("accounts/alice/users/{}.json", su.id))
+            .is_file()
+    );
+    assert!(!tmp.path().join("service-users").exists());
+
+    let db = store
+        .create_database(&acc.id, "alice_app", &opts)
+        .expect("create mariadb database");
+    assert!(
+        tmp.path()
+            .join("accounts/alice/databases/alice_app.json")
+            .is_file()
+    );
+    assert!(!tmp.path().join("databases").exists());
+
+    let dbu = store
+        .create_database_user(
+            &NewDatabaseUser {
+                account_id: acc.id.clone(),
+                name: "alice_usr".to_owned(),
+                auth_string: "*AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+                auth_plugin: None,
+                initial_grant: Some(xpanel_state::DatabaseGrant {
+                    database_id: db.id.clone(),
+                    privileges: vec!["SELECT".to_owned()],
+                }),
+            },
+            &opts,
+        )
+        .expect("create db user");
+    assert!(
+        tmp.path()
+            .join("accounts/alice/db-users/alice_usr.json")
+            .is_file()
+    );
+    assert!(!tmp.path().join("database-users").exists());
+
+    let pgu = store
+        .create_postgresql_user(&acc.id, "alice_pg", &sample_scram(), &opts)
+        .expect("create pg user");
+    assert!(
+        tmp.path()
+            .join("accounts/alice/postgresql/users/alice_pg.json")
+            .is_file()
+    );
+    let pgdb = store
+        .create_postgresql_database(&acc.id, "alice_pgdb", Some(&pgu.name), &opts)
+        .expect("create pg db");
+    assert!(
+        tmp.path()
+            .join("accounts/alice/postgresql/databases/alice_pgdb.json")
+            .is_file()
+    );
+    assert!(!tmp.path().join("postgresql").exists());
+
+    let cj1 = store
+        .create_cron_job(
+            &acc.id,
+            "0 * * * *",
+            "/usr/bin/true",
+            "hourly",
+            true,
+            Some(60),
+            &opts,
+        )
+        .expect("create cron job 1");
+    let cj2 = store
+        .create_cron_job(
+            &acc.id,
+            "0 0 * * *",
+            "/usr/bin/false",
+            "daily",
+            true,
+            None,
+            &opts,
+        )
+        .expect("create cron job 2");
+    assert!(tmp.path().join("accounts/alice/cron.json").is_file());
+    assert!(!tmp.path().join("cron").exists());
+    let raw_cron: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmp.path().join("accounts/alice/cron.json")).expect("read cron.json"),
+    )
+    .expect("parse cron.json");
+    assert_eq!(raw_cron.as_array().map(Vec::len), Some(2));
+
+    store
+        .update_cron_job(
+            &cj1.id,
+            None,
+            None,
+            Some("updated".to_owned()),
+            Some(false),
+            None,
+            &opts,
+        )
+        .expect("update cron job");
+    assert_eq!(
+        store.get_cron_job(&cj1.id).unwrap().unwrap().comment,
+        "updated"
+    );
+    store.delete_cron_job(&cj2.id, &opts).expect("delete cron job");
+    assert_eq!(store.list_cron_jobs(Some(&acc.id)).unwrap().len(), 1);
+
+    let routing = MailRoutingState {
+        forwarders: vec![serde_json::json!({ "source": "a@alice.example.com", "dest": "b@alice.example.com" })],
+        domain_forwarders: Vec::new(),
+        default_addresses: Vec::new(),
+        filters: Vec::new(),
+        vacations: vec![serde_json::json!({ "mailbox": "info@alice.example.com", "enabled": true })],
+        autoresponders: None,
+    };
+    store
+        .save_mail_routing(&routing, &opts)
+        .expect("save mail routing");
+    assert!(
+        tmp.path()
+            .join("extended/webmail/vacation/info%40alice.example.com.json")
+            .is_file()
+    );
+    assert!(!tmp.path().join("extended/mail/vacations.json").exists());
+
+    // Snapshot generation 1
+    let gen1 = store.snapshot_generation_u64(1).expect("snapshot gen 1");
+    assert_eq!(gen1.accounts.len(), 1);
+    assert_eq!(gen1.domains.len(), 2);
+    assert_eq!(gen1.service_users.len(), 1);
+    assert_eq!(gen1.databases.len(), 1);
+    assert_eq!(gen1.database_users.len(), 1);
+    assert_eq!(gen1.postgresql_databases.as_ref().map(Vec::len), Some(1));
+    assert_eq!(gen1.postgresql_users.as_ref().map(Vec::len), Some(1));
+    assert_eq!(gen1.cron_jobs.len(), 1);
+
+    // Mutate state: add a second account + owned cert/zone, then delete first account
+    let _cert = store
+        .upsert_certificate(
+            &NewCertificate {
+                id: None,
+                account_id: Some(acc.id.clone()),
+                names: vec!["alice.example.com".to_owned()],
+                source: CertificateSource::SelfSigned,
+                challenge: None,
+                not_before: None,
+                not_after: "2030-01-01T00:00:00.000Z".to_owned(),
+                auto_renew: false,
+                cert_path: "/etc/ssl/alice.crt".to_owned(),
+                key_path: "/etc/ssl/alice.key".to_owned(),
+                chain_path: None,
+                fingerprint_sha256: None,
+            },
+            &opts,
+        )
+        .expect("upsert cert");
+    store
+        .upsert_zone(
+            &DnsZoneState {
+                id: "33333333-3333-4333-8333-333333333333".to_owned(),
+                account_id: Some(acc.id.clone()),
+                name: "alice.example.com".to_owned(),
+                serial: 1,
+                records: vec![DnsRecord {
+                    id: "44444444-4444-4444-8444-444444444444".to_owned(),
+                    zone: "alice.example.com".to_owned(),
+                    name: "@".to_owned(),
+                    r#type: DnsRecordType::A,
+                    ttl: 3600,
+                    content: "192.0.2.10".to_owned(),
+                    priority: None,
+                }],
+                replica: None,
+            },
+            &opts,
+        )
+        .expect("upsert zone");
+
+    let (bob, _) = store
+        .create_account(
+            &NewAccount {
+                username: "bob".to_owned(),
+                primary_domain: "bob.example.com".to_owned(),
+                plan_id: plan.id.clone(),
+                owner_id: None,
+                contact_email: "bob@example.com".to_owned(),
+                ipv4: None,
+                ipv6: None,
+                extra_ips: None,
+                shell: ShellAccess::None,
+                home_base: None,
+                php: default_php(),
+            },
+            &opts,
+        )
+        .expect("create bob");
+    assert!(tmp.path().join("accounts/bob/account.json").is_file());
+
+    // Delete alice and verify directory + owned cert/zone removed cleanly
+    store.delete_account(&acc.id, &opts).expect("delete alice");
+    assert!(!tmp.path().join("accounts/alice").exists());
+    assert!(store.list_zones(Some(&acc.id)).unwrap().is_empty());
+    assert!(store.list_certificates(Some(&acc.id)).unwrap().is_empty());
+
+    // Delete individual resources on remaining tests via rollback to gen 1
+    store
+        .rollback_generation_u64(1, &opts)
+        .expect("rollback to gen 1");
+    assert!(tmp.path().join("accounts/alice/account.json").is_file());
+    assert!(
+        tmp.path()
+            .join("accounts/alice/domains/addon.example.com.json")
+            .is_file()
+    );
+    assert!(
+        tmp.path()
+            .join("accounts/alice/databases/alice_app.json")
+            .is_file()
+    );
+    assert!(
+        tmp.path()
+            .join("accounts/alice/db-users/alice_usr.json")
+            .is_file()
+    );
+    assert!(
+        tmp.path()
+            .join("accounts/alice/postgresql/users/alice_pg.json")
+            .is_file()
+    );
+    assert!(
+        tmp.path()
+            .join("accounts/alice/postgresql/databases/alice_pgdb.json")
+            .is_file()
+    );
+    assert!(tmp.path().join("accounts/alice/cron.json").is_file());
+    assert!(!tmp.path().join("accounts/bob").exists());
+    let snap_after = store.read_snapshot().expect("read snapshot after rollback");
+    assert_eq!(snap_after.checksum, gen1.checksum);
+    assert_eq!(snap_after.accounts.len(), 1);
+    assert_eq!(snap_after.accounts[0].id, acc.id);
+    assert!(store.get_account_by_id(&bob.id).unwrap().is_none());
+    let _ = (addon, db, dbu, pgdb);
+}
+
+#[test]
+fn accounts_dir_ignores_non_dirs_and_enforces_username_match() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+
+    let fl = store
+        .create_feature_list(
+            &NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            &opts,
+        )
+        .expect("create fl");
+    let plan = store
+        .create_plan(
+            &NewPlan {
+                name: "basic".to_owned(),
+                owner_id: None,
+                feature_list_id: fl.id.clone(),
+                resources: default_plan_resources(),
+                caps: default_plan_caps(),
+                dedicated_ip: false,
+                shell: ShellAccess::None,
+                default_mailbox_quota_mb: Limit::Bounded(1024),
+                enforce_bandwidth: None,
+                updated_at: None,
+                updated_by: None,
+            },
+            &opts,
+        )
+        .expect("create plan");
+    let (acc, _) = store
+        .create_account(
+            &NewAccount {
+                username: "charlie".to_owned(),
+                primary_domain: "charlie.example.com".to_owned(),
+                plan_id: plan.id.clone(),
+                owner_id: None,
+                contact_email: "charlie@example.com".to_owned(),
+                ipv4: None,
+                ipv6: None,
+                extra_ips: None,
+                shell: ShellAccess::None,
+                home_base: None,
+                php: default_php(),
+            },
+            &opts,
+        )
+        .expect("create account");
+
+    // Stray file and .lock directory inside accounts/ must be ignored
+    fs::write(tmp.path().join("accounts/stray.json"), "{}").expect("write stray");
+    fs::create_dir_all(tmp.path().join("accounts/.lock")).expect("create .lock");
+    fs::write(tmp.path().join("accounts/.lock/owner.json"), "{}").expect("write .lock/owner");
+    let listed = store.list_stored_accounts(None).expect("list accounts");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].status, AccountStatus::Active);
+
+    // Mismatched directory name vs account.username must fail validation
+    let bad_dir = tmp.path().join("accounts/wrongname");
+    fs::create_dir_all(&bad_dir).expect("create bad dir");
+    fs::write(
+        bad_dir.join("account.json"),
+        serde_json::to_string_pretty(&acc).unwrap(),
+    )
+    .expect("write mismatched account");
+    let err = store.list_stored_accounts(None).unwrap_err();
+    assert!(err.to_string().contains("does not match"));
+}
+
+#[test]
+fn reads_stage_json_shapes_directly() {
+    let tmp = TempStateDir::new();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("feature-lists")).unwrap();
+    fs::create_dir_all(root.join("plans")).unwrap();
+    fs::create_dir_all(root.join("accounts/stageuser/domains")).unwrap();
+
+    fs::write(
+        root.join("server.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "settings": sample_server_settings(),
+            "setupCompletedAt": "2026-12-01T00:00:00.000Z",
+            "updatedAt": "2026-12-01T00:00:00.000Z"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("uid-allocator.json"),
+        r#"{"nextUid":20001,"allocated":[{"uid":20000,"username":"stageuser","allocatedAt":"2026-12-01T00:00:00.000Z"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ip-pool.json"),
+        r#"[{"id":"11111111-1111-4111-8111-111111111111","address":"192.0.2.20","version":4,"prefixLength":24,"interfaceName":"eth0","role":"shared","ownerKind":"root","ownerId":null,"ptrHostname":null,"isPrimary":true,"notes":""}]"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("feature-lists/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json"),
+        r#"{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","name":"default","ownerId":null,"disabled":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("plans/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "name": "starter",
+            "ownerId": null,
+            "featureListId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "resources": default_plan_resources(),
+            "caps": default_plan_caps(),
+            "dedicatedIp": false,
+            "shell": "none",
+            "defaultMailboxQuotaMb": 1024
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("accounts/stageuser/account.json"),
+        r#"{"id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","username":"stageuser","uid":20000,"gid":20000,"home":"/home/stageuser","primaryDomain":"stage.example.com","planId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","ownerId":null,"status":"active","suspendReason":null,"suspendedAt":null,"contactEmail":"stage@example.com","ipv4":"192.0.2.20","shell":"none","createdAt":"2026-12-01T00:00:00.000Z"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("accounts/stageuser/domains/stage.example.com.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            "accountId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "name": "stage.example.com",
+            "kind": "primary",
+            "parentId": null,
+            "docRoot": "/home/stageuser/public_html",
+            "siteType": "php",
+            "upstream": null,
+            "redirect": null,
+            "php": default_php(),
+            "wildcard": false,
+            "certificateId": null,
+            "suspended": false,
+            "expiresAt": null,
+            "pathQuotaMb": "unlimited"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let store = StateStore::from_root(root);
+    let snap = store.read_snapshot().expect("read stage snapshot");
+    assert_eq!(snap.accounts.len(), 1);
+    assert_eq!(snap.accounts[0].username, "stageuser");
+    assert_eq!(snap.domains.len(), 1);
+    assert_eq!(snap.ip_pool.as_ref().map(Vec::len), Some(1));
+    assert_eq!(snap.uid_allocator.next_uid, 20_001);
+}

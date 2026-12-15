@@ -16,15 +16,16 @@ use xpanel_core::{
 
 use crate::atomic::{
     atomic_remove, atomic_write_bytes, confined_state_path, ensure_state_dir, list_json_files,
-    now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists, sha256_hex,
+    list_subdirs, now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
+    sha256_hex,
 };
 use crate::extended::ExtendedFeaturesStore;
 use crate::generation::{
-    compute_generation_desired_state, detect_config_drift, parse_generation_id,
-    read_applied_generation, read_drift_report, read_generation_manifest,
-    read_generation_snapshot, read_validated_generation_snapshot, record_applied_generation,
-    restore_snapshot_with_lock, save_drift_report, save_generation_manifest,
-    save_generation_snapshot, list_generation_ids,
+    compute_generation_desired_state, detect_config_drift, encode_uri_component,
+    list_generation_ids, parse_generation_id, read_applied_generation, read_drift_report,
+    read_generation_manifest, read_generation_snapshot, read_validated_generation_snapshot,
+    record_applied_generation, restore_snapshot_with_lock, save_drift_report,
+    save_generation_manifest, save_generation_snapshot,
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
 use crate::types::{
@@ -32,18 +33,18 @@ use crate::types::{
     ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant, DatabaseUser,
     DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainPatch,
     ExternalAuthFile, FeatureList, FeatureListPatch, FirewallRule, GenerationDesiredState,
-    GenerationManifest, IpOwnerKind, IpPoolState, IpReleasingHold, IpRole, Ipv6Range,
-    Ipv6RangesState, MailDomainSummary, MailIpConfig, MailRoutingState, NewAccount,
-    NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan,
-    NewReseller, NewServiceUser, PanelBrandingFields, PanelBrandingRecord, PanelBrandingView,
-    PanelGatePolicy, PanelSettingsFields, PanelSettingsRecord, PanelSettingsView,
-    PanelTemporaryLogins, Plan, PlanPatch, PostgresqlUser, PrefixList, Reseller, ResellerAclList,
-    ResellerPatch, ResellerUsage, SecCompilerAccessPolicy, SecDnsClusterConfig,
-    SecFloodPolicy, SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry,
-    ServerSettings, ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord,
-    SignInPolicyView, StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser,
-    StoredFirewallState, StoredPostgresqlUser, StoredReseller, StoredResellerOversell,
-    StoredServerSettings, StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState,
+    GenerationManifest, IpOwnerKind, IpReleasingHold, IpRole, Ipv6Range, MailDomainSummary,
+    MailIpConfig, MailRoutingState, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
+    NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser,
+    PanelBrandingFields, PanelBrandingRecord, PanelBrandingView, PanelGatePolicy,
+    PanelSettingsFields, PanelSettingsRecord, PanelSettingsView, PanelTemporaryLogins, Plan,
+    PlanPatch, PostgresqlUser, PrefixList, Reseller, ResellerAclList, ResellerPatch,
+    ResellerUsage, SecCompilerAccessPolicy, SecDnsClusterConfig, SecFloodPolicy,
+    SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
+    ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord, SignInPolicyView,
+    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
+    StoredPostgresqlUser, StoredReseller, StoredResellerOversell, StoredServerSettings,
+    StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState,
 };
 use crate::validate::{
     MIN_ACCOUNT_UID, MAX_ACCOUNT_UID, assert_abs_path, assert_cap_available, assert_db_auth,
@@ -102,6 +103,55 @@ fn safe_rel_segment(raw: &str, field: &str) -> Result<String> {
         return Err(validation(format!("invalid {field}: \"{raw}\"")));
     }
     Ok(raw.to_owned())
+}
+
+fn collect_rel_files_in_dir(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to list directory {}: {e}", dir.display()),
+            ));
+        }
+    };
+    for item in entries {
+        let entry = item.map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed reading directory entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let ft = entry.file_type().map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to stat entry in {}: {e}", dir.display()),
+            )
+        })?;
+        if ft.is_symlink() {
+            return Err(validation(format!(
+                "state directory contains symbolic link {}",
+                entry.path().display()
+            )));
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_rel_files_in_dir(root, &path, out)?;
+        } else if ft.is_file()
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -385,31 +435,19 @@ impl StateStore {
         let server = self.get_server_settings()?;
         let firewall = self.get_firewall_state()?;
         let uid_allocator = self.get_uid_allocator()?;
-        let mut feature_lists = self.list_feature_lists(None)?;
-        feature_lists.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut plans = self.list_plans(None)?;
-        plans.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut resellers = self.list_stored_resellers()?;
-        resellers.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut accounts = self.list_stored_accounts(None)?;
-        accounts.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut domains = self.list_domains(None)?;
-        domains.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut service_users = self.list_stored_service_users(None)?;
-        service_users.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut databases = self.list_databases(None)?;
-        databases.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut database_users = self.list_stored_database_users(None)?;
-        database_users.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut certificates = self.list_certificates(None)?;
-        certificates.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut zones = self.list_zones(None)?;
-        zones.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut cron_jobs = self.list_cron_jobs(None)?;
-        cron_jobs.sort_by(|a, b| a.id.cmp(&b.id));
+        let feature_lists = self.list_feature_lists(None)?;
+        let plans = self.list_plans(None)?;
+        let resellers = self.list_stored_resellers()?;
+        let accounts = self.list_stored_accounts(None)?;
+        let domains = self.list_domains(None)?;
+        let service_users = self.list_stored_service_users(None)?;
+        let databases = self.list_databases(None)?;
+        let database_users = self.list_stored_database_users(None)?;
+        let certificates = self.list_certificates(None)?;
+        let zones = self.list_zones(None)?;
+        let cron_jobs = self.list_cron_jobs(None)?;
 
-        let mut custom_cfgs = self.list_domain_custom_configs(None)?;
-        custom_cfgs.sort_by(|a, b| a.domain_id.cmp(&b.domain_id));
+        let custom_cfgs = self.list_domain_custom_configs(None)?;
         let domain_custom_configs = if custom_cfgs.is_empty() {
             None
         } else {
@@ -424,15 +462,12 @@ impl StateStore {
         } else {
             Some(ranges)
         };
-        let mut acls = self.list_reseller_acl_lists()?;
-        acls.sort_by(|a, b| a.name.cmp(&b.name));
+        let acls = self.list_reseller_acl_lists()?;
         let acl_lists = if acls.is_empty() { None } else { Some(acls) };
         let mail_ip_config = self.get_mail_ip_config()?;
         let mail_routing = self.get_mail_routing()?;
-        let mut pg_dbs = self.list_postgresql_databases(None)?;
-        pg_dbs.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut pg_users = self.list_stored_postgresql_users(None)?;
-        pg_users.sort_by(|a, b| a.id.cmp(&b.id));
+        let pg_dbs = self.list_postgresql_databases(None)?;
+        let pg_users = self.list_stored_postgresql_users(None)?;
         let postgresql_databases = if pg_dbs.is_empty() && pg_users.is_empty() {
             None
         } else {
@@ -1191,10 +1226,21 @@ impl StateStore {
     }
 
     pub fn list_reseller_acl_lists(&self) -> Result<Vec<ResellerAclList>> {
-        let raw: Vec<ResellerAclList> = self.read_collection("reseller-acls")?;
-        let mut out = Vec::with_capacity(raw.len());
-        for item in raw {
-            out.push(validate_reseller_acl_list(&item)?);
+        let dir = self.path_for("acl-lists")?;
+        let files = list_json_files(&dir)?;
+        let mut out = Vec::with_capacity(files.len());
+        for path in files {
+            let Some(item) = read_json_if_exists::<ResellerAclList>(&path)? else {
+                continue;
+            };
+            let valid = validate_reseller_acl_list(&item)?;
+            let expected_name = format!("{}.json", valid.name);
+            if path.file_name().and_then(|s| s.to_str()) != Some(expected_name.as_str()) {
+                return Err(validation(format!(
+                    "ACL list file must be named {expected_name}"
+                )));
+            }
+            out.push(valid);
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -1203,7 +1249,7 @@ impl StateStore {
     pub fn get_reseller_acl_list(&self, name: &str) -> Result<Option<ResellerAclList>> {
         let seg = safe_rel_segment(name, "ACL list name")?;
         let Some(raw) =
-            self.read_json::<ResellerAclList>(&format!("reseller-acls/{seg}.json"))?
+            self.read_json::<ResellerAclList>(&format!("acl-lists/{seg}.json"))?
         else {
             return Ok(None);
         };
@@ -1216,7 +1262,7 @@ impl StateStore {
         opts: &MutationOptions,
     ) -> Result<ResellerAclList> {
         let valid = validate_reseller_acl_list(list)?;
-        let rel = format!("reseller-acls/{}.json", valid.name);
+        let rel = format!("acl-lists/{}.json", valid.name);
         let (res, _) = self.run_locked_mutation("upsert-reseller-acl-list", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1233,7 +1279,7 @@ impl StateStore {
 
     pub fn delete_reseller_acl_list(&self, name: &str, opts: &MutationOptions) -> Result<()> {
         let seg = safe_rel_segment(name, "ACL list name")?;
-        let rel = format!("reseller-acls/{seg}.json");
+        let rel = format!("acl-lists/{seg}.json");
         self.run_locked_mutation_value("delete-reseller-acl-list", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-reseller-acl-list", &rel)
         })?;
@@ -1284,10 +1330,21 @@ impl StateStore {
         &self,
         filter: Option<&AccountFilter>,
     ) -> Result<Vec<StoredAccount>> {
-        let raw: Vec<StoredAccount> = self.read_collection("accounts")?;
+        let accounts_dir = self.path_for("accounts")?;
+        let subdirs = list_subdirs(&accounts_dir)?;
         let mut out = Vec::new();
-        for item in raw {
+        for dir_name in subdirs {
+            let rel = format!("accounts/{dir_name}/account.json");
+            let Some(item) = self.read_json::<StoredAccount>(&rel)? else {
+                continue;
+            };
             let valid = validate_account_file(&item)?;
+            if valid.username != dir_name {
+                return Err(validation(format!(
+                    "account directory \"{dir_name}\" does not match account.username \"{}\"",
+                    valid.username
+                )));
+            }
             if let Some(f) = filter {
                 if let Some(owner_filter) = &f.owner_id
                     && valid.owner_id != *owner_filter
@@ -1313,19 +1370,26 @@ impl StateStore {
 
     pub fn get_account(&self, username: &str) -> Result<Option<StoredAccount>> {
         let clean = validate_username(username)?;
-        Ok(self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .find(|a| a.username == clean))
+        let rel = format!("accounts/{clean}/account.json");
+        let Some(raw) = self.read_json::<StoredAccount>(&rel)? else {
+            return Ok(None);
+        };
+        let valid = validate_account_file(&raw)?;
+        if valid.username != clean {
+            return Err(validation(format!(
+                "account directory \"{clean}\" does not match account.username \"{}\"",
+                valid.username
+            )));
+        }
+        Ok(Some(valid))
     }
 
     pub fn get_account_by_id(&self, id: &str) -> Result<Option<StoredAccount>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) = self.read_json::<StoredAccount>(&format!("accounts/{valid_id}.json"))?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(validate_account_file(&raw)?))
+        Ok(self
+            .list_stored_accounts(None)?
+            .into_iter()
+            .find(|a| a.id == valid_id))
     }
 
     pub fn create_account(
@@ -1469,11 +1533,12 @@ impl StateStore {
         )?;
 
         let uid_existed = self.path_for("uid-allocator.json")?.exists();
-        let acc_rel = format!("accounts/{}.json", account.id);
-        let dom_rel = format!("domains/{}.json", domain.id);
+        let acc_dir_rel = format!("accounts/{}", account.username);
+        let acc_rel = format!("accounts/{}/account.json", account.username);
+        let dom_rel = format!("accounts/{}/domains/{}.json", account.username, domain.name);
 
         self.run_locked_mutation_value("create-account", opts, |lease| {
-            let mut created = vec![acc_rel.clone(), dom_rel.clone()];
+            let mut created = vec![acc_dir_rel.clone()];
             let mut backup = Vec::new();
             if uid_existed {
                 backup.push("uid-allocator.json".to_owned());
@@ -1488,8 +1553,8 @@ impl StateStore {
             let dom_path = self.path_for(&dom_rel)?;
             if let Err(err) = lease
                 .write_state_json(&uid_path, &next_uid_state, 0o600)
-                .and_then(|()| lease.write_state_json(&acc_path, &account, 0o600))
                 .and_then(|()| lease.write_state_json(&dom_path, &domain, 0o600))
+                .and_then(|()| lease.write_state_json(&acc_path, &account, 0o600))
             {
                 let _ = lease.rollback_intent();
                 return Err(err);
@@ -1516,7 +1581,7 @@ impl StateStore {
             current.shell = shell;
         }
         let valid = validate_account_file(&current)?;
-        let rel = format!("accounts/{}.json", valid.id);
+        let rel = format!("accounts/{}/account.json", valid.username);
         self.run_locked_mutation_value("update-account", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1546,7 +1611,7 @@ impl StateStore {
         current.suspend_reason = Some(assert_line(reason, 512, "suspendReason", false)?);
         current.suspended_at = Some(now_iso_utc());
         let valid = validate_account_file(&current)?;
-        let rel = format!("accounts/{}.json", valid.id);
+        let rel = format!("accounts/{}/account.json", valid.username);
         self.run_locked_mutation_value("suspend-account", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1568,7 +1633,7 @@ impl StateStore {
         current.suspend_reason = None;
         current.suspended_at = None;
         let valid = validate_account_file(&current)?;
-        let rel = format!("accounts/{}.json", valid.id);
+        let rel = format!("accounts/{}/account.json", valid.username);
         self.run_locked_mutation_value("unsuspend-account", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1588,42 +1653,27 @@ impl StateStore {
             .get_account_by_id(&valid_id)?
             .ok_or_else(|| not_found(format!("account {valid_id} not found")))?;
 
-        let mut backup = vec![format!("accounts/{}.json", acc.id)];
-        for d in self.list_domains(Some(&acc.id))? {
-            backup.push(format!("domains/{}.json", d.id));
-        }
-        for c in self.list_domain_custom_configs(Some(&acc.id))? {
-            backup.push(format!("userdata/{}.json", c.domain_id));
-        }
-        for u in self.list_stored_service_users(Some(&acc.id))? {
-            backup.push(format!("service-users/{}.json", u.id));
-        }
-        for db in self.list_databases(Some(&acc.id))? {
-            backup.push(format!("databases/{}.json", db.id));
-        }
-        for du in self.list_stored_database_users(Some(&acc.id))? {
-            backup.push(format!("database-users/{}.json", du.id));
-        }
-        for pgdb in self.list_postgresql_databases(Some(&acc.id))? {
-            backup.push(format!("postgresql/databases/{}.json", pgdb.id));
-        }
-        for pgu in self.list_stored_postgresql_users(Some(&acc.id))? {
-            backup.push(format!("postgresql/users/{}.json", pgu.id));
-        }
+        let acc_dir_rel = format!("accounts/{}", acc.username);
+        let acc_dir = self.path_for(&acc_dir_rel)?;
+        let mut backup = Vec::new();
+        collect_rel_files_in_dir(&self.config.root, &acc_dir, &mut backup)?;
+
+        let mut external_removals = Vec::new();
         for cert in self.list_certificates(Some(&acc.id))? {
-            backup.push(format!("certificates/{}.json", cert.id));
+            let rel = format!("certificates/{}.json", cert.id);
+            backup.push(rel.clone());
+            external_removals.push(rel);
         }
         for z in self.list_zones(Some(&acc.id))? {
-            backup.push(format!("zones/{}.json", z.name));
-        }
-        for cj in self.list_cron_jobs(Some(&acc.id))? {
-            backup.push(format!("cron/{}.json", cj.id));
+            let rel = format!("zones/{}.json", z.name);
+            backup.push(rel.clone());
+            external_removals.push(rel);
         }
 
         self.run_locked_mutation_value("delete-account", opts, |lease| {
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("delete-account", Vec::new(), &backup_refs)?;
-            for rel in &backup {
+            for rel in &external_removals {
                 let target = self.path_for(rel)?;
                 if target.exists()
                     && let Err(err) = lease.remove_state_path(&target)
@@ -1631,6 +1681,12 @@ impl StateStore {
                     let _ = lease.rollback_intent();
                     return Err(err);
                 }
+            }
+            if acc_dir.exists()
+                && let Err(err) = lease.remove_state_path(&acc_dir)
+            {
+                let _ = lease.rollback_intent();
+                return Err(err);
             }
             Ok(())
         })?;
@@ -1642,11 +1698,7 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn list_domains(&self, account_id: Option<&str>) -> Result<Vec<Domain>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
+        let accounts = self.list_stored_accounts(None)?;
         let plans_by_id: BTreeMap<Id, Plan> = self
             .list_plans(None)?
             .into_iter()
@@ -1655,25 +1707,22 @@ impl StateStore {
         let server = self.get_server_settings()?;
         let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
 
-        let raw: Vec<Domain> = self.read_collection("domains")?;
         let mut out = Vec::new();
-        for d in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && d.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id.get(&d.account_id).ok_or_else(|| {
-                conflict(format!(
-                    "domain {} references missing account {}",
-                    d.id, d.account_id
-                ))
-            })?;
             let plan = plans_by_id.get(&acc.plan_id).ok_or_else(|| {
                 conflict(format!("account {} references missing plan", acc.id))
             })?;
             let eff = effective_plan(plan, acc);
-            out.push(validate_domain_file(&d, acc, &eff, &reserved)?);
+            let raw: Vec<Domain> =
+                self.read_collection(&format!("accounts/{}/domains", acc.username))?;
+            for d in raw {
+                out.push(validate_domain_file(&d, acc, &eff, &reserved)?);
+            }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -1781,7 +1830,7 @@ impl StateStore {
             &eff,
             &reserved,
         )?;
-        let rel = format!("domains/{}.json", valid.id);
+        let rel = format!("accounts/{}/domains/{}.json", acc.username, valid.name);
         self.run_locked_mutation_value("create-domain", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1864,7 +1913,7 @@ impl StateStore {
         }
 
         let valid = validate_domain_file(&current, &acc, &eff, &reserved)?;
-        let rel = format!("domains/{}.json", valid.id);
+        let rel = format!("accounts/{}/domains/{}.json", acc.username, valid.name);
         self.run_locked_mutation_value("update-domain", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1886,6 +1935,9 @@ impl StateStore {
         if dom.kind == DomainKind::Primary {
             return Err(conflict("cannot delete an account's primary domain"));
         }
+        let acc = self
+            .get_account_by_id(&dom.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
         let all_domains = self.list_domains(Some(&dom.account_id))?;
         if all_domains
             .iter()
@@ -1893,8 +1945,8 @@ impl StateStore {
         {
             return Err(conflict("delete child aliases/subdomains first"));
         }
-        let rel = format!("domains/{}.json", dom.id);
-        let cfg_rel = format!("userdata/{}.json", dom.id);
+        let rel = format!("accounts/{}/domains/{}.json", acc.username, dom.name);
+        let cfg_rel = format!("accounts/{}/userdata/{}.json", acc.username, dom.id);
         let has_cfg = self.path_for(&cfg_rel)?.exists();
         self.run_locked_mutation_value("delete-domain", opts, |lease| {
             let mut backup = vec![rel.clone()];
@@ -1919,31 +1971,25 @@ impl StateStore {
         &self,
         account_id: Option<&str>,
     ) -> Result<Vec<DomainCustomConfig>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
-        let domains_by_id: BTreeMap<Id, Domain> = self
-            .list_domains(None)?
-            .into_iter()
-            .map(|d| (d.id.clone(), d))
-            .collect();
-        let raw: Vec<DomainCustomConfig> = self.read_collection("userdata")?;
+        let accounts = self.list_stored_accounts(None)?;
+        let all_domains = self.list_domains(account_id)?;
         let mut out = Vec::new();
-        for cfg in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && cfg.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id.get(&cfg.account_id).ok_or_else(|| {
-                conflict(format!(
-                    "custom config references missing account {}",
-                    cfg.account_id
-                ))
-            })?;
-            out.push(validate_domain_custom_config(&cfg, acc, &domains_by_id)?);
+            let domains_by_id: BTreeMap<Id, Domain> = all_domains
+                .iter()
+                .filter(|d| d.account_id == acc.id)
+                .map(|d| (d.id.clone(), d.clone()))
+                .collect();
+            let raw: Vec<DomainCustomConfig> =
+                self.read_collection(&format!("accounts/{}/userdata", acc.username))?;
+            for cfg in raw {
+                out.push(validate_domain_custom_config(&cfg, acc, &domains_by_id)?);
+            }
         }
         out.sort_by(|a, b| a.domain_id.cmp(&b.domain_id));
         Ok(out)
@@ -1990,7 +2036,7 @@ impl StateStore {
             &acc,
             &domains_by_id,
         )?;
-        let rel = format!("userdata/{}.json", valid.domain_id);
+        let rel = format!("accounts/{}/userdata/{}.json", acc.username, valid.domain_id);
         self.run_locked_mutation_value("upsert-domain-custom-config", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2010,7 +2056,13 @@ impl StateStore {
         opts: &MutationOptions,
     ) -> Result<()> {
         let valid_id = assert_id(domain_id, "domainId")?;
-        let rel = format!("userdata/{valid_id}.json");
+        let cfg = self
+            .get_domain_custom_config(&valid_id)?
+            .ok_or_else(|| not_found(format!("state entry not found: userdata/{valid_id}.json")))?;
+        let acc = self
+            .get_account_by_id(&cfg.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let rel = format!("accounts/{}/userdata/{valid_id}.json", acc.username);
         self.run_locked_mutation_value("delete-domain-custom-config", opts, |lease| {
             Self::remove_entity_locked(
                 lease,
@@ -2030,41 +2082,35 @@ impl StateStore {
         &self,
         account_id: Option<&str>,
     ) -> Result<Vec<StoredServiceUser>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
+        let accounts = self.list_stored_accounts(None)?;
         let plans_by_id: BTreeMap<Id, Plan> = self
             .list_plans(None)?
             .into_iter()
             .map(|p| (p.id.clone(), p))
             .collect();
-        let domains_by_id: BTreeMap<Id, Domain> = self
-            .list_domains(None)?
-            .into_iter()
-            .map(|d| (d.id.clone(), d))
-            .collect();
+        let all_domains = self.list_domains(account_id)?;
 
-        let raw: Vec<StoredServiceUser> = self.read_collection("service-users")?;
         let mut out = Vec::new();
-        for u in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && u.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id.get(&u.account_id).ok_or_else(|| {
-                conflict(format!(
-                    "service user {} references missing account {}",
-                    u.id, u.account_id
-                ))
-            })?;
             let plan = plans_by_id
                 .get(&acc.plan_id)
                 .ok_or_else(|| conflict("missing plan"))?;
             let eff = effective_plan(plan, acc);
-            out.push(validate_service_user_file(&u, acc, &eff, &domains_by_id)?);
+            let domains_by_id: BTreeMap<Id, Domain> = all_domains
+                .iter()
+                .filter(|d| d.account_id == acc.id)
+                .map(|d| (d.id.clone(), d.clone()))
+                .collect();
+            let raw: Vec<StoredServiceUser> =
+                self.read_collection(&format!("accounts/{}/users", acc.username))?;
+            for u in raw {
+                out.push(validate_service_user_file(&u, acc, &eff, &domains_by_id)?);
+            }
         }
         out.sort_by(|a, b| a.login.cmp(&b.login));
         Ok(out)
@@ -2160,7 +2206,7 @@ impl StateStore {
             &eff,
             &domains_by_id,
         )?;
-        let rel = format!("service-users/{}.json", valid.id);
+        let rel = format!("accounts/{}/users/{}.json", acc.username, valid.id);
         self.run_locked_mutation_value("create-service-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2213,7 +2259,7 @@ impl StateStore {
         }
 
         let valid = validate_service_user_file(&current, &acc, &eff, &domains_by_id)?;
-        let rel = format!("service-users/{}.json", valid.id);
+        let rel = format!("accounts/{}/users/{}.json", acc.username, valid.id);
         self.run_locked_mutation_value("update-service-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2229,7 +2275,13 @@ impl StateStore {
 
     pub fn delete_service_user(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let rel = format!("service-users/{valid_id}.json");
+        let user = self
+            .get_service_user(&valid_id)?
+            .ok_or_else(|| not_found(format!("service user {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&user.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let rel = format!("accounts/{}/users/{valid_id}.json", acc.username);
         self.run_locked_mutation_value("delete-service-user", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-service-user", &rel)
         })?;
@@ -2274,23 +2326,19 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn list_databases(&self, account_id: Option<&str>) -> Result<Vec<Database>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
-        let raw: Vec<Database> = self.read_collection("databases")?;
+        let accounts = self.list_stored_accounts(None)?;
         let mut out = Vec::new();
-        for d in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && d.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id
-                .get(&d.account_id)
-                .ok_or_else(|| conflict("database references missing account"))?;
-            out.push(validate_database_file(&d, acc)?);
+            let raw: Vec<Database> =
+                self.read_collection(&format!("accounts/{}/databases", acc.username))?;
+            for d in raw {
+                out.push(validate_database_file(&d, acc)?);
+            }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -2338,7 +2386,7 @@ impl StateStore {
             },
             &acc,
         )?;
-        let rel = format!("databases/{}.json", db.id);
+        let rel = format!("accounts/{}/databases/{}.json", acc.username, db.name);
         self.run_locked_mutation_value("create-database", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2357,17 +2405,20 @@ impl StateStore {
         let db = self
             .get_database(&valid_id)?
             .ok_or_else(|| not_found(format!("database {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&db.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
         let mut users_to_update = self.list_stored_database_users(Some(&db.account_id))?;
         users_to_update.retain(|u| u.grants.iter().any(|g| g.database_id == db.id));
         for u in &mut users_to_update {
             u.grants.retain(|g| g.database_id != db.id);
         }
 
-        let db_rel = format!("databases/{}.json", db.id);
+        let db_rel = format!("accounts/{}/databases/{}.json", acc.username, db.name);
         self.run_locked_mutation_value("delete-database", opts, |lease| {
             let mut backup = vec![db_rel.clone()];
             for u in &users_to_update {
-                backup.push(format!("database-users/{}.json", u.id));
+                backup.push(format!("accounts/{}/db-users/{}.json", acc.username, u.name));
             }
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("delete-database", Vec::new(), &backup_refs)?;
@@ -2377,7 +2428,10 @@ impl StateStore {
                 return Err(err);
             }
             for u in &users_to_update {
-                let u_path = self.path_for(&format!("database-users/{}.json", u.id))?;
+                let u_path = self.path_for(&format!(
+                    "accounts/{}/db-users/{}.json",
+                    acc.username, u.name
+                ))?;
                 if let Err(err) = lease.write_state_json(&u_path, u, 0o640) {
                     let _ = lease.rollback_intent();
                     return Err(err);
@@ -2392,28 +2446,25 @@ impl StateStore {
         &self,
         account_id: Option<&str>,
     ) -> Result<Vec<StoredDatabaseUser>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
-        let dbs_by_id: BTreeMap<Id, Database> = self
-            .list_databases(None)?
-            .into_iter()
-            .map(|d| (d.id.clone(), d))
-            .collect();
-        let raw: Vec<StoredDatabaseUser> = self.read_collection("database-users")?;
+        let accounts = self.list_stored_accounts(None)?;
+        let all_dbs = self.list_databases(account_id)?;
         let mut out = Vec::new();
-        for u in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && u.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id
-                .get(&u.account_id)
-                .ok_or_else(|| conflict("database user references missing account"))?;
-            out.push(validate_database_user_file(&u, acc, &dbs_by_id)?);
+            let dbs_by_id: BTreeMap<Id, Database> = all_dbs
+                .iter()
+                .filter(|d| d.account_id == acc.id)
+                .map(|d| (d.id.clone(), d.clone()))
+                .collect();
+            let raw: Vec<StoredDatabaseUser> =
+                self.read_collection(&format!("accounts/{}/db-users", acc.username))?;
+            for u in raw {
+                out.push(validate_database_user_file(&u, acc, &dbs_by_id)?);
+            }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -2483,7 +2534,7 @@ impl StateStore {
             &acc,
             &dbs_by_id,
         )?;
-        let rel = format!("database-users/{}.json", valid.id);
+        let rel = format!("accounts/{}/db-users/{}.json", acc.username, valid.name);
         self.run_locked_mutation_value("create-database-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2507,11 +2558,14 @@ impl StateStore {
         let mut current = self
             .get_database_user(id)?
             .ok_or_else(|| not_found("database user not found"))?;
+        let acc = self
+            .get_account_by_id(&current.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
         let (plugin, hash) =
             assert_db_auth(auth_plugin.or(Some(&current.auth_plugin)), auth_string)?;
         current.auth_plugin = plugin;
         current.auth_string = hash;
-        let rel = format!("database-users/{}.json", current.id);
+        let rel = format!("accounts/{}/db-users/{}.json", acc.username, current.name);
         self.run_locked_mutation_value("update-database-user-password", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2544,7 +2598,7 @@ impl StateStore {
             .collect();
         current.grants = grants;
         let valid = validate_database_user_file(&current, &acc, &dbs_by_id)?;
-        let rel = format!("database-users/{}.json", valid.id);
+        let rel = format!("accounts/{}/db-users/{}.json", acc.username, valid.name);
         self.run_locked_mutation_value("set-database-user-grants", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2560,7 +2614,13 @@ impl StateStore {
 
     pub fn delete_database_user(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let rel = format!("database-users/{valid_id}.json");
+        let user = self
+            .get_database_user(&valid_id)?
+            .ok_or_else(|| not_found(format!("database user {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&user.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let rel = format!("accounts/{}/db-users/{}.json", acc.username, user.name);
         self.run_locked_mutation_value("delete-database-user", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-database-user", &rel)
         })?;
@@ -2573,23 +2633,19 @@ impl StateStore {
         &self,
         account_id: Option<&str>,
     ) -> Result<Vec<StoredPostgresqlUser>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
-        let raw: Vec<StoredPostgresqlUser> = self.read_collection("postgresql/users")?;
+        let accounts = self.list_stored_accounts(None)?;
         let mut out = Vec::new();
-        for u in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && u.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id
-                .get(&u.account_id)
-                .ok_or_else(|| conflict("PostgreSQL user references missing account"))?;
-            out.push(validate_postgresql_user_file(&u, acc)?);
+            let raw: Vec<StoredPostgresqlUser> =
+                self.read_collection(&format!("accounts/{}/postgresql/users", acc.username))?;
+            for u in raw {
+                out.push(validate_postgresql_user_file(&u, acc)?);
+            }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -2641,7 +2697,10 @@ impl StateStore {
             },
             &acc,
         )?;
-        let rel = format!("postgresql/users/{}.json", valid.id);
+        let rel = format!(
+            "accounts/{}/postgresql/users/{}.json",
+            acc.username, valid.name
+        );
         self.run_locked_mutation_value("create-postgresql-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2664,8 +2723,14 @@ impl StateStore {
         let mut current = self
             .get_postgresql_user(id)?
             .ok_or_else(|| not_found("PostgreSQL user not found"))?;
+        let acc = self
+            .get_account_by_id(&current.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
         current.auth_string = assert_postgresql_verifier(auth_string)?;
-        let rel = format!("postgresql/users/{}.json", current.id);
+        let rel = format!(
+            "accounts/{}/postgresql/users/{}.json",
+            acc.username, current.name
+        );
         self.run_locked_mutation_value("update-postgresql-user-password", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2684,6 +2749,9 @@ impl StateStore {
         let user = self
             .get_postgresql_user(&valid_id)?
             .ok_or_else(|| not_found("PostgreSQL user not found"))?;
+        let acc = self
+            .get_account_by_id(&user.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
         if self
             .list_postgresql_databases(Some(&user.account_id))?
             .iter()
@@ -2693,7 +2761,10 @@ impl StateStore {
                 "PostgreSQL user owns one or more databases",
             ));
         }
-        let rel = format!("postgresql/users/{valid_id}.json");
+        let rel = format!(
+            "accounts/{}/postgresql/users/{}.json",
+            acc.username, user.name
+        );
         self.run_locked_mutation_value("delete-postgresql-user", opts, |lease| {
             Self::remove_entity_locked(
                 lease,
@@ -2706,29 +2777,27 @@ impl StateStore {
     }
 
     pub fn list_postgresql_databases(&self, account_id: Option<&str>) -> Result<Vec<Database>> {
-        let accounts_by_id: BTreeMap<Id, StoredAccount> = self
-            .list_stored_accounts(None)?
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
-        let users = self.list_stored_postgresql_users(None)?;
+        let accounts = self.list_stored_accounts(None)?;
+        let users = self.list_stored_postgresql_users(account_id)?;
         let mut owners_by_acc: BTreeMap<Id, BTreeSet<String>> = BTreeMap::new();
         for u in users {
             owners_by_acc.entry(u.account_id).or_default().insert(u.name);
         }
-        let raw: Vec<Database> = self.read_collection("postgresql/databases")?;
         let mut out = Vec::new();
-        for d in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && d.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let acc = accounts_by_id
-                .get(&d.account_id)
-                .ok_or_else(|| conflict("PostgreSQL database references missing account"))?;
             let owners = owners_by_acc.get(&acc.id).cloned().unwrap_or_default();
-            out.push(validate_postgresql_database_file(&d, acc, &owners)?);
+            let raw: Vec<Database> = self.read_collection(&format!(
+                "accounts/{}/postgresql/databases",
+                acc.username
+            ))?;
+            for d in raw {
+                out.push(validate_postgresql_database_file(&d, acc, &owners)?);
+            }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -2789,7 +2858,10 @@ impl StateStore {
             &acc,
             &owners,
         )?;
-        let rel = format!("postgresql/databases/{}.json", valid.id);
+        let rel = format!(
+            "accounts/{}/postgresql/databases/{}.json",
+            acc.username, valid.name
+        );
         self.run_locked_mutation_value("create-postgresql-database", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2805,7 +2877,16 @@ impl StateStore {
 
     pub fn delete_postgresql_database(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let rel = format!("postgresql/databases/{valid_id}.json");
+        let db = self
+            .get_postgresql_database(&valid_id)?
+            .ok_or_else(|| not_found(format!("PostgreSQL database {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&db.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let rel = format!(
+            "accounts/{}/postgresql/databases/{}.json",
+            acc.username, db.name
+        );
         self.run_locked_mutation_value("delete-postgresql-database", opts, |lease| {
             Self::remove_entity_locked(
                 lease,
@@ -2992,16 +3073,28 @@ impl StateStore {
     }
 
     pub fn list_cron_jobs(&self, account_id: Option<&str>) -> Result<Vec<CronJobState>> {
-        let raw: Vec<CronJobState> = self.read_collection("cron")?;
+        let accounts = self.list_stored_accounts(None)?;
         let mut out = Vec::new();
-        for c in raw {
+        for acc in &accounts {
             if let Some(aid) = account_id
-                && c.account_id != aid
+                && acc.id != aid
             {
                 continue;
             }
-            let valid = validate_cron_job(&c, &c.account_id)?;
-            out.push(valid);
+            let rel = format!("accounts/{}/cron.json", acc.username);
+            let Some(jobs) = self.read_json::<Vec<CronJobState>>(&rel)? else {
+                continue;
+            };
+            for c in jobs {
+                let valid = validate_cron_job(&c, &acc.id)?;
+                if valid.account_id != acc.id {
+                    return Err(conflict(format!(
+                        "cron job {} accountId does not match owning account {}",
+                        valid.id, acc.id
+                    )));
+                }
+                out.push(valid);
+            }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
@@ -3009,10 +3102,10 @@ impl StateStore {
 
     pub fn get_cron_job(&self, id: &str) -> Result<Option<CronJobState>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) = self.read_json::<CronJobState>(&format!("cron/{valid_id}.json"))? else {
-            return Ok(None);
-        };
-        Ok(Some(validate_cron_job(&raw, &raw.account_id)?))
+        Ok(self
+            .list_cron_jobs(None)?
+            .into_iter()
+            .find(|c| c.id == valid_id))
     }
 
     pub fn create_cron_job(
@@ -3040,18 +3133,26 @@ impl StateStore {
             },
             &acc.id,
         )?;
-        let rel = format!("cron/{}.json", valid.id);
-        self.run_locked_mutation_value("create-cron-job", opts, |lease| {
+        let rel = format!("accounts/{}/cron.json", acc.username);
+        let (res, _) = self.run_locked_mutation("create-cron-job", opts, |lease| {
+            let mut jobs: Vec<CronJobState> = self
+                .read_json::<Vec<CronJobState>>(&rel)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| validate_cron_job(&c, &acc.id))
+                .collect::<Result<Vec<_>>>()?;
+            jobs.push(valid.clone());
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
                 "create-cron-job",
                 &rel,
-                &valid,
+                &jobs,
                 0o600,
-            )
+            )?;
+            Ok(valid.clone())
         })?;
-        Ok(valid)
+        Ok(res)
     }
 
     pub fn update_cron_job(
@@ -3064,44 +3165,85 @@ impl StateStore {
         max_runtime_sec: Option<Option<u32>>,
         opts: &MutationOptions,
     ) -> Result<CronJobState> {
-        let mut current = self
-            .get_cron_job(id)?
+        let valid_id = assert_id(id, "id")?;
+        let current = self
+            .get_cron_job(&valid_id)?
             .ok_or_else(|| not_found("cron job not found"))?;
-        if let Some(s) = schedule {
-            current.schedule = s;
-        }
-        if let Some(c) = command {
-            current.command = c;
-        }
-        if let Some(c) = comment {
-            current.comment = c;
-        }
-        if let Some(e) = enabled {
-            current.enabled = e;
-        }
-        if let Some(rt) = max_runtime_sec {
-            current.max_runtime_sec = rt;
-        }
-        let valid = validate_cron_job(&current, &current.account_id)?;
-        let rel = format!("cron/{}.json", valid.id);
-        self.run_locked_mutation_value("update-cron-job", opts, |lease| {
+        let acc = self
+            .get_account_by_id(&current.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let rel = format!("accounts/{}/cron.json", acc.username);
+        let (res, _) = self.run_locked_mutation("update-cron-job", opts, |lease| {
+            let mut jobs: Vec<CronJobState> = self
+                .read_json::<Vec<CronJobState>>(&rel)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| validate_cron_job(&c, &acc.id))
+                .collect::<Result<Vec<_>>>()?;
+            let idx = jobs
+                .iter()
+                .position(|j| j.id == valid_id)
+                .ok_or_else(|| not_found("cron job not found"))?;
+            let mut updated = jobs[idx].clone();
+            if let Some(s) = schedule {
+                updated.schedule = s;
+            }
+            if let Some(c) = command {
+                updated.command = c;
+            }
+            if let Some(c) = comment {
+                updated.comment = c;
+            }
+            if let Some(e) = enabled {
+                updated.enabled = e;
+            }
+            if let Some(rt) = max_runtime_sec {
+                updated.max_runtime_sec = rt;
+            }
+            let valid = validate_cron_job(&updated, &acc.id)?;
+            jobs[idx] = valid.clone();
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
                 "update-cron-job",
                 &rel,
-                &valid,
+                &jobs,
                 0o600,
-            )
+            )?;
+            Ok(valid)
         })?;
-        Ok(valid)
+        Ok(res)
     }
 
     pub fn delete_cron_job(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let rel = format!("cron/{valid_id}.json");
+        let current = self
+            .get_cron_job(&valid_id)?
+            .ok_or_else(|| not_found("cron job not found"))?;
+        let acc = self
+            .get_account_by_id(&current.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let rel = format!("accounts/{}/cron.json", acc.username);
         self.run_locked_mutation_value("delete-cron-job", opts, |lease| {
-            Self::remove_entity_locked(lease, &self.config.root, "delete-cron-job", &rel)
+            let mut jobs: Vec<CronJobState> = self
+                .read_json::<Vec<CronJobState>>(&rel)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| validate_cron_job(&c, &acc.id))
+                .collect::<Result<Vec<_>>>()?;
+            let before = jobs.len();
+            jobs.retain(|j| j.id != valid_id);
+            if jobs.len() == before {
+                return Err(not_found("cron job not found"));
+            }
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "delete-cron-job",
+                &rel,
+                &jobs,
+                0o600,
+            )
         })?;
         Ok(())
     }
@@ -3184,10 +3326,10 @@ impl StateStore {
     }
 
     pub fn get_ip_pool(&self) -> Result<Vec<ServerIpEntry>> {
-        let Some(raw) = self.read_json::<IpPoolState>("ip-pool.json")? else {
+        let Some(raw) = self.read_json::<Vec<ServerIpEntry>>("ip-pool.json")? else {
             return Ok(Vec::new());
         };
-        validate_ip_pool(&raw.ips)
+        validate_ip_pool(&raw)
     }
 
     pub fn save_ip_pool(
@@ -3196,14 +3338,13 @@ impl StateStore {
         opts: &MutationOptions,
     ) -> Result<Vec<ServerIpEntry>> {
         let valid = validate_ip_pool(entries)?;
-        let payload = IpPoolState { ips: valid.clone() };
         self.run_locked_mutation_value("save-ip-pool", opts, |lease| {
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
                 "save-ip-pool",
                 "ip-pool.json",
-                &payload,
+                &valid,
                 0o600,
             )
         })?;
@@ -3230,10 +3371,10 @@ impl StateStore {
     }
 
     pub fn get_ipv6_ranges(&self) -> Result<Vec<Ipv6Range>> {
-        let Some(raw) = self.read_json::<Ipv6RangesState>("ipv6-ranges.json")? else {
+        let Some(raw) = self.read_json::<Vec<Ipv6Range>>("ip-ranges.json")? else {
             return Ok(Vec::new());
         };
-        validate_ipv6_ranges(&raw.ranges)
+        validate_ipv6_ranges(&raw)
     }
 
     pub fn save_ipv6_ranges(
@@ -3242,24 +3383,33 @@ impl StateStore {
         opts: &MutationOptions,
     ) -> Result<Vec<Ipv6Range>> {
         let valid = validate_ipv6_ranges(ranges)?;
-        let payload = Ipv6RangesState {
-            ranges: valid.clone(),
-        };
         self.run_locked_mutation_value("save-ipv6-ranges", opts, |lease| {
-            Self::write_entity_locked(
-                lease,
-                &self.config.root,
-                "save-ipv6-ranges",
-                "ipv6-ranges.json",
-                &payload,
-                0o600,
-            )
+            if valid.is_empty() {
+                if self.path_for("ip-ranges.json")?.exists() {
+                    Self::remove_entity_locked(
+                        lease,
+                        &self.config.root,
+                        "save-ipv6-ranges",
+                        "ip-ranges.json",
+                    )?;
+                }
+                Ok(())
+            } else {
+                Self::write_entity_locked(
+                    lease,
+                    &self.config.root,
+                    "save-ipv6-ranges",
+                    "ip-ranges.json",
+                    &valid,
+                    0o600,
+                )
+            }
         })?;
         Ok(valid)
     }
 
     pub fn get_mail_ip_config(&self) -> Result<Option<MailIpConfig>> {
-        let Some(raw) = self.read_json::<MailIpConfig>("mail-ip-config.json")? else {
+        let Some(raw) = self.read_json::<MailIpConfig>("mail-ips.json")? else {
             return Ok(None);
         };
         Ok(Some(validate_mail_ip_config(&raw)?))
@@ -3276,7 +3426,7 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "save-mail-ip-config",
-                "mail-ip-config.json",
+                "mail-ips.json",
                 &valid,
                 0o600,
             )
@@ -3285,39 +3435,50 @@ impl StateStore {
     }
 
     pub fn get_mail_routing(&self) -> Result<Option<MailRoutingState>> {
-        let f = self.extended.read_if_exists::<Vec<serde_json::Value>>("mail/forwarders.json")?;
+        let f = self
+            .extended
+            .read_if_exists::<Vec<serde_json::Value>>("mail/forwarders.json")?
+            .unwrap_or_default();
         let df = self
             .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/domain-forwarders.json")?;
+            .read_if_exists::<Vec<serde_json::Value>>("mail/domain-forwarders.json")?
+            .unwrap_or_default();
         let da = self
             .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/default-addresses.json")?;
+            .read_if_exists::<Vec<serde_json::Value>>("mail/default-addresses.json")?
+            .unwrap_or_default();
         let flt = self
             .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/filters.json")?;
-        let vac = self
-            .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/vacations.json")?;
+            .read_if_exists::<Vec<serde_json::Value>>("mail/filters.json")?
+            .unwrap_or_default();
+        let vacation_dir = self.path_for("extended/webmail/vacation")?;
+        let mut vacations = Vec::new();
+        for vac_path in list_json_files(&vacation_dir)? {
+            if let Some(val) = read_json_value_if_exists(&vac_path)? {
+                vacations.push(val);
+            }
+        }
         let ar = self
             .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/autoresponders.json")?;
+            .read_if_exists::<Vec<serde_json::Value>>("mail/autoresponders.json")?
+            .filter(|v| !v.is_empty());
 
-        if f.is_none()
-            && df.is_none()
-            && da.is_none()
-            && flt.is_none()
-            && vac.is_none()
+        if f.is_empty()
+            && df.is_empty()
+            && da.is_empty()
+            && flt.is_empty()
+            && vacations.is_empty()
             && ar.is_none()
         {
             return Ok(None);
         }
 
         Ok(Some(MailRoutingState {
-            forwarders: f.unwrap_or_default(),
-            domain_forwarders: df.unwrap_or_default(),
-            default_addresses: da.unwrap_or_default(),
-            filters: flt.unwrap_or_default(),
-            vacations: vac.unwrap_or_default(),
+            forwarders: f,
+            domain_forwarders: df,
+            default_addresses: da,
+            filters: flt,
+            vacations,
             autoresponders: ar,
         }))
     }
@@ -3327,15 +3488,50 @@ impl StateStore {
         routing: &MailRoutingState,
         opts: &MutationOptions,
     ) -> Result<MailRoutingState> {
+        let mut vacation_writes: Vec<(String, serde_json::Value)> =
+            Vec::with_capacity(routing.vacations.len());
+        let mut seen_vacation_paths = BTreeSet::new();
+        for vacation in &routing.vacations {
+            let mailbox = vacation
+                .get("mailbox")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    validation("mailRouting vacation entry requires a non-empty mailbox")
+                })?;
+            let rel = format!(
+                "extended/webmail/vacation/{}.json",
+                encode_uri_component(mailbox)
+            );
+            if !seen_vacation_paths.insert(rel.clone()) {
+                return Err(validation(format!(
+                    "duplicate mailRouting vacation for mailbox \"{mailbox}\""
+                )));
+            }
+            vacation_writes.push((rel, vacation.clone()));
+        }
+
         self.run_locked_mutation_value("save-mail-routing", opts, |lease| {
             let mut created = Vec::new();
             let mut backup = Vec::new();
+            let mut removes = Vec::new();
             let pairs: Vec<(&str, serde_json::Value)> = vec![
-                ("extended/mail/forwarders.json", serde_json::to_value(&routing.forwarders).unwrap_or_default()),
-                ("extended/mail/domain-forwarders.json", serde_json::to_value(&routing.domain_forwarders).unwrap_or_default()),
-                ("extended/mail/default-addresses.json", serde_json::to_value(&routing.default_addresses).unwrap_or_default()),
-                ("extended/mail/filters.json", serde_json::to_value(&routing.filters).unwrap_or_default()),
-                ("extended/mail/vacations.json", serde_json::to_value(&routing.vacations).unwrap_or_default()),
+                (
+                    "extended/mail/forwarders.json",
+                    serde_json::to_value(&routing.forwarders).unwrap_or_default(),
+                ),
+                (
+                    "extended/mail/domain-forwarders.json",
+                    serde_json::to_value(&routing.domain_forwarders).unwrap_or_default(),
+                ),
+                (
+                    "extended/mail/default-addresses.json",
+                    serde_json::to_value(&routing.default_addresses).unwrap_or_default(),
+                ),
+                (
+                    "extended/mail/filters.json",
+                    serde_json::to_value(&routing.filters).unwrap_or_default(),
+                ),
             ];
             for (rel, _) in &pairs {
                 if self.path_for(rel)?.exists() {
@@ -3344,14 +3540,37 @@ impl StateStore {
                     created.push((*rel).to_owned());
                 }
             }
+            let ar_rel = "extended/mail/autoresponders.json";
+            let ar_exists = self.path_for(ar_rel)?.exists();
             if routing.autoresponders.is_some() {
-                let rel = "extended/mail/autoresponders.json";
-                if self.path_for(rel)?.exists() {
-                    backup.push(rel.to_owned());
+                if ar_exists {
+                    backup.push(ar_rel.to_owned());
                 } else {
-                    created.push(rel.to_owned());
+                    created.push(ar_rel.to_owned());
+                }
+            } else if ar_exists {
+                backup.push(ar_rel.to_owned());
+                removes.push(ar_rel.to_owned());
+            }
+
+            let vacation_dir = self.path_for("extended/webmail/vacation")?;
+            for existing_path in list_json_files(&vacation_dir)? {
+                if let Ok(rel_path) = existing_path.strip_prefix(&self.config.root) {
+                    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+                    if !seen_vacation_paths.contains(&rel_str) {
+                        backup.push(rel_str.clone());
+                        removes.push(rel_str);
+                    }
                 }
             }
+            for (rel, _) in &vacation_writes {
+                if self.path_for(rel)?.exists() {
+                    backup.push(rel.clone());
+                } else {
+                    created.push(rel.clone());
+                }
+            }
+
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("save-mail-routing", created, &backup_refs)?;
             for (rel, val) in &pairs {
@@ -3362,8 +3581,22 @@ impl StateStore {
                 }
             }
             if let Some(ar) = &routing.autoresponders {
-                let path = self.path_for("extended/mail/autoresponders.json")?;
+                let path = self.path_for(ar_rel)?;
                 if let Err(err) = lease.write_state_json(&path, ar, 0o600) {
+                    let _ = lease.rollback_intent();
+                    return Err(err);
+                }
+            }
+            for (rel, val) in &vacation_writes {
+                let path = self.path_for(rel)?;
+                if let Err(err) = lease.write_state_json(&path, val, 0o600) {
+                    let _ = lease.rollback_intent();
+                    return Err(err);
+                }
+            }
+            for rel in &removes {
+                let path = self.path_for(rel)?;
+                if let Err(err) = lease.remove_state_path(&path) {
                     let _ = lease.rollback_intent();
                     return Err(err);
                 }

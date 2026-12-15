@@ -19,9 +19,9 @@ use crate::types::{
     AppliedGenerationState, ConfigDriftItem, ConfigDriftReport, ConfigDriftReason, CronJobState,
     Database, DnsZoneState, Domain, DomainCustomConfig, FeatureList, FileMetaExpectation,
     GenerationActiveRef, GenerationDesiredState, GenerationIdentity, GenerationManifest,
-    GenerationRollbackAdmission, GenerationRollbackRequest, GenerationTargetRef, IpPoolState,
-    Ipv6RangesState, Plan, StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser,
-    StoredFirewallState, StoredReseller, StoredServiceUser, UidAllocation, UidAllocatorState,
+    GenerationRollbackAdmission, GenerationRollbackRequest, GenerationTargetRef, Plan,
+    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
+    StoredReseller, StoredServiceUser, UidAllocation, UidAllocatorState,
 };
 use crate::validate::{
     assert_sha256_hex, checksum_state_tree, effective_plan, validate_account_file,
@@ -40,18 +40,11 @@ pub const MANAGED_DESIRED_SUBDIRS: &[&str] = &[
     "feature-lists",
     "plans",
     "resellers",
-    "reseller-acls",
+    "acl-lists",
     "accounts",
-    "domains",
-    "userdata",
-    "service-users",
-    "databases",
-    "database-users",
-    "postgresql/databases",
-    "postgresql/users",
     "certificates",
     "zones",
-    "cron",
+    "extended/webmail/vacation",
 ];
 
 pub const MANAGED_TOP_LEVEL_FILES: &[&str] = &[
@@ -59,8 +52,8 @@ pub const MANAGED_TOP_LEVEL_FILES: &[&str] = &[
     "firewall.json",
     "uid-allocator.json",
     "ip-pool.json",
-    "ipv6-ranges.json",
-    "mail-ip-config.json",
+    "ip-ranges.json",
+    "mail-ips.json",
 ];
 
 pub const MANAGED_MAIL_ROUTING_FILES: &[&str] = &[
@@ -68,9 +61,29 @@ pub const MANAGED_MAIL_ROUTING_FILES: &[&str] = &[
     "extended/mail/domain-forwarders.json",
     "extended/mail/default-addresses.json",
     "extended/mail/filters.json",
-    "extended/mail/vacations.json",
     "extended/mail/autoresponders.json",
 ];
+
+pub(crate) fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_unreserved = byte.is_ascii_alphanumeric()
+            || matches!(
+                *byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if is_unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            let hi = (byte >> 4) & 0x0f;
+            let lo = byte & 0x0f;
+            out.push(char::from_digit(hi as u32, 16).unwrap().to_ascii_uppercase());
+            out.push(char::from_digit(lo as u32, 16).unwrap().to_ascii_uppercase());
+        }
+    }
+    out
+}
 
 fn validation(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, msg)
@@ -834,60 +847,77 @@ pub fn restore_entries_for_snapshot(
     if let Some(acls) = &snapshot.acl_lists {
         for item in acls {
             entries.push(to_json_entry(
-                format!("reseller-acls/{}.json", item.name),
+                format!("acl-lists/{}.json", item.name),
                 item,
                 0o600,
             )?);
         }
     }
+    let accounts_by_id: BTreeMap<&str, &StoredAccount> = snapshot
+        .accounts
+        .iter()
+        .map(|acc| (acc.id.as_str(), acc))
+        .collect();
+    let account_username = |account_id: &str| -> Result<&str> {
+        accounts_by_id
+            .get(account_id)
+            .map(|acc| acc.username.as_str())
+            .ok_or_else(|| validation(format!("snapshot references unknown account {account_id}")))
+    };
     for item in &snapshot.accounts {
         entries.push(to_json_entry(
-            format!("accounts/{}.json", item.id),
+            format!("accounts/{}/account.json", item.username),
             item,
             0o600,
         )?);
     }
     for item in &snapshot.domains {
+        let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("domains/{}.json", item.id),
+            format!("accounts/{username}/domains/{}.json", item.name),
             item,
             0o600,
         )?);
     }
     if let Some(cfgs) = &snapshot.domain_custom_configs {
         for item in cfgs {
+            let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!("userdata/{}.json", item.domain_id),
+                format!("accounts/{username}/userdata/{}.json", item.domain_id),
                 item,
                 0o600,
             )?);
         }
     }
     for item in &snapshot.service_users {
+        let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("service-users/{}.json", item.id),
+            format!("accounts/{username}/users/{}.json", item.id),
             item,
             0o640,
         )?);
     }
     for item in &snapshot.databases {
+        let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("databases/{}.json", item.id),
+            format!("accounts/{username}/databases/{}.json", item.name),
             item,
             0o600,
         )?);
     }
     for item in &snapshot.database_users {
+        let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("database-users/{}.json", item.id),
+            format!("accounts/{username}/db-users/{}.json", item.name),
             item,
             0o640,
         )?);
     }
     if let Some(pg_dbs) = &snapshot.postgresql_databases {
         for item in pg_dbs {
+            let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!("postgresql/databases/{}.json", item.id),
+                format!("accounts/{username}/postgresql/databases/{}.json", item.name),
                 item,
                 0o600,
             )?);
@@ -895,8 +925,9 @@ pub fn restore_entries_for_snapshot(
     }
     if let Some(pg_users) = &snapshot.postgresql_users {
         for item in pg_users {
+            let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!("postgresql/users/{}.json", item.id),
+                format!("accounts/{username}/postgresql/users/{}.json", item.name),
                 item,
                 0o640,
             )?);
@@ -916,70 +947,205 @@ pub fn restore_entries_for_snapshot(
             0o600,
         )?);
     }
-    for item in &snapshot.cron_jobs {
-        entries.push(to_json_entry(
-            format!("cron/{}.json", item.id),
-            item,
-            0o600,
-        )?);
+    for acc in &snapshot.accounts {
+        let jobs: Vec<&CronJobState> = snapshot
+            .cron_jobs
+            .iter()
+            .filter(|job| job.account_id == acc.id)
+            .collect();
+        if !jobs.is_empty() {
+            entries.push(to_json_entry(
+                format!("accounts/{}/cron.json", acc.username),
+                &jobs,
+                0o600,
+            )?);
+        }
     }
-    if let Some(pool) = &snapshot.ip_pool {
-        entries.push(to_json_entry(
-            "ip-pool.json".to_owned(),
-            IpPoolState {
-                ips: pool.clone(),
-            },
-            0o600,
-        )?);
+    if let Some(pool) = &snapshot.ip_pool
+        && !pool.is_empty()
+    {
+        entries.push(to_json_entry("ip-pool.json".to_owned(), pool, 0o600)?);
     }
-    if let Some(ranges) = &snapshot.ipv6_ranges {
-        entries.push(to_json_entry(
-            "ipv6-ranges.json".to_owned(),
-            Ipv6RangesState {
-                ranges: ranges.clone(),
-            },
-            0o600,
-        )?);
+    if let Some(ranges) = &snapshot.ipv6_ranges
+        && !ranges.is_empty()
+    {
+        entries.push(to_json_entry("ip-ranges.json".to_owned(), ranges, 0o600)?);
     }
     if let Some(mail_ip) = &snapshot.mail_ip_config {
-        entries.push(to_json_entry("mail-ip-config.json".to_owned(), mail_ip, 0o600)?);
+        entries.push(to_json_entry("mail-ips.json".to_owned(), mail_ip, 0o600)?);
     }
     if let Some(routing) = &snapshot.mail_routing {
-        entries.push(to_json_entry(
-            "extended/mail/forwarders.json".to_owned(),
-            &routing.forwarders,
-            0o600,
-        )?);
-        entries.push(to_json_entry(
-            "extended/mail/domain-forwarders.json".to_owned(),
-            &routing.domain_forwarders,
-            0o600,
-        )?);
-        entries.push(to_json_entry(
-            "extended/mail/default-addresses.json".to_owned(),
-            &routing.default_addresses,
-            0o600,
-        )?);
-        entries.push(to_json_entry(
-            "extended/mail/filters.json".to_owned(),
-            &routing.filters,
-            0o600,
-        )?);
-        entries.push(to_json_entry(
-            "extended/mail/vacations.json".to_owned(),
-            &routing.vacations,
-            0o600,
-        )?);
-        if let Some(autoresponders) = &routing.autoresponders {
+        let has_unreadable = routing
+            .forwarders
+            .iter()
+            .chain(routing.domain_forwarders.iter())
+            .chain(routing.default_addresses.iter())
+            .chain(routing.filters.iter())
+            .chain(routing.vacations.iter())
+            .chain(routing.autoresponders.iter().flatten())
+            .any(|record| {
+                !record.is_object()
+                    || record
+                        .as_object()
+                        .is_some_and(|obj| obj.contains_key("unreadable"))
+            });
+        if has_unreadable {
+            return Err(validation(
+                "generation snapshot holds unreadable mail routing and cannot be restored",
+            ));
+        }
+        if !routing.forwarders.is_empty() {
+            entries.push(to_json_entry(
+                "extended/mail/forwarders.json".to_owned(),
+                &routing.forwarders,
+                0o600,
+            )?);
+        }
+        if !routing.domain_forwarders.is_empty() {
+            entries.push(to_json_entry(
+                "extended/mail/domain-forwarders.json".to_owned(),
+                &routing.domain_forwarders,
+                0o600,
+            )?);
+        }
+        if !routing.default_addresses.is_empty() {
+            entries.push(to_json_entry(
+                "extended/mail/default-addresses.json".to_owned(),
+                &routing.default_addresses,
+                0o600,
+            )?);
+        }
+        if !routing.filters.is_empty() {
+            entries.push(to_json_entry(
+                "extended/mail/filters.json".to_owned(),
+                &routing.filters,
+                0o600,
+            )?);
+        }
+        if let Some(autoresponders) = &routing.autoresponders
+            && !autoresponders.is_empty()
+        {
             entries.push(to_json_entry(
                 "extended/mail/autoresponders.json".to_owned(),
                 autoresponders,
                 0o600,
             )?);
         }
+        for vacation in &routing.vacations {
+            let mailbox = vacation
+                .get("mailbox")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    validation("generation snapshot holds a vacation without a mailbox")
+                })?;
+            entries.push(to_json_entry(
+                format!(
+                    "extended/webmail/vacation/{}.json",
+                    encode_uri_component(mailbox)
+                ),
+                vacation,
+                0o600,
+            )?);
+        }
     }
 
     Ok(entries)
+}
+
+fn collect_recursive_json_rel_paths(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeSet<String>,
+) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to list directory {}: {e}", dir.display()),
+            ));
+        }
+    };
+    for item in entries {
+        let entry = item.map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed reading directory entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let ft = entry.file_type().map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to stat entry in {}: {e}", dir.display()),
+            )
+        })?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_recursive_json_rel_paths(root, &path, out)?;
+        } else if ft.is_file()
+            && name_str.ends_with(".json")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            out.insert(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+fn prune_empty_subdirs(dir: &Path) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to inspect directory {}: {e}", dir.display()),
+            ));
+        }
+    };
+    for item in entries {
+        let entry = item.map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed reading directory entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let Some(name_str) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let ft = entry.file_type().map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to stat entry in {}: {e}", dir.display()),
+            )
+        })?;
+        if ft.is_dir() && !ft.is_symlink() {
+            let sub = entry.path();
+            prune_empty_subdirs(&sub)?;
+            let is_empty = fs::read_dir(&sub)
+                .map(|mut rd| rd.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = fs::remove_dir(&sub);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_existing_managed_rel_paths(root: &Path) -> Result<BTreeSet<String>> {
@@ -996,9 +1162,13 @@ fn collect_existing_managed_rel_paths(root: &Path) -> Result<BTreeSet<String>> {
     }
     for sub in MANAGED_DESIRED_SUBDIRS {
         let dir = root.join(sub);
-        for file in list_json_files(&dir)? {
-            if let Ok(rel) = file.strip_prefix(root) {
-                existing.insert(rel.to_string_lossy().replace('\\', "/"));
+        if *sub == "accounts" {
+            collect_recursive_json_rel_paths(root, &dir, &mut existing)?;
+        } else {
+            for file in list_json_files(&dir)? {
+                if let Ok(rel) = file.strip_prefix(root) {
+                    existing.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
             }
         }
     }
@@ -1070,6 +1240,7 @@ pub fn restore_snapshot_with_lock(
         .revision
         .filter(|&r| r > lease.initial_authority().revision);
     let authority = lease.commit_authority(true, explicit_rev, BTreeMap::new(), BTreeMap::new())?;
+    let _ = prune_empty_subdirs(&root.join("accounts"));
     lease.release()?;
     Ok(authority.revision)
 }

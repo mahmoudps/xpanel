@@ -384,17 +384,24 @@ impl AppState {
     }
 
     pub fn session_limits_sync(&self) -> SessionLimits {
-        let Ok(Some(raw)) = self.store.read_json_value("panel/sign-in-policy.json") else {
+        let Ok(Some(raw)) = self
+            .store
+            .extended()
+            .read_value_if_exists("panel/sign-in-policy.json")
+        else {
             return SessionLimits::default();
         };
         let policy = raw.get("policy").unwrap_or(&raw);
-        let idle_min = policy
-            .get("idleTimeoutMinutes")
+        let session_obj = policy.get("session");
+        let idle_min = session_obj
+            .and_then(|s| s.get("idleMin"))
+            .or_else(|| policy.get("idleTimeoutMinutes"))
             .and_then(Value::as_i64)
             .unwrap_or(30)
             .clamp(1, 30);
-        let abs_hours = policy
-            .get("sessionTimeoutHours")
+        let abs_hours = session_obj
+            .and_then(|s| s.get("absoluteHours"))
+            .or_else(|| policy.get("sessionTimeoutHours"))
             .and_then(Value::as_i64)
             .unwrap_or(24)
             .clamp(1, 24);
@@ -3172,13 +3179,15 @@ fn dispatch_store_read(
             store.extended().read_or_default("accounts/bandwidth-custom.json", json!({ "overrides": [] }))?
         }
         "accounts.skeleton.get" => {
-            store.extended().read_or_default("accounts/skeleton.json", json!({ "files": [] }))?
+            let scope = reseller_id.as_deref().unwrap_or("root");
+            store.extended().read_or_default(&format!("accounts/skeletons/{scope}.json"), json!({ "files": [] }))?
         }
         "accounts.web_templates.get" => {
-            store.extended().read_or_default("accounts/web-templates.json", json!({ "templates": {} }))?
+            let scope = reseller_id.as_deref().unwrap_or("root");
+            store.extended().read_or_default(&format!("accounts/web-templates/{scope}.json"), json!({ "templates": {} }))?
         }
         "accounts.enhancements.list" | "server.account_enhancements.get" => {
-            store.extended().read_or_default("accounts/enhancements.json", json!({ "enhancements": [] }))?
+            store.extended().read_or_default("plans/enhancements.json", json!({ "enhancements": [] }))?
         }
         "plans.list" => {
             let plans = store.list_plans(None)?;
@@ -3872,7 +3881,7 @@ fn dispatch_store_mutate(
                     return Err(XpanelError::new(ErrorCode::NotFound, "referenced plan not found"));
                 }
                 updated.plan_id = plan_id;
-                store.write_json(&format!("accounts/{}.json", updated.id), &updated, 0o600, &opts)?;
+                store.write_json(&format!("accounts/{}/account.json", updated.username), &updated, 0o600, &opts)?;
             }
             Ok(json!({ "account": Account::from(&updated), "storedAccount": updated }))
         }
@@ -3887,7 +3896,7 @@ fn dispatch_store_mutate(
             let mut acc = store.suspend_account(aid, reason, &opts)?;
             if let Some(lock) = body.get("lock").and_then(Value::as_bool) {
                 acc.suspend_locked = Some(lock);
-                store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+                store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             }
             Ok(json!({ "account": Account::from(&acc), "storedAccount": acc }))
         }
@@ -3896,7 +3905,7 @@ fn dispatch_store_mutate(
             let mut acc = store.unsuspend_account(aid, &opts)?;
             if body.get("lock").and_then(Value::as_bool) == Some(false) {
                 acc.suspend_locked = Some(false);
-                store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+                store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             }
             Ok(json!({ "account": Account::from(&acc), "storedAccount": acc }))
         }
@@ -3910,7 +3919,7 @@ fn dispatch_store_mutate(
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             let ipv4 = req_str_param(body, "ipv4", "ipv4 address is required")?;
             acc.ipv4 = ipv4.to_owned();
-            store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             Ok(json!({ "account": Account::from(&acc) }))
         }
         "accounts.ipv6" => {
@@ -3919,7 +3928,7 @@ fn dispatch_store_mutate(
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             acc.ipv6 = body.get("ipv6").and_then(Value::as_str).map(str::to_owned);
-            store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             Ok(json!({ "account": Account::from(&acc) }))
         }
         "accounts.limits" => {
@@ -3931,7 +3940,7 @@ fn dispatch_store_mutate(
                 XpanelError::new(ErrorCode::Validation, format!("invalid account limits: {e}"))
             })?;
             acc.limits = Some(limits);
-            store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             Ok(json!({ "account": Account::from(&acc), "limits": acc.limits }))
         }
         "accounts.bandwidth.relief" | "accounts.bandwidth.reset" => {
@@ -3944,7 +3953,7 @@ fn dispatch_store_mutate(
             } else {
                 acc.bandwidth_relief_date = opt_str_param(body, "until").or_else(|| Some(now_iso_utc()));
             }
-            store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             Ok(json!({ "account": Account::from(&acc) }))
         }
         "accounts.bulk.terminate" => {
@@ -3982,16 +3991,19 @@ fn dispatch_store_mutate(
             Ok(json!({ "accounts": updated }))
         }
         "accounts.enhancements.set" | "server.account_enhancements.put" => {
-            store.extended().write_json("accounts/enhancements.json", body)?;
+            store.extended().write_json("plans/enhancements.json", body)?;
             Ok(body.clone())
         }
         "accounts.skeleton.put" | "accounts.skeleton.delete" => {
+            let scope = reseller_owner_filter(Some(caller)).unwrap_or_else(|| "root".to_owned());
             let next = if op == "accounts.skeleton.delete" { json!({ "files": [] }) } else { body.clone() };
-            store.extended().write_json("accounts/skeleton.json", &next)?;
+            store.extended().write_json(&format!("accounts/skeletons/{scope}.json"), &next)?;
             Ok(next)
         }
         "accounts.web_templates.put" | "accounts.web_templates.delete" => {
-            let mut cur = store.extended().read_or_default("accounts/web-templates.json", json!({ "templates": {} }))?;
+            let scope = reseller_owner_filter(Some(caller)).unwrap_or_else(|| "root".to_owned());
+            let rel = format!("accounts/web-templates/{scope}.json");
+            let mut cur = store.extended().read_or_default(&rel, json!({ "templates": {} }))?;
             let kind = params.get("kind").and_then(Value::as_str).unwrap_or("default");
             if let Some(map) = cur.get_mut("templates").and_then(Value::as_object_mut) {
                 if op == "accounts.web_templates.delete" {
@@ -4000,7 +4012,7 @@ fn dispatch_store_mutate(
                     map.insert(kind.to_owned(), body.clone());
                 }
             }
-            store.extended().write_json("accounts/web-templates.json", &cur)?;
+            store.extended().write_json(&rel, &cur)?;
             Ok(cur)
         }
         "feature_lists.create" => {
@@ -4289,7 +4301,7 @@ fn dispatch_store_mutate(
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             acc.primary_domain = new_name.clone();
-            store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             Ok(json!({ "account": Account::from(&acc), "primaryDomain": new_name }))
         }
         "domains.custom_config.put" | "domains.web_directives.put" => {
@@ -4432,8 +4444,11 @@ fn dispatch_store_mutate(
             let mut db = store
                 .get_database(id)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "database not found"))?;
+            let acc = store
+                .get_account_by_id(&db.account_id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             db.trashed_at = if op == "databases.trash" { Some(now_iso_utc()) } else { None };
-            store.write_json(&format!("databases/{}.json", db.id), &db, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/databases/{}.json", acc.username, db.name), &db, 0o600, &opts)?;
             Ok(json!({ "database": db }))
         }
         "databases.purge" => {
@@ -4512,8 +4527,11 @@ fn dispatch_store_mutate(
             let mut db = store
                 .get_postgresql_database(id)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "PostgreSQL database not found"))?;
+            let acc = store
+                .get_account_by_id(&db.account_id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             db.trashed_at = if op == "account.pg.databases.trash" { Some(now_iso_utc()) } else { None };
-            store.write_json(&format!("postgresql/databases/{}.json", db.id), &db, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/postgresql/databases/{}.json", acc.username, db.name), &db, 0o600, &opts)?;
             Ok(json!({ "database": db }))
         }
         "account.pg.databases.delete" => {
@@ -5099,8 +5117,14 @@ fn dispatch_store_mutate(
         }
         "mail.default_addresses.put" | "mail.autoresponders.put" | "mail.autoresponders.delete" | "mail.quarantine.release" | "mail.quarantine.delete" | "mail.quarantine.expire" | "mail.boxtrapper.put" | "mail.boxtrapper.queue" | "mail.import_csv" | "account.email.compat" | "account.mailx.dispatch" | "server.mail.dispatch" => {
             let aid = caller.account_id().unwrap_or("global");
-            let bucket = op.replace('.', "-");
-            store.extended().write_json(&format!("mail/{bucket}-{aid}.json"), body)?;
+            let rel = match op {
+                "mail.default_addresses.put" => format!("mail/default-addresses/{aid}.json"),
+                "mail.autoresponders.put" | "mail.autoresponders.delete" => format!("mail/autoresponders/{aid}.json"),
+                "mail.quarantine.release" | "mail.quarantine.delete" | "mail.quarantine.expire" => format!("mail/quarantine/{aid}.json"),
+                "mail.boxtrapper.put" | "mail.boxtrapper.queue" => format!("mail/boxtrapper/{aid}.json"),
+                _ => format!("mail/{}-{aid}.json", op.replace('.', "-")),
+            };
+            store.extended().write_json(&rel, body)?;
             Ok(json!({ "ok": true, "data": body }))
         }
         "team.create" => {
@@ -5680,7 +5704,7 @@ fn dispatch_store_mutate(
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             acc.logs = serde_json::from_value(body.clone()).ok();
-            store.write_json(&format!("accounts/{}.json", acc.id), &acc, 0o600, &opts)?;
+            store.write_json(&format!("accounts/{}/account.json", acc.username), &acc, 0o600, &opts)?;
             Ok(json!({ "accountId": aid, "logs": acc.logs }))
         }
         "web_features.directory_privacy.put" => {

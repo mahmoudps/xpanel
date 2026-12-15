@@ -879,7 +879,10 @@ pub async fn verify_live_impersonation_authority(
 
 pub async fn temporary_login_active(state: &AppState, login: &str) -> bool {
     let id = &login[TEMP_MARK.len()..];
-    let Ok(Some(raw)) = state.read_state_json("sec/panel-temporary-logins.json").await else {
+    let Ok(Some(raw)) = state
+        .read_state_json("extended/server/sec-panel-temporary-logins.json")
+        .await
+    else {
         return false;
     };
     let Ok(policy) = serde_json::from_value::<TemporaryLoginsPolicy>(
@@ -916,7 +919,7 @@ pub async fn handle_temporary_login(
     }
 
     let raw = state
-        .read_state_json("sec/panel-temporary-logins.json")
+        .read_state_json("extended/server/sec-panel-temporary-logins.json")
         .await?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "temporary link not found"))?;
     let mut policy: TemporaryLoginsPolicy = serde_json::from_value(
@@ -1009,7 +1012,7 @@ pub async fn handle_temporary_login(
         serde_json::to_value(&policy).unwrap_or(Value::Null)
     };
     state
-        .write_state_json("sec/panel-temporary-logins.json", &next_val)
+        .write_state_json("extended/server/sec-panel-temporary-logins.json", &next_val)
         .await?;
 
     let raw_token = random_token_b64url(32);

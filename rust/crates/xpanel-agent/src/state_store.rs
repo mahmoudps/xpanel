@@ -10,20 +10,22 @@ use crate::ports::{
     ResellerRecord, ServerSettingsRecord, ServiceUserRecord, StateSnapshot, UpgradeRecord,
     now_iso_utc,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 use xpanel_core::{Account, AuditOutcome, ErrorCode, GENESIS_AUDIT_HASH, Result};
 use xpanel_db::{AuditFileRecord, NewAuditEntry, OPERATIONAL_SCHEMA_VERSION};
 use xpanel_state::{
-    DesiredStateStore, GenerationStatus, MutationOptions, StateAuthorityMetadata, WriterLease,
+    DesiredStateStore, GenerationStatus, MutationOptions, StateAuthorityMetadata, UidAllocation,
+    UidAllocatorState, WriterLease,
 };
 
 pub struct FileWriterLease {
@@ -78,41 +80,135 @@ impl Drop for FileWriterLease {
     }
 }
 
+fn resolve_state_owner(path: &Path) -> Option<(u32, u32)> {
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.uid() != 0 || meta.gid() != 0 {
+            return Some((meta.uid(), meta.gid()));
+        }
+    }
+    let mut cursor = path.parent();
+    while let Some(dir) = cursor {
+        if dir.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if meta.uid() != 0 || meta.gid() != 0 {
+                return Some((meta.uid(), meta.gid()));
+            }
+        }
+        cursor = dir.parent();
+    }
+    xpanel_state::lookup_passwd_owner("xpanel")
+}
+
+fn lchown_path(path: &Path, owner: (u32, u32)) {
+    if let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) {
+        unsafe {
+            libc::lchown(cpath.as_ptr(), owner.0, owner.1);
+        }
+    }
+}
+
+fn ensure_state_dir_with_owner(dir: &Path, owner: Option<(u32, u32)>) -> Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut cursor = dir.to_path_buf();
+    loop {
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        format!("state directory path {} is not a real directory", cursor.display()),
+                    ));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(cursor.clone());
+                match cursor.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => cursor = p.to_path_buf(),
+                    _ => break,
+                }
+            }
+            Err(e) => {
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("unable to inspect parent dir {}: {e}", cursor.display()),
+                ));
+            }
+        }
+    }
+    missing.reverse();
+    for level in &missing {
+        match fs::create_dir(level) {
+            Ok(()) => {
+                let _ = fs::set_permissions(level, fs::Permissions::from_mode(0o750));
+                if let Some(own) = owner {
+                    lchown_path(level, own);
+                }
+                if let Some(parent) = level.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Ok(df) = File::open(parent) {
+                            let _ = df.sync_all();
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = fs::symlink_metadata(level).map_err(|err| {
+                    xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        format!("unable to inspect dir {}: {err}", level.display()),
+                    )
+                })?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        format!("state directory path {} is not a real directory", level.display()),
+                    ));
+                }
+            }
+            Err(e) => {
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("unable to create parent dir {}: {e}", level.display()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         xpanel_err(ErrorCode::Validation, "atomic write requires parent directory")
     })?;
-    fs::create_dir_all(parent).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("unable to create parent dir {}: {e}", parent.display()),
-        )
-    })?;
-    let target_owner = if unsafe { libc::geteuid() } == 0 {
-        fs::symlink_metadata(path)
-            .ok()
-            .or_else(|| fs::symlink_metadata(parent).ok())
-            .filter(|m| m.uid() != 0 || m.gid() != 0)
-            .map(|m| (m.uid(), m.gid()))
-    } else {
-        None
-    };
+    let target_owner = resolve_state_owner(path);
+    ensure_state_dir_with_owner(parent, target_owner)?;
     let tmp = parent.join(format!(".tmp-{}.part", uuid::Uuid::new_v4()));
     {
         let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(mode);
-        }
+        opts.write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(mode);
         let mut f = opts.open(&tmp).map_err(|e| {
             xpanel_err(
                 ErrorCode::PreconditionFailed,
                 format!("unable to create temp file {}: {e}", tmp.display()),
             )
         })?;
-        if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+        if let Err(e) = f
+            .set_permissions(fs::Permissions::from_mode(mode))
+            .and_then(|_| f.write_all(bytes))
+            .and_then(|_| f.sync_all())
+        {
             let _ = fs::remove_file(&tmp);
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -120,12 +216,8 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
             ));
         }
     }
-    if let Some((uid, gid)) = target_owner {
-        if let Ok(ctmp) = CString::new(tmp.as_os_str().as_bytes()) {
-            unsafe {
-                libc::lchown(ctmp.as_ptr(), uid, gid);
-            }
-        }
+    if let Some(own) = target_owner {
+        lchown_path(&tmp, own);
     }
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
@@ -167,6 +259,210 @@ pub fn read_json_if_exists<T: serde::de::DeserializeOwned>(path: &Path) -> Resul
     }
 }
 
+fn is_safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.starts_with('.')
+        && !segment.contains("..")
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.contains('\0')
+}
+
+fn list_json_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    format!("state directory {} is not a real directory", dir.display()),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("unable to inspect {}: {e}", dir.display()),
+            ));
+        }
+    }
+    let entries = fs::read_dir(dir).map_err(|e| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("unable to read directory {}: {e}", dir.display()),
+        )
+    })?;
+    let mut files = Vec::new();
+    for item in entries {
+        let entry = item.map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("unable to read entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let ft = entry.file_type().map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("unable to inspect entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !ft.is_symlink() && ft.is_file() && !name_str.starts_with('.') && name_str.ends_with(".json")
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn list_subdirs(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    format!("state directory {} is not a real directory", dir.display()),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("unable to inspect {}: {e}", dir.display()),
+            ));
+        }
+    }
+    let entries = fs::read_dir(dir).map_err(|e| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("unable to read directory {}: {e}", dir.display()),
+        )
+    })?;
+    let mut dirs = Vec::new();
+    for item in entries {
+        let entry = item.map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("unable to read entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let ft = entry.file_type().map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("unable to inspect entry in {}: {e}", dir.display()),
+            )
+        })?;
+        let Some(name_str) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if ft.is_dir() && !ft.is_symlink() && !name_str.starts_with('.') {
+            dirs.push((name_str, entry.path()));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(dirs)
+}
+
+fn read_collection_dir<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
+    let files = list_json_files(dir)?;
+    let mut items = Vec::with_capacity(files.len());
+    for file in files {
+        if let Some(record) = read_json_if_exists::<T>(&file)? {
+            items.push(record);
+        }
+    }
+    Ok(items)
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("unable to remove {}: {e}", path.display()),
+        )),
+    }
+}
+
+fn remove_dir_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("unable to remove directory {}: {e}", path.display()),
+        )),
+    }
+}
+
+fn sync_json_dir(dir: &Path, items: &[(String, serde_json::Value)], mode: u32) -> Result<()> {
+    let mut expected = BTreeSet::new();
+    for (filename, value) in items {
+        if !is_safe_segment(filename) || !filename.ends_with(".json") {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                format!("invalid state filename '{filename}'"),
+            ));
+        }
+        expected.insert(filename.clone());
+        atomic_write_json(&dir.join(filename), value, mode)?;
+    }
+    for existing in list_json_files(dir)? {
+        if let Some(name) = existing.file_name().and_then(|s| s.to_str()) {
+            if !expected.contains(name) {
+                remove_file_if_exists(&existing)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn merge_uid_allocator_monotonically(
+    current: Option<&UidAllocatorState>,
+    target: &UidAllocatorState,
+) -> UidAllocatorState {
+    let Some(curr) = current else {
+        return target.clone();
+    };
+    let mut by_uid: BTreeMap<u32, UidAllocation> = BTreeMap::new();
+    for rec in &curr.allocated {
+        by_uid.insert(rec.uid, rec.clone());
+    }
+    for rec in &target.allocated {
+        by_uid.insert(rec.uid, rec.clone());
+    }
+    UidAllocatorState {
+        next_uid: curr.next_uid.max(target.next_uid),
+        allocated: by_uid.into_values().collect(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FileDesiredStateStore {
     root: PathBuf,
@@ -182,12 +478,8 @@ impl FileDesiredStateStore {
     }
 
     pub fn acquire_writer_lock(&self) -> Result<FileWriterLease> {
-        fs::create_dir_all(&self.root).map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("failed creating state root: {e}"),
-            )
-        })?;
+        let owner = resolve_state_owner(&self.root);
+        ensure_state_dir_with_owner(&self.root, owner)?;
         let lock_path = self.root.join(".writer-mutex.flock");
         let file = OpenOptions::new()
             .read(true)
@@ -204,12 +496,7 @@ impl FileDesiredStateStore {
         if unsafe { libc::geteuid() } == 0 {
             if let Ok(pmeta) = fs::symlink_metadata(&self.root) {
                 if pmeta.uid() != 0 || pmeta.gid() != 0 {
-                    if let Ok(cpath) = CString::new(lock_path.as_os_str().as_bytes()) {
-                        unsafe {
-                            libc::lchown(cpath.as_ptr(), pmeta.uid(), pmeta.gid());
-                        }
-                    }
-                    use std::os::unix::fs::PermissionsExt;
+                    lchown_path(&lock_path, (pmeta.uid(), pmeta.gid()));
                     let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o660));
                 }
             }
@@ -237,39 +524,148 @@ impl FileDesiredStateStore {
         })
     }
 
+    fn list_account_entries(&self) -> Result<Vec<(PathBuf, AccountRecord)>> {
+        let dirs = list_subdirs(&self.root.join("accounts"))?;
+        let mut out = Vec::with_capacity(dirs.len());
+        for (dir_username, dir_path) in dirs {
+            let acc_path = dir_path.join("account.json");
+            let Some(acc) = read_json_if_exists::<AccountRecord>(&acc_path)? else {
+                continue;
+            };
+            if acc.account.username != dir_username {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    format!(
+                        "account directory \"{dir_username}\" does not match account.username \"{}\"",
+                        acc.account.username
+                    ),
+                ));
+            }
+            out.push((dir_path, acc));
+        }
+        Ok(out)
+    }
+
+    fn read_mail_routing(&self) -> Result<Option<serde_json::Value>> {
+        let read_list = |rel: &str| -> Result<Vec<serde_json::Value>> {
+            Ok(
+                read_json_if_exists::<Vec<serde_json::Value>>(&self.root.join("extended").join(rel))?
+                    .unwrap_or_default(),
+            )
+        };
+        let forwarders = read_list("mail/forwarders.json")?;
+        let domain_forwarders = read_list("mail/domain-forwarders.json")?;
+        let default_addresses = read_list("mail/default-addresses.json")?;
+        let filters = read_list("mail/filters.json")?;
+        let autoresponders = read_list("mail/autoresponders.json")?;
+        let vacations: Vec<serde_json::Value> =
+            read_collection_dir(&self.root.join("extended").join("webmail").join("vacation"))?;
+
+        if forwarders.is_empty()
+            && domain_forwarders.is_empty()
+            && default_addresses.is_empty()
+            && filters.is_empty()
+            && vacations.is_empty()
+            && autoresponders.is_empty()
+        {
+            return Ok(None);
+        }
+
+        let mut routing = serde_json::Map::new();
+        routing.insert("forwarders".into(), serde_json::Value::Array(forwarders));
+        routing.insert(
+            "domainForwarders".into(),
+            serde_json::Value::Array(domain_forwarders),
+        );
+        routing.insert(
+            "defaultAddresses".into(),
+            serde_json::Value::Array(default_addresses),
+        );
+        routing.insert("filters".into(), serde_json::Value::Array(filters));
+        routing.insert("vacations".into(), serde_json::Value::Array(vacations));
+        if !autoresponders.is_empty() {
+            routing.insert(
+                "autoresponders".into(),
+                serde_json::Value::Array(autoresponders),
+            );
+        }
+        Ok(Some(serde_json::Value::Object(routing)))
+    }
+
     pub fn read_snapshot(&self) -> Result<StateSnapshot> {
         let authority = self.read_authority_metadata().ok();
         let revision = authority.as_ref().map(|a| a.revision).unwrap_or(0);
-        let accounts: Vec<AccountRecord> =
-            read_json_if_exists(&self.root.join("accounts.json"))?.unwrap_or_default();
-        let plans: Vec<PlanRecord> =
-            read_json_if_exists(&self.root.join("plans.json"))?.unwrap_or_default();
-        let resellers: Vec<ResellerRecord> =
-            read_json_if_exists(&self.root.join("resellers.json"))?.unwrap_or_default();
-        let feature_lists: Vec<FeatureListRecord> =
-            read_json_if_exists(&self.root.join("feature-lists.json"))?.unwrap_or_default();
-        let domains: Vec<DomainRecord> =
-            read_json_if_exists(&self.root.join("domains.json"))?.unwrap_or_default();
-        let service_users: Vec<ServiceUserRecord> =
-            read_json_if_exists(&self.root.join("service-users.json"))?.unwrap_or_default();
-        let databases: Vec<DatabaseRecord> =
-            read_json_if_exists(&self.root.join("databases.json"))?.unwrap_or_default();
-        let database_users: Vec<DatabaseUserRecord> =
-            read_json_if_exists(&self.root.join("database-users.json"))?.unwrap_or_default();
-        let zones: Vec<DnsZoneRecord> =
-            read_json_if_exists(&self.root.join("dns-zones.json"))?.unwrap_or_default();
-        let certificates: Vec<CertificateRecord> =
-            read_json_if_exists(&self.root.join("certificates.json"))?.unwrap_or_default();
-        let cron_jobs: Vec<CronJobRecord> =
-            read_json_if_exists(&self.root.join("cron-jobs.json"))?.unwrap_or_default();
+
+        let mut plans: Vec<PlanRecord> = read_collection_dir(&self.root.join("plans"))?;
+        plans.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+
+        let mut resellers: Vec<ResellerRecord> =
+            read_collection_dir(&self.root.join("resellers"))?;
+        resellers.sort_by(|a, b| a.username.cmp(&b.username).then_with(|| a.id.cmp(&b.id)));
+
+        let mut feature_lists: Vec<FeatureListRecord> =
+            read_collection_dir(&self.root.join("feature-lists"))?;
+        feature_lists.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+
+        let mut zones: Vec<DnsZoneRecord> = read_collection_dir(&self.root.join("zones"))?;
+        zones.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+
+        let mut certificates: Vec<CertificateRecord> =
+            read_collection_dir(&self.root.join("certificates"))?;
+        certificates.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let account_entries = self.list_account_entries()?;
+        let mut accounts = Vec::with_capacity(account_entries.len());
+        let mut domains = Vec::new();
+        let mut service_users = Vec::new();
+        let mut databases = Vec::new();
+        let mut database_users = Vec::new();
+        let mut cron_jobs = Vec::new();
+
+        for (account_dir, acc) in account_entries {
+            accounts.push(acc);
+            domains.extend(read_collection_dir::<DomainRecord>(&account_dir.join("domains"))?);
+            service_users.extend(read_collection_dir::<ServiceUserRecord>(
+                &account_dir.join("users"),
+            )?);
+            databases.extend(read_collection_dir::<DatabaseRecord>(
+                &account_dir.join("databases"),
+            )?);
+            databases.extend(read_collection_dir::<DatabaseRecord>(
+                &account_dir.join("postgresql").join("databases"),
+            )?);
+            database_users.extend(read_collection_dir::<DatabaseUserRecord>(
+                &account_dir.join("db-users"),
+            )?);
+            let mut pg_users: Vec<DatabaseUserRecord> =
+                read_collection_dir(&account_dir.join("postgresql").join("users"))?;
+            for u in &mut pg_users {
+                if u.engine.is_empty() {
+                    u.engine = "postgresql".to_string();
+                }
+            }
+            database_users.extend(pg_users);
+            if let Some(crons) =
+                read_json_if_exists::<Vec<CronJobRecord>>(&account_dir.join("cron.json"))?
+            {
+                cron_jobs.extend(crons);
+            }
+        }
+
+        accounts.sort_by(|a, b| a.account.username.cmp(&b.account.username));
+        domains.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        service_users.sort_by(|a, b| a.login.cmp(&b.login).then_with(|| a.id.cmp(&b.id)));
+        databases.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        database_users.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        cron_jobs.sort_by(|a, b| a.id.cmp(&b.id));
+
         let server: Option<crate::ports::ServerRecord> =
             read_json_if_exists(&self.root.join("server.json"))?;
         let firewall: Option<serde_json::Value> =
             read_json_if_exists(&self.root.join("firewall.json"))?;
         let ip_pool: Vec<crate::ports::IpPoolEntry> =
             read_json_if_exists(&self.root.join("ip-pool.json"))?.unwrap_or_default();
-        let mail_routing: Option<serde_json::Value> =
-            read_json_if_exists(&self.root.join("mail-routing.json"))?;
+        let mail_routing = self.read_mail_routing()?;
 
         let mut snap = StateSnapshot {
             revision,
@@ -303,7 +699,11 @@ impl FileDesiredStateStore {
     }
 
     pub fn list_account_records(&self) -> Result<Vec<AccountRecord>> {
-        Ok(read_json_if_exists(&self.root.join("accounts.json"))?.unwrap_or_default())
+        Ok(self
+            .list_account_entries()?
+            .into_iter()
+            .map(|(_, acc)| acc)
+            .collect())
     }
 
     pub fn get_account(&self, id: &str) -> Result<Option<AccountRecord>> {
@@ -314,37 +714,100 @@ impl FileDesiredStateStore {
     }
 
     pub fn get_account_by_username(&self, username: &str) -> Result<Option<AccountRecord>> {
-        Ok(self
-            .list_account_records()?
-            .into_iter()
-            .find(|a| a.account.username == username))
+        if !is_safe_segment(username) {
+            return Ok(None);
+        }
+        let account_dir = self.root.join("accounts").join(username);
+        match fs::symlink_metadata(&account_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Ok(None);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("unable to inspect {}: {e}", account_dir.display()),
+                ));
+            }
+        }
+        let Some(acc) = read_json_if_exists::<AccountRecord>(&account_dir.join("account.json"))?
+        else {
+            return Ok(None);
+        };
+        if acc.account.username != username {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                format!(
+                    "account directory \"{username}\" does not match account.username \"{}\"",
+                    acc.account.username
+                ),
+            ));
+        }
+        Ok(Some(acc))
     }
 
     pub fn get_plan(&self, id: &str) -> Result<Option<PlanRecord>> {
-        let plans: Vec<PlanRecord> =
-            read_json_if_exists(&self.root.join("plans.json"))?.unwrap_or_default();
+        let dir = self.root.join("plans");
+        if is_safe_segment(id) {
+            if let Some(plan) = read_json_if_exists::<PlanRecord>(&dir.join(format!("{id}.json")))?
+            {
+                if plan.id == id {
+                    return Ok(Some(plan));
+                }
+            }
+        }
+        let plans: Vec<PlanRecord> = read_collection_dir(&dir)?;
         Ok(plans.into_iter().find(|p| p.id == id))
     }
 
     pub fn get_reseller(&self, id: &str) -> Result<Option<ResellerRecord>> {
-        let resellers: Vec<ResellerRecord> =
-            read_json_if_exists(&self.root.join("resellers.json"))?.unwrap_or_default();
+        let dir = self.root.join("resellers");
+        if is_safe_segment(id) {
+            if let Some(reseller) =
+                read_json_if_exists::<ResellerRecord>(&dir.join(format!("{id}.json")))?
+            {
+                if reseller.id == id {
+                    return Ok(Some(reseller));
+                }
+            }
+        }
+        let resellers: Vec<ResellerRecord> = read_collection_dir(&dir)?;
         Ok(resellers.into_iter().find(|r| r.id == id))
     }
 
     pub fn get_feature_list(&self, id: &str) -> Result<Option<FeatureListRecord>> {
-        let lists: Vec<FeatureListRecord> =
-            read_json_if_exists(&self.root.join("feature-lists.json"))?.unwrap_or_default();
+        let dir = self.root.join("feature-lists");
+        if is_safe_segment(id) {
+            if let Some(fl) =
+                read_json_if_exists::<FeatureListRecord>(&dir.join(format!("{id}.json")))?
+            {
+                if fl.id == id {
+                    return Ok(Some(fl));
+                }
+            }
+        }
+        let lists: Vec<FeatureListRecord> = read_collection_dir(&dir)?;
         Ok(lists.into_iter().find(|f| f.id == id))
     }
 
     pub fn list_domains(&self, account_id: Option<&str>) -> Result<Vec<DomainRecord>> {
-        let domains: Vec<DomainRecord> =
-            read_json_if_exists(&self.root.join("domains.json"))?.unwrap_or_default();
-        Ok(match account_id {
-            Some(aid) => domains.into_iter().filter(|d| d.account_id == aid).collect(),
-            None => domains,
-        })
+        let mut out = Vec::new();
+        for (account_dir, acc) in self.list_account_entries()? {
+            if let Some(aid) = account_id {
+                if acc.account.id != aid {
+                    continue;
+                }
+            }
+            for dom in read_collection_dir::<DomainRecord>(&account_dir.join("domains"))? {
+                if account_id.is_none_or(|aid| dom.account_id == aid) {
+                    out.push(dom);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     pub fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>> {
@@ -352,41 +815,61 @@ impl FileDesiredStateStore {
     }
 
     pub fn get_service_user_by_login(&self, login: &str) -> Result<Option<ServiceUserRecord>> {
-        let users: Vec<ServiceUserRecord> =
-            read_json_if_exists(&self.root.join("service-users.json"))?.unwrap_or_default();
-        Ok(users
-            .into_iter()
-            .find(|u| u.login.eq_ignore_ascii_case(login)))
+        for (account_dir, _) in self.list_account_entries()? {
+            let users: Vec<ServiceUserRecord> =
+                read_collection_dir(&account_dir.join("users"))?;
+            if let Some(found) = users
+                .into_iter()
+                .find(|u| u.login.eq_ignore_ascii_case(login))
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     pub fn list_service_users(&self, account_id: &str) -> Result<Vec<ServiceUserRecord>> {
-        let users: Vec<ServiceUserRecord> =
-            read_json_if_exists(&self.root.join("service-users.json"))?.unwrap_or_default();
-        Ok(users
-            .into_iter()
-            .filter(|u| u.account_id == account_id)
-            .collect())
+        let mut out = Vec::new();
+        for (account_dir, acc) in self.list_account_entries()? {
+            if acc.account.id != account_id {
+                continue;
+            }
+            let users: Vec<ServiceUserRecord> =
+                read_collection_dir(&account_dir.join("users"))?;
+            out.extend(users.into_iter().filter(|u| u.account_id == account_id));
+        }
+        out.sort_by(|a, b| a.login.cmp(&b.login).then_with(|| a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     pub fn list_databases(&self, account_id: &str) -> Result<Vec<DatabaseRecord>> {
-        let dbs: Vec<DatabaseRecord> =
-            read_json_if_exists(&self.root.join("databases.json"))?.unwrap_or_default();
-        Ok(dbs
-            .into_iter()
-            .filter(|d| d.account_id == account_id)
-            .collect())
+        let mut out = Vec::new();
+        for (account_dir, acc) in self.list_account_entries()? {
+            if acc.account.id != account_id {
+                continue;
+            }
+            let maria: Vec<DatabaseRecord> =
+                read_collection_dir(&account_dir.join("databases"))?;
+            let pg: Vec<DatabaseRecord> =
+                read_collection_dir(&account_dir.join("postgresql").join("databases"))?;
+            out.extend(
+                maria
+                    .into_iter()
+                    .chain(pg)
+                    .filter(|d| d.account_id == account_id),
+            );
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     pub fn list_dns_zones(&self, account_id: Option<&str>) -> Result<Vec<DnsZoneRecord>> {
-        let zones: Vec<DnsZoneRecord> =
-            read_json_if_exists(&self.root.join("dns-zones.json"))?.unwrap_or_default();
-        Ok(match account_id {
-            Some(aid) => zones
-                .into_iter()
-                .filter(|z| z.account_id.as_deref() == Some(aid))
-                .collect(),
-            None => zones,
-        })
+        let mut zones: Vec<DnsZoneRecord> = read_collection_dir(&self.root.join("zones"))?;
+        if let Some(aid) = account_id {
+            zones.retain(|z| z.account_id.as_deref() == Some(aid));
+        }
+        zones.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(zones)
     }
 
     pub fn get_server_settings(&self) -> Result<Option<ServerSettingsRecord>> {
@@ -396,20 +879,12 @@ impl FileDesiredStateStore {
     }
 
     pub fn save_generation_snapshot(&self, gen_id: u64, snapshot: &StateSnapshot) -> Result<()> {
-        let path = self
-            .root
-            .join("generations")
-            .join("snapshots")
-            .join(format!("gen-{gen_id}.json"));
+        let path = self.root.join("generations").join(format!("{gen_id}.json"));
         atomic_write_json(&path, snapshot, 0o600)
     }
 
     pub fn read_generation_snapshot(&self, gen_id: u64) -> Result<Option<StateSnapshot>> {
-        let path = self
-            .root
-            .join("generations")
-            .join("snapshots")
-            .join(format!("gen-{gen_id}.json"));
+        let path = self.root.join("generations").join(format!("{gen_id}.json"));
         read_json_if_exists(&path)
     }
 
@@ -436,13 +911,37 @@ impl FileDesiredStateStore {
                 ));
             }
         }
-        let mut accounts = self.list_account_records()?;
+        let entries = self.list_account_entries()?;
+        let mut by_id: BTreeMap<String, PathBuf> = entries
+            .into_iter()
+            .map(|(dir, acc)| (acc.account.id, dir.join("account.json")))
+            .collect();
+
         for (account_id, month) in changes {
-            if let Some(acc) = accounts.iter_mut().find(|a| &a.account.id == account_id) {
-                acc.extra.bandwidth_limited_month = month.clone();
+            if let Some(account_path) = by_id.get_mut(account_id) {
+                let Some(mut raw) = read_json_if_exists::<serde_json::Value>(account_path)? else {
+                    continue;
+                };
+                let Some(obj) = raw.as_object_mut() else {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        format!("account state {} is not a JSON object", account_path.display()),
+                    ));
+                };
+                match month {
+                    Some(m) => {
+                        obj.insert(
+                            "bandwidthLimitedMonth".to_string(),
+                            serde_json::Value::String(m.clone()),
+                        );
+                    }
+                    None => {
+                        obj.remove("bandwidthLimitedMonth");
+                    }
+                }
+                atomic_write_json(account_path, &raw, 0o640)?;
             }
         }
-        atomic_write_json(&self.root.join("accounts.json"), &accounts, 0o640)?;
         meta.revision = meta.revision.saturating_add(1);
         meta.updated_at = now_iso_utc();
         atomic_write_json(&self.root.join("authority.json"), &meta, 0o640)?;
@@ -520,43 +1019,492 @@ impl DesiredStateStore for FileDesiredStateStore {
                 ));
             }
         }
-        let snap = self.read_generation_snapshot(gen_num)?.ok_or_else(|| {
-            xpanel_err(ErrorCode::NotFound, "generation snapshot not found")
-        })?;
-        atomic_write_json(&self.root.join("accounts.json"), &snap.accounts, 0o640)?;
-        atomic_write_json(&self.root.join("plans.json"), &snap.plans, 0o640)?;
-        atomic_write_json(&self.root.join("resellers.json"), &snap.resellers, 0o640)?;
-        atomic_write_json(
-            &self.root.join("feature-lists.json"),
-            &snap.feature_lists,
-            0o640,
-        )?;
-        atomic_write_json(&self.root.join("domains.json"), &snap.domains, 0o640)?;
-        atomic_write_json(
-            &self.root.join("service-users.json"),
-            &snap.service_users,
-            0o640,
-        )?;
-        atomic_write_json(&self.root.join("databases.json"), &snap.databases, 0o640)?;
-        atomic_write_json(
-            &self.root.join("database-users.json"),
-            &snap.database_users,
-            0o640,
-        )?;
-        atomic_write_json(&self.root.join("dns-zones.json"), &snap.zones, 0o640)?;
-        atomic_write_json(
-            &self.root.join("certificates.json"),
-            &snap.certificates,
-            0o640,
-        )?;
-        atomic_write_json(&self.root.join("cron-jobs.json"), &snap.cron_jobs, 0o640)?;
-        if let Some(srv) = &snap.server {
-            atomic_write_json(&self.root.join("server.json"), srv, 0o640)?;
+        let gen_path = self.root.join("generations").join(format!("{gen_num}.json"));
+        let Some(snap) = read_json_if_exists::<StateSnapshot>(&gen_path)? else {
+            return Err(xpanel_err(
+                ErrorCode::NotFound,
+                "generation snapshot not found",
+            ));
+        };
+        let raw_val = read_json_if_exists::<serde_json::Value>(&gen_path)?
+            .unwrap_or(serde_json::Value::Null);
+
+        let raw_array_by_key = |field: &str, key_field: &str| -> BTreeMap<String, serde_json::Value> {
+            raw_val
+                .get(field)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            item.get(key_field)
+                                .and_then(|k| k.as_str())
+                                .map(|k| (k.to_string(), item.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let mut account_usernames_by_id: BTreeMap<String, String> = BTreeMap::new();
+        let mut kept_usernames = BTreeSet::new();
+        for acc in &snap.accounts {
+            if !is_safe_segment(&acc.account.username) {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    format!("invalid account username '{}' in snapshot", acc.account.username),
+                ));
+            }
+            account_usernames_by_id.insert(acc.account.id.clone(), acc.account.username.clone());
+            kept_usernames.insert(acc.account.username.clone());
         }
-        if let Some(fw) = &snap.firewall {
+
+        // Top-level files
+        if let Some(raw_srv) = raw_val.get("server").filter(|v| v.is_object()) {
+            atomic_write_json(&self.root.join("server.json"), raw_srv, 0o640)?;
+        } else if let Some(srv) = &snap.server {
+            atomic_write_json(&self.root.join("server.json"), srv, 0o640)?;
+        } else {
+            remove_file_if_exists(&self.root.join("server.json"))?;
+        }
+
+        if let Some(raw_fw) = raw_val.get("firewall").filter(|v| v.is_object()) {
+            atomic_write_json(&self.root.join("firewall.json"), raw_fw, 0o640)?;
+        } else if let Some(fw) = &snap.firewall {
             atomic_write_json(&self.root.join("firewall.json"), fw, 0o640)?;
         }
-        atomic_write_json(&self.root.join("ip-pool.json"), &snap.ip_pool, 0o640)?;
+
+        if let Some(raw_uid) = raw_val.get("uidAllocator").filter(|v| v.is_object()) {
+            if let Ok(target_uids) = serde_json::from_value::<UidAllocatorState>(raw_uid.clone()) {
+                let current_uids: Option<UidAllocatorState> =
+                    read_json_if_exists(&self.root.join("uid-allocator.json"))?;
+                let merged = merge_uid_allocator_monotonically(current_uids.as_ref(), &target_uids);
+                atomic_write_json(&self.root.join("uid-allocator.json"), &merged, 0o640)?;
+            }
+        }
+
+        if !snap.ip_pool.is_empty() {
+            if let Some(raw_pool) = raw_val
+                .get("ipPool")
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                atomic_write_json(&self.root.join("ip-pool.json"), raw_pool, 0o640)?;
+            } else {
+                atomic_write_json(&self.root.join("ip-pool.json"), &snap.ip_pool, 0o640)?;
+            }
+        } else {
+            remove_file_if_exists(&self.root.join("ip-pool.json"))?;
+        }
+
+        if let Some(raw_ranges) = raw_val
+            .get("ipv6Ranges")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            atomic_write_json(&self.root.join("ip-ranges.json"), raw_ranges, 0o640)?;
+        } else {
+            remove_file_if_exists(&self.root.join("ip-ranges.json"))?;
+        }
+
+        if let Some(raw_mail_ips) = raw_val.get("mailIpConfig").filter(|v| v.is_object()) {
+            atomic_write_json(&self.root.join("mail-ips.json"), raw_mail_ips, 0o640)?;
+        } else {
+            remove_file_if_exists(&self.root.join("mail-ips.json"))?;
+        }
+
+        // Top-level directories
+        let raw_fl = raw_array_by_key("featureLists", "id");
+        let fl_items: Vec<(String, serde_json::Value)> = snap
+            .feature_lists
+            .iter()
+            .map(|fl| {
+                let val = raw_fl
+                    .get(&fl.id)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::to_value(fl).unwrap_or(serde_json::Value::Null));
+                (format!("{}.json", fl.id), val)
+            })
+            .collect();
+        sync_json_dir(&self.root.join("feature-lists"), &fl_items, 0o640)?;
+
+        let raw_plans = raw_array_by_key("plans", "id");
+        let plan_items: Vec<(String, serde_json::Value)> = snap
+            .plans
+            .iter()
+            .map(|p| {
+                let val = raw_plans
+                    .get(&p.id)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::to_value(p).unwrap_or(serde_json::Value::Null));
+                (format!("{}.json", p.id), val)
+            })
+            .collect();
+        sync_json_dir(&self.root.join("plans"), &plan_items, 0o640)?;
+
+        let raw_resellers = raw_array_by_key("resellers", "id");
+        let reseller_items: Vec<(String, serde_json::Value)> = snap
+            .resellers
+            .iter()
+            .map(|r| {
+                let val = raw_resellers
+                    .get(&r.id)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::to_value(r).unwrap_or(serde_json::Value::Null));
+                (format!("{}.json", r.id), val)
+            })
+            .collect();
+        sync_json_dir(&self.root.join("resellers"), &reseller_items, 0o640)?;
+
+        let raw_certs = raw_array_by_key("certificates", "id");
+        let cert_items: Vec<(String, serde_json::Value)> = snap
+            .certificates
+            .iter()
+            .map(|c| {
+                let val = raw_certs
+                    .get(&c.id)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::to_value(c).unwrap_or(serde_json::Value::Null));
+                (format!("{}.json", c.id), val)
+            })
+            .collect();
+        sync_json_dir(&self.root.join("certificates"), &cert_items, 0o640)?;
+
+        let raw_zones = raw_array_by_key("zones", "name");
+        let zone_items: Vec<(String, serde_json::Value)> = snap
+            .zones
+            .iter()
+            .map(|z| {
+                let val = raw_zones
+                    .get(&z.name)
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::to_value(z).unwrap_or(serde_json::Value::Null));
+                (format!("{}.json", z.name), val)
+            })
+            .collect();
+        sync_json_dir(&self.root.join("zones"), &zone_items, 0o640)?;
+
+        let acl_items: Vec<(String, serde_json::Value)> = raw_val
+            .get("aclLists")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        item.get("name")
+                            .and_then(|n| n.as_str())
+                            .map(|name| (format!("{name}.json"), item.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        sync_json_dir(&self.root.join("acl-lists"), &acl_items, 0o640)?;
+
+        // Per-account directories
+        for (existing_username, existing_dir) in list_subdirs(&self.root.join("accounts"))? {
+            if !kept_usernames.contains(&existing_username) {
+                remove_dir_if_exists(&existing_dir)?;
+            }
+        }
+
+        let raw_accounts = raw_array_by_key("accounts", "id");
+        let raw_domains = raw_array_by_key("domains", "id");
+        let raw_users = raw_array_by_key("serviceUsers", "id");
+        let raw_dbs = raw_array_by_key("databases", "id");
+        let raw_db_users = raw_array_by_key("databaseUsers", "id");
+        let raw_crons = raw_array_by_key("cronJobs", "id");
+
+        let mut domains_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        for d in &snap.domains {
+            let username = account_usernames_by_id
+                .get(&d.account_id)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        format!("domain {} references unknown account {}", d.id, d.account_id),
+                    )
+                })?;
+            let val = raw_domains
+                .get(&d.id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::to_value(d).unwrap_or(serde_json::Value::Null));
+            domains_by_acc
+                .entry(username.as_str())
+                .or_default()
+                .push((format!("{}.json", d.name), val));
+        }
+
+        let mut users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        for u in &snap.service_users {
+            let username = account_usernames_by_id
+                .get(&u.account_id)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        format!(
+                            "service user {} references unknown account {}",
+                            u.id, u.account_id
+                        ),
+                    )
+                })?;
+            let val = raw_users
+                .get(&u.id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::to_value(u).unwrap_or(serde_json::Value::Null));
+            users_by_acc
+                .entry(username.as_str())
+                .or_default()
+                .push((format!("{}.json", u.id), val));
+        }
+
+        let has_separate_pg = raw_val
+            .get("postgresqlDatabases")
+            .and_then(|v| v.as_array())
+            .is_some()
+            || raw_val
+                .get("postgresqlUsers")
+                .and_then(|v| v.as_array())
+                .is_some();
+
+        let mut dbs_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        let mut pg_dbs_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        for db in &snap.databases {
+            let username = account_usernames_by_id
+                .get(&db.account_id)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        format!(
+                            "database {} references unknown account {}",
+                            db.id, db.account_id
+                        ),
+                    )
+                })?;
+            let val = raw_dbs
+                .get(&db.id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::to_value(db).unwrap_or(serde_json::Value::Null));
+            if !has_separate_pg && db.engine.eq_ignore_ascii_case("postgresql") {
+                pg_dbs_by_acc
+                    .entry(username.as_str())
+                    .or_default()
+                    .push((format!("{}.json", db.name), val));
+            } else {
+                dbs_by_acc
+                    .entry(username.as_str())
+                    .or_default()
+                    .push((format!("{}.json", db.name), val));
+            }
+        }
+        if let Some(raw_pg_dbs) = raw_val.get("postgresqlDatabases").and_then(|v| v.as_array()) {
+            for item in raw_pg_dbs {
+                if let (Some(aid), Some(name)) = (
+                    item.get("accountId").and_then(|v| v.as_str()),
+                    item.get("name").and_then(|v| v.as_str()),
+                ) {
+                    if let Some(username) = account_usernames_by_id.get(aid) {
+                        pg_dbs_by_acc
+                            .entry(username.as_str())
+                            .or_default()
+                            .push((format!("{name}.json"), item.clone()));
+                    }
+                }
+            }
+        }
+
+        let mut db_users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        let mut pg_users_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        for dbu in &snap.database_users {
+            let username = account_usernames_by_id
+                .get(&dbu.account_id)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        format!(
+                            "database user {} references unknown account {}",
+                            dbu.id, dbu.account_id
+                        ),
+                    )
+                })?;
+            let val = raw_db_users
+                .get(&dbu.id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::to_value(dbu).unwrap_or(serde_json::Value::Null));
+            if !has_separate_pg && dbu.engine.eq_ignore_ascii_case("postgresql") {
+                pg_users_by_acc
+                    .entry(username.as_str())
+                    .or_default()
+                    .push((format!("{}.json", dbu.name), val));
+            } else {
+                db_users_by_acc
+                    .entry(username.as_str())
+                    .or_default()
+                    .push((format!("{}.json", dbu.name), val));
+            }
+        }
+        if let Some(raw_pg_users) = raw_val.get("postgresqlUsers").and_then(|v| v.as_array()) {
+            for item in raw_pg_users {
+                if let (Some(aid), Some(name)) = (
+                    item.get("accountId").and_then(|v| v.as_str()),
+                    item.get("name").and_then(|v| v.as_str()),
+                ) {
+                    if let Some(username) = account_usernames_by_id.get(aid) {
+                        pg_users_by_acc
+                            .entry(username.as_str())
+                            .or_default()
+                            .push((format!("{name}.json"), item.clone()));
+                    }
+                }
+            }
+        }
+
+        let mut userdata_by_acc: BTreeMap<&str, Vec<(String, serde_json::Value)>> = BTreeMap::new();
+        if let Some(raw_cfgs) = raw_val.get("domainCustomConfigs").and_then(|v| v.as_array()) {
+            for item in raw_cfgs {
+                if let (Some(aid), Some(did)) = (
+                    item.get("accountId").and_then(|v| v.as_str()),
+                    item.get("domainId").and_then(|v| v.as_str()),
+                ) {
+                    if let Some(username) = account_usernames_by_id.get(aid) {
+                        userdata_by_acc
+                            .entry(username.as_str())
+                            .or_default()
+                            .push((format!("{did}.json"), item.clone()));
+                    }
+                }
+            }
+        }
+
+        let mut crons_by_acc: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
+        for cj in &snap.cron_jobs {
+            let username = account_usernames_by_id
+                .get(&cj.account_id)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        format!(
+                            "cron job {} references unknown account {}",
+                            cj.id, cj.account_id
+                        ),
+                    )
+                })?;
+            let val = raw_crons
+                .get(&cj.id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::to_value(cj).unwrap_or(serde_json::Value::Null));
+            crons_by_acc
+                .entry(username.as_str())
+                .or_default()
+                .push(val);
+        }
+
+        for acc in &snap.accounts {
+            let uname = acc.account.username.as_str();
+            let acc_dir = self.root.join("accounts").join(uname);
+            let acc_val = raw_accounts
+                .get(&acc.account.id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::to_value(acc).unwrap_or(serde_json::Value::Null));
+            atomic_write_json(&acc_dir.join("account.json"), &acc_val, 0o640)?;
+
+            sync_json_dir(
+                &acc_dir.join("domains"),
+                domains_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+            sync_json_dir(
+                &acc_dir.join("users"),
+                users_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+            sync_json_dir(
+                &acc_dir.join("databases"),
+                dbs_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+            sync_json_dir(
+                &acc_dir.join("db-users"),
+                db_users_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+            sync_json_dir(
+                &acc_dir.join("postgresql").join("databases"),
+                pg_dbs_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+            sync_json_dir(
+                &acc_dir.join("postgresql").join("users"),
+                pg_users_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+            sync_json_dir(
+                &acc_dir.join("userdata"),
+                userdata_by_acc.get(uname).map(Vec::as_slice).unwrap_or(&[]),
+                0o640,
+            )?;
+
+            let cron_path = acc_dir.join("cron.json");
+            if let Some(jobs) = crons_by_acc.get(uname).filter(|j| !j.is_empty()) {
+                atomic_write_json(&cron_path, jobs, 0o640)?;
+            } else {
+                remove_file_if_exists(&cron_path)?;
+            }
+        }
+
+        // Extended mail routing
+        let routing_val = raw_val
+            .get("mailRouting")
+            .filter(|v| v.is_object())
+            .or(snap.mail_routing.as_ref());
+        let mail_dir = self.root.join("extended").join("mail");
+        let mail_files = [
+            ("forwarders", "forwarders.json"),
+            ("domainForwarders", "domain-forwarders.json"),
+            ("defaultAddresses", "default-addresses.json"),
+            ("filters", "filters.json"),
+            ("autoresponders", "autoresponders.json"),
+        ];
+        if let Some(routing_obj) = routing_val.and_then(|v| v.as_object()) {
+            for (key, filename) in mail_files {
+                let target = mail_dir.join(filename);
+                if let Some(arr) = routing_obj
+                    .get(key)
+                    .and_then(|v| v.as_array())
+                    .filter(|a| !a.is_empty())
+                {
+                    atomic_write_json(&target, arr, 0o640)?;
+                } else {
+                    remove_file_if_exists(&target)?;
+                }
+            }
+            let vacation_items: Vec<(String, serde_json::Value)> = routing_obj
+                .get("vacations")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|vac| {
+                            vac.get("mailbox")
+                                .and_then(|m| m.as_str())
+                                .filter(|m| !m.is_empty())
+                                .map(|mailbox| {
+                                    (format!("{}.json", encode_uri_component(mailbox)), vac.clone())
+                                })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            sync_json_dir(
+                &self.root.join("extended").join("webmail").join("vacation"),
+                &vacation_items,
+                0o640,
+            )?;
+        } else {
+            for (_, filename) in mail_files {
+                remove_file_if_exists(&mail_dir.join(filename))?;
+            }
+            sync_json_dir(
+                &self.root.join("extended").join("webmail").join("vacation"),
+                &[],
+                0o640,
+            )?;
+        }
+
         meta.revision = meta.revision.saturating_add(1);
         meta.updated_at = now_iso_utc();
         atomic_write_json(&self.root.join("authority.json"), &meta, 0o640)?;

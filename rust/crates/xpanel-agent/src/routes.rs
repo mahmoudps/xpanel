@@ -2063,7 +2063,7 @@ async fn account_certificates_handler(
     let certs: Vec<_> = snap
         .certificates
         .into_iter()
-        .filter(|c| c.account_id == acc.account.id)
+        .filter(|c| c.account_id.as_deref() == Some(acc.account.id.as_str()))
         .collect();
     Ok(json_response(StatusCode::OK, &serde_json::json!({ "certificates": certs })))
 }

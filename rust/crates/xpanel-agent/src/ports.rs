@@ -171,7 +171,7 @@ pub struct ServiceUserRecord {
     pub login: String,
     #[serde(default)]
     pub services: ServiceCapabilities,
-    #[serde(default)]
+    #[serde(default, alias = "mailboxQuotaMb")]
     pub mail_quota_mb: Option<Limit>,
     #[serde(default)]
     pub password_hash: Option<String>,
@@ -234,7 +234,8 @@ pub struct DnsZoneRecord {
 #[serde(rename_all = "camelCase")]
 pub struct CertificateRecord {
     pub id: Id,
-    pub account_id: Id,
+    #[serde(default)]
+    pub account_id: Option<Id>,
     pub names: Vec<String>,
     pub not_after: String,
     #[serde(default)]

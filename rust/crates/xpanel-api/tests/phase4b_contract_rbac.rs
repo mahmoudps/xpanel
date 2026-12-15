@@ -781,3 +781,114 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
         );
     }
 }
+
+#[tokio::test]
+async fn canonical_account_directory_entry_is_listed_and_readable_via_api() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xwhm_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+
+    let xpa1_id = Uuid::new_v4().to_string();
+    let xpa1_dir = fix.base_state.store.root().join("accounts").join("xpa1");
+    fs::create_dir_all(&xpa1_dir).expect("create canonical accounts/xpa1 dir");
+    let xpa1_file = xpa1_dir.join("account.json");
+    let xpa1_json = json!({
+        "id": xpa1_id,
+        "username": "xpa1",
+        "uid": 20050,
+        "gid": 20050,
+        "home": "/home/xpa1",
+        "primaryDomain": "xpa1.example.test",
+        "planId": fix.global_plan_id,
+        "ownerId": null,
+        "status": "active",
+        "suspendReason": null,
+        "suspendedAt": null,
+        "contactEmail": "xpa1@example.test",
+        "ipv4": "203.0.113.10",
+        "shell": "jailed",
+        "createdAt": "2026-12-14T00:00:00.000Z"
+    });
+    fs::write(
+        &xpa1_file,
+        serde_json::to_string_pretty(&xpa1_json).expect("serialize xpa1"),
+    )
+    .expect("write canonical accounts/xpa1/account.json");
+
+    let (login_status, root_cookie, root_csrf, login_body) =
+        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    assert_eq!(login_status, StatusCode::OK, "root login: {login_body}");
+    let cookie = root_cookie.expect("root session cookie");
+    let csrf = root_csrf.expect("root csrf token");
+
+    let (list_status, list_body) = authed_request(
+        &xwhm_router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK, "GET /api/accounts: {list_body}");
+    let accounts = list_body
+        .get("accounts")
+        .and_then(Value::as_array)
+        .expect("accounts array");
+    assert!(
+        accounts
+            .iter()
+            .any(|a| a.get("username").and_then(Value::as_str) == Some("xpa1")
+                && a.get("id").and_then(Value::as_str) == Some(xpa1_id.as_str())),
+        "GET /api/accounts must include canonical accounts/xpa1/account.json entry, got: {list_body}"
+    );
+
+    let (get_status, get_body) = authed_request(
+        &xwhm_router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts/xpa1",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        get_status,
+        StatusCode::OK,
+        "GET /api/accounts/xpa1: {get_body}"
+    );
+    assert_eq!(get_body["account"]["username"], json!("xpa1"));
+    assert_eq!(get_body["account"]["id"], json!(xpa1_id));
+
+    let (ip_status, ip_body) = authed_request(
+        &xwhm_router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/accounts/xpa1/ip",
+        &cookie,
+        Some(&csrf),
+        Some(json!({ "ipv4": "203.0.113.20" })),
+    )
+    .await;
+    assert_eq!(
+        ip_status,
+        StatusCode::OK,
+        "POST /api/accounts/xpa1/ip: {ip_body}"
+    );
+    assert_eq!(ip_body["account"]["ipv4"], json!("203.0.113.20"));
+    assert!(
+        !fix.base_state
+            .store
+            .root()
+            .join("accounts")
+            .join(format!("{xpa1_id}.json"))
+            .exists(),
+        "must not write flat accounts/{{id}}.json file"
+    );
+    let updated_raw: Value = serde_json::from_str(
+        &fs::read_to_string(&xpa1_file).expect("read updated canonical account.json"),
+    )
+    .expect("parse updated account.json");
+    assert_eq!(updated_raw["ipv4"], json!("203.0.113.20"));
+}

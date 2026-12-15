@@ -230,7 +230,7 @@ fn has_own_credential(pathname: &str) -> bool {
 }
 
 async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePolicy>, ApiError> {
-    let raw = state.read_state_json("sec/panel-gate.json").await?;
+    let raw = state.read_state_json("extended/server/sec-panel-gate.json").await?;
     let Some(val) = raw else {
         return Ok(None);
     };
@@ -245,7 +245,10 @@ async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePoli
 }
 
 pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<&str>) -> bool {
-    let Ok(Some(val)) = state.read_state_json("sec/panel-access.json").await else {
+    let Ok(Some(val)) = state
+        .read_state_json("extended/server/sec-panel-access.json")
+        .await
+    else {
         return true;
     };
     let inner = val.get("policy").cloned().unwrap_or(val);
@@ -559,7 +562,7 @@ async fn handle_branding_asset(
         )
             .into_response()
     };
-    let Ok(Some(branding)) = state.read_state_json("panel/branding.json").await else {
+    let Ok(Some(branding)) = state.read_state_json("extended/panel/branding.json").await else {
         return Ok(missing());
     };
     let Some(asset) = branding.get(kind).and_then(Value::as_object) else {
@@ -583,6 +586,7 @@ async fn handle_branding_asset(
     let asset_path: PathBuf = state
         .config
         .state_root
+        .join("extended")
         .join("panel")
         .join("branding")
         .join(format!("{kind}-{sha}.{ext}"));
@@ -685,7 +689,7 @@ pub async fn handle_hook_op(
             let payload: Value = serde_json::from_slice(&body).map_err(|_| {
                 ApiError::unchanged(ErrorCode::Validation, "language catalog must be valid JSON")
             })?;
-            let rel = format!("panel/languages/{tag}.json");
+            let rel = format!("extended/panel/languages/{tag}.json");
             state.write_state_json(&rel, &payload).await?;
             Ok(json_response(json!({ "ok": true, "tag": tag })))
         }
@@ -865,7 +869,7 @@ pub async fn handle_hook_op(
                 .strip_prefix("Bearer ")
                 .or_else(|| tok.strip_prefix("bearer "))
                 .unwrap_or(tok);
-            let stored = state.read_state_json("panel/whmcs.json").await?;
+            let stored = state.read_state_json("extended/panel/whmcs.json").await?;
             let expected_hash = stored
                 .as_ref()
                 .and_then(|v| v.get("tokenHash"))
@@ -949,12 +953,14 @@ async fn verify_cluster_dns_peer_token(
         })?;
     let tok_hash = sha256_hex(raw_tok);
     let cfg = state
-        .read_state_json("sec/dns-cluster.json")
+        .read_state_json("extended/dns/sec-cluster.json")
         .await?
         .ok_or_else(|| {
             ApiError::unchanged(ErrorCode::Forbidden, "DNS cluster is not configured")
         })?;
     let peers = cfg
+        .get("policy")
+        .unwrap_or(&cfg)
         .get("peers")
         .and_then(Value::as_array)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "no DNS cluster peers"))?;

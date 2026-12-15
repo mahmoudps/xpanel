@@ -985,21 +985,24 @@ async fn load_caller_admin_preferences(
     if !caller.is_root() && !caller.is_reseller() {
         return None;
     }
-    let key = format!("panel/preferences/admin/{}.json", caller.principal_id());
+    let key = format!(
+        "extended/preferences/{}.json",
+        caller.principal_id().to_ascii_lowercase()
+    );
     state.read_state_json(&key).await.ok().flatten()
 }
 
 pub fn preference_state_path(caller: &CallerContext, kind: &str) -> String {
     if let Some(ref team) = caller.team {
-        format!("panel/preferences/{kind}/team-{}.json", team.id)
+        format!("extended/panel/preferences/{kind}/team-{}.json", team.id)
     } else if let Some(ref mbx) = caller.mailbox {
         format!(
-            "panel/preferences/{kind}/mailbox-{}.json",
+            "extended/panel/preferences/{kind}/mailbox-{}.json",
             sha256_hex(&mbx.to_ascii_lowercase())
         )
     } else {
         format!(
-            "panel/preferences/{kind}/{}-{}.json",
+            "extended/panel/preferences/{kind}/{}-{}.json",
             caller.kind_str(),
             caller.principal_id()
         )
@@ -1183,7 +1186,7 @@ async fn record_successful_login_attempt(
 }
 
 async fn load_public_branding(state: &AppState) -> Value {
-    let Ok(Some(raw)) = state.read_state_json("panel/branding.json").await else {
+    let Ok(Some(raw)) = state.read_state_json("extended/panel/branding.json").await else {
         return json!({
             "companyName": "",
             "productName": "",
@@ -1225,7 +1228,7 @@ async fn load_public_branding(state: &AppState) -> Value {
 }
 
 async fn load_external_providers(state: &AppState) -> Vec<Value> {
-    let Ok(Some(val)) = state.read_state_json("panel/external-auth.json").await else {
+    let Ok(Some(val)) = state.read_state_json("extended/panel/external-auth.json").await else {
         return Vec::new();
     };
     val.get("providers")
@@ -1322,7 +1325,11 @@ async fn handle_auth_context(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let panel_settings = state.read_state_json("panel/settings.json").await.ok().flatten();
+    let panel_settings = state
+        .read_state_json("extended/panel/settings.json")
+        .await
+        .ok()
+        .flatten();
     let default_locale = panel_settings
         .as_ref()
         .and_then(|v| v.get("defaultLocale"))
@@ -2754,7 +2761,7 @@ async fn handle_oidc_start(
         .or_else(|| q.get("provider").map(String::as_str))
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "provider is required"))?;
     let providers_val = state
-        .read_state_json("panel/external-auth.json")
+        .read_state_json("extended/panel/external-auth.json")
         .await?
         .unwrap_or(Value::Null);
     let provider = providers_val
