@@ -1164,8 +1164,7 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .tg-nav,
-  .tg-shell[data-surface="xwhm"] .tg-nav {
+  .tg-nav {
     position: fixed;
     inset-block: 0;
     inset-inline-start: 0;
@@ -1176,6 +1175,10 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
     transition: transform var(--dur-overlay) var(--ease-out);
   }
 
+  /* Only the width: a transform here would outrank the open state below. */
+  .tg-shell[data-surface="xwhm"] .tg-nav {
+    inline-size: min(84vw, 300px);
+  }
 
   :dir(rtl) .tg-nav {
     transform: translateX(100%);

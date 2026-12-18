@@ -570,15 +570,19 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
         res.end(JSON.stringify({ ok: true }))
         return
       }
-      // The account's theme choice, as the API answers before one is saved.
-      if (pathname === '/api/auth/ui-preferences' && req.method === 'GET') {
+      // The account's theme choice: the default until one is saved, then the saved one.
+      if (pathname === '/api/auth/ui-preferences' && (req.method === 'GET' || req.method === 'PUT')) {
+        if (req.method === 'PUT') {
+          const body = await readJsonBody(req)
+          if (body.uiTheme === 'default' || body.uiTheme === 'tools-grid') state.uiTheme = body.uiTheme
+        }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify({
-          state: 'default',
-          uiTheme: 'default',
+          state: state.uiTheme ? 'saved' : 'default',
+          uiTheme: state.uiTheme ?? 'default',
           stylesheet: null,
           choices: [{ id: 'default' }, { id: 'tools-grid' }],
-          revision: 'ui-preferences-default',
+          revision: `ui-preferences-${state.uiTheme ?? 'default'}`,
           updatedAt: null,
         }))
         return
@@ -1008,6 +1012,22 @@ export async function runSpaSmoke({
       await page.keyboard.press('Escape')
       await palette.waitFor({ state: 'hidden', timeout: 10_000 })
       report.checks.push({ step: 'command-palette-ctrl-k', passed: true })
+
+      // The tools-grid theme on a phone: the menu button opens the navigation drawer on screen,
+      // and following a link in it closes the drawer.
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto(`${targetOrigin}${routes.dashboard}?ui=tools-grid&lang=en&theme=light`, { waitUntil: 'networkidle' })
+      await page.locator('.tg-header__menu').click()
+      const drawer = page.locator('#tg-nav')
+      await page.waitForFunction(() => {
+        const nav = document.querySelector('#tg-nav')
+        const r = nav?.getBoundingClientRect()
+        return Boolean(r && nav.dataset.open === 'true' && r.left >= 0 && r.right <= window.innerWidth && getComputedStyle(nav).transform === 'none')
+      }, undefined, { timeout: 10_000 })
+      if (surface === 'xwhm') await drawer.locator('.tg-tree__toggle').first().click()
+      await drawer.locator(surface === 'xwhm' ? '.tg-tree__link:visible' : '.tg-rail__link').nth(surface === 'xwhm' ? 0 : 1).click()
+      await page.waitForFunction(() => document.querySelector('#tg-nav')?.dataset.open === 'false', undefined, { timeout: 10_000 })
+      report.checks.push({ step: 'tools-grid-mobile-drawer', passed: true })
 
       collectors.assertClean('authenticated-shell')
     } finally {
