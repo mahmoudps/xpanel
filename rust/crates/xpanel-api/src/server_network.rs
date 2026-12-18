@@ -872,7 +872,7 @@ pub(crate) async fn ensure_primary_ipv4(
     let host = state
         .forward_agent_json(Some(caller), Method::GET, "/host/addresses", None)
         .await?;
-    let Some(address) = host["defaultIpv4"].as_str().map(str::to_owned) else {
+    let Some(address) = primary_ipv4_candidate(&host) else {
         return Ok(());
     };
     let interface = host["interfaces"]
@@ -939,6 +939,27 @@ pub(crate) async fn ensure_primary_ipv4(
         .await;
     }
     Ok(())
+}
+
+/// The default-route IPv4, unless it is private while the host also holds a public IPv4: then the
+/// public one, since sites published on a private address are unreachable (outbound NAT through a
+/// gateway makes the default route private on such hosts).
+fn primary_ipv4_candidate(host: &Value) -> Option<String> {
+    let default = host["defaultIpv4"].as_str()?;
+    if !xpanel_state::account_moves::is_private_address(default) {
+        return Some(default.to_owned());
+    }
+    let public = host["interfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["address"].as_str())
+        .find(|a| {
+            !a.contains(':')
+                && hosting_address(a)
+                && !xpanel_state::account_moves::is_private_address(a)
+        });
+    Some(public.unwrap_or(default).to_owned())
 }
 
 async fn rebuild_ip_pool(state: &AppState, caller: &CallerContext) -> Result<Value, ApiError> {
@@ -1064,6 +1085,36 @@ pub(crate) async fn mutate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_private_default_route_yields_to_a_public_ipv4_on_the_host() {
+        use serde_json::json;
+        let host = |default: &str, addresses: &[&str]| {
+            json!({
+                "defaultIpv4": default,
+                "interfaces": addresses.iter().map(|a| json!({ "address": a, "interfaceName": "eth0" })).collect::<Vec<_>>(),
+            })
+        };
+        let pick = |h: serde_json::Value| super::primary_ipv4_candidate(&h);
+        assert_eq!(
+            pick(host(
+                "172.30.193.2",
+                &["127.0.0.1", "172.30.193.2", "95.217.35.145"]
+            ))
+            .as_deref(),
+            Some("95.217.35.145")
+        );
+        assert_eq!(
+            pick(host("203.0.113.5", &["203.0.113.5", "198.51.100.9"])).as_deref(),
+            Some("203.0.113.5")
+        );
+        // Only private addresses: true 1:1 NAT keeps the local one; its public mapping is set by hand.
+        assert_eq!(
+            pick(host("10.0.0.5", &["10.0.0.5", "2001:db8::5"])).as_deref(),
+            Some("10.0.0.5")
+        );
+        assert_eq!(pick(json!({ "interfaces": [] })), None);
+    }
+
     use super::*;
 
     #[test]
