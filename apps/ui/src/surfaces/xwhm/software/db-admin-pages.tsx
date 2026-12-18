@@ -33,6 +33,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { bi, biTpl } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface WebClientPayload {
   readonly client: 'phpmyadmin'
@@ -745,7 +746,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                     <Card key={check.id}>
                       <CardHeader
                         title={<Tech>{check.id}</Tech>}
-                        actions={<StatusBadge tone={stateTone(check.state)} label={check.state} />}
+                        actions={<StatusBadge tone={stateTone(check.state)} label={stateLabel(locale, check.state)} />}
                       />
                       <CardBody className="space-y-3">
                         <div className="space-y-1">

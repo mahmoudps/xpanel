@@ -38,6 +38,7 @@ import {
   type MailxSectionResponse,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ObservedSettingRow {
   source: 'postfix' | 'dovecot';
@@ -415,7 +416,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       cell: (r) => (
         <StatusBadge
           tone={r.state === 'match' ? 'ok' : r.state === 'drift' ? 'warn' : 'neutral'}
-          label={r.state}
+          label={stateLabel(locale, r.state)}
         />
       ),
     },
@@ -553,7 +554,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                             </div>
                             <StatusBadge
                               tone={svc.state === 'match' ? 'ok' : svc.state === 'drift' ? 'warn' : 'neutral'}
-                              label={svc.state}
+                              label={stateLabel(locale, svc.state)}
                             />
                           </div>
                         ))}

@@ -42,6 +42,7 @@ import {
   type TransferRevertLoss,
   type TransferSessionEntry,
 } from './TransferSessionWizard.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
   readonly id: string
@@ -541,7 +542,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 <span className="font-mono text-[13px] font-semibold text-text">
                   <Bdi>{activeImport.filename}</Bdi>
                 </span>
-                <StatusBadge tone={importStateTone(activeImport.state)} label={activeImport.state} />
+                <StatusBadge tone={importStateTone(activeImport.state)} label={stateLabel(locale, activeImport.state)} />
               </div>
               {activeImport.conflicts.length > 0 && (
                 <div className="space-y-1">
@@ -607,7 +608,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={sessionStateTone(row.session.state)} label={row.session.state} />,
+      cell: row => <StatusBadge tone={sessionStateTone(row.session.state)} label={stateLabel(locale, row.session.state)} />,
       mobileRole: 'secondary',
     },
     {
@@ -774,7 +775,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={importStateTone(row.state)} label={row.state} />,
+      cell: row => <StatusBadge tone={importStateTone(row.state)} label={stateLabel(locale, row.state)} />,
       mobileRole: 'metric',
     },
     {
@@ -972,7 +973,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                       <CardHeader
                         title={bi(locale, 'Transfer progress', 'تقدّم النقل')}
                         subtitle={<Bdi>{activeSession.summary.source || activeSession.session.id}</Bdi>}
-                        actions={<StatusBadge tone={sessionStateTone(activeSession.session.state)} label={activeSession.session.state} />}
+                        actions={<StatusBadge tone={sessionStateTone(activeSession.session.state)} label={stateLabel(locale, activeSession.session.state)} />}
                       />
                       <CardBody className="space-y-4">
                         {activeSession.session.state === 'applying' && (

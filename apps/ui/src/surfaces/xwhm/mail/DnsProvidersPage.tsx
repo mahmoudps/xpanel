@@ -28,6 +28,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ProviderAccount {
   readonly id: string
@@ -440,7 +441,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
           {zoneDetail ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-4 text-[13px]">
-                <StatusBadge tone={zoneDetail.status === 'active' ? 'ok' : 'warn'} label={zoneDetail.status} />
+                <StatusBadge tone={zoneDetail.status === 'active' ? 'ok' : 'warn'} label={stateLabel(locale, zoneDetail.status)} />
                 <span>SSL: <Bdi className="font-mono">{zoneDetail.sslMode}</Bdi></span>
                 <span>NS: <Bdi className="font-mono">{zoneDetail.nameServers.join(', ')}</Bdi></span>
                 <span className="text-muted"><Bdi data-ds-ts="true">{formatTimestamp(zoneDetail.observedAt, locale)}</Bdi></span>
@@ -461,7 +462,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
                     cell: r => (
                       <StatusBadge
                         tone={r.state === 'match' ? 'ok' : r.state === 'differs' ? 'warn' : 'info'}
-                        label={r.state}
+                        label={stateLabel(locale, r.state)}
                       />
                     ),
                     mobileRole: 'metric',

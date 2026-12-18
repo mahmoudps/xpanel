@@ -36,6 +36,7 @@ import {
   type MailxSectionResponse,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface MarketingGroup {
   id: string;
@@ -376,7 +377,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 ? 'warn'
                 : 'neutral'
           }
-          label={r.status}
+          label={stateLabel(locale, r.status)}
         />
       ),
     },
@@ -462,7 +463,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: bi(locale, 'Status', 'الحالة'),
       sortValue: (r) => r.status,
       cell: (r) => (
-        <StatusBadge tone={r.status === 'subscribed' ? 'ok' : 'warn'} label={r.status} />
+        <StatusBadge tone={r.status === 'subscribed' ? 'ok' : 'warn'} label={stateLabel(locale, r.status)} />
       ),
     },
     {

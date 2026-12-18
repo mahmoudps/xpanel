@@ -22,6 +22,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { jobStatusBadge, pick } from './i18n.ts'
 import type { HostJobLogPayload, HostJobView, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function JobsPage(props: WorkspacePageProps) {
   const { title, breadcrumbs, capabilityState } = useWhmPageMeta(props)
@@ -326,7 +327,7 @@ export default function JobsPage(props: WorkspacePageProps) {
                                   ? 'warn'
                                   : 'neutral'
                         }
-                        label={step.state}
+                        label={stateLabel(locale, step.state)}
                       />
                     </li>
                   ))}

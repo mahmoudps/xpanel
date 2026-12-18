@@ -1,6 +1,7 @@
 import { Download, Mail, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -18,6 +19,19 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { SupportSummaryPayload, WorkspacePageProps } from './types.ts'
+
+// The bundle manifest names its parts by id; the server's English text is the fallback.
+const MANIFEST_TEXT: Record<string, readonly [string, string]> = {
+  versions: ['Panel runtime and OS metadata', 'بيانات تشغيل اللوحة ونظام التشغيل'],
+  services: ['System service health summary', 'ملخص صحة خدمات النظام'],
+  generations: ['Latest desired-state generation', 'آخر نسخة من الإعدادات المطلوبة'],
+  secrets: ['Tokens, private keys, password hashes', 'الرموز والمفاتيح الخاصة وبصمات كلمات المرور'],
+}
+
+function manifestText(locale: LocaleCode, id: string, fallback: string): string {
+  const pair = MANIFEST_TEXT[id]
+  return pair ? pick(locale, pair[0], pair[1]) : fallback
+}
 
 export default function SupportPage(props: WorkspacePageProps) {
   const { title, breadcrumbs, capabilityState } = useWhmPageMeta(props)
@@ -240,7 +254,7 @@ export default function SupportPage(props: WorkspacePageProps) {
                       <ul className="ps-4 space-y-1 text-[13px] leading-[20px] text-text-2">
                         {(data?.manifest.sections ?? []).map((sec) => (
                           <li key={sec.id}>
-                            <span className="font-mono font-semibold text-text"><Bdi>{sec.id}</Bdi></span>: {sec.text}
+                            {manifestText(locale, sec.id, sec.text)}
                           </li>
                         ))}
                       </ul>
@@ -253,7 +267,7 @@ export default function SupportPage(props: WorkspacePageProps) {
                       <ul className="ps-4 space-y-1 text-[13px] leading-[20px] text-muted">
                         {(data?.manifest.excluded ?? []).map((ex) => (
                           <li key={ex.id}>
-                            <span className="font-mono"><Bdi>{ex.id}</Bdi></span>: {ex.text}
+                            {manifestText(locale, ex.id, ex.text)}
                           </li>
                         ))}
                       </ul>

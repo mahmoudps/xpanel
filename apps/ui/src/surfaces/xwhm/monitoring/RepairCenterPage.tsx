@@ -26,6 +26,7 @@ import type {
   RepairReport,
   WorkspacePageProps,
 } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function RepairCenterPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -334,7 +335,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                           <StatusBadge
                             key={test.name}
                             tone={test.state === 'passed' ? 'ok' : test.state === 'failed' ? 'bad' : 'neutral'}
-                            label={`${test.name}: ${test.state}`}
+                            label={`${test.name}: ${stateLabel(locale, test.state)}`}
                           />
                         ))}
                         {!configResource.data.canRepair && (

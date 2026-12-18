@@ -48,6 +48,7 @@ import {
   type DomainInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface DomainWorkspaceMeta {
   readonly revision: string
@@ -526,7 +527,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                           <div className="flex items-center gap-3 shrink-0">
                             <StatusBadge
                               tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
-                              label={entry.outcome}
+                              label={stateLabel(locale, entry.outcome)}
                             />
                             <span className="text-[12px] leading-[18px] text-muted tabular-nums">
                               <Bdi>{formatDateTime(entry.at, locale)}</Bdi>

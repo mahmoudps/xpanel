@@ -34,6 +34,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type DestinationKind = 's3' | 'backblaze' | 'sftp' | 'rsync' | 'ftp' | 'local'
 
@@ -362,7 +363,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={stateTone(row.state)} label={row.state} />,
+      cell: row => <StatusBadge tone={stateTone(row.state)} label={stateLabel(locale, row.state)} />,
       sortValue: row => row.state,
     },
     {

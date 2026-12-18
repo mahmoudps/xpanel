@@ -59,6 +59,7 @@ import type {
   MailUsageFolder,
   WorkspacePageProps,
 } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -652,7 +653,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                         <dd className="text-text-2">
                           {searchIndex?.job ? (
                             <span className="inline-flex items-center gap-2">
-                              <span>{searchIndex.job.status}</span>
+                              <span>{stateLabel(locale, searchIndex.job.status)}</span>
                               {searchIndex.job.finishedAt && (
                                 <span data-ds-ts="true">
                                   <Bdi>{formatMailTimestamp(searchIndex.job.finishedAt, locale, timeZone)}</Bdi>

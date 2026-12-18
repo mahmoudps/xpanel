@@ -19,6 +19,7 @@ import {
   type AccountHomePayload,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ServerInformationPayload {
   readonly context: { readonly accountId: string }
@@ -235,7 +236,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                         return (
                           <div key={svc.id} className="flex items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
                             <span className="text-[13px] leading-[20px] font-medium text-text">{svc.label}</span>
-                            <StatusBadge tone={healthy ? 'ok' : 'warn'} label={svc.state} />
+                            <StatusBadge tone={healthy ? 'ok' : 'warn'} label={stateLabel(locale, svc.state)} />
                           </div>
                         )
                       })}

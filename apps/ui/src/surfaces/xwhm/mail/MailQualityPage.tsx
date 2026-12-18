@@ -32,6 +32,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type CheckState = 'pass' | 'warn' | 'fail' | 'unknown';
 
@@ -255,7 +256,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
           : outcome.state === 'fail'
             ? 'bad'
             : 'neutral';
-    return <StatusBadge tone={tone} label={outcome.state} />;
+    return <StatusBadge tone={tone} label={stateLabel(locale, outcome.state)} />;
   };
 
   const rows: CombinedDomainRow[] = (quality?.domains ?? []).map((item) => ({

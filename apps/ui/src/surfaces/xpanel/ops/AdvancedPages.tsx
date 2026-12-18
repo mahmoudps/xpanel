@@ -47,6 +47,7 @@ import {
   type OwnedDomainItem,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 // =============================================================================
 // 1. Cron Jobs (/advanced/cron)
@@ -820,7 +821,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
             actions={
               <div className="flex items-center gap-2">
                 {response.target?.address && <TechnicalCode>{response.target.address}</TechnicalCode>}
-                <StatusBadge tone={response.outcome === 'completed' ? 'info' : 'warn'} label={response.outcome} />
+                <StatusBadge tone={response.outcome === 'completed' ? 'info' : 'warn'} label={stateLabel(locale, response.outcome)} />
               </div>
             }
           />

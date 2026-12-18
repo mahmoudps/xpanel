@@ -33,6 +33,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ShareLinkRow {
   readonly id: string
@@ -209,7 +210,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={row.state === 'active' ? 'ok' : 'neutral'} label={row.state} />,
+      cell: row => <StatusBadge tone={row.state === 'active' ? 'ok' : 'neutral'} label={stateLabel(locale, row.state)} />,
     },
     {
       id: 'actions',

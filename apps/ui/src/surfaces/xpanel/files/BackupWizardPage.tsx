@@ -43,6 +43,7 @@ import {
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface AccountBackupArchive {
   readonly file: string
@@ -1192,7 +1193,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                       <td>
                         <StatusBadge
                           tone={row.state === 'replace' ? 'warn' : row.state === 'add' ? 'info' : 'neutral'}
-                          label={row.state}
+                          label={stateLabel(locale, row.state)}
                         />
                       </td>
                     </tr>

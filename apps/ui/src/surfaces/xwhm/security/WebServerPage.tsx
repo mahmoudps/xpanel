@@ -532,7 +532,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 onValueChange={(v) => setApacheMpm(v as 'itk' | 'prefork' | 'event' | 'worker')}
                                 disabled={engine !== 'apache'}
                                 options={[
-                                  { value: 'itk', label: 'mpm_itk (Per-account isolation)' },
+                                  { value: 'itk', label: text('mpm_itk (per-account isolation)', 'mpm_itk (عزل لكل حساب)') },
                                   { value: 'event', label: 'mpm_event' },
                                   { value: 'worker', label: 'mpm_worker' },
                                   { value: 'prefork', label: 'mpm_prefork' },

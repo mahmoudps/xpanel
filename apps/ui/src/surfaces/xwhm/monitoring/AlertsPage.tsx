@@ -31,6 +31,7 @@ import type {
   ServerHealthCheckId,
   WorkspacePageProps,
 } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface AlertRuleRow {
   readonly rule: AlertRule
@@ -350,7 +351,7 @@ export default function AlertsPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.result === 'sent' ? 'ok' : row.result === 'no_channel' ? 'neutral' : 'bad'}
-          label={row.result}
+          label={stateLabel(locale, row.result)}
         />
       ),
       mobileRole: 'metric',

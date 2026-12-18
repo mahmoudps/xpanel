@@ -34,6 +34,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { bi, biTpl } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface FpmSettings {
   readonly mode: 'ondemand' | 'dynamic' | 'static'
@@ -334,7 +335,7 @@ export function PhpPage(props: WorkspacePageProps) {
       header: bi(locale, 'Support lifecycle', 'دورة الدعم'),
       cell: r => (
         <div className="space-y-1">
-          <StatusBadge tone={stateTone(r.lifecycle.state)} label={r.lifecycle.state} />
+          <StatusBadge tone={stateTone(r.lifecycle.state)} label={stateLabel(locale, r.lifecycle.state)} />
           {r.lifecycle.securityUntil && (
             <div className="text-[12px] text-muted">
               <Bdi>{r.lifecycle.securityUntil}</Bdi>

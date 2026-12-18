@@ -31,6 +31,7 @@ import {
   Textarea,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface DnsRecordRow {
   readonly id: string
@@ -834,7 +835,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 <ul className="ps-5 space-y-1 text-[13px] text-text-2">
                   {bulkTtlPreview.map(row => (
                     <li key={row.zone}>
-                      <Bdi className="font-mono">{row.zone}</Bdi> — {row.state} ({formatNumber(row.changes, locale)})
+                      <Bdi className="font-mono">{row.zone}</Bdi> — {stateLabel(locale, row.state)} ({formatNumber(row.changes, locale)})
                     </li>
                   ))}
                 </ul>
@@ -914,7 +915,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               columns={[
                 { id: 'zone', header: bi(locale, 'Zone', 'المنطقة'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                 { id: 'saved', header: bi(locale, 'Saved serial', 'التسلسلي المحفوظ'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
-                { id: 'live', header: bi(locale, 'Live serial', 'التسلسلي الحي'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? r.live.state}</Bdi>, mobileRole: 'secondary' },
+                { id: 'live', header: bi(locale, 'Live serial', 'التسلسلي الحي'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
                 { id: 'drift', header: bi(locale, 'Drift', 'الانحراف'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? bi(locale, 'In sync', 'متطابق') : r.drift.join(', ')} />, mobileRole: 'metric' },
               ]}
             />

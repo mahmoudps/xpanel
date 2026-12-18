@@ -31,6 +31,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type ServerProfileId = 'full' | 'dns-only' | 'mail-only' | 'database'
 type ServerRoleName = 'web' | 'mail' | 'spam' | 'dns' | 'ftp' | 'mysql' | 'postgresql'
@@ -332,7 +333,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={row.state === 'active' ? 'ok' : row.state === 'inactive' || row.state === 'failed' ? 'bad' : 'neutral'}
-            label={row.state}
+            label={stateLabel(locale, row.state)}
           />
         ),
       },

@@ -16,6 +16,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { DiskObservation, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 const PSEUDO_FS = new Set(['tmpfs', 'devtmpfs', 'ramfs', 'squashfs', 'overlay', 'efivarfs', 'iso9660'])
 
@@ -191,7 +192,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
         statusPill={
           data?.observedAt ? (
             <span className="inline-flex items-center gap-2">
-              <StatusBadge tone={data.filesystems.state === 'read' ? 'ok' : 'neutral'} label={data.filesystems.state} />
+              <StatusBadge tone={data.filesystems.state === 'read' ? 'ok' : 'neutral'} label={stateLabel(locale, data.filesystems.state)} />
               <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
                 <Bdi>{formatDateTime(data.observedAt, locale)}</Bdi>
               </span>

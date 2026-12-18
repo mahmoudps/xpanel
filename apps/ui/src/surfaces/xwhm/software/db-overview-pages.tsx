@@ -33,6 +33,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { bi, biTpl } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface OverviewAccountRow {
   readonly account: string
@@ -316,7 +317,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
     {
       id: 'result',
       header: bi(locale, 'Result', 'النتيجة'),
-      cell: row => <StatusBadge tone={stateTone(row.result)} label={row.result} />,
+      cell: row => <StatusBadge tone={stateTone(row.result)} label={stateLabel(locale, row.result)} />,
       mobileRole: 'metric',
     },
     {
