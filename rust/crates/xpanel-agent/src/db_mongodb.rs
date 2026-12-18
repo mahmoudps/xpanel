@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::{ErrorCode, Result, StoredMessage, XpanelError};
 
 use crate::account_runtime::is_login_name;
 use crate::db_redis::{backup_dir_argv, list_backups, remove_argv, stamp};
@@ -911,7 +911,10 @@ pub async fn backup(state: &AgentAppState, actor: &str, body: &Value) -> Result<
     let verified = name.clone();
     let plan = JobPlan {
         kind: "database.mongodb.backup".to_owned(),
-        summary: format!("Back up MongoDB {}", database.unwrap_or("all databases")),
+        summary: StoredMessage::new(
+            "{scope, select, one {Back up the MongoDB database {database}} other {Back up all MongoDB databases}}",
+            json!({ "scope": if database.is_some() { "one" } else { "all" }, "database": database.unwrap_or_default() }),
+        ),
         account_id: None,
         detail: json!({ "archive": name, "database": database }),
         steps: vec![
@@ -971,7 +974,7 @@ pub async fn restore(state: &AgentAppState, actor: &str, body: &Value) -> Result
     }
     let plan = JobPlan {
         kind: "database.mongodb.restore".to_owned(),
-        summary: format!("Restore MongoDB from {name}"),
+        summary: StoredMessage::new("Restore MongoDB from {archive}", json!({ "archive": name })),
         account_id: None,
         detail: json!({ "archive": name }),
         steps: vec![JobStep::new(

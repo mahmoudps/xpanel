@@ -184,6 +184,64 @@ pub fn source_message(message: &str) -> &str {
     }
 }
 
+/// Marks an English message that is stored or sent as data and translated where it is served.
+/// Each marked message carries its Arabic in `backend_ar.json`; a test of each crate that marks
+/// messages holds it to that.
+pub const fn msgid(message: &'static str) -> &'static str {
+    message
+}
+
+/// A message kept for a later reader: its English source (the msgid) and its values, rendered in
+/// the reader's language when it is served.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub id: String,
+    #[serde(default)]
+    pub values: serde_json::Map<String, serde_json::Value>,
+}
+
+impl StoredMessage {
+    /// `values` is a JSON object of strings and numbers.
+    pub fn new(id: &'static str, values: serde_json::Value) -> Self {
+        Self {
+            id: id.to_owned(),
+            values: match values {
+                serde_json::Value::Object(map) => map,
+                _ => serde_json::Map::new(),
+            },
+        }
+    }
+
+    pub fn render(&self, locale: Locale) -> String {
+        let values = self
+            .values
+            .iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    serde_json::Value::Number(n) => n
+                        .as_i64()
+                        .map(MessageValue::Int)
+                        .unwrap_or_else(|| MessageValue::Float(n.as_f64().unwrap_or(0.0))),
+                    serde_json::Value::String(s) => MessageValue::Str(s.clone()),
+                    other => MessageValue::Str(other.to_string()),
+                };
+                (name.clone(), value)
+            })
+            .collect();
+        translator(locale).t_with(&self.id, &values)
+    }
+
+    /// The text values (names, versions, paths) a reader sees left to right in any language.
+    pub fn technical_values(&self) -> Vec<String> {
+        self.values
+            .values()
+            .filter_map(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 // ---- PO Catalog Parser & Formatter ----------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -907,6 +965,20 @@ fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
     })
 }
 
+/// The messages `source` marks with `msgid("…")` or `StoredMessage::new("…"` that have no shipped
+/// Arabic translation.
+pub fn untranslated_marked_messages(source: &str) -> Vec<String> {
+    static MARKED: OnceLock<Regex> = OnceLock::new();
+    let re = MARKED.get_or_init(|| {
+        Regex::new(r#"(?:\bmsgid|StoredMessage::new)\(\s*"((?:[^"\\]|\\.)*)""#)
+            .expect("valid marked message regex")
+    });
+    re.captures_iter(source)
+        .map(|c| c[1].to_owned())
+        .filter(|id| !embedded_ar_catalog().contains_key(id))
+        .collect()
+}
+
 /// The shipped backend messages as a catalog of `locale`: Arabic carries its translations, the
 /// source locale repeats each message.
 pub fn shipped_catalog(locale: Locale) -> PoCatalog {
@@ -1283,5 +1355,71 @@ mod installed_catalog_tests {
         assert_eq!(translator(Locale::Ar).lookup(&key), Some(ar.as_str()));
         install_catalog(Locale::Ar, None);
         assert_eq!(translator(Locale::Ar).t(msgid), msgid);
+    }
+}
+
+#[cfg(test)]
+mod stored_message_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_shipped_arabic_message_parses_with_the_arguments_of_its_source() {
+        for (key, ar) in embedded_ar_catalog() {
+            let source = message_arguments(source_message(key));
+            let translation = message_arguments(ar);
+            assert!(translation.is_ok(), "{ar:?} does not parse");
+            if let Ok(names) = source {
+                assert_eq!(translation.unwrap(), names, "{key:?}");
+            }
+            assert!(
+                !ar.chars().any(|c| ('\u{0660}'..='\u{0669}').contains(&c)
+                    || ('\u{06f0}'..='\u{06f9}').contains(&c)),
+                "{ar:?} uses non-ASCII digits"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stored_message_renders_in_each_reader_language() {
+        let upgrade = StoredMessage::new(
+            "Upgrade MariaDB from {from} to {to}",
+            json!({ "from": "10.11", "to": "11.4" }),
+        );
+        assert_eq!(
+            upgrade.render(Locale::En),
+            "Upgrade MariaDB from 10.11 to 11.4"
+        );
+        assert_eq!(
+            upgrade.render(Locale::Ar),
+            "ترقية MariaDB من 10.11 إلى 11.4"
+        );
+        assert_eq!(upgrade.technical_values(), ["10.11", "11.4"]);
+
+        let updates = |n: usize| {
+            StoredMessage::new(
+                "{count, plural, one {Update # package} other {Update # packages}}",
+                json!({ "count": n }),
+            )
+        };
+        assert_eq!(updates(1).render(Locale::En), "Update 1 package");
+        assert_eq!(updates(12).render(Locale::En), "Update 12 packages");
+        assert_eq!(updates(2).render(Locale::Ar), "تحديث حزمتين");
+        assert_eq!(updates(5).render(Locale::Ar), "تحديث 5 حزم");
+        assert!(updates(12).technical_values().is_empty());
+
+        // A stored message survives the job detail's JSON.
+        let stored: StoredMessage = serde_json::from_value(json!(upgrade)).expect("round trip");
+        assert_eq!(stored, upgrade);
+    }
+
+    #[test]
+    fn marked_messages_without_arabic_are_reported() {
+        let source = r#"let a = msgid("Diagnostic tools"); let b = StoredMessage::new(
+            "No Arabic exists for this marked message", json!({}));"#;
+        assert_eq!(
+            untranslated_marked_messages(source),
+            ["No Arabic exists for this marked message"]
+        );
     }
 }

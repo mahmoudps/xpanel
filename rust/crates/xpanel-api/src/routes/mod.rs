@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-use xpanel_core::{Account, EntryPoint, ErrorCode, Principal, TeamPrincipal, XpanelError};
+use xpanel_core::{Account, EntryPoint, ErrorCode, Locale, Principal, TeamPrincipal, XpanelError};
 
 /// WebSocket channel selector (`GET /api/ws` vs `GET /api/terminal/ws`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +301,33 @@ pub fn apply_security_headers(headers: &mut HeaderMap) {
 }
 
 /// Serializes `body` as JSON with status `200` and canonical security headers.
+/// The reader's language: the interface sends its locale as `Accept-Language`.
+pub fn reader_locale(headers: &HeaderMap) -> Locale {
+    xpanel_core::i18n::negotiate_locale(
+        None,
+        headers
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|v| v.to_str().ok()),
+    )
+}
+
+/// Puts the `field` of each item of the `list` array in `view` in the reader's language. The
+/// agent sends that text as English messages (`msgid`); text it does not mark, such as a product
+/// name, has no translation and stays as sent.
+pub fn translate_items(view: &mut Value, list: &str, field: &str, locale: Locale) {
+    let t = xpanel_core::translator(locale);
+    for item in view
+        .get_mut(list)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = item.get(field).and_then(Value::as_str) {
+            item[field] = json!(t.t(text));
+        }
+    }
+}
+
 pub fn json_response(body: Value) -> Response {
     json_status(body, StatusCode::OK)
 }
@@ -511,4 +538,39 @@ pub fn router() -> Router<AppState> {
         .merge(xpanel::router())
         .merge(xwhm::router())
         .merge(xmail::router())
+}
+
+#[cfg(test)]
+mod reader_language_tests {
+    use super::*;
+
+    #[test]
+    fn the_reader_language_comes_from_accept_language() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(reader_locale(&headers), Locale::En);
+        headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("ar"));
+        assert_eq!(reader_locale(&headers), Locale::Ar);
+    }
+
+    #[test]
+    fn marked_item_text_is_served_in_the_reader_language() {
+        let mut view = json!({ "components": [
+            { "id": "diagnostics", "name": "Diagnostic tools" },
+            { "id": "git", "name": "Git" },
+            { "id": "broken" },
+        ] });
+        translate_items(&mut view, "components", "name", Locale::Ar);
+        assert_eq!(view["components"][0]["name"], "أدوات التشخيص");
+        assert_eq!(view["components"][1]["name"], "Git");
+        assert!(view["components"][2].get("name").is_none());
+
+        let mut report = json!({ "diagnostics": [
+            { "cause": "APT reported no broken package dependencies." },
+        ] });
+        translate_items(&mut report, "diagnostics", "cause", Locale::Ar);
+        assert_eq!(
+            report["diagnostics"][0]["cause"],
+            "لم يُبلّغ APT عن اعتماديات حزم معطوبة."
+        );
+    }
 }

@@ -106,7 +106,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
 
   const { data: view, loading, error: loadError, reload } = useLiveResource(
     (signal) => apiGet<SoftwareCenterView>(`/api/server/software-center?page=${kind}`, { signal }),
-    { topics: ['state', 'job', 'host:services'], deps: [kind] },
+    { topics: ['state', 'job', 'host:services'], deps: [kind, locale] },
   )
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = useCallback(async () => {
@@ -428,7 +428,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
         readonly actions: { readonly manage: boolean }
       }>(`/api/server/software/distro-packages${qs}`, { signal }).catch(() => null)
     },
-    { deps: [distroPageFilter] },
+    { deps: [distroPageFilter, locale] },
   )
 
   const filteredCatalog = useMemo(() => {

@@ -21,6 +21,7 @@ export interface IsolatedTextProps {
 
 /** Renders a translated sentence with each listed technical token (a file name, a pattern) isolated in LTR. */
 export function IsolatedText({ text, tokens }: IsolatedTextProps) {
+  if (tokens.length === 0) return <>{text}</>
   const pattern = new RegExp(`(${tokens.map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`)
   // split() with one capture group puts the matched tokens at the odd indexes.
   return <>{text.split(pattern).map((part, index) => (index % 2 === 1 ? <Bdi key={index}>{part}</Bdi> : part))}</>

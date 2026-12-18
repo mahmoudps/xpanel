@@ -4,7 +4,7 @@
 //! was shown, so a repair never acts on a host that changed since the operator looked.
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage, msgid};
 
 use crate::crypto_util::sha256_hex;
 use crate::dns_host::HostRun;
@@ -358,7 +358,9 @@ fn job(id: &str, reason: Option<&str>) -> Value {
     r
 }
 
-const LOCK_CAUSE: &str = "Another process holds the package database lock. Wait for it to finish, then run diagnostics again.";
+const LOCK_CAUSE: &str = msgid(
+    "Another process holds the package database lock. Wait for it to finish, then run diagnostics again.",
+);
 
 async fn diagnose_dpkg<R: HostRun>(run: &R) -> Value {
     let out = run.run(argv(&DPKG_AUDIT)).await;
@@ -376,7 +378,7 @@ async fn diagnose_dpkg<R: HostRun>(run: &R) -> Value {
     match parse_dpkg_audit(&out) {
         Ok(None) => d(
             "ok",
-            "No interrupted or partially installed packages were reported.",
+            msgid("No interrupted or partially installed packages were reported."),
             job("dpkg-configure", Some("no_problem")),
         ),
         Err(reason) => d(
@@ -384,18 +386,24 @@ async fn diagnose_dpkg<R: HostRun>(run: &R) -> Value {
             if reason == "locked" {
                 LOCK_CAUSE
             } else {
-                "The package database audit could not be completed or verified, so its state is unknown."
+                msgid(
+                    "The package database audit could not be completed or verified, so its state is unknown.",
+                )
             },
             job("dpkg-configure", Some(unavailable_reason(reason))),
         ),
         Ok(Some((_, true))) => d(
             "problem",
-            "Some packages are half installed or need reinstallation. Completing package configuration cannot repair this state.",
+            msgid(
+                "Some packages are half installed or need reinstallation. Completing package configuration cannot repair this state.",
+            ),
             job("dpkg-configure", Some("reinstall_required")),
         ),
         Ok(Some(_)) => d(
             "problem",
-            "Package configuration was interrupted. Some packages are unpacked or only partly configured, and other package operations are blocked until configuration completes.",
+            msgid(
+                "Package configuration was interrupted. Some packages are unpacked or only partly configured, and other package operations are blocked until configuration completes.",
+            ),
             job("dpkg-configure", None),
         ),
     }
@@ -417,24 +425,26 @@ async fn diagnose_apt<R: HostRun>(run: &R) -> Value {
     match parse_apt_check(&out) {
         Ok(None) => d(
             "ok",
-            "APT reported no broken package dependencies.",
+            msgid("APT reported no broken package dependencies."),
             job("apt-fix-broken", Some("no_problem")),
         ),
         Ok(Some(_)) => d(
             "problem",
-            "Installed packages have unmet dependencies. Package installs and updates will fail until they are corrected.",
+            msgid(
+                "Installed packages have unmet dependencies. Package installs and updates will fail until they are corrected.",
+            ),
             job("apt-fix-broken", None),
         ),
         Err(reason) => d(
             "unavailable",
             match reason {
-                "blocked-by-dpkg" => {
-                    "The dependency check is blocked because package configuration was interrupted. Repair the interrupted configuration first."
-                }
+                "blocked-by-dpkg" => msgid(
+                    "The dependency check is blocked because package configuration was interrupted. Repair the interrupted configuration first.",
+                ),
                 "locked" => LOCK_CAUSE,
-                _ => {
-                    "The dependency check could not be completed or verified, so dependency state is unknown."
-                }
+                _ => msgid(
+                    "The dependency check could not be completed or verified, so dependency state is unknown.",
+                ),
             },
             job("apt-fix-broken", Some(unavailable_reason(reason))),
         ),
@@ -459,19 +469,23 @@ async fn diagnose_rpmdb<R: HostRun>(run: &R) -> Value {
     let (state, cause, reason) = if healthy {
         (
             "ok",
-            "The RPM database low-level integrity check passed.",
+            msgid("The RPM database low-level integrity check passed."),
             "no_problem",
         )
     } else if corrupt {
         (
             "problem",
-            "The RPM database is damaged. Package operations may fail until it is rebuilt on the server.",
+            msgid(
+                "The RPM database is damaged. Package operations may fail until it is rebuilt on the server.",
+            ),
             "rpm_recovery_unavailable",
         )
     } else {
         (
             "unavailable",
-            "The RPM database check could not be completed or verified, so its state is unknown.",
+            msgid(
+                "The RPM database check could not be completed or verified, so its state is unknown.",
+            ),
             "diagnostic_unavailable",
         )
     };
@@ -497,18 +511,22 @@ async fn diagnose_dnf<R: HostRun>(run: &R) -> Value {
         {
             (
                 "ok",
-                "DNF reported no problems in the local package database.",
+                msgid("DNF reported no problems in the local package database."),
                 "no_problem",
             )
         }
         1 if counted || !out.stdout.trim().is_empty() => (
             "problem",
-            "DNF found problems in the local package database, such as missing dependencies or duplicate packages.",
+            msgid(
+                "DNF found problems in the local package database, such as missing dependencies or duplicate packages.",
+            ),
             "rhel_repair_not_reviewed",
         ),
         _ => (
             "unavailable",
-            "The DNF package check could not be completed or verified, so package database state is unknown.",
+            msgid(
+                "The DNF package check could not be completed or verified, so package database state is unknown.",
+            ),
             "diagnostic_unavailable",
         ),
     };
@@ -532,19 +550,21 @@ async fn diagnose_dnf_cache<R: HostRun>(run: &R) -> Value {
     let (state, cause, repair) = if clean {
         (
             "ok",
-            "The DNF metadata cache is present.",
+            msgid("The DNF metadata cache is present."),
             job("dnf-cache-refresh", Some("no_problem")),
         )
     } else if missing {
         (
             "problem",
-            "The DNF metadata cache is missing, so package operations must download repository metadata first.",
+            msgid(
+                "The DNF metadata cache is missing, so package operations must download repository metadata first.",
+            ),
             job("dnf-cache-refresh", None),
         )
     } else {
         (
             "unavailable",
-            "The DNF metadata cache could not be checked, so its state is unknown.",
+            msgid("The DNF metadata cache could not be checked, so its state is unknown."),
             job("dnf-cache-refresh", Some("diagnostic_unavailable")),
         )
     };
@@ -580,7 +600,7 @@ fn diagnose_drift(report: Option<&DriftReport>) -> Value {
     let Some(report) = report else {
         return d(
             "unavailable",
-            "Configuration drift could not be read.",
+            msgid("Configuration drift could not be read."),
             String::new(),
             configuration_repair(Some("diagnostic_unavailable")),
         );
@@ -605,28 +625,32 @@ fn diagnose_drift(report: Option<&DriftReport>) -> Value {
     if report.manifest_missing {
         d(
             "problem",
-            "The active generation file manifest is missing, so managed files cannot be compared. Review configuration generations.",
+            msgid(
+                "The active generation file manifest is missing, so managed files cannot be compared. Review configuration generations.",
+            ),
             ev,
             configuration_repair(None),
         )
     } else if report.generation_id.is_none() {
         d(
             "unavailable",
-            "No configuration generation is active, so there is nothing to compare.",
+            msgid("No configuration generation is active, so there is nothing to compare."),
             ev,
             configuration_repair(Some("diagnostic_unavailable")),
         )
     } else if report.has_drift {
         d(
             "problem",
-            "Managed configuration files differ from the active generation. Review configuration generations to reapply or restore a reviewed generation.",
+            msgid(
+                "Managed configuration files differ from the active generation. Review configuration generations to reapply or restore a reviewed generation.",
+            ),
             ev,
             configuration_repair(None),
         )
     } else {
         d(
             "ok",
-            "Managed configuration files match the active generation.",
+            msgid("Managed configuration files match the active generation."),
             ev,
             configuration_repair(Some("no_problem")),
         )
@@ -874,7 +898,10 @@ pub fn plan(preview: &Value, body: &Value) -> Result<JobPlan> {
     };
     Ok(JobPlan {
         kind: format!("repair.{repair_id}"),
-        summary: format!("Repair: {repair_id}"),
+        summary: StoredMessage::new(
+            "{repair, select, dpkg-configure {Finish the interrupted package configuration} apt-fix-broken {Fix broken package dependencies} dnf-cache-refresh {Refresh the DNF metadata cache} other {Run the repair {repair}}}",
+            json!({ "repair": repair_id }),
+        ),
         account_id: None,
         detail: json!({ "repairId": repair_id, "counts": preview["counts"], "removalFingerprint": preview["removalFingerprint"] }),
         steps,

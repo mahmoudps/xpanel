@@ -1,6 +1,6 @@
 import { FileText, RefreshCw, XOctagon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -42,7 +42,7 @@ export default function JobsPage(props: WorkspacePageProps) {
       if (statusFilter !== 'all') params.set('status', statusFilter)
       return apiGet<{ readonly jobs: readonly HostJobView[] }>(`/api/jobs?${params.toString()}`, { signal })
     },
-    { deps: [isRoot, statusFilter], topics: ['state', 'job'] },
+    { deps: [isRoot, statusFilter, locale], topics: ['state', 'job'] },
   )
 
   const detailResource = useLiveResource<{ readonly job: HostJobView } | null>(
@@ -50,7 +50,7 @@ export default function JobsPage(props: WorkspacePageProps) {
       if (!isRoot || !selectedJobId) return null
       return apiGet<{ readonly job: HostJobView }>(`/api/jobs/${selectedJobId}`, { signal })
     },
-    { deps: [isRoot, selectedJobId], topics: ['state', 'job'] },
+    { deps: [isRoot, selectedJobId, locale], topics: ['state', 'job'] },
   )
 
   const logResource = useLiveResource<HostJobLogPayload | null>(
@@ -107,7 +107,7 @@ export default function JobsPage(props: WorkspacePageProps) {
     {
       id: 'summary',
       header: pick(locale, 'Summary', 'الملخص'),
-      cell: (row) => <span className="text-text-2">{row.summary}</span>,
+      cell: (row) => <span className="text-text-2"><IsolatedText text={row.summary} tokens={row.summaryValues} /></span>,
       sortValue: (row) => row.summary,
       mobileRole: 'secondary',
     },
@@ -240,7 +240,7 @@ export default function JobsPage(props: WorkspacePageProps) {
           if (!open) setSelectedJobId(null)
         }}
         title={activeJob?.referenceCode ?? pick(locale, 'Job execution log', 'سجل تنفيذ المهمة')}
-        description={activeJob ? `${activeJob.kind} · ${activeJob.summary}` : undefined}
+        description={activeJob ? <><Bdi>{activeJob.kind}</Bdi> · <IsolatedText text={activeJob.summary} tokens={activeJob.summaryValues} /></> : undefined}
         footer={
           <>
             {activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') && !activeJob.cancelRequested && (

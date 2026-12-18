@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Locale, Result, StoredMessage};
+use xpanel_db::repos::jobs::SUMMARY_MESSAGE_KEY;
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -94,13 +95,24 @@ impl JobStep {
     }
 }
 
+/// A job's summary and detail: the detail keeps the summary's message, so each reader is served it
+/// in their own language, and the summary is its English rendering.
+pub fn job_summary(summary: &StoredMessage, detail: Value) -> (Option<String>, Value) {
+    let mut detail = match detail {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    detail.insert(SUMMARY_MESSAGE_KEY.to_owned(), json!(summary));
+    (Some(summary.render(Locale::En)), Value::Object(detail))
+}
+
 /// Re-observes the host after the last step; `Err` fails the job with that reason.
 pub type Verify =
     Box<dyn FnOnce() -> BoxFuture<'static, std::result::Result<Value, String>> + Send>;
 
 pub struct JobPlan {
     pub kind: String,
-    pub summary: String,
+    pub summary: StoredMessage,
     pub account_id: Option<String>,
     /// Reviewed parameters without secrets.
     pub detail: Value,
@@ -318,12 +330,9 @@ impl HostJobRunner {
                 "the host job queue is full; no job was queued",
             )
         })?;
-        let mut detail = match plan.detail.clone() {
-            Value::Object(m) => m,
-            _ => serde_json::Map::new(),
-        };
-        detail.insert("runner".to_owned(), json!(RUNNER_MARK));
-        detail.insert("steps".to_owned(), json!(Self::step_rows(&plan.steps)));
+        let (summary, mut detail) = job_summary(&plan.summary, plan.detail.clone());
+        detail["runner"] = json!(RUNNER_MARK);
+        detail["steps"] = json!(Self::step_rows(&plan.steps));
         let now = now_iso_utc();
         let job = DurableJobRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -336,8 +345,8 @@ impl HostJobRunner {
             max_attempts: 1,
             idempotency_key: None,
             request_fingerprint: None,
-            summary: Some(plan.summary.clone()),
-            detail: Value::Object(detail),
+            summary,
+            detail,
             checkpoint: None,
             fencing_token: None,
             lease_owner: None,
@@ -650,7 +659,10 @@ mod tests {
     fn plan(steps: Vec<JobStep>, on_failure: Vec<JobStep>) -> JobPlan {
         JobPlan {
             kind: "packages.install".to_owned(),
-            summary: "Install test".to_owned(),
+            summary: StoredMessage::new(
+                "{action, select, install {Install {packages}} other {Remove {packages}}}",
+                json!({ "action": "install", "packages": "git" }),
+            ),
             account_id: None,
             detail: json!({ "packages": ["git"] }),
             steps,
@@ -744,6 +756,58 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::PreconditionFailed);
         assert!(rec.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_job_keeps_its_summary_message_beside_the_english_summary() {
+        let db = db();
+        let runner = HostJobRunner::start(
+            db.clone(),
+            Arc::new(RecordingRunner::default()),
+            Arc::new(|| false),
+        );
+        let job = runner
+            .submit(plan(vec![step("install")], vec![]), "root")
+            .await
+            .unwrap();
+        let done = settle(&db, &job.id).await;
+        assert_eq!(done.summary.as_deref(), Some("Install git"));
+        let message: StoredMessage =
+            serde_json::from_value(done.detail[SUMMARY_MESSAGE_KEY].clone()).unwrap();
+        assert_eq!(message.render(Locale::Ar), "تثبيت git");
+    }
+
+    #[test]
+    fn every_message_the_agent_marks_has_arabic() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let missing: Vec<String> = files
+            .iter()
+            .flat_map(|f| {
+                xpanel_core::i18n::untranslated_marked_messages(
+                    &std::fs::read_to_string(f).unwrap(),
+                )
+                .into_iter()
+                .map(move |id| format!("{}: {id}", f.display()))
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "add these to backend_ar.json: {missing:#?}"
+        );
     }
 
     #[tokio::test]

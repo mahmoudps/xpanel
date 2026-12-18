@@ -6,8 +6,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::host_jobs::job_summary;
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -538,6 +539,10 @@ pub async fn host_monitoring_benchmark_job(
         ));
     }
     let now = now_iso_utc();
+    let (summary, detail) = job_summary(
+        &StoredMessage::new("Server benchmark", json!({})),
+        json!({}),
+    );
     let job = DurableJobRecord {
         id: uuid::Uuid::new_v4().to_string(),
         kind: "monitoring.benchmark".to_owned(),
@@ -549,8 +554,8 @@ pub async fn host_monitoring_benchmark_job(
         max_attempts: 1,
         idempotency_key: None,
         request_fingerprint: None,
-        summary: Some("Server benchmark".to_owned()),
-        detail: json!({}),
+        summary,
+        detail,
         checkpoint: None,
         fencing_token: None,
         lease_owner: Some("xpanel-agent".to_owned()),

@@ -11,6 +11,7 @@ import {
   onListenerMismatch,
   onUnauthorizedSession,
   setCsrfToken,
+  setReaderLocale,
 } from '../lib/api-client.ts'
 
 function jsonResponse(body: unknown, status = 200, statusText = 'OK'): Response {
@@ -33,6 +34,18 @@ describe('api-client', () => {
     for (const cleanup of cleanups) cleanup()
     setCsrfToken(null)
     vi.restoreAllMocks()
+  })
+
+  it('sends the interface language as Accept-Language once it is set', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ ok: true }))
+    cleanups.push(() => setReaderLocale(null))
+
+    await apiGet('/api/jobs')
+    expect((fetchSpy.mock.calls[0]?.[1]?.headers as Record<string, string>)['Accept-Language']).toBeUndefined()
+
+    setReaderLocale('ar')
+    await apiGet('/api/jobs')
+    expect((fetchSpy.mock.calls[1]?.[1]?.headers as Record<string, string>)['Accept-Language']).toBe('ar')
   })
 
   it('injects X-XPanel-CSRF only on mutating requests when token is present and updates from response', async () => {

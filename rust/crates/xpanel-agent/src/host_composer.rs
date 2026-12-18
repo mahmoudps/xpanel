@@ -14,7 +14,9 @@ use axum::http::StatusCode;
 use regex::Regex;
 use serde_json::{Value, json};
 use xpanel_core::protocol::AccountFileRequest;
-use xpanel_core::{AccountStatus, ErrorCode, Limit, OsFamily, Result, SiteType, XpanelError};
+use xpanel_core::{
+    AccountStatus, ErrorCode, Limit, OsFamily, Result, SiteType, StoredMessage, XpanelError,
+};
 
 use crate::account_software::{AccountRun, account_command, list_dir, read_text};
 use crate::crypto_util::sha256_hex;
@@ -642,7 +644,10 @@ pub async fn job(
     let (acc, dir) = (t.acc.clone(), t.dir.clone());
     let plan = JobPlan {
         kind: format!("composer.dependencies.{}", req.action),
-        summary: format!("Composer {}: {}", req.action, t.domain.name),
+        summary: StoredMessage::new(
+            "{action, select, install {Install the Composer dependencies of {domain}} other {Update the Composer dependencies of {domain}}}",
+            json!({ "action": req.action, "domain": t.domain.name }),
+        ),
         account_id: Some(t.acc.account.id.clone()),
         detail: json!({
             "domain": t.domain.name, "account": t.acc.account.username, "action": req.action,

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use xpanel_core::{AccountStatus, DomainKind, ErrorCode, Limit, Result};
+use xpanel_core::{AccountStatus, DomainKind, ErrorCode, Limit, Result, StoredMessage};
 use xpanel_os::account_config::{self, Part};
 use xpanel_os::web::AppRoute;
 
@@ -3009,13 +3009,9 @@ pub fn python_env_job(acc: &AccountRecord, name: &str, version: Option<&str>) ->
     };
     Ok(JobPlan {
         kind: format!("runtime.pyenv.{action}"),
-        summary: format!(
-            "{} the Python environment {name} of {user}",
-            if version.is_some() {
-                "Create"
-            } else {
-                "Remove"
-            }
+        summary: StoredMessage::new(
+            "{action, select, create {Create the Python environment {name} of {user}} other {Remove the Python environment {name} of {user}}}",
+            json!({ "action": action, "name": name, "user": user }),
         ),
         account_id: Some(acc.account.id.clone()),
         detail: json!({ "account": user, "name": name, "version": version, "path": path }),

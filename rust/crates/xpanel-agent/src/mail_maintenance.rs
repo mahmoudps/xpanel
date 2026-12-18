@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
+use crate::host_jobs::job_summary;
 use serde_json::{Value, json};
-use xpanel_core::{AccountStatus, ErrorCode, Result};
+use xpanel_core::{AccountStatus, ErrorCode, Result, StoredMessage};
 
 use crate::error::xpanel_err_detail;
 use crate::executor::LinuxHostExecutor;
@@ -275,6 +276,13 @@ async fn spawn(
         ));
     }
     let now = now_iso_utc();
+    let (summary, detail) = job_summary(
+        &StoredMessage::new(
+            "{operation, select, quota-recalc {{count, plural, one {Recalculate the quota of # mailbox} other {Recalculate the quotas of # mailboxes}}} resync {{count, plural, one {Resynchronize # mailbox} other {Resynchronize # mailboxes}}} other {{count, plural, one {Rebuild the search index of # mailbox} other {Rebuild the search indexes of # mailboxes}}}}",
+            json!({ "operation": operation, "count": wanted.len() }),
+        ),
+        json!({ "operation": operation, "mailboxes": wanted }),
+    );
     let job = DurableJobRecord {
         id: uuid::Uuid::new_v4().to_string(),
         kind: format!("mail.maintenance.{operation}"),
@@ -286,8 +294,8 @@ async fn spawn(
         max_attempts: 1,
         idempotency_key: None,
         request_fingerprint: None,
-        summary: Some(format!("{operation} for {} mailboxes", wanted.len())),
-        detail: json!({ "operation": operation, "mailboxes": wanted }),
+        summary,
+        detail,
         checkpoint: None,
         fencing_token: None,
         lease_owner: Some("xpanel-agent".to_owned()),

@@ -5,7 +5,7 @@
 //! Mail modes run as the account, which cannot change anything it could not already change.
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, StoredMessage};
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -239,7 +239,10 @@ pub fn ownership_plan(
     let names: Vec<&str> = targets.iter().map(|t| t.username.as_str()).collect();
     JobPlan {
         kind: "accounts.repair.ownership".to_owned(),
-        summary: format!("Restore file ownership for {} accounts", targets.len()),
+        summary: StoredMessage::new(
+            "{count, plural, one {Restore file ownership for # account} other {Restore file ownership for # accounts}}",
+            json!({ "count": targets.len() }),
+        ),
         account_id: None,
         detail: json!({ "accounts": names }),
         steps: targets
@@ -309,10 +312,9 @@ pub fn mail_plans(
                 .collect();
             JobPlan {
                 kind: "mail.maintenance.repair-permissions".to_owned(),
-                summary: format!(
-                    "Repair mail permissions for accounts {}-{} of {total}",
-                    start + 1,
-                    start + chunk.len()
+                summary: StoredMessage::new(
+                    "Repair mail permissions for accounts {first} to {last} of {total}",
+                    json!({ "first": start + 1, "last": start + chunk.len(), "total": total }),
                 ),
                 account_id: None,
                 detail: json!({ "accounts": names }),

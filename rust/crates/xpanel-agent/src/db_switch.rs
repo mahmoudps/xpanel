@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
 
 use crate::db_redis::{
     BACKUP_DIR as REDIS_BACKUP_DIR, Client as RedisClient, Target, copy_argv, stamp,
@@ -247,7 +247,10 @@ pub async fn redis_version(state: &AgentAppState, actor: &str, body: &Value) -> 
     let env: &'static [(&str, &str)] = if rhel { &[] } else { PACKAGE_ENV };
     let plan = JobPlan {
         kind: "database.redis.version".to_owned(),
-        summary: format!("Switch Redis from {current} to {version}"),
+        summary: StoredMessage::new(
+            "Switch Redis from {from} to {to}",
+            json!({ "from": current, "to": version }),
+        ),
         account_id: None,
         detail: json!({ "from": current, "to": version, "backup": backup_name }),
         steps: vec![
@@ -603,7 +606,10 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
     remove.extend(packages.iter().cloned());
     let plan = JobPlan {
         kind: "database.postgresql.version".to_owned(),
-        summary: format!("Upgrade PostgreSQL from {old} to {major}"),
+        summary: StoredMessage::new(
+            "Upgrade PostgreSQL from {from} to {to}",
+            json!({ "from": old, "to": major }),
+        ),
         account_id: None,
         detail: json!({ "from": old, "to": major, "backup": dump }),
         steps: vec![
@@ -937,7 +943,10 @@ pub async fn postgresql_data_directory(
     );
     let plan = JobPlan {
         kind: "database.postgresql.data_directory".to_owned(),
-        summary: format!("Move the PostgreSQL data directory to {target}"),
+        summary: StoredMessage::new(
+            "Move the PostgreSQL data directory to {path}",
+            json!({ "path": target }),
+        ),
         account_id: None,
         detail: json!({ "from": data, "to": target }),
         steps,
