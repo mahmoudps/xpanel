@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use xpanel_core::{Id, Result};
+use xpanel_core::{Id, Locale, Result, StoredMessage};
 
 static JOB_KIND_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_.:-]{0,127}$").unwrap());
@@ -24,6 +24,9 @@ static JOB_KIND_RE: LazyLock<Regex> =
 pub const DEFAULT_LEASE_MS: i64 = 30_000;
 pub const MIN_LEASE_MS: i64 = 50;
 pub const MAX_LEASE_MS: i64 = 3_600_000;
+/// The detail key of the message a job's summary was written from. `summary` keeps its English
+/// rendering for logs and searches; a reader is served the message in their own language.
+pub const SUMMARY_MESSAGE_KEY: &str = "summaryMessage";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +86,21 @@ pub struct JobRecord {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub updated_at: String,
+}
+
+impl JobRecord {
+    /// The summary in `locale` and the technical values in it; a job written without a message
+    /// keeps its stored summary.
+    pub fn summary_in(&self, locale: Locale) -> (String, Vec<String>) {
+        match self
+            .detail
+            .get(SUMMARY_MESSAGE_KEY)
+            .and_then(|m| serde_json::from_value::<StoredMessage>(m.clone()).ok())
+        {
+            Some(message) => (message.render(locale), message.technical_values()),
+            None => (self.summary.clone(), Vec::new()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

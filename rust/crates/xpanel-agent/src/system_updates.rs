@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -267,7 +267,7 @@ pub async fn refresh(state: &AgentAppState, body: &Value, actor: &str) -> Result
     let family = state.os.family;
     let plan = JobPlan {
         kind: "system.updates.refresh".into(),
-        summary: "Refresh the package lists".into(),
+        summary: StoredMessage::new("Refresh the package lists", json!({})),
         account_id: None,
         detail: json!({ "family": family_name(family) }),
         steps: vec![
@@ -331,7 +331,10 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
     let check = names.clone();
     let job = JobPlan {
         kind: "system.updates.apply".into(),
-        summary: format!("Update {} packages", names.len()),
+        summary: StoredMessage::new(
+            "{count, plural, one {Update # package} other {Update # packages}}",
+            json!({ "count": names.len() }),
+        ),
         account_id: None,
         detail: json!({ "family": family_name(family), "mode": mode, "packages": names, "excludeKernel": exclude_kernel }),
         steps: vec![

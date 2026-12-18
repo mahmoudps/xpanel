@@ -421,7 +421,7 @@ async fn handle_processes(state: &AgentAppState) -> Result<Value> {
                 "timeSeconds": cols[5].parse::<u64>().unwrap_or(0),
                 "threadState": cols[6],
                 "protected": protected,
-                "protectedReason": protected.then_some("system/admin thread"),
+                "protectedReason": protected.then_some("system_thread"),
                 "account": Value::Null,
             }));
         }

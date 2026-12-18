@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
+use xpanel_core::{AccountStatus, ErrorCode, Result, StoredMessage, XpanelError};
 
 use crate::account_runtime::{
     CONTAINERS_FEATURE, PODMAN, RegistryLogin, RuntimeRegistry, WRITES, container_image_host,
@@ -1134,10 +1134,12 @@ pub async fn host_action(state: &AgentAppState, actor: &str, body: &Value) -> Re
             }
         })
     });
-    let summary = format!("{action} {} container {}", engine.name(), container.name);
     let plan = JobPlan {
         kind: format!("software.container.{action}"),
-        summary: summary.clone(),
+        summary: StoredMessage::new(
+            "{action, select, start {Start the {engine} container {container}} stop {Stop the {engine} container {container}} other {Restart the {engine} container {container}}}",
+            json!({ "action": action, "engine": engine.name(), "container": container.name }),
+        ),
         account_id: None,
         detail: json!({ "engine": engine.name(), "container": container.name, "image": container.image,
             "containerId": container.id, "action": action, "expectedRevision": s("expectedRevision"),
@@ -2158,7 +2160,7 @@ fn verify_read(
 
 struct OpJob {
     kind: &'static str,
-    summary: String,
+    summary: StoredMessage,
     steps: Vec<JobStep>,
     verify: Option<Verify>,
 }
@@ -2175,9 +2177,9 @@ async fn submit(
     }
     let plan = JobPlan {
         kind: format!("software.container.{}", job.kind),
-        summary: job.summary.clone(),
+        summary: job.summary,
         account_id: None,
-        detail: json!({ "account": acc.account.username, "summary": job.summary }),
+        detail: json!({ "account": acc.account.username }),
         steps: job.steps,
         on_failure: Vec::new(),
         verify: job.verify,
@@ -2278,7 +2280,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let want = image.clone();
             OpJob {
                 kind: "image.pull",
-                summary: format!("pull {image} for {user}"),
+                summary: StoredMessage::new(
+                    "Pull the image {image} for {user}",
+                    json!({ "image": image, "user": user }),
+                ),
                 steps: vec![step(
                     "pull",
                     format!("Pull image {image}"),
@@ -2312,7 +2317,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let gone = id.clone();
             OpJob {
                 kind: "image.remove",
-                summary: format!("remove image {} of {user}", &id[..12]),
+                summary: StoredMessage::new(
+                    "Remove the image {image} of {user}",
+                    json!({ "image": &id[..12], "user": user }),
+                ),
                 steps: vec![step(
                     "remove",
                     format!(
@@ -2330,7 +2338,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
         }
         "image.prune" => OpJob {
             kind: "image.prune",
-            summary: format!("remove unused images of {user}"),
+            summary: StoredMessage::new(
+                "Remove the unused images of {user}",
+                json!({ "user": user }),
+            ),
             steps: vec![step(
                 "prune",
                 "Remove unused images".to_owned(),
@@ -2353,7 +2364,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             assert_trusted_image(&policy, &destination)?;
             OpJob {
                 kind: "image.push",
-                summary: format!("push {} of {user} to {destination}", &id[..12]),
+                summary: StoredMessage::new(
+                    "Push the image {image} of {user} to {destination}",
+                    json!({ "image": &id[..12], "user": user, "destination": destination }),
+                ),
                 steps: vec![step(
                     "push",
                     format!("Push image to {destination}"),
@@ -2378,7 +2392,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 observed_image(&id)?;
                 OpJob {
                     kind: "image.export",
-                    summary: format!("export {} of {user}", &id[..12]),
+                    summary: StoredMessage::new(
+                        "Export the image {image} of {user}",
+                        json!({ "image": &id[..12], "user": user }),
+                    ),
                     steps: vec![step(
                         "export",
                         format!("Export image to {path}"),
@@ -2390,7 +2407,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             } else {
                 OpJob {
                     kind: "image.import",
-                    summary: format!("import images for {user}"),
+                    summary: StoredMessage::new(
+                        "Import images for {user}",
+                        json!({ "user": user }),
+                    ),
                     steps: vec![step(
                         "import",
                         format!("Import images from {path}"),
@@ -2440,7 +2460,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let want = tag.clone();
             OpJob {
                 kind: "image.build",
-                summary: format!("build {tag} for {user}"),
+                summary: StoredMessage::new(
+                    "Build the image {tag} for {user}",
+                    json!({ "tag": tag, "user": user }),
+                ),
                 steps: vec![build],
                 verify: Some(verify_read(state, images_read()?, move |out| {
                     tags_contain(out, &want)
@@ -2470,7 +2493,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let want = tag.clone();
             OpJob {
                 kind: "container.commit",
-                summary: format!("save {} as {tag}", c.name),
+                summary: StoredMessage::new(
+                    "Save the container {container} as the image {tag}",
+                    json!({ "container": c.name, "tag": tag }),
+                ),
                 steps: vec![step(
                     "commit",
                     format!("Save container {} as an image", c.name),
@@ -2548,7 +2574,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let want = name.clone();
             OpJob {
                 kind: "network.create",
-                summary: format!("create network {name} of {user}"),
+                summary: StoredMessage::new(
+                    "Create the network {name} of {user}",
+                    json!({ "name": name, "user": user }),
+                ),
                 steps: vec![step(
                     "create",
                     format!("Create network {name}"),
@@ -2580,7 +2609,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let gone = name.clone();
             OpJob {
                 kind: "network.remove",
-                summary: format!("remove network {name} of {user}"),
+                summary: StoredMessage::new(
+                    "Remove the network {name} of {user}",
+                    json!({ "name": name, "user": user }),
+                ),
                 steps: vec![step(
                     "remove",
                     format!("Remove network {name}"),
@@ -2608,7 +2640,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             }
             OpJob {
                 kind: "network.prune",
-                summary: format!("remove unused networks of {user}"),
+                summary: StoredMessage::new(
+                    "Remove the unused networks of {user}",
+                    json!({ "user": user }),
+                ),
                 steps: vec![step(
                     "prune",
                     "Remove unused networks".to_owned(),
@@ -2650,7 +2685,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let want = name.clone();
             OpJob {
                 kind: "volume.create",
-                summary: format!("create volume {name} of {user}"),
+                summary: StoredMessage::new(
+                    "Create the volume {name} of {user}",
+                    json!({ "name": name, "user": user }),
+                ),
                 steps: vec![step(
                     "create",
                     format!("Create volume {name}"),
@@ -2683,7 +2721,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             let gone = name.clone();
             OpJob {
                 kind: "volume.remove",
-                summary: format!("remove volume {name} of {user}"),
+                summary: StoredMessage::new(
+                    "Remove the volume {name} of {user}",
+                    json!({ "name": name, "user": user }),
+                ),
                 steps: vec![step(
                     "remove",
                     format!("Remove volume {name}"),
@@ -2721,7 +2762,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             }
             OpJob {
                 kind: "volume.prune",
-                summary: format!("remove unused volumes of {user}"),
+                summary: StoredMessage::new(
+                    "Remove the unused volumes of {user}",
+                    json!({ "user": user }),
+                ),
                 steps,
                 verify: Some(verify_read(
                     state,
@@ -2738,7 +2782,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
         }
         "engine.repair" => OpJob {
             kind: "engine.repair",
-            summary: format!("repair container storage of {user}"),
+            summary: StoredMessage::new(
+                "Repair the container storage of {user}",
+                json!({ "user": user }),
+            ),
             steps: vec![step(
                 "repair",
                 "Repair container storage".to_owned(),
@@ -2820,7 +2867,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             });
             OpJob {
                 kind: "stack.update",
-                summary: format!("update images of {} for {user}", st.name),
+                summary: StoredMessage::new(
+                    "Update the images of {stack} for {user}",
+                    json!({ "stack": st.name, "user": user }),
+                ),
                 steps,
                 verify: Some(verify),
             }

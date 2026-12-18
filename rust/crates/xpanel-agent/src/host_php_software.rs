@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use crate::host_jobs::job_summary;
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
@@ -303,6 +304,13 @@ async fn handle_addon_action(state: &AgentAppState, body: &Value) -> Result<Valu
             "the service changed since it was loaded; reload and try again",
         ));
     }
+    let (summary, detail) = job_summary(
+        &StoredMessage::new(
+            "{action, select, start {Start {unit}} stop {Stop {unit}} restart {Restart {unit}} enable {Start {unit} at boot} other {Stop starting {unit} at boot}}",
+            json!({ "action": action, "unit": unit }),
+        ),
+        json!({ "serviceId": id, "unit": unit, "action": action }),
+    );
     let mut job = DurableJobRecord {
         id: uuid::Uuid::new_v4().to_string(),
         kind: format!("software.addon.{action}"),
@@ -314,8 +322,8 @@ async fn handle_addon_action(state: &AgentAppState, body: &Value) -> Result<Valu
         max_attempts: 1,
         idempotency_key: None,
         request_fingerprint: None,
-        summary: Some(format!("{action} {unit}")),
-        detail: json!({ "serviceId": id, "unit": unit, "action": action }),
+        summary,
+        detail,
         checkpoint: None,
         fencing_token: None,
         lease_owner: Some("xpanel-agent".to_owned()),

@@ -4,11 +4,12 @@
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
+use crate::host_jobs::job_summary;
 use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use xpanel_core::{AuditOutcome, ErrorCode, Result};
+use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage};
 use xpanel_db::NewAuditEntry;
 
 const NFT_BINARY: &str = "/usr/sbin/nft";
@@ -496,6 +497,13 @@ pub async fn execute_service_manager_action(
 
     let job_id = uuid::Uuid::new_v4().to_string();
     let kind = format!("services.manager.{action}");
+    let (summary, detail) = job_summary(
+        &StoredMessage::new(
+            "{action, select, reboot {Reboot the server} enable {Start {unit} at boot} disable {Stop starting {unit} at boot} other {Restart {unit}}}",
+            serde_json::json!({ "action": action, "unit": unit.unwrap_or_default() }),
+        ),
+        serde_json::json!({ "action": action, "unit": unit }),
+    );
     let job = DurableJobRecord {
         id: job_id.clone(),
         kind: kind.clone(),
@@ -507,8 +515,8 @@ pub async fn execute_service_manager_action(
         max_attempts: 1,
         idempotency_key: None,
         request_fingerprint: Some(expected_revision.to_string()),
-        summary: Some(format!("{action} {}", unit.unwrap_or("server"))),
-        detail: serde_json::json!({ "action": action, "unit": unit }),
+        summary,
+        detail,
         checkpoint: None,
         fencing_token: None,
         lease_owner: Some("xpanel-agent".to_string()),

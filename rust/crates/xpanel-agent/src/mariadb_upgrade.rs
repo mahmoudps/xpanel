@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -320,7 +320,10 @@ pub fn plan(
     };
     JobPlan {
         kind: "database.mariadb.upgrade".to_owned(),
-        summary: format!("Upgrade MariaDB from {from} to {target}"),
+        summary: StoredMessage::new(
+            "Upgrade MariaDB from {from} to {to}",
+            json!({ "from": from, "to": target }),
+        ),
         account_id: None,
         detail: json!({ "from": from, "to": target, "packages": names, "backup": backup, "unit": unit }),
         steps,

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
 use xpanel_os::{ReleaseFeature, XpanelOsProfile, profile_for_supported_os, release_features};
 
 use crate::crypto_util::sha256_hex;
@@ -300,9 +300,9 @@ pub async fn retry(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
     let (features, family) = (seen.features.clone(), seen.profile.family);
     let plan = JobPlan {
         kind: kind(state),
-        summary: format!(
-            "Install the packages release {} declares",
-            state.lifecycle.current_version
+        summary: StoredMessage::new(
+            "Install the packages release {version} declares",
+            json!({ "version": state.lifecycle.current_version }),
         ),
         account_id: None,
         detail: json!({ "release": state.lifecycle.current_version, "revision": expected, "missing": view["missing"] }),

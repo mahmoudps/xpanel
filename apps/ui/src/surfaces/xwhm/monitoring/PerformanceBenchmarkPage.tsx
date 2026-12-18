@@ -1,6 +1,6 @@
 import { Gauge, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -232,7 +232,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
                 actions={<StatusBadge {...jobStatusBadge(activeJob.status, locale)} />}
               />
               <CardBody className="text-[13px] text-text-2">
-                {activeJob.summary}
+                <IsolatedText text={activeJob.summary} tokens={activeJob.summaryValues} />
               </CardBody>
             </Card>
           )}

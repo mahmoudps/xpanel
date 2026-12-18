@@ -138,7 +138,9 @@ export interface HostJobView {
   readonly kind: string
   readonly status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   readonly progress: number
+  /** In the reader's language; `summaryValues` are the technical values in it. */
   readonly summary: string
+  readonly summaryValues: readonly string[]
   readonly accountId: string | null
   readonly actor: string
   readonly createdAt: string

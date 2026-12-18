@@ -45,7 +45,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
 
   const diagResource = useLiveResource<RepairReport>(
     (signal) => apiGet<RepairReport>('/api/server/repair/diagnostics', { signal }),
-    { topics: ['state', 'job', 'host:services'] },
+    { topics: ['state', 'job', 'host:services'], deps: [locale] },
   )
 
   const configResource = useLiveResource<ConfigurationHealthView>(
@@ -170,7 +170,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
       mobileRole: 'actions',
       cell: (row) => {
         if (!row.repair.available) {
-          return <span className="text-[12px] text-muted">{row.repair.reason ?? '—'}</span>
+          return <span className="text-[12px] text-muted">{row.repair.reason ? stateLabel(locale, row.repair.reason) : '—'}</span>
         }
         if (row.repair.kind === 'existing-workflow' && row.repair.href) {
           return (
@@ -404,7 +404,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               <div className="flex flex-wrap gap-2">
                 <StatusBadge
                   tone={previewData.state === 'ready' ? 'ok' : 'warn'}
-                  label={previewData.state === 'ready' ? pick(locale, 'Preview ready', 'المعاينة جاهزة') : (previewData.reason ?? t('states.unavailable'))}
+                  label={previewData.state === 'ready' ? pick(locale, 'Preview ready', 'المعاينة جاهزة') : (previewData.reason ? stateLabel(locale, previewData.reason) : t('states.unavailable'))}
                 />
                 <span className="text-muted">
                   {pick(locale, 'Install: {i} · Configure: {c} · Remove: {r}', 'تثبيت: {i} · ضبط: {c} · إزالة: {r}')

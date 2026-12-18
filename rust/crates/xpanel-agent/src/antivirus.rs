@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::protocol::AccountFileRequest;
-use xpanel_core::{AccountStatus, ErrorCode, Limit, Result, XpanelError};
+use xpanel_core::{AccountStatus, ErrorCode, Limit, Result, StoredMessage, XpanelError};
 
 use crate::error::xpanel_err;
 use crate::host_jobs::{JobPlan, JobStep};
@@ -484,7 +484,10 @@ fn scope_for(state: &AgentAppState, username: &str) -> Result<Scope> {
 pub fn scan_plan(acc: &AccountRecord, target: &str, scope: Scope) -> Result<JobPlan> {
     Ok(JobPlan {
         kind: SCAN_JOB_KIND.to_owned(),
-        summary: format!("Antivirus scan of account {}", acc.account.username),
+        summary: StoredMessage::new(
+            "Antivirus scan of account {user}",
+            json!({ "user": acc.account.username }),
+        ),
         account_id: Some(acc.account.id.clone()),
         detail: json!({ "username": acc.account.username, "target": target, "scope": scope.to_value() }),
         // Exit 1 is a completed scan that found infected files.
@@ -516,7 +519,7 @@ pub async fn scan(state: &AgentAppState, body: &Value, actor: &str) -> Result<Va
 pub fn update_plan(executor: std::sync::Arc<crate::executor::LinuxHostExecutor>) -> JobPlan {
     JobPlan {
         kind: SIGNATURE_JOB_KIND.to_owned(),
-        summary: "Update ClamAV signatures".to_owned(),
+        summary: StoredMessage::new("Update ClamAV signatures", json!({})),
         account_id: None,
         detail: json!({}),
         // freshclam replaces a database only after it downloaded and verified it.
@@ -960,9 +963,9 @@ pub async fn account_scan(
     let target = verified_home(acc)?;
     let mut plan = scan_plan(acc, &target, scope_for(state, &acc.account.username)?)?;
     plan.kind = account_scan_kind(&acc.account.id);
-    plan.summary = format!(
-        "Antivirus scan of account {} requested by its owner",
-        acc.account.username
+    plan.summary = StoredMessage::new(
+        "Antivirus scan of account {user} requested by its owner",
+        json!({ "user": acc.account.username }),
     );
     let job = state.jobs.submit(plan, actor).await?;
     let view = account_read(state, acc, Some(&job.id)).await?;

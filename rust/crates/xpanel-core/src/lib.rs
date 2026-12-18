@@ -13,7 +13,7 @@ pub mod validation;
 
 pub use authz::{Reseller, ResellerAcl, ResellerAclList};
 pub use catalog::Catalog;
-pub use i18n::{Locale, Translator, translator};
+pub use i18n::{Locale, StoredMessage, Translator, msgid, translator};
 pub use validation::DefaultNameValidator;
 
 use serde::de::{self, Visitor};

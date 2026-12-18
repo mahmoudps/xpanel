@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage, msgid};
 use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
 use xpanel_os::{XpanelOsProfile, profile_for_supported_os};
 
@@ -316,7 +316,8 @@ macro_rules! component {
     };
 }
 
-/// The shipped reviewed catalog: distribution repository names only, never caller input.
+/// The shipped reviewed catalog: distribution repository names only, never caller input. A name
+/// that describes rather than names a product is a `msgid`, served in the reader's language.
 const CATALOG: &[Component] = &[
     component!(
         "memcached",
@@ -416,7 +417,7 @@ const CATALOG: &[Component] = &[
         "sqlite",
         "catalog",
         "developer",
-        "SQLite CLI",
+        msgid("SQLite CLI"),
         "Command-line shell for SQLite databases.",
         &["sqlite3"],
         Some(&["sqlite"]),
@@ -427,7 +428,7 @@ const CATALOG: &[Component] = &[
         "zip-tools",
         "catalog",
         "utilities",
-        "Zip and Unzip",
+        msgid("Zip and Unzip"),
         "Create and extract zip archives.",
         &["zip", "unzip"],
         Some(&["zip", "unzip"]),
@@ -460,7 +461,7 @@ const CATALOG: &[Component] = &[
         "diagnostics",
         "catalog",
         "utilities",
-        "Diagnostic tools",
+        msgid("Diagnostic tools"),
         "htop, strace, lsof, tcpdump, mtr, iotop and ncdu.",
         &[
             "htop", "strace", "lsof", "tcpdump", "mtr-tiny", "iotop", "ncdu"
@@ -497,7 +498,7 @@ const CATALOG: &[Component] = &[
         "nfs-server",
         "catalog",
         "utilities",
-        "NFS server",
+        msgid("NFS server"),
         "Kernel NFS server for the shares on the file sharing page.",
         &["nfs-kernel-server"],
         Some(&["nfs-utils"]),
@@ -594,7 +595,7 @@ const CATALOG: &[Component] = &[
         "python3-pip",
         "runtime",
         "python",
-        "pip for Python 3",
+        msgid("pip for Python 3"),
         "Python package installer for the system Python 3.",
         &["python3-pip"],
         Some(&["python3-pip"]),
@@ -605,7 +606,7 @@ const CATALOG: &[Component] = &[
         "python3-venv",
         "runtime",
         "python",
-        "Python 3 venv",
+        msgid("Python 3 venv"),
         "Virtual environment support. RHEL-family Python 3 includes venv already.",
         &["python3-venv"],
         None,
@@ -616,7 +617,7 @@ const CATALOG: &[Component] = &[
         "python3-dev",
         "runtime",
         "python",
-        "Python 3 headers",
+        msgid("Python 3 headers"),
         "Headers for building native Python extensions.",
         &["python3-dev"],
         Some(&["python3-devel"]),
@@ -638,7 +639,7 @@ const CATALOG: &[Component] = &[
         "openjdk-17",
         "runtime",
         "java",
-        "OpenJDK 17 runtime",
+        msgid("OpenJDK 17 runtime"),
         "Headless Java 17 runtime.",
         &["openjdk-17-jre-headless"],
         Some(&["java-17-openjdk-headless"]),
@@ -649,7 +650,7 @@ const CATALOG: &[Component] = &[
         "openjdk-21",
         "runtime",
         "java",
-        "OpenJDK 21 runtime",
+        msgid("OpenJDK 21 runtime"),
         "Headless Java 21 runtime.",
         &["openjdk-21-jre-headless"],
         Some(&["java-21-openjdk-headless"]),
@@ -1142,10 +1143,9 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
     let want_installed = preview.action == "install";
     let plan = JobPlan {
         kind: format!("packages.{}", preview.action),
-        summary: format!(
-            "{} {}",
-            if want_installed { "Install" } else { "Remove" },
-            names.join(" ")
+        summary: StoredMessage::new(
+            "{action, select, install {Install {packages}} other {Remove {packages}}}",
+            json!({ "action": preview.action, "packages": names.join(" ") }),
         ),
         account_id: None,
         detail: json!({ "family": family_name(family), "packages": names, "componentIds": preview.view["componentIds"] }),
@@ -1670,9 +1670,9 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
     let binary = fpm_binary.clone();
     let plan = JobPlan {
         kind: format!("php.{operation}"),
-        summary: format!(
-            "{} PHP {version}",
-            if install { "Install" } else { "Remove" }
+        summary: StoredMessage::new(
+            "{action, select, install {Install PHP {version}} other {Remove PHP {version}}}",
+            json!({ "action": if install { "install" } else { "remove" }, "version": version }),
         ),
         account_id: None,
         detail: json!({ "family": family_name(family), "version": version, "packages": names }),
@@ -1826,9 +1826,9 @@ async fn extension_change(
     );
     let plan = JobPlan {
         kind: "php.set-extension".to_owned(),
-        summary: format!(
-            "Change PHP extension {version} {module} {}",
-            if enable { "on" } else { "off" }
+        summary: StoredMessage::new(
+            "{state, select, on {Turn on the {module} extension of PHP {version}} other {Turn off the {module} extension of PHP {version}}}",
+            json!({ "state": if enable { "on" } else { "off" }, "module": module, "version": version }),
         ),
         account_id: None,
         detail: json!({ "family": family_name(family), "version": version, "extension": module, "enabled": enable, "reloads": reloads }),

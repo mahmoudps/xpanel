@@ -7,7 +7,7 @@ export interface DrawerProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly title: string
-  readonly description?: string
+  readonly description?: ReactNode
   readonly children: ReactNode
   readonly footer?: ReactNode
 }

@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { setReaderLocale } from './api-client.ts'
 import { toAsciiDigits } from './formatters.ts'
 import arMessages from './locales/ar.json'
 import enMessages from './locales/en.json'
@@ -108,6 +109,8 @@ const I18nContext = createContext<I18nContextValue | null>(null)
 
 export function I18nProvider({ children }: { readonly children: ReactNode }) {
   const [locale, setLocaleState] = useState<LocaleCode>(() => resolveInitialLocale())
+  // Set while rendering, before any child's effect sends its first request.
+  setReaderLocale(locale)
   const [offeredLocales, setOfferedLocales] = useState<readonly OfferedLocale[]>(DEFAULT_OFFERED_LOCALES)
 
   const dir: 'ltr' | 'rtl' = useMemo(() => {

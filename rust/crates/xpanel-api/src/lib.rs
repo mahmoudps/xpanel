@@ -90,9 +90,9 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xpanel_core::{
-    Account, AccountStatus, ApacheMpm, Engine, EntryPoint, ErrorCode, FpmMode, Limit, PhpHandler,
-    PlanCaps, Principal, ResourceLimits, ShellAccess, SiteType, TeamPrincipal, TeamRole,
-    XpanelError,
+    Account, AccountStatus, ApacheMpm, Engine, EntryPoint, ErrorCode, FpmMode, Limit, Locale,
+    PhpHandler, PlanCaps, Principal, ResourceLimits, ShellAccess, SiteType, TeamPrincipal,
+    TeamRole, XpanelError,
 };
 use xpanel_db::repos::{
     api_tokens::{
@@ -3697,8 +3697,12 @@ fn reseller_owner_filter(caller: Option<&CallerContext>) -> Option<String> {
 
 /// The job as the jobs pages read it: the stored record plus the step states, log size,
 /// failure class and verification the host job runner keeps in its detail.
-fn job_view(job: &xpanel_db::repos::jobs::JobRecord) -> Value {
+/// A job as its reader sees it, its summary in the reader's language.
+fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
     let mut view = serde_json::to_value(job).unwrap_or_else(|_| json!({}));
+    let (summary, summary_values) = job.summary_in(locale);
+    view["summary"] = json!(summary);
+    view["summaryValues"] = json!(summary_values);
     let detail = &job.detail;
     view["steps"] = detail.get("steps").cloned().unwrap_or_else(|| json!([]));
     view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
@@ -3709,6 +3713,14 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord) -> Value {
         d.remove("log");
     }
     view
+}
+
+/// The reader's language a route passed to a database operation; English when none was passed.
+fn reader_locale_param(params: &Value) -> Locale {
+    params
+        .get("locale")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(Locale::En)
 }
 
 fn parse_query_map(query: &str) -> BTreeMap<String, String> {
@@ -10664,7 +10676,7 @@ fn dispatch_db_op(
             let jobs: Vec<Value> = list_jobs(db, aid, status, limit)?
                 .iter()
                 .filter(|j| kind_prefix.is_none_or(|p| j.kind.starts_with(p.as_str())))
-                .map(job_view)
+                .map(|j| job_view(j, reader_locale_param(params)))
                 .collect();
             Ok(json!({ "jobs": jobs }))
         }
@@ -10672,7 +10684,7 @@ fn dispatch_db_op(
             let id = req_str_param(params, "id", "job id is required")?;
             let job = get_job(db, id)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "job not found"))?;
-            let view = job_view(&job);
+            let view = job_view(&job, reader_locale_param(params));
             Ok(json!({ "job": view, "operation": view }))
         }
         "generations.latest_active" => Ok(json!({ "generation": latest_active_generation(db)? })),
@@ -11565,4 +11577,58 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
 #[allow(dead_code)]
 fn _status_code_check(s: StatusCode) -> u16 {
     s.as_u16()
+}
+
+#[cfg(test)]
+mod job_view_tests {
+    use super::*;
+    use xpanel_db::repos::jobs::{JobRecord, JobStatus, SUMMARY_MESSAGE_KEY};
+
+    fn job(detail: BTreeMap<String, Value>) -> JobRecord {
+        JobRecord {
+            reference_code: None,
+            id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            kind: "mariadb.upgrade".to_owned(),
+            account_id: None,
+            actor: "root".to_owned(),
+            status: JobStatus::Queued,
+            progress: 0,
+            summary: "Upgrade MariaDB from 10.11 to 11.4".to_owned(),
+            detail,
+            error: None,
+            log_path: None,
+            created_at: "2026-12-18T00:00:00Z".to_owned(),
+            started_at: None,
+            finished_at: None,
+            updated_at: "2026-12-18T00:00:00Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_job_summary_is_served_in_the_reader_language() {
+        let message = xpanel_core::StoredMessage::new(
+            "Upgrade MariaDB from {from} to {to}",
+            json!({ "from": "10.11", "to": "11.4" }),
+        );
+        let record = job(BTreeMap::from([(
+            SUMMARY_MESSAGE_KEY.to_owned(),
+            json!(message),
+        )]));
+        let ar = job_view(&record, Locale::Ar);
+        assert_eq!(ar["summary"], "ترقية MariaDB من 10.11 إلى 11.4");
+        assert_eq!(ar["summaryValues"], json!(["10.11", "11.4"]));
+        let en = job_view(&record, reader_locale_param(&json!({})));
+        assert_eq!(en["summary"], "Upgrade MariaDB from 10.11 to 11.4");
+        assert_eq!(
+            job_view(&record, reader_locale_param(&json!({ "locale": "ar" })))["summary"],
+            ar["summary"]
+        );
+    }
+
+    #[test]
+    fn a_job_without_a_message_keeps_its_stored_summary() {
+        let view = job_view(&job(BTreeMap::new()), Locale::Ar);
+        assert_eq!(view["summary"], "Upgrade MariaDB from 10.11 to 11.4");
+        assert_eq!(view["summaryValues"], json!([]));
+    }
 }

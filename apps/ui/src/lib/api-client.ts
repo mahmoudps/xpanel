@@ -50,11 +50,17 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | null = null
+let readerLocale: string | null = null
 let unauthorizedListener: (() => void) | null = null
 let listenerMismatchListener: ((message: string) => void) | null = null
 
 export function setCsrfToken(token: string | null): void {
   csrfToken = token
+}
+
+/** The interface language, sent as `Accept-Language` so the server answers text in it. */
+export function setReaderLocale(locale: string | null): void {
+  readerLocale = locale
 }
 
 export function getCsrfToken(): string | null {
@@ -107,6 +113,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   const isMutation = MUTATING_METHODS.has(method)
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    ...(readerLocale ? { 'Accept-Language': readerLocale } : {}),
     ...(options.headers ?? {}),
   }
 

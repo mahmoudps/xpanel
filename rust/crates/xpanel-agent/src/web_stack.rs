@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use xpanel_core::{Engine, ErrorCode, OsFamily, Result};
+use xpanel_core::{Engine, ErrorCode, OsFamily, Result, StoredMessage};
 use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
 use xpanel_os::{PackageRole, XpanelOsProfile, profile_for_supported_os};
 
@@ -738,7 +738,10 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
     };
     let plan = JobPlan {
         kind: "web_stack.apply".to_owned(),
-        summary: format!("Build web stack {}", preview.selection.profile_id),
+        summary: StoredMessage::new(
+            "Build the web stack {profile}",
+            json!({ "profile": preview.selection.profile_id }),
+        ),
         account_id: None,
         detail: json!({ "family": family_name(family), "packages": preview.install, "selection": preview.selection }),
         steps,

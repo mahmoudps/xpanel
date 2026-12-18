@@ -6,8 +6,8 @@ use crate::measured_usage;
 use crate::routes::{
     ApiError, CallerContext, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
-    normalize_domain_name, parse_json_object, reject_unknown_keys, require_any_entry_point,
-    require_entry_point,
+    normalize_domain_name, parse_json_object, reader_locale, reject_unknown_keys,
+    require_any_entry_point, require_entry_point, translate_items,
 };
 use crate::session::RequestMeta;
 use axum::Extension;
@@ -2334,7 +2334,7 @@ async fn jobs_list(
         .db_op(
             Some(&caller),
             "jobs.list",
-            json!({ "query": q.unwrap_or_default() }),
+            json!({ "query": q.unwrap_or_default(), "locale": reader_locale(&headers) }),
         )
         .await?;
     Ok(json_response(res))
@@ -2356,7 +2356,11 @@ async fn jobs_get(
     )
     .await?;
     let res = state
-        .db_op(Some(&caller), "jobs.get", json!({ "id": id }))
+        .db_op(
+            Some(&caller),
+            "jobs.get",
+            json!({ "id": id, "locale": reader_locale(&headers) }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -3085,7 +3089,7 @@ async fn accounts_operation_get(
         .db_op(
             Some(&caller),
             "accounts.operation.get",
-            json!({ "caller": caller, "id": id }),
+            json!({ "caller": caller, "id": id, "locale": reader_locale(&headers) }),
         )
         .await?;
     Ok(json_response(res))
@@ -11460,9 +11464,10 @@ async fn server_software_get(
     } else {
         format!("/host/software/{rest}{suffix}")
     };
-    let res = state
+    let mut res = state
         .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
         .await?;
+    translate_items(&mut res, "components", "name", reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -11559,7 +11564,7 @@ async fn server_software_center_get(
     )
     .await?;
     let suffix = q.map(|q| format!("?{q}")).unwrap_or_default();
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -11567,6 +11572,7 @@ async fn server_software_center_get(
             None,
         )
         .await?;
+    translate_items(&mut res, "components", "name", reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -13608,7 +13614,7 @@ async fn server_repair_get(
         "server.repair.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -13616,6 +13622,7 @@ async fn server_repair_get(
             None,
         )
         .await?;
+    translate_items(&mut res, "diagnostics", "cause", reader_locale(&headers));
     Ok(json_response(res))
 }
 

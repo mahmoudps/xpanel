@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::host_jobs::job_summary;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 use uuid::Uuid;
-use xpanel_core::{AuditOutcome, ErrorCode, Result};
+use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage};
 use xpanel_db::NewAuditEntry;
 
 use crate::backups::BackupRunController;
@@ -530,6 +531,19 @@ impl LifecycleClient {
         );
         let now = now_iso_utc();
 
+        let (summary, detail) = job_summary(
+            &StoredMessage::new(
+                "Upgrade xPanel from {from} to {to}",
+                serde_json::json!({ "from": self.current_version, "to": target_version }),
+            ),
+            serde_json::json!({
+                "upgradeId": upgrade_id,
+                "handoffId": handoff_id,
+                "targetVersion": target_version,
+                "fromVersion": self.current_version,
+                "preflight": preflight,
+            }),
+        );
         let job_record = DurableJobRecord {
             id: job_id.clone(),
             kind: "panel.upgrade".to_string(),
@@ -541,17 +555,8 @@ impl LifecycleClient {
             max_attempts: 1,
             idempotency_key: Some(request_fingerprint.clone()),
             request_fingerprint: Some(request_fingerprint.clone()),
-            summary: Some(format!(
-                "Upgrade {} -> {}",
-                self.current_version, target_version
-            )),
-            detail: serde_json::json!({
-                "upgradeId": upgrade_id,
-                "handoffId": handoff_id,
-                "targetVersion": target_version,
-                "fromVersion": self.current_version,
-                "preflight": preflight,
-            }),
+            summary,
+            detail,
             checkpoint: None,
             fencing_token: Some(fencing_token_num),
             lease_owner: Some(identity.worker_id.clone()),
