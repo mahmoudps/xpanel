@@ -136,6 +136,8 @@ export async function runBrowserAcceptance({ chromium, expect }) {
       await page.waitForURL(url => url.pathname === '/login')
       expect((await login(page, 'root', panel.replacementPassword, record)).status()).toBe(200)
       await page.waitForURL(url => url.pathname === '/home' || url.pathname === '/whm')
+      // The URL changes before the shell renders; scan and use the workspace, not its loading skeleton.
+      await page.locator('header.tg-header, header[data-topbar="true"]').first().waitFor({ state: 'visible' })
       record('root_workspace_loaded', { path: new URL(page.url()).pathname })
 
       const sessionCookies = (await context.cookies()).filter(cookie => cookie.name.endsWith('xwhm_session'))
