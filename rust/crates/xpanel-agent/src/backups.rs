@@ -96,10 +96,9 @@ impl ArchiveLink {
 /// A differential's full has the same extension and an older stamp.
 pub fn archive_link(username: &str, file: &str) -> Option<ArchiveLink> {
     let rest = file.strip_prefix(&format!("xpanel-backup-{username}-"))?;
-    let (stem, ext) = match rest.strip_suffix(".tar.gz") {
-        Some(s) => (s, "tar.gz"),
-        None => (rest.strip_suffix(".tar.zst")?, "tar.zst"),
-    };
+    let compression = Compression::of(rest)?;
+    let ext = compression.ext();
+    let stem = rest.strip_suffix(&format!(".{ext}"))?;
     if let Some(stamp) = stem.strip_suffix("-full") {
         return crate::backup_restore::is_archive_stamp(stamp).then_some(ArchiveLink::Full);
     }
@@ -205,19 +204,58 @@ fn is_valid_stamp_with_optional_nonce(stem: &str) -> bool {
     }
 }
 
-pub(crate) fn tar_compression_flag(file: &str) -> &'static str {
-    if file.ends_with(".tar.zst") {
-        "--zstd"
-    } else {
-        "--gzip"
+/// How an archive is compressed, from its name or the schedule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compression {
+    #[default]
+    Gzip,
+    Zstd,
+    /// A plain tar: larger, but built and restored with the least CPU.
+    Uncompressed,
+}
+
+impl Compression {
+    /// The compression an archive name ends in, or `None` for no tar name.
+    pub fn of(file: &str) -> Option<Self> {
+        if file.ends_with(".tar.gz") {
+            Some(Self::Gzip)
+        } else if file.ends_with(".tar.zst") {
+            Some(Self::Zstd)
+        } else if file.ends_with(".tar") {
+            Some(Self::Uncompressed)
+        } else {
+            None
+        }
+    }
+
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Gzip => "tar.gz",
+            Self::Zstd => "tar.zst",
+            Self::Uncompressed => "tar",
+        }
+    }
+
+    /// The GNU tar option that reads or writes this compression. A plain tar takes
+    /// `--auto-compress`, which picks the compression from the `.tar` suffix: none.
+    pub fn tar_flag(self) -> &'static str {
+        match self {
+            Self::Gzip => "--gzip",
+            Self::Zstd => "--zstd",
+            Self::Uncompressed => "--auto-compress",
+        }
     }
 }
 
+pub(crate) fn tar_compression_flag(file: &str) -> &'static str {
+    Compression::of(file).unwrap_or_default().tar_flag()
+}
+
 pub fn backup_media_type(file: &str) -> &'static str {
-    if file.ends_with(".tar.zst") {
-        "application/zstd"
-    } else {
-        "application/gzip"
+    match Compression::of(file).unwrap_or_default() {
+        Compression::Gzip => "application/gzip",
+        Compression::Zstd => "application/zstd",
+        Compression::Uncompressed => "application/x-tar",
     }
 }
 
@@ -297,8 +335,7 @@ pub fn account_zones(
 /// What an account archive holds beyond the home folder.
 #[derive(Debug, Clone, Default)]
 pub struct ArchiveContent {
-    /// Zstandard instead of gzip.
-    pub zstd: bool,
+    pub compression: Compression,
     /// Saved zones whose records are written to `.xpanel-backup-data/dns/<zone>.json`.
     pub zones: Vec<crate::ports::DnsZoneRecord>,
     /// A GNU tar level file the account can write: the home is archived against it (empty for a
@@ -426,7 +463,7 @@ pub fn archive_argvs(
     staging: &str,
     exclude_mail: bool,
     dumps: Option<&Path>,
-    codec: &str,
+    compression: Compression,
     level: Option<&str>,
 ) -> Vec<Vec<String>> {
     let low = |argv: Vec<String>| -> Vec<String> {
@@ -445,13 +482,15 @@ pub fn archive_argvs(
             create.push(format!("--file={plain}"));
         }
         None => {
-            create.push(codec.to_string());
+            if compression != Compression::Uncompressed {
+                create.push(compression.tar_flag().to_string());
+            }
             create.push(format!("--file={staging}"));
         }
     }
     create.push(format!("--directory={home}"));
     create.push(format!("--exclude={name}"));
-    if level.is_some() {
+    if level.is_some() && plain != staging {
         create.push(format!(
             "--exclude={}",
             plain.rsplit('/').next().unwrap_or(plain)
@@ -484,26 +523,27 @@ pub fn archive_argvs(
         data(&mut append, stage);
         steps.push(low(append));
     }
-    steps.push(low(if codec == "--zstd" {
-        vec![
+    match compression {
+        Compression::Zstd => steps.push(low(vec![
             "/usr/bin/zstd".to_string(),
             "--rm".to_string(),
             "--quiet".to_string(),
             "--".to_string(),
             plain.to_string(),
-        ]
-    } else {
-        vec![
+        ])),
+        Compression::Gzip => steps.push(low(vec![
             "/usr/bin/gzip".to_string(),
             "--no-name".to_string(),
             "--".to_string(),
             plain.to_string(),
-        ]
-    }));
+        ])),
+        Compression::Uncompressed => {}
+    }
     steps
 }
 
-/// The uncompressed tar a level archive is built as before it is compressed to `staging`.
+/// The uncompressed tar a level archive is built as before it is compressed to `staging`
+/// (`staging` itself for an uncompressed archive).
 fn plain_staging(staging: &str) -> &str {
     staging
         .strip_suffix(".gz")
@@ -524,17 +564,13 @@ pub async fn create_account_backup(
     assert_backup_account_target(account)?;
     let acc = &account.account;
     let stamp = now_compact_stamp();
-    let (ext, codec) = if content.zstd {
-        if !Path::new("/usr/bin/zstd").exists() {
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "the schedule asks for Zstandard, but zstd is not installed on this server",
-            ));
-        }
-        ("tar.zst", "--zstd")
-    } else {
-        ("tar.gz", "--gzip")
-    };
+    if content.compression == Compression::Zstd && !Path::new("/usr/bin/zstd").exists() {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the schedule asks for Zstandard, but zstd is not installed on this server",
+        ));
+    }
+    let ext = content.compression.ext();
     let tail = match &content.link {
         ArchiveLink::Standalone => String::new(),
         ArchiveLink::Full => "-full".to_owned(),
@@ -588,7 +624,7 @@ pub async fn create_account_backup(
         &staging,
         exclude_mail,
         dumps.as_deref(),
-        codec,
+        content.compression,
         content.level.as_deref(),
     );
     let plain = content
@@ -697,12 +733,8 @@ pub async fn restore_account_backup(
     assert_safe_archive_members(&listed.stdout)?;
 
     let stage_dir = PathBuf::from(RESTORE_STAGING_DIR).join(&acc.username);
-    let suffix = if file.ends_with(".tar.zst") {
-        ".tar.zst"
-    } else {
-        ".tar.gz"
-    };
-    let staging = stage_dir.join(format!("{}{suffix}", uuid::Uuid::new_v4()));
+    let ext = Compression::of(file).unwrap_or_default().ext();
+    let staging = stage_dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
     let staging_str = staging.to_string_lossy().into_owned();
 
     executor
@@ -1234,7 +1266,7 @@ impl BackupRunController {
             include_mail: true,
             include_dns: true,
             include_control: false,
-            zstd: false,
+            compression: Compression::Gzip,
             incremental: None,
             retention: None,
             strict_retention: false,
@@ -1268,7 +1300,11 @@ impl BackupRunController {
             include_mail: schedule.include_mail,
             include_dns: schedule.include_dns,
             include_control: schedule.include_control,
-            zstd: schedule.compress == "zstd",
+            compression: match (schedule.kind.as_str(), schedule.compress.as_str()) {
+                ("uncompressed", _) => Compression::Uncompressed,
+                (_, "zstd") => Compression::Zstd,
+                _ => Compression::Gzip,
+            },
             incremental: (schedule.kind == "incremental").then_some(schedule.full_weekday),
             retention: Some(keep_of(&schedule)),
             strict_retention: schedule.strict_retention,
@@ -1309,7 +1345,7 @@ impl BackupRunController {
                 &[]
             };
             let mut content = ArchiveContent {
-                zstd: options.zstd,
+                compression: options.compression,
                 zones: if options.include_dns {
                     account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id)
                 } else {
@@ -1548,7 +1584,7 @@ impl BackupRunController {
             .filter(|a| a.kind == "full" && level_path(&self.backup_root, user, &a.file).is_file())
             .map(|a| a.file)
             .collect();
-        let ext = if options.zstd { "tar.zst" } else { "tar.gz" };
+        let ext = options.compression.ext();
         let staged = match incremental_base(&fulls, ext, full_weekday, OffsetDateTime::now_utc()) {
             Some(base) => (
                 ArchiveLink::Differential {
@@ -1806,7 +1842,7 @@ struct RunOptions {
     include_mail: bool,
     include_dns: bool,
     include_control: bool,
-    zstd: bool,
+    compression: Compression,
     /// The full weekday of an incremental schedule; `None` makes whole archives.
     incremental: Option<u8>,
     retention: Option<Retention>,
@@ -2280,6 +2316,11 @@ mod schedule_tests {
             link("xpanel-backup-alice-20261213T020000Z-full.tar.zst"),
             Some(ArchiveLink::Full)
         );
+        // An uncompressed archive is a plain tar.
+        assert_eq!(
+            link("xpanel-backup-alice-20261216T020000Z.tar"),
+            Some(ArchiveLink::Standalone)
+        );
         assert_eq!(
             link("xpanel-backup-alice-20261216T020000Z-diff-20261213T020000Z.tar.zst"),
             Some(ArchiveLink::Differential {
@@ -2292,7 +2333,7 @@ mod schedule_tests {
             "xpanel-backup-alice-20261216T020000Z-diff-full.tar.gz",
             "xpanel-backup-alice-20261216T020000Z-diff-.tar.gz",
             "xpanel-backup-bob-20261213T020000Z-full.tar.gz",
-            "xpanel-backup-alice-20261213T020000Z-full.tar",
+            "xpanel-backup-alice-20261213T020000Z-full.tar.bz2",
         ] {
             assert!(!is_valid_account_backup_name("alice", bad), "{bad}");
         }
@@ -2477,7 +2518,7 @@ mod tests {
 
 #[cfg(test)]
 mod archive_tests {
-    use super::archive_argvs;
+    use super::{Compression, archive_argvs};
     use std::path::Path;
 
     const LOW: [&str; 5] = ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"];
@@ -2489,7 +2530,7 @@ mod archive_tests {
             "/home/carol/.xpanel-backup-1.tar.gz",
             false,
             Some(Path::new("/run/dumps")),
-            "--gzip",
+            Compression::Gzip,
             Some("/run/level.snar"),
         );
         assert_eq!(steps.len(), 3);
@@ -2533,7 +2574,7 @@ mod archive_tests {
             "/home/carol/.xpanel-backup-1.tar.gz",
             true,
             Some(Path::new("/run/dumps")),
-            "--gzip",
+            Compression::Gzip,
             None,
         );
         assert_eq!(plain.len(), 1);
@@ -2544,7 +2585,7 @@ mod archive_tests {
             "/home/carol/.xpanel-backup-1.tar.zst",
             false,
             None,
-            "--zstd",
+            Compression::Zstd,
             Some("/run/level.snar"),
         );
         assert_eq!(zstd.len(), 2);
@@ -2558,6 +2599,39 @@ mod archive_tests {
                 "--",
                 "/home/carol/.xpanel-backup-1.tar"
             ]
+        );
+        // An uncompressed archive is one plain tar, with no compression option or step.
+        let tar = archive_argvs(
+            "/home/carol",
+            "/home/carol/.xpanel-backup-1.tar",
+            false,
+            None,
+            Compression::Uncompressed,
+            None,
+        );
+        assert_eq!(
+            tar[0][5..8],
+            [
+                "/usr/bin/tar",
+                "--create",
+                "--file=/home/carol/.xpanel-backup-1.tar"
+            ]
+        );
+        let tar_level = archive_argvs(
+            "/home/carol",
+            "/home/carol/.xpanel-backup-1.tar",
+            false,
+            None,
+            Compression::Uncompressed,
+            Some("/run/level.snar"),
+        );
+        assert_eq!(tar_level.len(), 1);
+        assert_eq!(
+            tar_level[0]
+                .iter()
+                .filter(|a| a.starts_with("--exclude=.xpanel-backup-1"))
+                .count(),
+            1
         );
         assert_eq!(plain[0].last().unwrap(), ".xpanel-backup-data");
         assert!(

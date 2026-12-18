@@ -49,8 +49,8 @@ interface BackupDestinationItem {
 interface BackupSchedule {
   readonly enabled: boolean
   readonly frequency: 'daily' | 'weekly' | 'monthly'
-  /** `incremental`: a full archive on `fullWeekday` (UTC, 0 Sunday), then differentials of what changed. */
-  readonly kind: 'compressed' | 'incremental'
+  /** `uncompressed`: plain `.tar` archives. `incremental`: a full archive on `fullWeekday` (UTC, 0 Sunday), then differentials of what changed. */
+  readonly kind: 'compressed' | 'uncompressed' | 'incremental'
   readonly fullWeekday: number
   /** Prune after every run, even one whose archive or upload failed. */
   readonly strictRetention: boolean
@@ -458,7 +458,9 @@ export default function BackupsPage(props: WorkspacePageProps) {
                               label={bi(locale, 'Backup type', 'نوع النسخ')}
                               hint={draft.kind === 'incremental'
                                 ? bi(locale, 'One full archive a week, then each run saves only what changed since it. A restore reads at most two archives.', 'نسخة كاملة كل أسبوع، ثم يحفظ كل تشغيل ما تغيّر منذها فقط. تقرأ الاستعادة أرشيفين على الأكثر.')
-                                : bi(locale, 'Each run saves a whole compressed archive of every account.', 'يحفظ كل تشغيل أرشيفاً مضغوطاً كاملاً لكل حساب.')}
+                                : draft.kind === 'uncompressed'
+                                  ? bi(locale, 'Each run saves a whole archive of every account without compression: larger, but quicker to make and restore.', 'يحفظ كل تشغيل أرشيفاً كاملاً لكل حساب دون ضغط: أكبر حجماً، لكنه أسرع في الإنشاء والاستعادة.')
+                                  : bi(locale, 'Each run saves a whole compressed archive of every account.', 'يحفظ كل تشغيل أرشيفاً مضغوطاً كاملاً لكل حساب.')}
                             >
                               {({ id, describedBy }) => (
                                 <Select
@@ -468,6 +470,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                   onValueChange={(val) => setDraft(prev => ({ ...prev, kind: val as BackupSchedule['kind'] }))}
                                   options={[
                                     { value: 'compressed', label: bi(locale, 'Compressed', 'مضغوط') },
+                                    { value: 'uncompressed', label: bi(locale, 'Uncompressed', 'غير مضغوط') },
                                     { value: 'incremental', label: bi(locale, 'Incremental', 'تزايدي') },
                                   ]}
                                 />
@@ -508,19 +511,21 @@ export default function BackupsPage(props: WorkspacePageProps) {
                               )}
                             </Field>
 
-                            <Field label={bi(locale, 'Compression', 'الضغط')}>
-                              {({ id }) => (
-                                <Select
-                                  id={id}
-                                  value={draft.compress}
-                                  onValueChange={(val) => setDraft(prev => ({ ...prev, compress: val as BackupSchedule['compress'] }))}
-                                  options={[
-                                    { value: 'gzip', label: 'gzip' },
-                                    { value: 'zstd', label: 'zstd' },
-                                  ]}
-                                />
-                              )}
-                            </Field>
+                            {draft.kind === 'uncompressed' ? null : (
+                              <Field label={bi(locale, 'Compression', 'الضغط')}>
+                                {({ id }) => (
+                                  <Select
+                                    id={id}
+                                    value={draft.compress}
+                                    onValueChange={(val) => setDraft(prev => ({ ...prev, compress: val as BackupSchedule['compress'] }))}
+                                    options={[
+                                      { value: 'gzip', label: 'gzip' },
+                                      { value: 'zstd', label: 'zstd' },
+                                    ]}
+                                  />
+                                )}
+                              </Field>
+                            )}
                           </div>
 
                           <Switch

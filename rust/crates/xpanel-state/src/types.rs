@@ -2138,7 +2138,8 @@ pub struct BackupDestination {
 pub struct BackupSchedule {
     pub enabled: bool,
     pub frequency: String,
-    /// `compressed`: one whole archive per account each run. `incremental`: a full archive on
+    /// `compressed`: one whole archive per account each run, compressed with `compress`.
+    /// `uncompressed`: the same as a plain `.tar`. `incremental`: a full archive on
     /// `full_weekday`, then each run a differential archive of what changed since that full.
     #[serde(default = "default_backup_kind")]
     pub kind: String,
