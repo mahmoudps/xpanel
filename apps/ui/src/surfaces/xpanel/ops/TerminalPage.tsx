@@ -123,11 +123,10 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
     apiGet<TerminalWorkspaceResponse>('/api/account/terminal', { signal }),
   )
   const handedOff = workspaceError instanceof ApiError && workspaceError.reason === 'impersonated_session'
-  const loadError = handedOff
-    ? { message: tr(locale, 'The terminal opens only when the account owner signs in. A session opened from xWHM cannot use it.', 'تفتح الطرفية فقط عند دخول صاحب الحساب بنفسه، ولا يمكن استخدامها من جلسة مفتوحة من xWHM.') }
-    : workspaceError
-      ? formatApiError(workspaceError, tr(locale, 'Could not load terminal workspace', 'تعذر تحميل مساحة الطرفية'))
-      : null
+  // A session opened from xWHM is refused by design: that is a policy, not a failed load.
+  const loadError = workspaceError && !handedOff
+    ? formatApiError(workspaceError, tr(locale, 'Could not load terminal workspace', 'تعذر تحميل مساحة الطرفية'))
+    : null
 
   const [phase, setPhase] = useState<SessionPhase>('idle')
   const [sessionMeta, setSessionMeta] = useState<{
@@ -430,7 +429,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
                   : tr(locale, 'Start session', 'بدء الجلسة'),
               icon: <TerminalIcon className="size-4" />,
               onClick: () => void startSession(),
-              disabled: !executionAvailable || phase === 'connecting',
+              disabled: handedOff || !executionAvailable || phase === 'connecting',
             }
       }
       secondaryActions={[
@@ -442,6 +441,22 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
         },
       ]}
     >
+      {handedOff && (
+        <Card>
+          <CardBody>
+            <EmptyState
+              icon={<TerminalIcon className="size-6" />}
+              title={tr(locale, 'Only the account owner can open the terminal', 'يفتح الطرفية صاحب الحساب فقط')}
+              description={tr(
+                locale,
+                'This session was opened from xWHM. Sign in to xPanel as the account owner to use the terminal.',
+                'فُتحت هذه الجلسة من xWHM. سجّل الدخول إلى xPanel باسم صاحب الحساب لاستخدام الطرفية.',
+              )}
+            />
+          </CardBody>
+        </Card>
+      )}
+
       {info && (
         <div className="space-y-6">
           <StatStrip items={statItems} />
