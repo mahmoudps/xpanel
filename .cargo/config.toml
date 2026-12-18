@@ -1,0 +1,4 @@
+[env]
+# Debug test builds keep every async frame on the test thread: one host read path takes over 1.25 MiB
+# in debug and under 128 KiB in release. Tests get 8 MiB; shipped binaries are not affected.
+RUST_MIN_STACK = "8388608"

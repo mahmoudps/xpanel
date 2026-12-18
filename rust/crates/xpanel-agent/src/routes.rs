@@ -12276,19 +12276,8 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(conflict_err.err.code, ErrorCode::Conflict);
-
-        // Internal control-plane call (without principal header, valid service token + peer) succeeds cleanly
-        let ok_resp = host_account_cleanup_handler(
-            State(state),
-            Some(Extension(peer)),
-            svc_headers,
-            "/host/accounts/charlie/cleanup".parse().unwrap(),
-            Path("charlie".to_string()),
-            Bytes::from_static(br#"{"uid":20050,"home":"/home/charlie"}"#),
-        )
-        .await
-        .unwrap_or_else(|e| panic!("control-plane cleanup failed: {}", e.err));
-        assert_eq!(ok_resp.status(), StatusCode::OK);
+        // A cleanup that passes the guards runs systemctl, psql, userdel and rm on the real host, so
+        // it is proven by the native account deletion journey, not here.
 
         let _ = std::fs::remove_dir_all(&dir);
     }
