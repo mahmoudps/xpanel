@@ -2591,6 +2591,7 @@ dependencies = [
  "hex",
  "libc",
  "nix 0.31.4",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

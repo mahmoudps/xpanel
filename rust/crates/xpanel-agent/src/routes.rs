@@ -11921,11 +11921,6 @@ mod tests {
         for sub in [
             "addon-services",
             "addon-services/config",
-            "containers",
-            "containers/engine",
-            "containers/accounts",
-            "containers/scope",
-            "containers/policy",
             "deployments",
             "distro-packages",
             "one-click",
@@ -11943,7 +11938,6 @@ mod tests {
                 .is_ok()
             );
         }
-        assert!(crate::system_updates::plan_view(&state, false).await["plan"]["state"].is_string());
         let created = crate::host_php_software::dispatch_host_tasks(
             &state,
             "POST",
@@ -11965,6 +11959,39 @@ mod tests {
         .unwrap();
         assert_eq!(after_del["rows"].as_array().unwrap().len(), 0);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reads this host's container engine and package manager (`docker`, `apt-get -s upgrade`):
+    /// seconds wherever they are installed, so it runs in the full lane.
+    #[tokio::test]
+    #[ignore = "slow"]
+    async fn host_container_and_update_reads_answer_on_this_host() {
+        let dir = std::env::temp_dir().join(format!("xpanel-tools-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, _raw_db) = test_state(&dir);
+        for sub in [
+            "containers",
+            "containers/engine",
+            "containers/accounts",
+            "containers/scope",
+            "containers/policy",
+        ] {
+            assert!(
+                crate::host_php_software::dispatch_software(
+                    &state,
+                    "root",
+                    "GET",
+                    sub,
+                    None,
+                    &serde_json::json!({}),
+                )
+                .await
+                .is_ok(),
+                "{sub}"
+            );
+        }
+        assert!(crate::system_updates::plan_view(&state, false).await["plan"]["state"].is_string());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -47,7 +47,7 @@ Code, comments, commits and technical documentation use English. User-facing tra
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(core): reject wildcard primary domains`.
 - Keep pull requests focused. Explain the concrete behavior change, why it is needed, the verification performed and remaining limits.
-- Cargo workspace tests (`cargo test --workspace`), `@xpanel/ui` typecheck/unit/build/bundle checks, static design gates, and i18n checks must pass. Run browser (`scripts/test-browser.mjs`, `tests/ui/playwright-spa-smoke.mjs --rust`), native, or service checks where the change affects their contracts.
+- Cargo workspace tests (the full lane, `cargo test --workspace -- --include-ignored`; see [testing lanes](docs/TESTING.md#test-lanes)), `@xpanel/ui` typecheck/unit/build/bundle checks, static design gates, and i18n checks must pass. Run browser (`scripts/test-browser.mjs`, `tests/ui/playwright-spa-smoke.mjs --rust`), native, or service checks where the change affects their contracts.
 - Review dependency changes against the [runtime policy](docs/decisions/runtime.md), including exact pins in `Cargo.lock` and `pnpm-lock.yaml`, license compatibility, and keeping production servers free of Node.js/TypeScript dependencies.
 
 ## Contributor License Agreement

@@ -34,7 +34,7 @@ In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay
 
 | Layer | Command | What it establishes |
 |---|---|---|
-| Rust workspace tests | `cargo test --workspace` | Pure domain rules, state fencing/journals, SQLite repos/migrations, API/agent unit & loopback contracts, lifecycle & cutover machines (synthetic/temp fixtures where marked) |
+| Rust workspace tests | `cargo test --workspace` (fast lane), `cargo test --workspace -- --include-ignored` (full lane) | Pure domain rules, state fencing/journals, SQLite repos/migrations, API/agent unit & loopback contracts, lifecycle & cutover machines (synthetic/temp fixtures where marked) |
 | UI typecheck & unit tests | `pnpm --filter @xpanel/ui typecheck`, `pnpm --filter @xpanel/ui test` | Type safety and component/formatter/router unit logic in `apps/ui/` |
 | UI production build & bundle budget | `pnpm --filter @xpanel/ui build`, `pnpm --filter @xpanel/ui check:bundle` | Static `apps/ui/dist/` bundle within `200 KB` initial JS gzip, `60 KB` lazy chunk gzip (excluding `terminal-vendor`), and `40 KB` CSS gzip |
 | Static design & i18n gates | `node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check` | Token compliance, logical CSS, zero forbidden identifiers, EN/AR key parity, ASCII `0-9` digits |

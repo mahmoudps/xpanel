@@ -86,6 +86,7 @@ References are implementation targets, not certification. Protocol support requi
 - Bind evidence to source and artifact hashes, command, runtime, environment, timestamp, observed effects and cleanup. Verify the exact release rather than a nearby source revision.
 - Keep catalog stages evidence-based: `researched`, `implemented`, `integrated`, `verified`, `out-of-scope`. Production navigation admits only qualifying verified capabilities.
 - Check actual data, effective identities, service responses and failure outcomes. A dashboard status, successful render, HTTP 200 or command string is not a sufficient oracle.
+- Run the fast lane after every change and the full lane once per release candidate. Rebuild a test of 2 s or more one layer down, then tag what stays slow `slow`; the slow count stays within its recorded budget.
 
 See [TESTING.md](TESTING.md) for executable commands.
 
