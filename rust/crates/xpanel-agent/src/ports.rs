@@ -402,6 +402,9 @@ pub struct IpPoolEntry {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface_name: Option<String>,
+    /// The address the world reaches this one at behind 1:1 NAT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

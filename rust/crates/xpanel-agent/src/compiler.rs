@@ -3906,6 +3906,12 @@ fn compile_dns_zones(
     if snapshot.zones.is_empty() {
         return;
     }
+    // Behind 1:1 NAT a zone keeps the local address the site is bound to and publishes its public one.
+    let nat: BTreeMap<&str, &str> = snapshot
+        .ip_pool
+        .iter()
+        .filter_map(|ip| Some((ip.address.as_str(), ip.public_address.as_deref()?)))
+        .collect();
     let mut active_zone_names = Vec::new();
     for (zone_name, z) in published_zones(snapshot) {
         let zone_path = format!("{ZONE_DIR}/{zone_name}.zone");
@@ -3915,12 +3921,19 @@ fn compile_dns_zones(
             .records
             .iter()
             .filter_map(|r| {
+                let record_type = ZoneRecordType::parse(&r.record_type)?;
+                let content = match record_type {
+                    ZoneRecordType::A | ZoneRecordType::Aaaa => {
+                        nat.get(r.content.as_str()).copied()
+                    }
+                    _ => None,
+                };
                 Some(ZoneRecord {
                     zone: zone_name.clone(),
                     name: r.name.clone(),
-                    record_type: ZoneRecordType::parse(&r.record_type)?,
+                    record_type,
                     ttl: r.ttl,
-                    content: r.content.clone(),
+                    content: content.map_or_else(|| r.content.clone(), str::to_owned),
                     priority: r.priority,
                 })
             })
@@ -5289,6 +5302,58 @@ Require local\n\
         pre_actions,
         post_actions,
     })
+}
+
+#[cfg(test)]
+mod nat_zone_tests {
+    use super::compile_dns_zones;
+    use crate::ports::StateSnapshot;
+    use serde_json::json;
+
+    #[test]
+    fn a_zone_behind_nat_publishes_the_public_address_of_its_local_one() {
+        let snapshot: StateSnapshot = serde_json::from_value(json!({
+            "revision": 1,
+            "ipPool": [
+                { "address": "10.0.0.5", "version": 4, "publicAddress": "203.0.113.5" },
+                { "address": "10.0.0.6", "version": 4 }
+            ],
+            "zones": [{ "id": "z1", "name": "nat.example.test", "serial": 2026121801, "records": [
+                { "name": "@", "type": "A", "content": "10.0.0.5", "ttl": 300 },
+                { "name": "mail", "type": "A", "content": "10.0.0.6", "ttl": 300 },
+                { "name": "@", "type": "TXT", "content": "10.0.0.5", "ttl": 300 }
+            ]}]
+        }))
+        .unwrap();
+        let (mut files, mut post) = (Vec::new(), Vec::new());
+        compile_dns_zones(&snapshot, None, &[], &mut files, &mut post);
+        let zone = files
+            .iter()
+            .find(|f| f.path.ends_with("/nat.example.test.zone"))
+            .expect("zone file");
+        let a: Vec<&str> = zone
+            .content
+            .lines()
+            .filter(|l| l.contains("\tA\t") || l.contains(" A "))
+            .collect();
+        assert!(
+            a.iter().any(|l| l.ends_with("203.0.113.5")),
+            "{}",
+            zone.content
+        );
+        assert!(
+            a.iter().any(|l| l.ends_with("10.0.0.6")),
+            "{}",
+            zone.content
+        );
+        assert!(
+            !a.iter().any(|l| l.ends_with("10.0.0.5")),
+            "{}",
+            zone.content
+        );
+        // Only address records are mapped.
+        assert!(zone.content.contains("\"10.0.0.5\""), "{}", zone.content);
+    }
 }
 
 #[cfg(test)]

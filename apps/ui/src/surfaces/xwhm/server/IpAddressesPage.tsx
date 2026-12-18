@@ -105,11 +105,20 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
   const [interfaceName, setInterfaceName] = useState('eth0')
   const [role, setRole] = useState<'shared' | 'dedicated' | 'mail'>('shared')
   const [ptrHostname, setPtrHostname] = useState('')
+  const [publicAddress, setPublicAddress] = useState('')
   const [notes, setNotes] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [natTarget, setNatTarget] = useState<ServerIpEntry | null>(null)
+  const [natAddress, setNatAddress] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<ServerIpEntry | null>(null)
   const [rangeCidr, setRangeCidr] = useState('')
+
+  const natHint = bi(
+    locale,
+    'Where the world reaches this address. DNS zones and AutoSSL publish it in place of the local one. Leave empty when the server is not behind NAT.',
+    'العنوان الذي يصل منه الناس إلى هذا العنوان. تنشره مناطق DNS وAutoSSL بدل العنوان المحلي. اتركه فارغًا إن لم يكن الخادم خلف NAT.',
+  )
 
   const usageById = useMemo(() => new Map(usageRows.map(u => [u.id, u])), [usageRows])
 
@@ -125,11 +134,13 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         interfaceName: interfaceName.trim() || 'eth0',
         role,
         ptrHostname: ptrHostname.trim() || null,
+        publicAddress: publicAddress.trim() || null,
         notes: notes.trim(),
       })
       setAddOpen(false)
       setAddress('')
       setPtrHostname('')
+      setPublicAddress('')
       setNotes('')
       pushToast({ title: bi(locale, 'IP address added', 'تمت إضافة عنوان IP'), tone: 'ok' })
       await loadAll()
@@ -170,6 +181,27 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
     }
   }
 
+  const openNat = (entry: ServerIpEntry) => {
+    setNatAddress(entry.publicAddress ?? '')
+    setNatTarget(entry)
+  }
+
+  const handleSaveNat = async () => {
+    if (!natTarget) return
+    setSubmitting(true)
+    try {
+      await apiPatch(`/api/ips/${natTarget.id}`, { publicAddress: natAddress.trim() || null })
+      setNatTarget(null)
+      pushToast({ title: bi(locale, 'Public NAT address saved', 'تم حفظ العنوان العام خلف NAT'), tone: 'ok' })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const handleSaveRange = async () => {
     if (!overview || !rangeCidr.trim()) return
     setSubmitting(true)
@@ -200,6 +232,11 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           <div className="text-[12px] text-muted font-mono">
             <Bdi>{row.interfaceName}{row.ptrHostname ? ` · ${row.ptrHostname}` : ''}</Bdi>
           </div>
+          {row.publicAddress && (
+            <div className="text-[12px] text-text-2">
+              {bi(locale, 'Public (NAT)', 'العنوان العام (NAT)')}: <Bdi className="font-mono">{row.publicAddress}</Bdi>
+            </div>
+          )}
         </div>
       ),
       sortValue: row => row.address,
@@ -249,6 +286,11 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
               onSelect: () => {
                 void handleToggleReserved(row)
               },
+            },
+            {
+              id: 'nat',
+              label: bi(locale, 'Set public NAT address', 'تعيين العنوان العام خلف NAT'),
+              onSelect: () => openNat(row),
             },
             {
               id: 'delete',
@@ -432,8 +474,34 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           <Field label={bi(locale, 'PTR hostname (optional)', 'اسم PTR (اختياري)')}>
             {({ id }) => <Input id={id} technicalLtr value={ptrHostname} onChange={(e) => setPtrHostname(e.target.value)} />}
           </Field>
+          <Field label={bi(locale, 'Public address behind NAT (optional)', 'العنوان العام خلف NAT (اختياري)')} hint={natHint}>
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={publicAddress} onChange={(e) => setPublicAddress(e.target.value)} placeholder="203.0.113.10" />}
+          </Field>
           <Field label={bi(locale, 'Notes', 'ملاحظات')}>
             {({ id }) => <Input id={id} value={notes} onChange={(e) => setNotes(e.target.value)} />}
+          </Field>
+        </div>
+      </Drawer>
+
+      <Drawer
+        open={Boolean(natTarget)}
+        onOpenChange={(open) => {
+          if (!open) setNatTarget(null)
+        }}
+        title={bi(locale, 'Public NAT address', 'العنوان العام خلف NAT')}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setNatTarget(null)} disabled={submitting}>{t('common.cancel')}</Button>
+            <Button variant="primary" loading={submitting} onClick={() => void handleSaveNat()}>{t('common.save')}</Button>
+          </>
+        }
+      >
+        <div className="ds-form">
+          <Field label={bi(locale, 'Local address', 'العنوان المحلي')}>
+            {({ id }) => <Input id={id} technicalLtr readOnly value={natTarget?.address ?? ''} />}
+          </Field>
+          <Field label={bi(locale, 'Public address', 'العنوان العام')} hint={natHint}>
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={natAddress} onChange={(e) => setNatAddress(e.target.value)} placeholder="203.0.113.10" />}
           </Field>
         </div>
       </Drawer>

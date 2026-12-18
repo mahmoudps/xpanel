@@ -3208,7 +3208,36 @@ pub fn validate_server_ip_entry(e: &ServerIpEntry) -> Result<ServerIpEntry> {
         _ => None,
     };
     let public_address = match &e.public_address {
-        Some(pa) => Some(assert_ip(pa, "publicAddress")?),
+        Some(pa) => {
+            let (public, public_version) = canonical_ip(pa, "publicAddress")?;
+            let ip: std::net::IpAddr = public
+                .parse()
+                .map_err(|_| validation("publicAddress must be an IP address"))?;
+            let unroutable = match ip {
+                std::net::IpAddr::V4(v4) => {
+                    v4.is_loopback()
+                        || v4.is_link_local()
+                        || v4.is_multicast()
+                        || v4.is_unspecified()
+                }
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback()
+                        || v6.is_multicast()
+                        || v6.is_unspecified()
+                        || v6.segments()[0] & 0xffc0 == 0xfe80
+                }
+            };
+            if public_version != version
+                || public == address
+                || unroutable
+                || crate::account_moves::is_private_address(&public)
+            {
+                return Err(validation(
+                    "publicAddress must be another public address of the same IP version",
+                ));
+            }
+            Some(public)
+        }
         None => None,
     };
     let releasing = match &e.releasing {
@@ -4156,6 +4185,36 @@ pub fn validate_sec_record<T>(
 mod tests {
     use super::*;
     use xpanel_core::ShellAccess;
+
+    #[test]
+    fn a_nat_public_address_is_another_public_address_of_the_same_version() {
+        let entry = |address: &str, public: &str| -> ServerIpEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-4111-8111-111111111111", "address": address,
+                "version": if address.contains(':') { 6 } else { 4 }, "prefixLength": 24,
+                "interfaceName": "eth0", "role": "shared", "ownerKind": "root", "ownerId": null,
+                "ptrHostname": null, "isPrimary": false, "notes": "", "publicAddress": public
+            }))
+            .unwrap()
+        };
+        let saved = validate_server_ip_entry(&entry("10.0.0.5", "203.0.113.5")).unwrap();
+        assert_eq!(saved.public_address.as_deref(), Some("203.0.113.5"));
+        for (address, public) in [
+            ("10.0.0.5", "10.0.0.6"),
+            ("10.0.0.5", "172.16.0.1"),
+            ("10.0.0.5", "127.0.0.1"),
+            ("10.0.0.5", "169.254.1.1"),
+            ("10.0.0.5", "0.0.0.0"),
+            ("10.0.0.5", "2001:db8::5"),
+            ("203.0.113.5", "203.0.113.5"),
+            ("fd00::5", "fe80::1"),
+        ] {
+            assert!(
+                validate_server_ip_entry(&entry(address, public)).is_err(),
+                "{address} -> {public}"
+            );
+        }
+    }
 
     fn sample_account(
         remote_access: Option<Vec<DatabaseRemoteAccessEntry>>,

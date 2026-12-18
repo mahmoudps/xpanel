@@ -4380,6 +4380,7 @@ mod tests {
                 is_primary: true,
                 role: None,
                 interface_name: None,
+                public_address: None,
             }],
             mail_ip_config: Some(MailIpConfig {
                 mode: MailOutboundMode::DomainIp,

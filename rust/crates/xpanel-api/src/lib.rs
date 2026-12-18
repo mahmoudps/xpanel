@@ -8542,7 +8542,9 @@ fn dispatch_store_mutate(
                     .unwrap_or(false),
                 notes: opt_str_param(body, "notes").unwrap_or_default(),
                 reserved: body.get("reserved").and_then(Value::as_bool),
-                public_address: opt_str_param(body, "publicAddress"),
+                public_address: opt_str_param(body, "publicAddress")
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty()),
                 releasing: None,
             };
             let mut pool = store.get_ip_pool()?;
@@ -8562,6 +8564,14 @@ fn dispatch_store_mutate(
             }
             if let Some(reserved) = body.get("reserved").and_then(Value::as_bool) {
                 entry.reserved = Some(reserved);
+            }
+            // Behind 1:1 NAT: the public address DNS publishes; null or empty clears it.
+            if let Some(public) = body.get("publicAddress") {
+                entry.public_address = public
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned);
             }
             let saved = store.save_ip_pool(&pool, &opts)?;
             Ok(json!({ "ips": saved }))

@@ -437,6 +437,7 @@ mod tests {
             is_primary: false,
             role: None,
             interface_name: Some(iface.into()),
+            public_address: None,
         };
         let pool = compare_pool(
             &ifaces,

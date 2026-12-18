@@ -18,8 +18,8 @@ use xpanel_state::autossl::{
 };
 use xpanel_state::{
     AcmeChallenge, CertificateSource, Domain, DomainPatch, MutationOptions, NewCertificate,
-    StateStore, StateStoreConfig, StoredAccount, StoredCertificate, atomic_write_json, now_iso_utc,
-    read_json_if_exists,
+    ServerIpEntry, StateStore, StateStoreConfig, StoredAccount, StoredCertificate,
+    atomic_write_json, now_iso_utc, read_json_if_exists,
 };
 
 use crate::error::xpanel_err;
@@ -373,15 +373,21 @@ fn files_present(c: &StoredCertificate) -> bool {
     Path::new(&c.cert_path).is_file() && Path::new(&c.key_path).is_file()
 }
 
-fn served_ips(domain: &Domain, ipv4: &str, ipv6: Option<&str>) -> BTreeSet<IpAddr> {
-    [
-        domain.ipv4.as_deref().or(Some(ipv4)),
-        domain.ipv6.as_deref().or(ipv6),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|s| s.parse().ok())
-    .collect()
+/// The addresses a domain is reached at: the ones it is bound to (IPv4, IPv6) and, behind 1:1 NAT,
+/// their public mappings, which are what its DNS publishes.
+fn served_ips(bound: [Option<&str>; 2], pool: &[ServerIpEntry]) -> BTreeSet<IpAddr> {
+    bound
+        .into_iter()
+        .flatten()
+        .flat_map(|a| {
+            let public = pool
+                .iter()
+                .find(|ip| ip.address == a)
+                .and_then(|ip| ip.public_address.as_deref());
+            std::iter::once(a).chain(public)
+        })
+        .filter_map(|s| s.parse().ok())
+        .collect()
 }
 
 /// Applies the stored state, then reloads nginx: a renewed certificate keeps its file paths, so
@@ -413,7 +419,13 @@ async fn issue_for(
     acc: &StoredAccount,
     reuse_id: Option<String>,
 ) -> Result<Value> {
-    let names = names_to_request(domain, &served_ips(domain, &acc.ipv4, acc.ipv6.as_deref())).await;
+    let pool = store.get_ip_pool()?;
+    let bound = [
+        domain.ipv4.as_deref().or(Some(&acc.ipv4)),
+        domain.ipv6.as_deref().or(acc.ipv6.as_deref()),
+    ];
+    let served = served_ips(bound, &pool);
+    let names = names_to_request(domain, &served).await;
     if !names.iter().any(|n| n == &domain.name) {
         return Ok(json!({
             "domain": domain.name,
@@ -767,6 +779,40 @@ mod tests {
             last_error: None,
             renewed_at: None,
         }
+    }
+
+    #[test]
+    fn a_domain_behind_nat_is_served_on_its_public_address_too() {
+        let entry = |address: &str, public: Option<&str>| -> ServerIpEntry {
+            serde_json::from_value(json!({
+                "id": "11111111-1111-4111-8111-111111111111", "address": address, "version": 4,
+                "prefixLength": 24, "interfaceName": "eth0", "role": "shared", "ownerKind": "root",
+                "ownerId": null, "ptrHostname": null, "isPrimary": true, "notes": "",
+                "publicAddress": public
+            }))
+            .unwrap()
+        };
+        let pool = [
+            entry("10.0.0.5", Some("203.0.113.5")),
+            entry("10.0.0.6", None),
+        ];
+        let ips = |v: &[&str]| {
+            v.iter()
+                .map(|s| s.parse().unwrap())
+                .collect::<BTreeSet<IpAddr>>()
+        };
+        assert_eq!(
+            served_ips([Some("10.0.0.5"), None], &pool),
+            ips(&["10.0.0.5", "203.0.113.5"])
+        );
+        assert_eq!(
+            served_ips([Some("10.0.0.6"), None], &pool),
+            ips(&["10.0.0.6"])
+        );
+        assert_eq!(
+            served_ips([Some("198.51.100.7"), Some("2001:db8::7")], &pool),
+            ips(&["198.51.100.7", "2001:db8::7"])
+        );
     }
 
     #[test]
