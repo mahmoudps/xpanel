@@ -1014,9 +1014,11 @@ export async function runSpaSmoke({
       report.checks.push({ step: 'command-palette-ctrl-k', passed: true })
 
       // The tools-grid theme on a phone: the menu button opens the navigation drawer on screen,
-      // and following a link in it closes the drawer.
+      // and following a link in it closes the drawer, also a group link that changes only the hash.
+      const toolsHome = { xpanel: '/home', xwhm: '/whm', xmail: '/mail' }[surface] ?? '/home'
       await page.setViewportSize({ width: 390, height: 844 })
-      await page.goto(`${targetOrigin}${routes.dashboard}?ui=tools-grid&lang=en&theme=light`, { waitUntil: 'networkidle' })
+      await page.goto(`${targetOrigin}${toolsHome}?ui=tools-grid&lang=en&theme=light`, { waitUntil: 'networkidle' })
+      await page.goto(`${targetOrigin}${toolsHome}`, { waitUntil: 'networkidle' })
       await page.locator('.tg-header__menu').click()
       const drawer = page.locator('#tg-nav')
       await page.waitForFunction(() => {

@@ -23,7 +23,7 @@ export interface ToolsGridShellProps {
 }
 
 export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridShellProps) {
-  const { pathname, search } = useLocation()
+  const { pathname, search, hash } = useLocation()
   const navigate = useNavigate()
   const { locale, t } = useI18n()
   const {
@@ -51,9 +51,10 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
       .filter(section => section.pages.length > 0)
   ), [surface, canAccessRoles])
 
+  // A link to a group on the tools page changes only the hash; it closes the drawer too.
   useEffect(() => {
     setNavOpen(false)
-  }, [pathname, search])
+  }, [pathname, search, hash])
 
   useEffect(() => {
     if (!navOpen) return
@@ -185,14 +186,16 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
           ) : (
             <ul className="tg-rail">
               <li>
-                <Link to={homeLink} className="tg-rail__link" aria-current={onToolsHome ? 'page' : undefined}>
+                <Link to={homeLink} className="tg-rail__link" aria-current={onToolsHome && !hash ? 'page' : undefined}>
                   <span className="tg-rail__icon" aria-hidden="true"><LayoutGrid /></span>
                   <span className="tg-rail__label">{t('toolsGrid.rail.tools')}</span>
                 </Link>
               </li>
               {groups.map((group) => {
                 const GroupIcon = group.icon
-                const current = !onToolsHome && group.tools.some(tool => tool.route === pathname)
+                const current = onToolsHome
+                  ? hash === `#${group.id}`
+                  : group.tools.some(tool => tool.route === pathname)
                 return (
                   <li key={group.id}>
                     <Link to={`${homeLink}#${group.id}`} className="tg-rail__link" aria-current={current ? 'location' : undefined}>
