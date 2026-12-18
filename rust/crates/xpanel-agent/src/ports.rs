@@ -87,6 +87,8 @@ pub struct ResellerRecord {
     pub id: Id,
     pub username: String,
     #[serde(default)]
+    pub contact_email: Option<String>,
+    #[serde(default)]
     pub acl: Vec<String>,
     #[serde(default)]
     pub allow_overselling: bool,
@@ -99,6 +101,9 @@ pub struct ResellerRecord {
 pub struct PlanRecord {
     pub id: Id,
     pub name: String,
+    /// The reseller that owns it; none for root's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<Id>,
     pub feature_list_id: Id,
     pub resources: ResourceLimits,
     pub caps: PlanCaps,
@@ -113,6 +118,9 @@ pub struct PlanRecord {
 pub struct FeatureListRecord {
     pub id: Id,
     pub name: String,
+    /// The reseller that owns it; none for root's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<Id>,
     #[serde(default)]
     pub disabled: Vec<String>,
 }
@@ -346,6 +354,10 @@ pub struct ServerSettingsRecord {
     #[serde(default)]
     pub php_function_exceptions: Vec<PhpFunctionException>,
     #[serde(default)]
+    pub php_ini: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub php_pool_defaults: Option<xpanel_os::FpmSettings>,
+    #[serde(default)]
     pub web: Option<xpanel_os::ServerWebSettings>,
     #[serde(default)]
     pub ssh: Option<serde_json::Value>,
@@ -388,6 +400,8 @@ pub struct IpPoolEntry {
     pub is_primary: bool,
     #[serde(default)]
     pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -403,6 +417,8 @@ pub struct ExtendedAccountFields {
     pub database_remote_access: Option<Vec<RemoteAccessHostEntry>>,
     #[serde(default)]
     pub suspend_effects: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<xpanel_state::AccountLogSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -528,6 +544,12 @@ pub struct StateSnapshot {
     pub ip_pool: Vec<IpPoolEntry>,
     #[serde(default)]
     pub mail_routing: Option<serde_json::Value>,
+    /// Outbound mail source addresses (`mail-ips.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_ip_config: Option<xpanel_state::types::MailIpConfig>,
+    /// Application processes and Python environments per account (`paths::account_runtime`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtimes: BTreeMap<Id, crate::account_runtime::RuntimeRegistry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

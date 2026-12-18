@@ -24,7 +24,7 @@ export function TableSkeleton({ rows = 5, columns = 4 }: { readonly rows?: numbe
         <Skeleton heightClass="h-9" widthClass="w-64" />
         <div className="space-y-3 pt-2">
           {rowList.map(r => (
-            <div key={r} className="grid grid-cols-4 gap-4 items-center">
+            <div key={r} className="flex gap-4 items-center">
               {colList.map(c => (
                 <Skeleton key={c} heightClass="h-5" />
               ))}

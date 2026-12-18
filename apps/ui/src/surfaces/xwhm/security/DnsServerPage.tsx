@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CheckCircle2, RefreshCw, Save, SearchCheck } from 'lucide-react'
 import {
   Bdi,
@@ -11,6 +11,7 @@ import {
   Dialog,
   Field,
   Input,
+  LiveFormNotice,
   StatusBadge,
   Tabs,
   useToast,
@@ -18,6 +19,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
@@ -79,51 +81,45 @@ export function DnsServerPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'zones' | 'settings' | 'delegation'>('zones')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
-  const [dnsDetail, setDnsDetail] = useState<DnsServiceDetail | null>(null)
-  const [report, setReport] = useState<NameserverReportResponse | null>(null)
-  const [serverSettings, setServerSettings] = useState<ServerSettingsResp['settings']>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async (signal) => {
+      const [detailRes, settingsRes, reportRes] = await Promise.allSettled([
+        apiGet<DnsServiceDetail>('/api/server/services/dns', { signal }),
+        apiGet<ServerSettingsResp>('/api/server/settings', { signal }),
+        apiGet<NameserverReportResponse>('/api/server/dns/nameserver-report', { signal }),
+      ])
+      if (settingsRes.status === 'rejected' && detailRes.status === 'rejected') throw settingsRes.reason
+      return {
+        detail: detailRes.status === 'fulfilled' ? detailRes.value : null,
+        settings: settingsRes.status === 'fulfilled' ? settingsRes.value.settings : null,
+        report: reportRes.status === 'fulfilled' ? reportRes.value : null,
+      }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const dnsDetail = data?.detail ?? null
+  const report = data?.report ?? null
+  const serverSettings = data?.settings ?? null
 
-  const [nameserversText, setNameserversText] = useState('')
-  const [defaultTtl, setDefaultTtl] = useState('3600')
+  const savedSettings = useMemo(
+    () =>
+      serverSettings
+        ? {
+            nameserversText: joinLineList(serverSettings.nameservers),
+            defaultTtl: String(serverSettings.defaultTtl ?? 3600),
+          }
+        : null,
+    [serverSettings],
+  )
+  const settingsForm = useLiveForm(savedSettings, { nameserversText: '', defaultTtl: '3600' })
+  const { nameserversText, defaultTtl } = settingsForm.values
+  const setNameserversText = (value: string) => settingsForm.set('nameserversText', value)
+  const setDefaultTtl = (value: string) => settingsForm.set('defaultTtl', value)
 
   const [checkZoneName, setCheckZoneName] = useState<string | null>(null)
   const [checkLoading, setCheckLoading] = useState(false)
   const [checkResult, setCheckResult] = useState<DnsZoneCheck | null>(null)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [detailRes, settingsRes, reportRes] = await Promise.allSettled([
-      apiGet<DnsServiceDetail>('/api/server/services/dns'),
-      apiGet<ServerSettingsResp>('/api/server/settings'),
-      apiGet<NameserverReportResponse>('/api/server/dns/nameserver-report'),
-    ])
-    if (detailRes.status === 'fulfilled') {
-      setDnsDetail(detailRes.value)
-    } else {
-      setDnsDetail(null)
-    }
-    if (settingsRes.status === 'fulfilled') {
-      setServerSettings(settingsRes.value.settings)
-      if (settingsRes.value.settings) {
-        setNameserversText(joinLineList(settingsRes.value.settings.nameservers))
-        setDefaultTtl(String(settingsRes.value.settings.defaultTtl ?? 3600))
-      }
-    } else if (detailRes.status === 'rejected') {
-      setError(settingsRes.reason)
-    }
-    if (reportRes.status === 'fulfilled') {
-      setReport(reportRes.value)
-    }
-    setLoading(false)
-  }, [])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleSaveSettings = async () => {
     if (!serverSettings) return
@@ -138,6 +134,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
         markSetupComplete: false,
       }
       await apiPut('/api/server/settings', payload)
+      settingsForm.markSaved()
       pushToast({
         tone: 'ok',
         title: text('DNS server defaults saved', 'تم حفظ إعدادات خادم DNS'),
@@ -382,6 +379,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
+                    <LiveFormNotice form={settingsForm} />
                     <ListTextareaField
                       label={text('Default nameservers (one hostname per line)', 'خوادم الأسماء الافتراضية (اسم مضيف واحد في كل سطر)')}
                       value={nameserversText}
@@ -449,7 +447,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
         }
       >
         {checkLoading ? (
-          <p className="m-0 text-[14px] text-muted">{text('Running pdnsutil check-zone...', 'جارٍ تشغيل pdnsutil check-zone...')}</p>
+          <p className="text-[14px] text-muted">{text('Running pdnsutil check-zone...', 'جارٍ تشغيل pdnsutil check-zone...')}</p>
         ) : checkResult ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -469,7 +467,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
               )}
             </div>
             {checkResult.messages.length > 0 && (
-              <pre className="m-0 max-h-64 overflow-y-auto rounded-control bg-code p-3 font-mono text-[12px] text-code-text">
+              <pre className="max-h-64 overflow-y-auto rounded-control bg-code p-3 font-mono text-[12px] text-code-text">
                 {checkResult.messages.join('\n')}
               </pre>
             )}

@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import {
   Bdi,
@@ -22,6 +22,7 @@ import {
 import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -76,12 +77,29 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const [zones, setZones] = useState<DnsZoneItem[]>([])
-  const [domainNames, setDomainNames] = useState<string[]>([])
-  const [selectedZoneName, setSelectedZoneName] = useState('')
+  const [pickedZoneName, setSelectedZoneName] = useState('')
   const [typeFilter, setTypeFilter] = useState<'ALL' | DnsRecordType>('ALL')
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { data, loading, error: dataError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [zonesRes, domRes] = await Promise.all([
+      apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }),
+      apiGet<DomainWorkspaceResponse>('/api/domains', { signal }).catch(() => null),
+    ])
+    const loadedZones = zonesRes.zones ?? []
+    const ownedNames = Array.from(new Set([
+      ...loadedZones.map(z => z.name),
+      ...(domRes?.domains.map(d => d.name) ?? []),
+    ])).sort()
+    return { zones: loadedZones, domainNames: ownedNames }
+  })
+  const loadError = dataError ? parseApiError(dataError, t('states.errorDefaultBody')).message : null
+  const zones = useMemo(() => data?.zones ?? [], [data])
+  const domainNames = useMemo(() => data?.domainNames ?? [], [data])
+  const requestedZone = searchParams.get('zone')?.toLowerCase()
+  const selectedZoneName = useMemo(() => {
+    if (requestedZone && domainNames.includes(requestedZone)) return requestedZone
+    if (pickedZoneName && domainNames.includes(pickedZoneName)) return pickedZoneName
+    return zones[0]?.name ?? domainNames[0] ?? ''
+  }, [requestedZone, pickedZoneName, zones, domainNames])
 
   // Add/Edit record Drawer
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -92,44 +110,12 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const [recPriority, setRecPriority] = useState('10')
   const [recContent, setRecContent] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
+  const [drawerRevision, setDrawerRevision] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   // Delete ConfirmDialogs
   const [deleteRecordTarget, setDeleteRecordTarget] = useState<DnsRecordItem | null>(null)
   const [deleteZoneOpen, setDeleteZoneOpen] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [zonesRes, domRes] = await Promise.all([
-        apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones'),
-        apiGet<DomainWorkspaceResponse>('/api/domains').catch(() => null),
-      ])
-      const loadedZones = zonesRes.zones ?? []
-      setZones(loadedZones)
-      const ownedNames = Array.from(new Set([
-        ...loadedZones.map(z => z.name),
-        ...(domRes?.domains.map(d => d.name) ?? []),
-      ])).sort()
-      setDomainNames(ownedNames)
-
-      const requestedZone = searchParams.get('zone')?.toLowerCase()
-      setSelectedZoneName(prev => {
-        if (requestedZone && ownedNames.includes(requestedZone)) return requestedZone
-        if (prev && ownedNames.includes(prev)) return prev
-        return loadedZones[0]?.name ?? ownedNames[0] ?? ''
-      })
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [searchParams, t])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const activeZone = useMemo(
     () => zones.find(z => z.name === selectedZoneName) ?? null,
@@ -155,12 +141,9 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       },
     )
     const updatedZone: DnsZoneItem = { ...res.zone, revision: res.revision }
-    setZones(prev => {
-      const exists = prev.some(z => z.name === updatedZone.name)
-      return exists ? prev.map(z => (z.name === updatedZone.name ? updatedZone : z)) : [...prev, updatedZone]
-    })
+    await loadAll()
     return updatedZone
-  }, [])
+  }, [loadAll])
 
   const openAddDrawer = useCallback(() => {
     setEditingRecord(null)
@@ -170,8 +153,9 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     setRecPriority('10')
     setRecContent('')
     setFormError(null)
+    setDrawerRevision(activeZone?.revision ?? null)
     setDrawerOpen(true)
-  }, [])
+  }, [activeZone?.revision])
 
   const openEditDrawer = useCallback((record: DnsRecordItem) => {
     setEditingRecord(record)
@@ -181,8 +165,9 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     setRecPriority(record.priority !== null ? String(record.priority) : '10')
     setRecContent(record.content)
     setFormError(null)
+    setDrawerRevision(activeZone?.revision ?? null)
     setDrawerOpen(true)
-  }, [])
+  }, [activeZone?.revision])
 
   const validateRecordForm = useCallback((): { ok: true; record: DnsRecordItem } | { ok: false; message: string } => {
     const name = recName.trim().toLowerCase()
@@ -243,7 +228,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       const nextRecords = editingRecord
         ? currentRecords.map(r => (r.id === editingRecord.id ? check.record : r))
         : [...currentRecords, check.record]
-      await saveZoneRecords(selectedZoneName, nextRecords, activeZone?.revision ?? null)
+      await saveZoneRecords(selectedZoneName, nextRecords, drawerRevision)
       setDrawerOpen(false)
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
@@ -292,7 +277,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     await apiDelete(`/api/dns/zones/${encodeURIComponent(activeZone.name)}`, {
       expectedZoneRevision: activeZone.revision,
     })
-    setZones(prev => prev.filter(z => z.name !== activeZone.name))
+    await loadAll()
     pushToast({ title: copy.common.deleted, description: activeZone.name, tone: 'ok' })
   }
 

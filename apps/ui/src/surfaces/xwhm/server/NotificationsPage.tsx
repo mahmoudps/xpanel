@@ -1,5 +1,5 @@
 import { Bell, KeyRound, RefreshCw, RotateCcw, Save, Send } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -22,6 +23,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -32,23 +34,23 @@ import {
 } from './shared.tsx'
 
 interface NotificationsResponse {
-  readonly state: string
+  readonly state: 'default' | 'saved' | 'invalid'
   readonly settings: {
     readonly recipients: readonly string[]
     readonly events: readonly string[]
     readonly webhook: {
       readonly enabled: boolean
       readonly url: string
-    }
+    } | null
     readonly emailMinimumSeverity?: string
     readonly telegram?: {
       readonly enabled: boolean
-      readonly botToken?: string
-      readonly chatId?: string
-    }
-  }
+      readonly chatId: string
+      readonly tokenSet: boolean
+    } | null
+  } | null
   readonly revision: string
-  readonly events: readonly { readonly id: string; readonly label?: string; readonly severity?: string }[]
+  readonly events: readonly string[]
   readonly signingKey: {
     readonly fingerprint: string
     readonly createdAt: string
@@ -61,7 +63,7 @@ interface TemplateEventRow {
   readonly event: string
   readonly label: string
   readonly state: string
-  readonly variables: readonly string[]
+  readonly variables: string
   readonly en: { readonly subject: string; readonly body: string }
   readonly ar: { readonly subject: string; readonly body: string }
 }
@@ -71,20 +73,61 @@ interface NotificationTemplatesResponse {
   readonly events: readonly TemplateEventRow[]
 }
 
+/** The editable text of one event's template, with the templates revision it was read at. */
+function templateFields(row: TemplateEventRow, revision: string) {
+  return {
+    tplEnSubject: row.en.subject,
+    tplEnBody: row.en.body,
+    tplArSubject: row.ar.subject,
+    tplArBody: row.ar.body,
+    revision,
+  }
+}
+
 export default function NotificationsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<NotificationsResponse | null>(null)
-  const [templatesData, setTemplatesData] = useState<NotificationTemplatesResponse | null>(null)
+  const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [notifRes, tplRes] = await Promise.all([
+      apiGet<NotificationsResponse>('/api/server/panel/notifications', { signal }),
+      apiGet<NotificationTemplatesResponse>('/api/server/notification-templates', { signal }).catch(() => null),
+    ])
+    return { notifications: notifRes, templates: tplRes }
+  })
+  const data = loaded?.notifications ?? null
+  const templatesData = loaded?.templates ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [recipientsText, setRecipientsText] = useState('')
-  const [selectedEvents, setSelectedEvents] = useState<string[]>([])
-  const [emailMinSeverity, setEmailMinSeverity] = useState('warning')
-  const [webhookEnabled, setWebhookEnabled] = useState(false)
-  const [webhookUrl, setWebhookUrl] = useState('')
+  const savedSettings = useMemo(
+    () =>
+      data
+        ? {
+            recipientsText: (data.settings?.recipients ?? []).join('\n'),
+            selectedEvents: [...(data.settings?.events ?? [])],
+            emailMinSeverity: data.settings?.emailMinimumSeverity ?? 'warning',
+            webhookEnabled: data.settings?.webhook?.enabled ?? false,
+            webhookUrl: data.settings?.webhook?.url ?? '',
+            revision: data.revision,
+          }
+        : null,
+    [data],
+  )
+  const settingsForm = useLiveForm(savedSettings, {
+    recipientsText: '',
+    selectedEvents: [] as string[],
+    emailMinSeverity: 'warning',
+    webhookEnabled: false,
+    webhookUrl: '',
+    revision: '',
+  })
+  const { recipientsText, selectedEvents, emailMinSeverity, webhookEnabled, webhookUrl } = settingsForm.values
+  const setRecipientsText = (value: string) => settingsForm.set('recipientsText', value)
+  const setSelectedEvents = (update: (prev: string[]) => string[]) =>
+    settingsForm.setValues((current) => ({ ...current, selectedEvents: update(current.selectedEvents) }))
+  const setEmailMinSeverity = (value: string) => settingsForm.set('emailMinSeverity', value)
+  const setWebhookEnabled = (value: boolean) => settingsForm.set('webhookEnabled', value)
+  const setWebhookUrl = (value: string) => settingsForm.set('webhookUrl', value)
 
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -92,70 +135,48 @@ export default function NotificationsPage(props: WorkspacePageProps) {
   const [revealedKey, setRevealedKey] = useState<string | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
 
-  const [selectedTemplateEvent, setSelectedTemplateEvent] = useState('')
-  const [tplEnSubject, setTplEnSubject] = useState('')
-  const [tplEnBody, setTplEnBody] = useState('')
-  const [tplArSubject, setTplArSubject] = useState('')
-  const [tplArBody, setTplArBody] = useState('')
+  const [templateChoice, setSelectedTemplateEvent] = useState('')
+  const selectedTemplateRow =
+    templatesData?.events.find((e) => e.event === templateChoice) ?? templatesData?.events[0] ?? null
+  const selectedTemplateEvent = selectedTemplateRow?.event ?? ''
+  const savedTemplate = useMemo(
+    () => (selectedTemplateRow && templatesData ? templateFields(selectedTemplateRow, templatesData.revision) : null),
+    [selectedTemplateRow, templatesData],
+  )
+  const templateForm = useLiveForm(savedTemplate, {
+    tplEnSubject: '',
+    tplEnBody: '',
+    tplArSubject: '',
+    tplArBody: '',
+    revision: '',
+  })
+  const { tplEnSubject, tplEnBody, tplArSubject, tplArBody } = templateForm.values
+  const setTplEnSubject = (value: string) => templateForm.set('tplEnSubject', value)
+  const setTplEnBody = (value: string) => templateForm.set('tplEnBody', value)
+  const setTplArSubject = (value: string) => templateForm.set('tplArSubject', value)
+  const setTplArBody = (value: string) => templateForm.set('tplArBody', value)
   const [savingTemplate, setSavingTemplate] = useState(false)
 
-  const applyNotifications = useCallback((res: NotificationsResponse) => {
-    setData(res)
-    setRecipientsText(res.settings.recipients.join('\n'))
-    setSelectedEvents([...res.settings.events])
-    setEmailMinSeverity(res.settings.emailMinimumSeverity ?? 'warning')
-    setWebhookEnabled(res.settings.webhook.enabled)
-    setWebhookUrl(res.settings.webhook.url)
-  }, [])
-
-  const selectTemplate = useCallback((row: TemplateEventRow | undefined) => {
-    if (!row) return
+  // Switching events loads that event's saved text; the form then tracks it like any saved value.
+  const selectTemplate = (row: TemplateEventRow | undefined) => {
+    if (!row || !templatesData) return
     setSelectedTemplateEvent(row.event)
-    setTplEnSubject(row.en.subject)
-    setTplEnBody(row.en.body)
-    setTplArSubject(row.ar.subject)
-    setTplArBody(row.ar.body)
-  }, [])
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [notifRes, tplRes] = await Promise.all([
-        apiGet<NotificationsResponse>('/api/server/panel/notifications'),
-        apiGet<NotificationTemplatesResponse>('/api/server/notification-templates').catch(() => null),
-      ])
-      applyNotifications(notifRes)
-      setTemplatesData(tplRes)
-      if (tplRes?.events.length) {
-        selectTemplate(tplRes.events[0])
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyNotifications, locale, selectTemplate])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
+    templateForm.setValues(templateFields(row, templatesData.revision))
+  }
 
   const handleSaveSettings = async () => {
     if (!data) return
     setSaving(true)
     try {
-      const res = await apiPut<NotificationsResponse>('/api/server/panel/notifications', {
+      await apiPut<NotificationsResponse>('/api/server/panel/notifications', {
         recipients: parseCommaOrLineList(recipientsText),
         events: selectedEvents,
         emailMinimumSeverity: emailMinSeverity,
-        webhook: {
-          enabled: webhookEnabled,
-          url: webhookUrl.trim(),
-        },
-        expectedRevision: data.revision,
+        webhook: webhookUrl.trim() ? { enabled: webhookEnabled, url: webhookUrl.trim() } : null,
+        expectedRevision: settingsForm.values.revision,
       })
-      applyNotifications(res)
+      settingsForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Notification settings saved', 'تم حفظ إعدادات الإشعارات'),
@@ -176,7 +197,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
     setRotatingKey(true)
     try {
       const res = await apiPost<NotificationsResponse>('/api/server/panel/notifications/webhook-key')
-      applyNotifications(res)
+      await loadAll()
       if (res.createdSigningKey) {
         setRevealedKey(res.createdSigningKey)
       }
@@ -218,10 +239,12 @@ export default function NotificationsPage(props: WorkspacePageProps) {
 
   const handleResetSettings = async () => {
     if (!data) return
-    const res = await apiPost<NotificationsResponse>('/api/server/panel/notifications/reset', {
+    await apiPost<NotificationsResponse>('/api/server/panel/notifications/reset', {
       expectedRevision: data.revision,
     })
-    applyNotifications(res)
+    // The reset replaces the settings on purpose: let the form take the reset values.
+    settingsForm.markSaved()
+    await loadAll()
     pushToast({
       tone: 'ok',
       title: bi(locale, 'Notification settings reset', 'تمت إعادة ضبط إعدادات الإشعارات'),
@@ -232,13 +255,14 @@ export default function NotificationsPage(props: WorkspacePageProps) {
     if (!templatesData || !selectedTemplateEvent) return
     setSavingTemplate(true)
     try {
-      const res = await apiPost<NotificationTemplatesResponse>('/api/server/notification-templates/save', {
+      await apiPost<NotificationTemplatesResponse>('/api/server/notification-templates/save', {
         event: selectedTemplateEvent,
         en: { subject: tplEnSubject, body: tplEnBody },
         ar: { subject: tplArSubject, body: tplArBody },
-        expectedRevision: templatesData.revision,
+        expectedRevision: templateForm.values.revision,
       })
-      setTemplatesData(res)
+      templateForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Notification template saved', 'تم حفظ قالب الإشعار'),
@@ -314,6 +338,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                       actions={<Bell className="size-4 text-text-2" />}
                     />
                     <CardBody className="ds-form">
+                      <LiveFormNotice form={settingsForm} />
                       <Field label={bi(locale, 'Alert recipient emails (one per line)', 'عناوين البريد المستلمة (واحد لكل سطر)')}>
                         {({ id }) => (
                           <textarea
@@ -335,7 +360,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                             value={emailMinSeverity}
                             onValueChange={setEmailMinSeverity}
                             options={[
-                              { value: 'info', label: bi(locale, 'Info & above', 'معلومات فأعلى') },
+                              { value: 'all', label: bi(locale, 'Info & above', 'معلومات فأعلى') },
                               { value: 'warning', label: bi(locale, 'Warning & above', 'تحذير فأعلى') },
                               { value: 'critical', label: bi(locale, 'Critical only', 'حرج فقط') },
                             ]}
@@ -370,14 +395,14 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                         </div>
                         {(data?.events ?? []).map((ev) => (
                           <Switch
-                            key={ev.id}
-                            checked={selectedEvents.includes(ev.id)}
+                            key={ev}
+                            checked={selectedEvents.includes(ev)}
                             onCheckedChange={(checked) =>
                               setSelectedEvents((prev) =>
-                                checked ? [...new Set([...prev, ev.id])] : prev.filter((item) => item !== ev.id),
+                                checked ? [...new Set([...prev, ev])] : prev.filter((item) => item !== ev),
                               )
                             }
-                            label={ev.label ?? ev.id}
+                            label={ev}
                           />
                         ))}
                       </div>
@@ -446,6 +471,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={templateForm} />
                     <Field label={bi(locale, 'Event template', 'قالب الحدث')}>
                       {({ id }) => (
                         <Select

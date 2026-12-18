@@ -17,16 +17,10 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { ServerOverviewPayload, WorkspacePageProps } from './types.ts'
-
-interface LiveHostSnapshot {
-  readonly load1?: number
-  readonly cpuPercent?: number
-  readonly memoryUsedBytes?: number
-  readonly memoryTotalBytes?: number
-}
 
 interface ResellerAccountsResponse {
   readonly accounts?: readonly {
@@ -46,44 +40,21 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
   const [reconcileOpen, setReconcileOpen] = useState(false)
   const [autoSslBusy, setAutoSslBusy] = useState(false)
-  const [liveHost, setLiveHost] = useState<LiveHostSnapshot | null>(null)
 
-  const overview = useApiResource<ServerOverviewPayload | null>(
+  const overview = useLiveResource<ServerOverviewPayload | null>(
     async (signal) => {
       if (!isRoot) return null
       return apiGet<ServerOverviewPayload>('/api/server/overview', { signal })
     },
-    [isRoot],
+    { deps: [isRoot], topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
-  const resellerSummary = useApiResource<ResellerAccountsResponse | null>(
+  const resellerSummary = useLiveResource<ResellerAccountsResponse | null>(
     async (signal) => {
       if (isRoot) return null
       return apiGet<ResellerAccountsResponse>('/api/accounts', { signal })
     },
-    [isRoot],
-  )
-
-  useLiveEvents(
-    (event) =>
-      event.type === 'host.metrics' ||
-      event.type.startsWith('reconcile.') ||
-      event.type.startsWith('job.'),
-    (event) => {
-      if (event.type === 'host.metrics' && event.payload) {
-        const p = event.payload
-        setLiveHost({
-          load1: typeof p.load1 === 'number' ? p.load1 : undefined,
-          cpuPercent: typeof p.cpuPercent === 'number' ? p.cpuPercent : undefined,
-          memoryUsedBytes: typeof p.memoryUsedBytes === 'number' ? p.memoryUsedBytes : undefined,
-          memoryTotalBytes: typeof p.memoryTotalBytes === 'number' ? p.memoryTotalBytes : undefined,
-        })
-        return
-      }
-      if (isRoot && (event.type.startsWith('reconcile.') || event.type === 'job.completed' || event.type === 'job.failed')) {
-        overview.reload()
-      }
-    },
+    { deps: [isRoot], topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
   const handleReconcile = useCallback(async () => {
@@ -186,11 +157,11 @@ export default function DashboardPage(props: WorkspacePageProps) {
       ]
     }
 
-    const load1 = liveHost?.load1 ?? host?.load1
+    const load1 = host?.load1
     const cores = host?.cores
-    const memTotal = liveHost?.memoryTotalBytes ?? host?.memory?.totalBytes
+    const memTotal = host?.memory?.totalBytes
     const memAvail = host?.memory?.availableBytes
-    const memUsed = liveHost?.memoryUsedBytes ?? (memTotal !== undefined && memAvail !== undefined ? Math.max(0, memTotal - memAvail) : undefined)
+    const memUsed = memTotal !== undefined && memAvail !== undefined ? Math.max(0, memTotal - memAvail) : undefined
     const memPct = memTotal && memTotal > 0 && memUsed !== undefined ? (memUsed / memTotal) * 100 : null
 
     const disk = host?.disk
@@ -226,7 +197,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         value: memPct !== null ? formatPercent(memPct, locale, 1) : '—',
         helper:
           memUsed !== undefined && memTotal !== undefined
-            ? `${formatBytes(memUsed, locale)} / ${formatBytes(memTotal, locale)}`
+            ? <Bdi>{`${formatBytes(memUsed, locale)} / ${formatBytes(memTotal, locale)}`}</Bdi>
             : t('states.unavailable'),
         badge: memPct !== null ? { tone: memPct >= 95 ? 'bad' : memPct >= 85 ? 'warn' : 'ok', label: formatPercent(memPct, locale, 0) } : undefined,
         sparkline: memorySeries.slice(-24),
@@ -237,7 +208,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         value: diskPct !== null ? formatPercent(diskPct, locale, 1) : '—',
         helper: disk ? (
           <span>
-            <Bdi>{disk.mount}</Bdi> · {formatBytes(disk.usedBytes, locale)} / {formatBytes(disk.totalBytes, locale)}
+            <Bdi>{disk.mount}</Bdi> · <Bdi>{`${formatBytes(disk.usedBytes, locale)} / ${formatBytes(disk.totalBytes, locale)}`}</Bdi>
           </span>
         ) : t('states.unavailable'),
         badge: diskPct !== null ? { tone: diskPct >= 95 ? 'bad' : diskPct >= 85 ? 'warn' : 'ok', label: formatPercent(diskPct, locale, 0) } : undefined,
@@ -252,7 +223,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         badge: { tone: driftTone, label: driftLabel },
       },
     ]
-  }, [isRoot, resellerSummary.data, locale, t, liveHost, host, data, cpuSeries, memorySeries])
+  }, [isRoot, resellerSummary.data, locale, t, host, data, cpuSeries, memorySeries])
 
   const primaryAction = useMemo(
     () => ({
@@ -379,9 +350,9 @@ export default function DashboardPage(props: WorkspacePageProps) {
                       className="rounded-control border border-line bg-subtle p-3 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <p className="m-0 text-[14px] leading-[22px] font-medium text-text truncate">{svc.name}</p>
+                        <p className="text-[14px] leading-[22px] font-medium text-text truncate">{svc.name}</p>
                         {svc.unit && (
-                          <p className="m-0 text-[12px] leading-[18px] text-muted font-mono truncate">
+                          <p className="text-[12px] leading-[18px] text-muted font-mono truncate">
                             <Bdi>{svc.unit}</Bdi>
                           </p>
                         )}
@@ -533,11 +504,11 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
               {data.nearLimits.length > 0 ? (
                 <div className="space-y-2">
-                  <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text flex items-center gap-2">
+                  <h3 className="text-[14px] leading-[22px] font-semibold text-text flex items-center gap-2">
                     <ShieldAlert className="size-4 text-warn" aria-hidden="true" />
                     <span>{pick(locale, 'Near-limit accounts (>= 80%)', 'حسابات قريبة من الحد (>= 80%)')}</span>
                   </h3>
-                  <ul className="m-0 ps-0 list-none space-y-2">
+                  <ul className="ps-0 list-none space-y-2">
                     {data.nearLimits.slice(0, 6).map((item, idx) => (
                       <li
                         key={`${item.name}-${idx}`}
@@ -552,7 +523,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   </ul>
                 </div>
               ) : (
-                <p className="m-0 text-[13px] leading-[20px] text-muted">
+                <p className="text-[13px] leading-[20px] text-muted">
                   {pick(locale, 'No hosted accounts are at or above 80% of mailbox, addon domain, or database caps.', 'لا توجد حسابات مستضافة بلغت 80% أو أكثر من حدود صناديق البريد أو النطاقات أو قواعد البيانات.')}
                 </p>
               )}

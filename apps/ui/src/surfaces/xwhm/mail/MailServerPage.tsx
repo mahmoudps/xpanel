@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   PageHeader,
   Select,
   StatusBadge,
@@ -22,6 +23,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
@@ -129,24 +131,71 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
   const { pushToast } = useToast();
 
   const [activeTab, setActiveTab] = useState('observed');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [observed, setObserved] = useState<MailServerObservedResponse | null>(null);
-  const [serverRes, setServerRes] = useState<MailxSectionResponse<MailServerPolicy> | null>(null);
-  const [advancedRes, setAdvancedRes] = useState<MailxSectionResponse<MailAdvancedPolicy> | null>(
-    null,
+  const mailServer = useLiveResource(
+    async (signal) => {
+      const [observed, server, advanced, backups] = await Promise.all([
+        apiGet<MailServerObservedResponse>('/api/server/mail-server/server', { signal }),
+        apiGet<MailxSectionResponse<MailServerPolicy>>('/api/server/mailx/server', { signal }),
+        apiGet<MailxSectionResponse<MailAdvancedPolicy>>('/api/server/mailx/advanced', { signal }),
+        apiGet<MailBackupsResponse>('/api/server/mailx-config/backups', { signal }),
+      ]);
+      return { observed, server, advanced, backups };
+    },
+    { topics: ['state', 'job', 'host:services'] },
   );
-  const [backupsRes, setBackupsRes] = useState<MailBackupsResponse | null>(null);
+  const { loading, reload: loadAll } = mailServer;
+  const error = mailServer.error ? extractErrorMessage(mailServer.error, locale).message : null;
+  const observed = mailServer.data?.observed ?? null;
+  const serverRes = mailServer.data?.server ?? null;
+  const advancedRes = mailServer.data?.advanced ?? null;
+  const backupsRes = mailServer.data?.backups ?? null;
 
-  const [postfixText, setPostfixText] = useState('');
-  const [dovecotProtocols, setDovecotProtocols] = useState('');
-  const [dovecotSslMin, setDovecotSslMin] = useState('');
-  const [rblText, setRblText] = useState('');
-  const [certSmtp, setCertSmtp] = useState('default');
-  const [certSubmission, setCertSubmission] = useState('default');
-  const [certImap, setCertImap] = useState('default');
+  const savedServer = useMemo(
+    () =>
+      serverRes
+        ? {
+            postfixText: recordToLines(serverRes.policy.postfix),
+            dovecotProtocols: serverRes.policy.dovecot.protocols ?? '',
+            dovecotSslMin: serverRes.policy.dovecot.ssl_min_protocol ?? '',
+            rblText: (serverRes.policy.rbl ?? []).join('\n'),
+            certSmtp: serverRes.policy.certificates.smtp ?? 'default',
+            certSubmission: serverRes.policy.certificates.submission ?? 'default',
+            certImap: serverRes.policy.certificates.imap ?? 'default',
+            revision: serverRes.revision,
+          }
+        : null,
+    [serverRes],
+  );
+  const serverForm = useLiveForm(savedServer, {
+    postfixText: '',
+    dovecotProtocols: '',
+    dovecotSslMin: '',
+    rblText: '',
+    certSmtp: 'default',
+    certSubmission: 'default',
+    certImap: 'default',
+    revision: '',
+  });
+  const { postfixText, dovecotProtocols, dovecotSslMin, rblText, certSmtp, certSubmission, certImap } =
+    serverForm.values;
+  const setPostfixText = (value: string) => serverForm.set('postfixText', value);
+  const setDovecotProtocols = (value: string) => serverForm.set('dovecotProtocols', value);
+  const setDovecotSslMin = (value: string) => serverForm.set('dovecotSslMin', value);
+  const setRblText = (value: string) => serverForm.set('rblText', value);
+  const setCertSmtp = (value: string) => serverForm.set('certSmtp', value);
+  const setCertSubmission = (value: string) => serverForm.set('certSubmission', value);
+  const setCertImap = (value: string) => serverForm.set('certImap', value);
 
-  const [advancedText, setAdvancedText] = useState('');
+  const savedAdvanced = useMemo(
+    () =>
+      advancedRes
+        ? { text: recordToLines(advancedRes.policy.postfix), revision: advancedRes.revision }
+        : null,
+    [advancedRes],
+  );
+  const advancedForm = useLiveForm(savedAdvanced, { text: '', revision: '' });
+  const advancedText = advancedForm.values.text;
+  const setAdvancedText = (value: string) => advancedForm.set('text', value);
   const [previewChanges, setPreviewChanges] = useState<PreviewChange[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -156,43 +205,6 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     | { kind: 'reset'; resetType: 'advanced' | 'full' }
     | null
   >(null);
-
-  const syncServerForm = useCallback((res: MailxSectionResponse<MailServerPolicy>) => {
-    setServerRes(res);
-    setPostfixText(recordToLines(res.policy.postfix));
-    setDovecotProtocols(res.policy.dovecot.protocols ?? '');
-    setDovecotSslMin(res.policy.dovecot.ssl_min_protocol ?? '');
-    setRblText((res.policy.rbl ?? []).join('\n'));
-    setCertSmtp(res.policy.certificates.smtp ?? 'default');
-    setCertSubmission(res.policy.certificates.submission ?? 'default');
-    setCertImap(res.policy.certificates.imap ?? 'default');
-  }, []);
-
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [obs, srv, adv, bkp] = await Promise.all([
-        apiGet<MailServerObservedResponse>('/api/server/mail-server/server'),
-        apiGet<MailxSectionResponse<MailServerPolicy>>('/api/server/mailx/server'),
-        apiGet<MailxSectionResponse<MailAdvancedPolicy>>('/api/server/mailx/advanced'),
-        apiGet<MailBackupsResponse>('/api/server/mailx-config/backups'),
-      ]);
-      setObserved(obs);
-      syncServerForm(srv);
-      setAdvancedRes(adv);
-      setAdvancedText(recordToLines(adv.policy.postfix));
-      setBackupsRes(bkp);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale, syncServerForm]);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
 
   const buildServerPolicyDraft = (): MailServerPolicy => {
     const dovecot: Record<string, string> = { ...(serverRes?.policy.dovecot ?? {}) };
@@ -223,7 +235,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       const res = await apiPost<{ section: string; changes: PreviewChange[] }>(
         '/api/server/mailx/server/preview',
         {
-          expectedRevision: serverRes.revision,
+          expectedRevision: serverForm.values.revision,
           policy: buildServerPolicyDraft(),
         },
       );
@@ -246,14 +258,14 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       const updated = await apiPut<MailxSectionResponse<MailServerPolicy>>(
         '/api/server/mailx/server',
         {
-          expectedRevision: serverRes.revision,
+          expectedRevision: serverForm.values.revision,
           policy: buildServerPolicyDraft(),
         },
       );
-      syncServerForm(updated);
+      serverForm.markSaved();
       setPreviewChanges(null);
       pushToast(describeMailxApplication(updated.application, locale));
-      void loadAll();
+      await loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -272,14 +284,13 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       const updated = await apiPut<MailxSectionResponse<MailAdvancedPolicy>>(
         '/api/server/mailx/advanced',
         {
-          expectedRevision: advancedRes.revision,
+          expectedRevision: advancedForm.values.revision,
           policy: { postfix: linesToRecord(advancedText) },
         },
       );
-      setAdvancedRes(updated);
-      setAdvancedText(recordToLines(updated.policy.postfix));
+      advancedForm.markSaved();
       pushToast(describeMailxApplication(updated.application, locale));
-      void loadAll();
+      await loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -452,14 +463,9 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Manage Postfix and Dovecot configuration, TLS certificates, RBLs, and configuration snapshots.',
-          'إدارة إعدادات Postfix وDovecot وشهادات TLS وقوائم الحظر RBL والنسخ الاحتياطية.',
-        )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           serverRes ? (
@@ -502,7 +508,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
               value: 'observed',
               label: bi(locale, 'Live daemon state', 'حالة الخدمات المباشرة'),
               content: (
-                <div className="ds-stack-lg">
+                <div className="space-y-6">
                   <DataTable
                     rows={observed?.settings ?? []}
                     columns={observedColumns}
@@ -536,12 +542,12 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                       }
                     />
                     <CardBody>
-                      <div className="ds-stack-sm">
+                      <div className="space-y-2">
                         {(observed?.services ?? []).map((svc) => (
-                          <div key={svc.service} className="ds-split-row">
-                            <div className="ds-stack-xs">
+                          <div key={svc.service} className="flex items-center justify-between gap-2">
+                            <div className="space-y-2">
                               <Bdi>{svc.service}</Bdi>
-                              <span className="ds-text-muted ds-text-xs">
+                              <span className="text-muted text-[12px]">
                                 <Bdi>{svc.observed ?? '-'}</Bdi>
                               </span>
                             </div>
@@ -571,8 +577,9 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                     )}
                   />
                   <CardBody>
-                    <div className="ds-stack-md">
-                      <div className="ds-form-grid">
+                    <div className="space-y-4">
+                      <LiveFormNotice form={serverForm} className="mb-4" />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Field label={bi(locale, 'Dovecot protocols', 'بروتوكولات Dovecot')}>
                           {({ id, describedBy }) => (
                             <Input
@@ -664,7 +671,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                     </div>
                   </CardBody>
                   <CardFooter>
-                    <div className="ds-cluster-sm">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button variant="secondary" loading={saving} onClick={() => void handlePreviewServer()}>
                         {bi(locale, 'Preview diff', 'معاينة الفروقات')}
                       </Button>
@@ -690,6 +697,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                     )}
                   />
                   <CardBody>
+                    <LiveFormNotice form={advancedForm} className="mb-4" />
                     <Field label={bi(locale, 'Directives', 'التوجيهات')}>
                       {({ id, describedBy }) => (
                         <Textarea
@@ -716,13 +724,13 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
               value: 'backups',
               label: bi(locale, 'Backups & reset', 'النسخ الاحتياطي وإعادة الضبط'),
               content: (
-                <div className="ds-stack-lg">
+                <div className="space-y-6">
                   <DataTable
                     rows={backupsRes?.backups ?? []}
                     columns={backupColumns}
                     getRowId={(r) => r.id}
                     toolbarExtra={
-                      <div className="ds-cluster-sm">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button variant="secondary" loading={saving} onClick={() => void handleCreateBackup()}>
                           {bi(locale, 'Create backup', 'إنشاء نسخة احتياطية')}
                         </Button>
@@ -761,7 +769,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
         }}
         title={bi(locale, 'Rendered configuration diff', 'معاينة التغييرات المولدة')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setPreviewChanges(null)}>
               {t('common.cancel')}
             </Button>
@@ -772,15 +780,15 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
         }
       >
         {previewChanges && previewChanges.length === 0 ? (
-          <p className="ds-text-muted">
+          <p className="text-muted">
             {bi(locale, 'No rendered Postfix or Dovecot changes.', 'لا توجد تغييرات في ملفات Postfix أو Dovecot.')}
           </p>
         ) : (
-          <div className="ds-stack-sm">
+          <div className="space-y-2">
             {(previewChanges ?? []).map((item, idx) => (
-              <div key={`${item.target}-${item.key}-${idx}`} className="ds-card ds-card-pad-sm ds-stack-xs">
+              <div key={`${item.target}-${item.key}-${idx}`} className="ds-card p-4 space-y-2">
                 <Bdi>{`${item.target}: ${item.key}`}</Bdi>
-                <span className="ds-text-muted ds-text-xs">
+                <span className="text-muted text-[12px]">
                   <Bdi>{`${item.before ?? '(unset)'} -> ${item.after ?? '(unset)'}`}</Bdi>
                 </span>
               </div>

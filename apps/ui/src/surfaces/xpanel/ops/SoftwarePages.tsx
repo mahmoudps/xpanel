@@ -13,7 +13,9 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { apiGet, apiPost, apiPut, apiPatch } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -25,6 +27,7 @@ import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -64,6 +67,7 @@ interface AccountRuntimeView {
     readonly runtimes: readonly { readonly kind: 'node' | 'python' | 'ruby'; readonly available: boolean; readonly version: string | null; readonly reason: string | null }[]
     readonly cache: readonly { readonly service: 'redis' | 'memcached'; readonly available: boolean; readonly version: string | null; readonly binary: string | null; readonly reason: string | null }[]
     readonly containers: { readonly available: boolean; readonly version: string | null; readonly reason: string | null }
+    readonly compression: { readonly available: boolean; readonly reason: string | null }
   }
   readonly domains: readonly { readonly id: string; readonly name: string }[]
   readonly apps: readonly {
@@ -105,6 +109,8 @@ interface AccountRuntimeView {
     readonly name: string
     readonly image: string
     readonly envKeys: readonly string[]
+    readonly publish: { readonly port: number; readonly containerPort: number; readonly socket: string } | null
+    readonly mounts: readonly { readonly source: string; readonly target: string; readonly readOnly: boolean }[]
     readonly enabled: boolean
     readonly state: 'running' | 'starting' | 'stopped' | 'failed' | 'unknown'
     readonly since: string | null
@@ -136,7 +142,7 @@ interface AccountPhpIniView {
 }
 
 const PHP_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'] as const
-const PHP_HANDLERS = ['fpm', 'lsapi', 'cgi'] as const
+const PHP_HANDLERS = ['fpm', 'cgi', 'suphp', 'lsphp'] as const
 const PHP_INI_KEYS = [
   'memory_limit',
   'upload_max_filesize',
@@ -154,14 +160,9 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
 
   const phpDomains = useMemo(() => domains.filter(d => d.kind !== 'alias' && d.siteType === 'php'), [domains])
   const [domainId, setDomainId] = useState('')
-  const [phpVersion, setPhpVersion] = useState('8.3')
-  const [phpHandler, setPhpHandler] = useState('fpm')
-  const [iniValues, setIniValues] = useState<Record<string, string>>({})
-  const [previewText, setPreviewText] = useState('')
-  const [iniLoading, setIniLoading] = useState(false)
+  const [preview, setPreview] = useState<{ readonly domainId: string; readonly text: string } | null>(null)
   const [savingRuntime, setSavingRuntime] = useState(false)
   const [savingIni, setSavingIni] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
   useEffect(() => {
     if (!domainId && phpDomains.length > 0) {
@@ -171,35 +172,40 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
 
   const selectedDomain = useMemo(() => phpDomains.find(d => d.id === domainId) ?? null, [phpDomains, domainId])
 
-  useEffect(() => {
-    if (selectedDomain?.php) {
-      setPhpVersion(selectedDomain.php.version)
-      setPhpHandler(selectedDomain.php.handler)
-    }
-  }, [selectedDomain])
+  const savedRuntime = useMemo(
+    () => (selectedDomain?.php ? { phpVersion: selectedDomain.php.version, phpHandler: selectedDomain.php.handler, revision } : null),
+    [selectedDomain, revision],
+  )
+  const runtimeForm = useLiveForm(savedRuntime, { phpVersion: '8.3', phpHandler: 'fpm', revision: null as string | null })
+  const { phpVersion, phpHandler } = runtimeForm.values
+  const setPhpVersion = (value: string) => runtimeForm.set('phpVersion', value)
+  const setPhpHandler = (value: string) => runtimeForm.set('phpHandler', value)
 
-  const loadIni = useCallback(async () => {
-    if (!domainId) return
-    setIniLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<AccountPhpIniView>(`/api/account/php/ini?domainId=${encodeURIComponent(domainId)}`)
-      const next: Record<string, string> = {}
+  const { data: iniData, loading: iniLoading, error: iniError, reload: loadIni } = useLiveResource(
+    async (signal) => {
+      if (!domainId) return null
+      const res = await apiGet<AccountPhpIniView>(`/api/account/php/ini?domainId=${encodeURIComponent(domainId)}`, { signal })
+      const ini: Record<string, string> = {}
       for (const k of PHP_INI_KEYS) {
-        next[k] = res.ini[k] ?? ''
+        ini[k] = res.ini[k] ?? ''
       }
-      setIniValues(next)
-      setPreviewText(res.previewText)
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setIniLoading(false)
-    }
-  }, [domainId, t])
+      return { ini, previewText: res.previewText }
+    },
+    { deps: [domainId] },
+  )
+  const error = iniError ? formatApiError(iniError, t('states.errorDefaultBody')) : null
+  const iniForm = useLiveForm(iniData?.ini ?? null, {} as Record<string, string>)
+  const iniValues = iniForm.values
+  const setIniValues = iniForm.setValues
+  const previewText = preview?.domainId === domainId ? preview.text : (iniData?.previewText ?? '')
+  const setPreviewText = (text: string) => setPreview({ domainId, text })
 
-  useEffect(() => {
-    void loadIni()
-  }, [loadIni])
+  // Switching domains drops edits made for the previous domain, so the next domain's saved values apply.
+  const selectDomain = (id: string) => {
+    runtimeForm.discard()
+    iniForm.discard()
+    setDomainId(id)
+  }
 
   return (
     <OpsPageShell
@@ -230,12 +236,13 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     value={domainId}
                     ariaLabel={tr(locale, 'Select PHP domain', 'اختر نطاق PHP')}
                     options={phpDomains.map(d => ({ value: d.id, label: d.name }))}
-                    onValueChange={setDomainId}
+                    onValueChange={selectDomain}
                   />
                 </div>
               }
             />
-            <CardBody>
+            <CardBody className="space-y-4">
+              <LiveFormNotice form={runtimeForm} />
               <form
                 className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end"
                 onSubmit={async (e: FormEvent) => {
@@ -244,13 +251,14 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                   setSavingRuntime(true)
                   try {
                     await apiPatch(`/api/domains/${selectedDomain.id}`, {
-                      expectedRevision: revision,
+                      expectedRevision: runtimeForm.values.revision,
                       php: {
                         ...(selectedDomain.php ?? {}),
                         version: phpVersion,
                         handler: phpHandler,
                       },
                     })
+                    runtimeForm.markSaved()
                     pushToast({ title: tr(locale, 'PHP version updated', 'تم تحديث إصدار PHP'), description: selectedDomain.name, tone: 'ok' })
                     await reloadDomains()
                     await loadIni()
@@ -296,6 +304,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
               subtitle={tr(locale, 'Leave empty to inherit server defaults.', 'اترك الحقل فارغًا لوراثة الإعداد الافتراضي للخادم.')}
             />
             <CardBody className="space-y-6">
+              <LiveFormNotice form={iniForm} />
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {PHP_INI_KEYS.map((key) => (
                   <Field key={key} label={key}>
@@ -338,6 +347,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     setSavingIni(true)
                     try {
                       const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/apply', { domainId, ini: iniValues })
+                      iniForm.markSaved()
                       setPreviewText(res.previewText)
                       pushToast({ title: tr(locale, 'PHP INI applied', 'تم تطبيق إعدادات PHP INI'), tone: 'ok' })
                       await reloadDomains()
@@ -352,7 +362,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                 </Button>
               </div>
               {previewText && (
-                <pre dir="ltr" className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto">
+                <pre dir="ltr" tabIndex={0} role="region" aria-label={tr(locale, 'INI preview', 'معاينة INI')} className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto">
                   {previewText}
                 </pre>
               )}
@@ -405,43 +415,52 @@ interface SwApplicationsView {
 export function AppInstallerPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<SwApplicationsView | null>(null)
   const [domainId, setDomainId] = useState('')
   const [subPath, setSubPath] = useState('')
   const [appId, setAppId] = useState('')
   const [version, setVersion] = useState('')
-  const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  // The target the view was last read for; the wizard's typed path applies on domain change or preflight.
+  const [target, setTarget] = useState({ domainId: '', path: '' })
 
-  const load = useCallback(async (nextDomainId?: string, nextPath?: string) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const d = nextDomainId ?? domainId
-      const p = nextPath ?? subPath
-      const qs = d ? `?domainId=${encodeURIComponent(d)}${p.trim() ? `&path=${encodeURIComponent(p.trim())}` : ''}` : ''
-      const res = await apiGet<SwApplicationsView>(`/api/account/applications${qs}`)
-      setData(res)
-      if (!d && res.domains.length > 0) {
-        setDomainId(res.domains[0]!.id)
-      }
-      if (!appId && res.catalog.applications.length > 0) {
-        const first = res.catalog.applications[0]!
-        setAppId(first.id)
-        setVersion(first.versions[0] ?? '')
-      }
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [appId, domainId, subPath, t])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => {
+      const p = target.path.trim()
+      const qs = target.domainId ? `?domainId=${encodeURIComponent(target.domainId)}${p ? `&path=${encodeURIComponent(p)}` : ''}` : ''
+      return apiGet<SwApplicationsView>(`/api/account/applications${qs}`, { signal })
+    },
+    { deps: [target.domainId, target.path] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
   useEffect(() => {
-    void load('', '')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (!data) return
+    if (!domainId && data.domains.length > 0) {
+      setDomainId(data.domains[0]!.id)
+    }
+    if (!appId && data.catalog.applications.length > 0) {
+      const first = data.catalog.applications[0]!
+      setAppId(first.id)
+      setVersion(first.versions[0] ?? '')
+    }
+  }, [data, domainId, appId])
+
+  // The revisions the preflight checked for this target; the install is refused if either changed since.
+  const [checked, setChecked] = useState<{ readonly key: string; readonly revision: string; readonly catalogRevision: string } | null>(null)
+  // Stable so the wizard re-checks only when the target changes, not on every live refresh.
+  const runPreflight = useCallback(async () => {
+    if (!domainId) return { ok: false, message: t('wizard.preflightWarning') }
+    const qs = `?domainId=${encodeURIComponent(domainId)}${subPath.trim() ? `&path=${encodeURIComponent(subPath.trim())}` : ''}`
+    const view = await apiGet<SwApplicationsView>(`/api/account/applications${qs}`)
+    setTarget(prev => (prev.domainId === domainId && prev.path === subPath ? prev : { domainId, path: subPath }))
+    setChecked(view.selected?.revision && view.catalog.revision
+      ? { key: `${domainId}:${subPath}`, revision: view.selected.revision, catalogRevision: view.catalog.revision }
+      : null)
+    if (!view.selected?.writesAvailable) {
+      return { ok: false, message: view.selected?.reason ?? t('wizard.preflightWarning') }
+    }
+    return { ok: true, message: t('wizard.preflightPassed') }
+  }, [domainId, subPath, t])
 
   const selectedApp = useMemo(() =>
     data?.catalog.applications.find(a => a.id === appId) ?? null,
@@ -624,7 +643,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                                 value={domainId}
                                 onValueChange={(d) => {
                                   setDomainId(d)
-                                  void load(d, subPath)
+                                  setTarget({ domainId: d, path: subPath })
                                 }}
                                 options={data.domains.map(d => ({ value: d.id, label: d.name }))}
                               />
@@ -649,7 +668,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       title: t('wizard.summaryTitle'),
                       content: (
                         <div className="space-y-3 text-[14px] text-text-2">
-                          <p className="m-0">
+                          <p>
                             {tr(locale, 'The installer verifies target directory cleanliness, creates any required database, and installs signed artifacts atomically.', 'يتحقق المثبّت من جاهزية المجلد المستهدف وينشئ قاعدة البيانات المطلوبة ويثبت الحزم الموقّعة بأمان.')}
                           </p>
                           {data.selected?.recoveryRequired && (
@@ -659,7 +678,8 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                               onClick={async () => {
                                 await apiPost('/api/account/applications/recover', { domainId, path: subPath.trim() })
                                 pushToast({ title: tr(locale, 'Recovery checked', 'تم فحص الاسترداد'), tone: 'ok' })
-                                await load(domainId, subPath)
+                                setTarget({ domainId, path: subPath })
+                                await load()
                               }}
                             >
                               {tr(locale, 'Recover pending transaction', 'استرداد العملية المعلقة')}
@@ -670,16 +690,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                     },
                   ]}
                   preflightKey={`${domainId}:${subPath}`}
-                  onPreflight={async () => {
-                    if (!domainId) return { ok: false, message: t('wizard.preflightWarning') }
-                    const qs = `?domainId=${encodeURIComponent(domainId)}${subPath.trim() ? `&path=${encodeURIComponent(subPath.trim())}` : ''}`
-                    const view = await apiGet<SwApplicationsView>(`/api/account/applications${qs}`)
-                    setData(view)
-                    if (!view.selected?.writesAvailable) {
-                      return { ok: false, message: view.selected?.reason ?? t('wizard.preflightWarning') }
-                    }
-                    return { ok: true, message: t('wizard.preflightPassed') }
-                  }}
+                  onPreflight={runPreflight}
                   summaryItems={[
                     { label: tr(locale, 'Application', 'التطبيق'), value: selectedApp?.name ?? '—' },
                     { label: tr(locale, 'Version', 'الإصدار'), value: <Bdi>{toAsciiDigits(version || '—')}</Bdi> },
@@ -691,9 +702,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                     if (!domainId || !appId || !version) return
                     setSubmitting(true)
                     try {
-                      const qs = `?domainId=${encodeURIComponent(domainId)}${subPath.trim() ? `&path=${encodeURIComponent(subPath.trim())}` : ''}`
-                      const fresh = await apiGet<SwApplicationsView>(`/api/account/applications${qs}`)
-                      if (!fresh.selected?.revision || !fresh.catalog.revision) {
+                      if (!checked || checked.key !== `${domainId}:${subPath}`) {
                         throw new Error(tr(locale, 'Target revision unavailable', 'مراجعة الهدف غير متاحة'))
                       }
                       await apiPost('/api/account/applications/jobs', {
@@ -702,8 +711,8 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                         action: 'install',
                         appId,
                         version,
-                        expectedRevision: fresh.selected.revision,
-                        expectedCatalogRevision: fresh.catalog.revision,
+                        expectedRevision: checked.revision,
+                        expectedCatalogRevision: checked.catalogRevision,
                       })
                       pushToast({ title: tr(locale, 'Installation started', 'تم بدء التثبيت'), tone: 'ok' })
                       await load()
@@ -730,10 +739,12 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
 export function ApplicationsPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<AccountRuntimeView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<AccountRuntimeView>('/api/account/runtime', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
   const [createOpen, setCreateOpen] = useState(false)
+  const [createRevision, setCreateRevision] = useState<string | null>(null)
   const [appName, setAppName] = useState('')
   const [runtime, setRuntime] = useState<'node' | 'python' | 'ruby'>('node')
   const [appDomainId, setAppDomainId] = useState('')
@@ -744,23 +755,9 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
   const [logDialog, setLogDialog] = useState<{ readonly name: string; readonly lines: readonly string[] } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<AccountRuntimeView>('/api/account/runtime')
-      setData(res)
-      if (!appDomainId && res.domains.length > 0) setAppDomainId(res.domains[0]!.id)
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [appDomainId, t])
-
   useEffect(() => {
-    void load()
-  }, [load])
+    if (!appDomainId && data && data.domains.length > 0) setAppDomainId(data.domains[0]!.id)
+  }, [data, appDomainId])
 
   const runOp = async (op: string, name: string) => {
     if (!data) return
@@ -883,12 +880,14 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
         label: tr(locale, 'Create application', 'إنشاء تطبيق'),
         icon: <Plus className="size-4" />,
         disabled: !data?.plan.apps,
-        onClick: () => setCreateOpen(true),
+        onClick: () => {
+          setCreateRevision(data?.revision ?? null)
+          setCreateOpen(true)
+        },
       }}
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
           <DataTable
             rows={data.apps}
             columns={columns}
@@ -897,6 +896,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
             emptyTitle={tr(locale, 'No runtime applications', 'لا توجد تطبيقات وقت تشغيل')}
             emptyDescription={tr(locale, 'Deploy a Node.js, Python, or Ruby service under your account slice.', 'انشر خدمة Node.js أو Python أو Ruby ضمن موارد حسابك.')}
           />
+          <StatStrip items={stats} />
         </div>
       )}
 
@@ -905,12 +905,12 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
-            if (!data || submitting) return
+            if (!data || !createRevision || submitting) return
             setSubmitting(true)
             try {
               await apiPost('/api/account/runtime', {
                 op: 'app.save',
-                expectedRevision: data.revision,
+                expectedRevision: createRevision,
                 app: {
                   name: appName.trim(),
                   runtime,
@@ -979,7 +979,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
 
       <Dialog open={logDialog !== null} onOpenChange={(open) => { if (!open) setLogDialog(null) }} title={logDialog ? `${tr(locale, 'Logs', 'السجلات')}: ${logDialog.name}` : ''}>
         {logDialog && (
-          <pre dir="ltr" className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
+          <pre dir="ltr" tabIndex={0} role="region" aria-label={tr(locale, 'Log output', 'مخرجات السجل')} className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
             {logDialog.lines.length ? logDialog.lines.join('\n') : tr(locale, 'No log output yet.', 'لا توجد مخرجات سجل بعد.')}
           </pre>
         )}
@@ -1006,33 +1006,32 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
 // 4. Containers (/software/containers)
 // ---------------------------------------------------------------------------
 
+interface ContainerMountDraft {
+  readonly source: string
+  readonly target: string
+  readonly readOnly: boolean
+}
+
+// The agent accepts at most eight mounts per container.
+const MAX_CONTAINER_MOUNTS = 8
+
 export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<AccountRuntimeView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<AccountRuntimeView>('/api/account/runtime', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
   const [runOpen, setRunOpen] = useState(false)
+  const [runRevision, setRunRevision] = useState<string | null>(null)
   const [ctrName, setCtrName] = useState('')
   const [ctrImage, setCtrImage] = useState('')
+  const [ctrPort, setCtrPort] = useState('')
+  const [ctrMounts, setCtrMounts] = useState<readonly ContainerMountDraft[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const setMount = (index: number, patch: Partial<ContainerMountDraft>) =>
+    setCtrMounts(current => current.map((m, i) => (i === index ? { ...m, ...patch } : m)))
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setData(await apiGet<AccountRuntimeView>('/api/account/runtime'))
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const ctrOp = async (op: string, name?: string) => {
     if (!data) return
@@ -1050,7 +1049,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       id: 'engine',
       label: tr(locale, 'Container engine', 'محرك الحاويات'),
       value: data?.host.containers.available ? (data.host.containers.version ? <Bdi>{toAsciiDigits(data.host.containers.version)}</Bdi> : t('common.active')) : t('common.unavailable'),
-      badge: { tone: data?.host.containers.available ? 'ok' : 'warn', label: data?.host.containers.reason ?? t('common.active') },
+      badge: { tone: data?.host.containers.available ? 'ok' : 'warn', label: containerReasonLabel(locale, data?.host.containers.reason) ?? t('common.active') },
     },
     {
       id: 'count',
@@ -1088,6 +1087,29 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => <StatusBadge tone={unitTone(r.state)} label={r.state} />,
       sortValue: r => r.state,
       mobileRole: 'metric',
+    },
+    {
+      id: 'publish',
+      header: tr(locale, 'Published port', 'المنفذ المنشور'),
+      cell: r => r.publish ? (
+        <TechnicalCode>{`127.0.0.1:${toAsciiDigits(String(r.publish.port))} → ${toAsciiDigits(String(r.publish.containerPort))}`}</TechnicalCode>
+      ) : '—',
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'mounts',
+      header: tr(locale, 'Mounts', 'نقاط الربط'),
+      cell: r => r.mounts.length === 0 ? '—' : (
+        <ul className="space-y-1">
+          {r.mounts.map(m => (
+            <li key={m.target} className="text-[12px]">
+              <TechnicalCode>{`~/${m.source} → ${m.target}`}</TechnicalCode>
+              {m.readOnly ? <span className="ms-2 text-muted">{tr(locale, 'read-only', 'للقراءة فقط')}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ),
+      mobileRole: 'secondary',
     },
     {
       id: 'memory',
@@ -1132,7 +1154,10 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
         label: tr(locale, 'Run container', 'تشغيل حاوية'),
         icon: <Box className="size-4" />,
         disabled: !data?.host.containers.available || !data?.plan.containers,
-        onClick: () => setRunOpen(true),
+        onClick: () => {
+          setRunRevision(data?.revision ?? null)
+          setRunOpen(true)
+        },
       }}
       secondaryActions={[
         {
@@ -1144,7 +1169,6 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
           <DataTable
             rows={data.containers}
             columns={columns}
@@ -1153,6 +1177,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             emptyTitle={tr(locale, 'No rootless containers', 'لا توجد حاويات')}
             emptyDescription={tr(locale, 'Run a rootless OCI container from docker.io, quay.io, or ghcr.io.', 'شغّل حاوية OCI معزولة من docker.io أو quay.io أو ghcr.io.')}
           />
+          <StatStrip items={stats} />
         </div>
       )}
 
@@ -1161,18 +1186,26 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
-            if (!data || submitting) return
+            if (!data || !runRevision || submitting) return
             setSubmitting(true)
             try {
               await apiPost('/api/account/runtime', {
                 op: 'container.run',
-                expectedRevision: data.revision,
-                container: { name: ctrName.trim(), image: ctrImage.trim(), env: {} },
+                expectedRevision: runRevision,
+                container: {
+                  name: ctrName.trim(),
+                  image: ctrImage.trim(),
+                  env: {},
+                  publish: ctrPort.trim() ? { containerPort: Number(ctrPort.trim()) } : null,
+                  mounts: ctrMounts.map(m => ({ source: m.source.trim(), target: m.target.trim(), readOnly: m.readOnly })),
+                },
               })
               pushToast({ title: tr(locale, 'Container started', 'تم تشغيل الحاوية'), tone: 'ok' })
               setRunOpen(false)
               setCtrName('')
               setCtrImage('')
+              setCtrPort('')
+              setCtrMounts([])
               await load()
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1187,6 +1220,59 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
           <Field label={tr(locale, 'Image (docker.io / quay.io / ghcr.io)', 'الصورة (docker.io / quay.io / ghcr.io)')} required>
             {({ id }) => <Input id={id} value={ctrImage} onChange={(e) => setCtrImage(e.target.value)} placeholder="docker.io/library/nginx:alpine" technicalLtr required />}
           </Field>
+          <Field
+            label={tr(locale, 'Container port to publish', 'منفذ الحاوية المراد نشره')}
+            hint={tr(locale, 'Leave empty to publish nothing. The host port on 127.0.0.1 is chosen for you.', 'اتركه فارغاً لعدم النشر. يُختار منفذ المضيف على 127.0.0.1 تلقائياً.')}
+          >
+            {({ id, describedBy }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                value={ctrPort}
+                onChange={(e) => setCtrPort(toAsciiDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 5))}
+                inputMode="numeric"
+                placeholder="8080"
+                technicalLtr
+              />
+            )}
+          </Field>
+          <fieldset className="space-y-4">
+            <legend className="text-[13px] font-medium text-text">{tr(locale, 'Mounts', 'نقاط الربط')}</legend>
+            {ctrMounts.map((m, index) => (
+              <div key={index} className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                <Field label={tr(locale, 'Folder under ~/containers', 'مجلد داخل ~/containers')} required>
+                  {({ id }) => (
+                    <Input id={id} value={m.source} onChange={(e) => setMount(index, { source: e.target.value })} placeholder="containers/web/html" technicalLtr required />
+                  )}
+                </Field>
+                <Field label={tr(locale, 'Path in the container', 'المسار داخل الحاوية')} required>
+                  {({ id }) => (
+                    <Input id={id} value={m.target} onChange={(e) => setMount(index, { target: e.target.value })} placeholder="/usr/share/nginx/html" technicalLtr required />
+                  )}
+                </Field>
+                <Switch
+                  checked={m.readOnly}
+                  onCheckedChange={(checked) => setMount(index, { readOnly: checked })}
+                  label={tr(locale, 'Read-only', 'للقراءة فقط')}
+                />
+                <div className="flex justify-end">
+                  <Button variant="secondary" size="sm" onClick={() => setCtrMounts(current => current.filter((_, i) => i !== index))}>
+                    {tr(locale, 'Remove mount', 'إزالة الربط')}
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {ctrMounts.length < MAX_CONTAINER_MOUNTS && (
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={<Plus className="size-4" />}
+                onClick={() => setCtrMounts(current => [...current, { source: 'containers/', target: '', readOnly: true }])}
+              >
+                {tr(locale, 'Add mount', 'إضافة ربط')}
+              </Button>
+            )}
+          </fieldset>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="secondary" onClick={() => setRunOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{tr(locale, 'Run', 'تشغيل')}</Button>
@@ -1225,37 +1311,31 @@ interface EdgeCacheView {
 export function CachePage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [runtime, setRuntime] = useState<AccountRuntimeView | null>(null)
-  const [edgeCache, setEdgeCache] = useState<EdgeCacheView | null>(null)
-  const [memMb, setMemMb] = useState<Record<'redis' | 'memcached', string>>({ redis: '64', memcached: '64' })
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [rt, edgeRes] = await Promise.all([
-        apiGet<AccountRuntimeView>('/api/account/runtime'),
-        apiGet<EdgeCacheView>('/api/account/edge-cache').catch(() => null),
-      ])
-      setRuntime(rt)
-      setEdgeCache(edgeRes)
-      setMemMb({
-        redis: String(rt.cache.find(c => c.service === 'redis')?.memoryMb ?? Math.min(64, rt.plan.cacheMaxMb || 64)),
-        memcached: String(rt.cache.find(c => c.service === 'memcached')?.memoryMb ?? Math.min(64, rt.plan.cacheMaxMb || 64)),
-      })
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const [rt, edgeRes] = await Promise.all([
+      apiGet<AccountRuntimeView>('/api/account/runtime', { signal }),
+      apiGet<EdgeCacheView>('/api/account/edge-cache', { signal }).catch(() => null),
+    ])
+    return { rt, edgeRes }
+  })
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const runtime = data?.rt ?? null
+  const edgeCache = data?.edgeRes ?? null
+  const savedMemMb = useMemo(
+    () =>
+      runtime
+        ? {
+            redis: String(runtime.cache.find(c => c.service === 'redis')?.memoryMb ?? Math.min(64, runtime.plan.cacheMaxMb || 64)),
+            memcached: String(runtime.cache.find(c => c.service === 'memcached')?.memoryMb ?? Math.min(64, runtime.plan.cacheMaxMb || 64)),
+            revision: runtime.revision,
+          }
+        : null,
+    [runtime],
+  )
+  const memForm = useLiveForm(savedMemMb, { redis: '64', memcached: '64', revision: '' })
+  const memMb = memForm.values
 
   return (
     <OpsPageShell
@@ -1273,6 +1353,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
     >
       {runtime && (
         <div className="space-y-6">
+          <LiveFormNotice form={memForm} />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {runtime.cache.map((item) => {
               const hostInfo = runtime.host.cache.find(h => h.service === item.service)
@@ -1298,7 +1379,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                           min={8}
                           max={runtime.plan.cacheMaxMb}
                           value={memMb[item.service]}
-                          onChange={(e) => setMemMb(prev => ({ ...prev, [item.service]: e.target.value }))}
+                          onChange={(e) => memForm.set(item.service, e.target.value)}
                           technicalLtr
                         />
                       )}
@@ -1313,11 +1394,12 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                           try {
                             await apiPost('/api/account/runtime', {
                               op: 'cache.save',
-                              expectedRevision: runtime.revision,
+                              expectedRevision: memMb.revision,
                               service: item.service,
                               enabled: !item.enabled,
                               memoryMb: Number(memMb[item.service]) || 64,
                             })
+                            memForm.markSaved()
                             pushToast({ title: tr(locale, 'Cache updated', 'تم تحديث التخزين المؤقت'), tone: 'ok' })
                             await load()
                           } catch (err) {
@@ -1375,11 +1457,11 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                   onClick={async () => {
                     setBusy(true)
                     try {
-                      const next = await apiPost<EdgeCacheView>('/api/account/edge-cache', {
+                      await apiPost<EdgeCacheView>('/api/account/edge-cache', {
                         expectedRevision: edgeCache.revision,
                         op: edgeCache.enabled ? 'disable' : 'enable',
                       })
-                      setEdgeCache(next)
+                      await load()
                       pushToast({ title: tr(locale, 'Edge cache updated', 'تم تحديث التخزين المؤقت للحافة'), tone: 'ok' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1397,11 +1479,11 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                   onClick={async () => {
                     setBusy(true)
                     try {
-                      const next = await apiPost<EdgeCacheView>('/api/account/edge-cache', {
+                      await apiPost<EdgeCacheView>('/api/account/edge-cache', {
                         expectedRevision: edgeCache.revision,
                         op: 'purge',
                       })
-                      setEdgeCache(next)
+                      await load()
                       pushToast({ title: tr(locale, 'Edge cache purged', 'تم تفريغ التخزين المؤقت للحافة'), tone: 'ok' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1439,34 +1521,31 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
   const { pushToast } = useToast()
   const { domains, loading: domainsLoading, error: domainsError, reload: reloadDomains } = useOwnedDomains()
   const [domainId, setDomainId] = useState('')
-  const [view, setView] = useState<HtaccessView | null>(null)
-  const [content, setContent] = useState('')
-  const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  // A validation result belongs to the read it checked; the next read clears it.
+  const [checked, setChecked] = useState<{ readonly base: HtaccessView; readonly validation: HtaccessView['validation'] } | null>(null)
 
   useEffect(() => {
     if (!domainId && domains.length > 0) setDomainId(domains[0]!.id)
   }, [domains, domainId])
 
-  const load = useCallback(async () => {
-    if (!domainId) return
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<HtaccessView>(`/api/domains/${domainId}/htaccess`)
-      setView(res)
-      setContent(res.document.content)
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [domainId, t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data: view, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => (domainId ? apiGet<HtaccessView>(`/api/domains/${domainId}/htaccess`, { signal }) : null),
+    { deps: [domainId] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const validation = view && checked?.base === view ? checked.validation : undefined
+  const savedContent = useMemo(
+    () => (view ? { content: view.document.content, revision: view.document.revision } : null),
+    [view],
+  )
+  const contentForm = useLiveForm(savedContent, { content: '', revision: '' })
+  const { content } = contentForm.values
+  const setContent = (value: string) => contentForm.set('content', value)
+  const selectDomain = (id: string) => {
+    contentForm.discard()
+    setDomainId(id)
+  }
 
   const versionCols = useMemo<DataTableColumn<HtaccessView['versions'][number]>[]>(() => [
     {
@@ -1507,8 +1586,8 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                 versionId: r.id,
                 expectedRevision: view.document.revision,
               })
-              setView(res)
-              setContent(res.document.content)
+              contentForm.setValues({ content: res.document.content, revision: res.document.revision })
+              await load()
               pushToast({ title: tr(locale, '.htaccess restored', 'تمت استعادة .htaccess'), tone: 'ok' })
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1521,7 +1600,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [domainId, locale, pushToast, saving, t, view])
+  ], [contentForm.setValues, domainId, load, locale, pushToast, saving, t, view])
 
   return (
     <OpsPageShell
@@ -1546,13 +1625,14 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                       value={domainId}
                       ariaLabel={tr(locale, 'Domain', 'النطاق')}
                       options={domains.map(d => ({ value: d.id, label: d.name }))}
-                      onValueChange={setDomainId}
+                      onValueChange={selectDomain}
                     />
                   </div>
                 ) : null
               }
             />
             <CardBody className="space-y-4">
+              <LiveFormNotice form={contentForm} />
               <Field label={tr(locale, '.htaccess directives (64 KiB max)', 'محتوى .htaccess (الحد الأقصى 64 KiB)')}>
                 {({ id }) => (
                   <textarea
@@ -1565,10 +1645,10 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              {view.validation && !view.validation.valid && (
+              {validation && !validation.valid && (
                 <ErrorState
                   title={tr(locale, 'Syntax or policy validation failed', 'فشل التحقق من الصياغة أو السياسة')}
-                  message={view.validation.issues.map(i => `L${i.line}: ${i.code}`).join('; ')}
+                  message={validation.issues.map(i => `L${i.line}: ${i.code}`).join('; ')}
                 />
               )}
               <div className="flex flex-wrap gap-3">
@@ -1581,9 +1661,9 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                     try {
                       const res = await apiPost<HtaccessView>(`/api/domains/${domainId}/htaccess`, {
                         content,
-                        expectedRevision: view.document.revision,
+                        expectedRevision: contentForm.values.revision,
                       })
-                      setView(res)
+                      setChecked({ base: view, validation: res.validation })
                       pushToast({
                         title: res.validation?.valid ? tr(locale, 'Syntax valid', 'الصياغة سليمة') : tr(locale, 'Validation issues found', 'وُجدت أخطاء في الصياغة'),
                         tone: res.validation?.valid ? 'ok' : 'warn',
@@ -1604,12 +1684,12 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                   onClick={async () => {
                     setSaving(true)
                     try {
-                      const res = await apiPut<HtaccessView>(`/api/domains/${domainId}/htaccess`, {
+                      await apiPut<HtaccessView>(`/api/domains/${domainId}/htaccess`, {
                         content,
-                        expectedRevision: view.document.revision,
+                        expectedRevision: contentForm.values.revision,
                       })
-                      setView(res)
-                      setContent(res.document.content)
+                      contentForm.markSaved()
+                      await load()
                       pushToast({ title: tr(locale, '.htaccess saved', 'تم حفظ .htaccess'), tone: 'ok' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1655,43 +1735,44 @@ interface SwOptimizeView {
   readonly domains: readonly { readonly name: string; readonly redirect: boolean; readonly suspended: boolean }[]
 }
 
+const DEFAULT_COMPRESSION_MODE: 'default' | 'disabled' | 'all' | 'types' = 'default'
+const DEFAULT_COMPRESSION_TYPES = 'text/html, text/css, application/javascript, application/json'
+
 export function OptimizeWebsitePage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<SwOptimizeView | null>(null)
-  const [runtimeRev, setRuntimeRev] = useState<string | null>(null)
-  const [compMode, setCompMode] = useState<'default' | 'disabled' | 'all' | 'types'>('default')
-  const [compTypes, setCompTypes] = useState('text/html, text/css, application/javascript, application/json')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [opt, rt] = await Promise.all([
-        apiGet<SwOptimizeView>('/api/account/optimize'),
-        apiGet<AccountRuntimeView>('/api/account/runtime').catch(() => null),
-      ])
-      setData(opt)
-      if (rt) {
-        setRuntimeRev(rt.revision)
-        if (rt.compression) {
-          setCompMode(rt.compression.mode)
-          if (rt.compression.types.length > 0) setCompTypes(rt.compression.types.join(', '))
-        }
-      }
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data: loaded, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const [opt, rt] = await Promise.all([
+      apiGet<SwOptimizeView>('/api/account/optimize', { signal }),
+      apiGet<AccountRuntimeView>('/api/account/runtime', { signal }).catch(() => null),
+    ])
+    return { opt, rt }
+  })
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const data = loaded?.opt ?? null
+  const rt = loaded?.rt ?? null
+  const compressionAvailable = rt?.host.compression.available ?? false
+  const savedCompression = useMemo(
+    () =>
+      rt
+        ? {
+            compMode: rt.compression?.mode ?? DEFAULT_COMPRESSION_MODE,
+            compTypes: rt.compression && rt.compression.types.length > 0 ? rt.compression.types.join(', ') : DEFAULT_COMPRESSION_TYPES,
+            revision: rt.revision as string | null,
+          }
+        : null,
+    [rt],
+  )
+  const compressionForm = useLiveForm(savedCompression, {
+    compMode: DEFAULT_COMPRESSION_MODE,
+    compTypes: DEFAULT_COMPRESSION_TYPES,
+    revision: null as string | null,
+  })
+  const { compMode, compTypes, revision: runtimeRev } = compressionForm.values
+  const setCompMode = (value: typeof compMode) => compressionForm.set('compMode', value)
+  const setCompTypes = (value: string) => compressionForm.set('compTypes', value)
 
   const stats = useMemo<StatItem[]>(() => [
     {
@@ -1737,7 +1818,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                 className="ds-form max-w-lg"
                 onSubmit={async (e: FormEvent) => {
                   e.preventDefault()
-                  if (!runtimeRev || saving) return
+                  if (!runtimeRev || !compressionAvailable || saving) return
                   setSaving(true)
                   try {
                     const types = compMode === 'types'
@@ -1749,6 +1830,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                       mode: compMode,
                       types,
                     })
+                    compressionForm.markSaved()
                     pushToast({ title: tr(locale, 'Compression policy saved', 'تم حفظ سياسة الضغط'), tone: 'ok' })
                     await load()
                   } catch (err) {
@@ -1758,6 +1840,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                   }
                 }}
               >
+                <LiveFormNotice form={compressionForm} />
                 <Field label={tr(locale, 'Compression mode', 'وضع الضغط')}>
                   {({ id }) => (
                     <Select
@@ -1780,8 +1863,17 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                     )}
                   </Field>
                 )}
+                {runtimeRev && !compressionAvailable && (
+                  <p role="note" className="text-sm text-muted">
+                    {tr(
+                      locale,
+                      'This server does not apply per-site compression settings yet, so they cannot be saved here.',
+                      'لا يطبّق هذا الخادم إعدادات الضغط لكل موقع بعد، لذا لا يمكن حفظها هنا.',
+                    )}
+                  </p>
+                )}
                 <div>
-                  <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev}>
+                  <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
                     {t('common.save')}
                   </Button>
                 </div>
@@ -1814,27 +1906,16 @@ interface AccountPackagesView {
 export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<AccountPackagesView | null>(null)
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  // Search results come from the last search or package operation, not from the page read.
+  const [results, setResults] = useState<AccountPackagesView['results'] | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setData(await apiGet<AccountPackagesView>('/api/account/packages'))
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data: loaded, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<AccountPackagesView>('/api/account/packages', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const data = useMemo(() => (loaded && results ? { ...loaded, results } : loaded), [loaded, results])
 
   const pkgOp = async (op: 'install' | 'update' | 'reinstall' | 'remove', name: string) => {
     if (!data || busy) return
@@ -1845,7 +1926,8 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
         name,
         expectedRevision: data.revision,
       })
-      setData(next)
+      setResults(next.results)
+      await load()
       pushToast({ title: tr(locale, 'Package updated', 'تم تحديث الحزمة'), description: name, tone: 'ok' })
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1972,7 +2054,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
                       op: 'search',
                       query: searchQuery.trim(),
                     })
-                    setData(next)
+                    setResults(next.results)
                   } catch (err) {
                     pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                   } finally {

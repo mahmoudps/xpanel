@@ -29,6 +29,7 @@ RELEASE_TRUST_FILE="/etc/xpanel/release-trust.json"
 RELEASE_KEYS_FILE="/etc/xpanel/release-keys.json"
 SIGNING_KEY_FILE="/etc/xpanel/release-hmac.key"
 KEY_ID=""
+SIGNING_KEY_GIVEN=0
 DNS_ADDRESS=""
 FRESH_DNS=0
 FRESH_MARIADB=0
@@ -77,6 +78,7 @@ for arg in "$@"; do
       ;;
     --signing-key=*)
       SIGNING_KEY_FILE="${arg#*=}"
+      SIGNING_KEY_GIVEN=1
       ;;
     --key-id=*)
       KEY_ID="${arg#*=}"
@@ -148,7 +150,8 @@ resolve_ctl_bin() {
     "$SCRIPT_DIR/../rust/bin/xpanel-ctl"
   do
     if [[ -x "$candidate" ]]; then
-      CTL_BIN="$candidate"
+      # The trust checks refuse symbolic parents, and /opt/xpanel/current is one: use the real path.
+      CTL_BIN="$(readlink -f -- "$candidate")"
       return 0
     fi
   done
@@ -416,7 +419,8 @@ assert_rust_runtime() {
     rust/bin/xpanel-terminal-pty \
     rust/bin/xpanel-boxtrapper \
     rust/bin/xpanel-list-gate \
-    rust/bin/xpanel-host-task
+    rust/bin/xpanel-host-task \
+    rust/bin/xpanel-bind-guard
   do
     assert_root_file "$INSTALL_SOURCE_ROOT/$binary"
     [[ -x "$INSTALL_SOURCE_ROOT/$binary" ]] || die "The compiled $binary executable is not executable."
@@ -758,11 +762,24 @@ XPANEL_AGENT_TOKEN_FILE=/etc/xpanel/agent.token
 EOF
 }
 
+# The three public origins follow the management names (xpanel-ctl tls): <hostname>, whm.<hostname> and
+# mail.<hostname> on 2083, 2087 and 2096. Without --management-hostname they stay empty for the operator to set.
+management_hostname() {
+  local arg
+  for arg in "${MANAGEMENT_TLS_ARGS[@]}"; do
+    [[ "$arg" == --management-hostname=* ]] && { printf '%s' "${arg#*=}"; return; }
+  done
+}
+
 render_api_env() {
+  local host
+  host="$(management_hostname)"
+  if [[ -n "$host" ]]; then
+    printf 'XPANEL_PANEL_PUBLIC_ORIGIN=https://%s:2083\nXPANEL_WHM_PUBLIC_ORIGIN=https://whm.%s:2087\nXPANEL_MAIL_PUBLIC_ORIGIN=https://mail.%s:2096\n' "$host" "$host" "$host"
+  else
+    printf 'XPANEL_PANEL_PUBLIC_ORIGIN=\nXPANEL_WHM_PUBLIC_ORIGIN=\nXPANEL_MAIL_PUBLIC_ORIGIN=\n'
+  fi
   cat <<'EOF'
-XPANEL_PANEL_PUBLIC_ORIGIN=
-XPANEL_WHM_PUBLIC_ORIGIN=
-XPANEL_MAIL_PUBLIC_ORIGIN=
 XPANEL_HOST=127.0.0.1
 XPANEL_PANEL_PORT=12083
 XPANEL_WHM_PORT=12087
@@ -836,6 +853,8 @@ configure_selinux() {
   restorecon -R /run/xpanel-account-probe
   write_config /etc/xpanel/xpanel_account_probe.cil render_account_probe_selinux_module 0644
   semodule -i /etc/xpanel/xpanel_account_probe.cil || die "SELinux refused the account probe connection rule."
+  write_config /etc/xpanel/xpanel_helper_pipes.cil render_helper_pipes_selinux_module 0644
+  semodule -i /etc/xpanel/xpanel_helper_pipes.cil || die "SELinux refused the confined helper pipe rule."
   if [[ "$WITH_DNS" -eq 1 ]]; then
     semanage fcontext -a -e /var/lib/pdns /var/lib/powerdns 2> /dev/null \
       || semanage fcontext -m -e /var/lib/pdns /var/lib/powerdns || die "SELinux refused the PowerDNS zone directory equivalence."
@@ -872,6 +891,15 @@ render_account_probe_selinux_module() {
     '(typetransition unconfined_t user_home_dir_t dir "domains" httpd_sys_rw_content_t)'
 }
 
+# The agent runs its confined helpers with systemd-run --pipe, which hands the agent's pipes to systemd over the
+# system bus. EL9 lets neither the bus nor systemd use a system service's pipes, so the start fails with
+# "Connection reset by peer". Measured on AlmaLinux, Rocky and CentOS Stream 9 in Enforcing mode.
+render_helper_pipes_selinux_module() {
+  printf '%s\n' '; Managed by xPanel: systemd-run --pipe from the agent passes its pipes to the bus and to systemd.' \
+    '(allow system_dbusd_t unconfined_service_t (fifo_file (read write getattr)))' \
+    '(allow init_t unconfined_service_t (fifo_file (read write getattr)))'
+}
+
 render_opendkim_selinux_module() {
   printf '%s\n' '; Managed by xPanel: OpenDKIM reaches its milter socket in /var/spool/postfix/opendkim.' \
     '(allow dkim_milter_t postfix_spool_t (dir (search getattr)))'
@@ -894,7 +922,8 @@ render_os_file() { cat -- "$OS_FILE_SOURCE"; }
 apply_os_configuration() {
   local handover kind first second third fourth
   local -a argv flag_args=()
-  handover="$(mktemp -d)"
+  # xpanel-ctl writes only below root-owned parents without group or world write, so not below /tmp.
+  handover="$(mktemp -d /run/xpanel-os-config.XXXXXXXX)"
   mkdir -- "$handover/files"
   [[ "$WITH_MAIL" -eq 1 ]] && flag_args+=(--with-mail)
   [[ "$WITH_DNS" -eq 1 ]] && flag_args+=(--with-dns)
@@ -906,7 +935,12 @@ apply_os_configuration() {
     rm -rf -- "$handover"
     die "The OS profile configuration could not be rendered."
   fi
-  while IFS=$'\t' read -r kind first second third fourth; do
+  local step
+  local -a steps
+  # Read the steps first: a loop fed from the file would hand it as stdin to every program it starts.
+  mapfile -t steps < "$handover/steps"
+  for step in "${steps[@]}"; do
+    IFS=$'\t' read -r kind first second third fourth <<< "$step"
     case "$kind" in
       file)
         OS_FILE_SOURCE="$handover/files/file-$first"
@@ -920,7 +954,7 @@ apply_os_configuration() {
       systemd) systemctl "$first" "$second" ;;
       *) die "Unknown OS profile step: $kind" ;;
     esac
-  done < "$handover/steps"
+  done
   rm -rf -- "$handover"
   local apachectl=apache2ctl modules
   [[ "$OS_FAMILY" == "rhel" ]] && apachectl=httpd
@@ -1081,6 +1115,26 @@ if [[ -n "$EL_SOURCE_BUILD" ]]; then
   exit 0
 fi
 
+# The release trust file names the archive key ({"keyId": ..., "signingKeyPath": ...}); --key-id and --signing-key
+# override it. The archive manifest sits beside the archive.
+json_string_field() {
+  sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1
+}
+if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
+  ARTIFACT_MANIFEST="${ARTIFACT_PATH%.tar.gz}.manifest.json"
+  assert_root_file "$ARTIFACT_PATH"
+  assert_root_file "$ARTIFACT_MANIFEST"
+  assert_root_file "$RELEASE_KEYS_FILE"
+  if [[ -z "$KEY_ID" || "$SIGNING_KEY_GIVEN" -eq 0 ]]; then
+    assert_root_file "$RELEASE_TRUST_FILE"
+    [[ -n "$KEY_ID" ]] || KEY_ID="$(json_string_field "$RELEASE_TRUST_FILE" keyId)"
+    [[ "$SIGNING_KEY_GIVEN" -eq 1 ]] || SIGNING_KEY_FILE="$(json_string_field "$RELEASE_TRUST_FILE" signingKeyPath)"
+  fi
+  [[ -n "$KEY_ID" ]] || die "Release key ID is required (--key-id or keyId in $RELEASE_TRUST_FILE)."
+  [[ -n "$SIGNING_KEY_FILE" ]] || die "Archive key is required (--signing-key or signingKeyPath in $RELEASE_TRUST_FILE)."
+  assert_root_file "$SIGNING_KEY_FILE"
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "=== xPanel Pure-Rust Installer Dry-Run ==="
   echo "Rendering only; package availability, services and host permissions are not certified."
@@ -1139,8 +1193,14 @@ if [[ ! -e "$INSTALL_LOCK" && ! -L "$INSTALL_LOCK" ]]; then
 fi
 assert_root_file "$INSTALL_LOCK"
 [[ "$(stat -c '%U:%G:%a:%h:%s' -- "$INSTALL_LOCK")" == root:root:600:1:0 ]] || die "The installer lock has unexpected ownership or contents."
-exec {INSTALL_LOCK_FD}<> "$INSTALL_LOCK"
-flock -n "$INSTALL_LOCK_FD" || die "Another native installer is still running."
+if [[ "${XPANEL_INSTALLER_LOCK:-}" != "$INSTALL_LOCK" ]]; then
+  flock -n "$INSTALL_LOCK" true || die "Another native installer is still running."
+  # flock holds the lock for the whole run and closes its descriptor first (-o), so no program the
+  # installer starts inherits it: confined ones such as setfiles and nginx -t would log an AVC.
+  exec flock -n -o -E 75 "$INSTALL_LOCK" env XPANEL_INSTALLER_LOCK="$INSTALL_LOCK" \
+    bash "$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")" "$@"
+fi
+[[ "$(cat "/proc/$PPID/comm")" == flock ]] || die "The installer lock is not held."
 
 if systemctl is-active --quiet xpanel-api.service || systemctl is-active --quiet xpanel-agent.service; then
   die "Stop the existing xPanel services before changing provisioning; no live reconfiguration is attempted."
@@ -1165,13 +1225,19 @@ fi
 assert_root_file "$CTL_BIN"
 
 if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
-  if [[ -z "$KEY_ID" && -f "$RELEASE_TRUST_FILE" ]]; then
-    KEY_ID="$(awk -F'"' '/"keyId"/ { print $4; exit }' "$RELEASE_TRUST_FILE")"
-  fi
-  [[ -n "$KEY_ID" ]] || die "Release key ID is required (--key-id or $RELEASE_TRUST_FILE)."
-  assert_root_file "$SIGNING_KEY_FILE"
-  "$CTL_BIN" release verify --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
-    --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" > /dev/null
+  "$CTL_BIN" release verify --archive="$ARTIFACT_PATH" --manifest="$ARTIFACT_MANIFEST" \
+    --hmac-key-file="$SIGNING_KEY_FILE" --keys-file="$RELEASE_KEYS_FILE" --sha256="$ARTIFACT_SHA256" > /dev/null
+  # Later releases are authenticated with these copies (xpanel-ctl update, upgrade and recover).
+  install -d -o root -g root -m 0755 /etc/xpanel
+  [[ "$SIGNING_KEY_FILE" -ef /etc/xpanel/release-hmac.key ]] \
+    || install -o root -g root -m 0600 "$SIGNING_KEY_FILE" /etc/xpanel/release-hmac.key
+  [[ "$RELEASE_KEYS_FILE" -ef /etc/xpanel/release-keys.json ]] \
+    || install -o root -g root -m 0644 "$RELEASE_KEYS_FILE" /etc/xpanel/release-keys.json
+  (umask 077 && printf '{"keyId":"%s","signingKeyPath":"/etc/xpanel/release-hmac.key"}\n' "$KEY_ID" \
+    > /etc/xpanel/release-trust.json.tmp && mv -f /etc/xpanel/release-trust.json.tmp /etc/xpanel/release-trust.json)
+  SIGNING_KEY_FILE=/etc/xpanel/release-hmac.key
+  RELEASE_KEYS_FILE=/etc/xpanel/release-keys.json
+  RELEASE_TRUST_FILE=/etc/xpanel/release-trust.json
 fi
 
 if [[ "$WITH_DNS" -eq 1 ]]; then
@@ -1203,18 +1269,21 @@ ensure_kernel_quota_format
 
 if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
   install -d -o root -g root -m 0755 /opt/xpanel /opt/xpanel/releases
-  "$CTL_BIN" release extract --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
-    --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" --target-dir=/opt/xpanel/releases > /dev/null
-  newest_rel="$(find /opt/xpanel/releases -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-  [[ -n "$newest_rel" ]] || die "No release directory extracted."
+  release_version="$(json_string_field "$ARTIFACT_MANIFEST" version)"
+  [[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+    || die "The release manifest names no valid version."
+  newest_rel="/opt/xpanel/releases/$release_version"
+  [[ -d "$newest_rel" ]] || "$CTL_BIN" release extract --archive="$ARTIFACT_PATH" --manifest="$ARTIFACT_MANIFEST" \
+    --hmac-key-file="$SIGNING_KEY_FILE" --keys-file="$RELEASE_KEYS_FILE" --sha256="$ARTIFACT_SHA256" \
+    --dest="$newest_rel" > /dev/null
   ln -sfnT "$newest_rel" /opt/xpanel/current
   INSTALL_SOURCE_ROOT="$newest_rel"
   PROGRAM_ROOT="/opt/xpanel/current"
-  CTL_BIN="$PROGRAM_ROOT/rust/bin/xpanel-ctl"
+  CTL_BIN="$(readlink -f -- "$PROGRAM_ROOT/rust/bin/xpanel-ctl")"
 else
   INSTALL_SOURCE_ROOT="$(realpath -e /opt/xpanel/current)"
   PROGRAM_ROOT="/opt/xpanel/current"
-  CTL_BIN="$PROGRAM_ROOT/rust/bin/xpanel-ctl"
+  CTL_BIN="$(readlink -f -- "$PROGRAM_ROOT/rust/bin/xpanel-ctl")"
 fi
 assert_rust_runtime
 
@@ -1382,6 +1451,13 @@ case "$quota_status" in
 esac
 
 echo "[6/6] Finalizing management TLS and lifecycle ownership..."
+# The first root password: kept for the operator in /root (0600) and handed to the API, which takes it once at
+# start and asks for a new one at the first sign-in. A resumed run hands over the same password again.
+ROOT_PASSWORD_FILE=/root/xpanel-root-password
+if [[ ! -s "$ROOT_PASSWORD_FILE" ]]; then
+  (umask 077 && head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | head -c 28 > "$ROOT_PASSWORD_FILE")
+fi
+install -o xpanel -g xpanel -m 0600 "$ROOT_PASSWORD_FILE" /var/lib/xpanel/root-password.request
 if ((${#MANAGEMENT_TLS_ARGS[@]})); then
   "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}" > /dev/null
 fi
@@ -1396,3 +1472,4 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" && -n "$KEY_ID" ]]; then
   fi
 fi
 echo "xPanel pure-Rust provisioning completed."
+echo "Sign in to xWHM as root with the password in $ROOT_PASSWORD_FILE, then set a new one."

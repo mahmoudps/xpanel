@@ -1,5 +1,5 @@
 import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -19,6 +19,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -58,10 +59,16 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [users, setUsers] = useState<readonly ServiceUserInfo[]>([])
-  const [domains, setDomains] = useState<readonly DomainInfo[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: loadUsers } = useLiveResource(async (signal) => {
+    const [usersRes, homeRes] = await Promise.all([
+      apiGet<ServiceUsersResponse>('/api/service-users', { signal }),
+      apiGet<AccountHomePayload>('/api/account/home', { signal }),
+    ])
+    return { users: usersRes.serviceUsers, domains: homeRes.domains }
+  })
+  const users = useMemo<readonly ServiceUserInfo[]>(() => data?.users ?? [], [data])
+  const domains = useMemo<readonly DomainInfo[]>(() => data?.domains ?? [], [data])
+  const error = loadError ? extractErrorMessage(loadError, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<ServiceUserInfo | null>(null)
@@ -85,35 +92,6 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
     () => buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route),
     [surface, sectionTitle, pageTitle, page.route],
   )
-
-  const loadUsers = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [usersRes, homeRes] = await Promise.all([
-        apiGet<ServiceUsersResponse>('/api/service-users', { signal }),
-        apiGet<AccountHomePayload>('/api/account/home', { signal }),
-      ])
-      if (signal?.aborted) return
-      setUsers(usersRes.serviceUsers)
-      setDomains(homeRes.domains)
-      const primary = homeRes.domains.find(d => d.kind === 'primary') ?? homeRes.domains[0]
-      if (primary) {
-        setDomainId(prev => prev || primary.id)
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadUsers(controller.signal)
-    return () => controller.abort()
-  }, [loadUsers])
 
   const openCreateDrawer = () => {
     setEditingUser(null)
@@ -179,12 +157,15 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         ftp: svcFtp,
         webdisk: svcWebdisk,
       }
+      // A field is sent only with its service, so a member whose roles cover one service can save it.
+      const serviceFields = {
+        ...(svcEmail ? { mailboxQuotaMb: parsedQuota } : {}),
+        ...(svcFtp || svcWebdisk ? { ftpDir: ftpDir.trim() || 'public_html', webdiskReadOnly } : {}),
+      }
       if (editingUser) {
         await apiPatch(`/api/service-users/${encodeURIComponent(editingUser.id)}`, {
           services: payloadServices,
-          mailboxQuotaMb: svcEmail ? parsedQuota : editingUser.mailboxQuotaMb,
-          ftpDir: ftpDir.trim() || 'public_html',
-          webdiskReadOnly,
+          ...serviceFields,
           ...(password ? { password } : {}),
         })
         pushToast({
@@ -198,9 +179,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           domainId,
           password,
           services: payloadServices,
-          mailboxQuotaMb: svcEmail ? parsedQuota : 1024,
-          ftpDir: ftpDir.trim() || 'public_html',
-          webdiskReadOnly,
+          ...serviceFields,
         })
         pushToast({
           title: bi(locale, 'Service user created', 'تم إنشاء المستخدم'),
@@ -372,7 +351,6 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         />
       ) : (
         <>
-          <StatStrip items={stats} />
 
           <DataTable
             rows={users}
@@ -391,6 +369,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
               </Button>
             }
           />
+          <StatStrip items={stats} />
         </>
       )}
 

@@ -895,6 +895,16 @@ pub fn validate_domain_name(input: &str) -> Result<String> {
     Ok(name)
 }
 
+/// `/` or a lowercase path of one to four segments without a trailing slash: the paths an app
+/// route or a reverse proxy rule may take.
+pub fn is_proxy_rule_path(v: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
+    })
+    .is_match(v)
+}
+
 pub fn is_domain_name(v: &str) -> bool {
     validate_domain_name(v).map(|c| c == v).unwrap_or(false)
 }
@@ -1681,6 +1691,46 @@ pub fn format_cidr(c: CidrVal) -> String {
     }
 }
 
+/// Remote Service IPs (cPanel WHM): remote SMTP servers exempt from the Postfix client limits
+/// (never a relay permission) and remote nameservers allowed to transfer zones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteServiceIps {
+    pub smtp: Vec<String>,
+    pub nameservers: Vec<String>,
+}
+
+/// Each list holds at most 64 canonical addresses or networks of /8 (IPv6 /16) or longer,
+/// deduplicated and sorted.
+pub fn validate_remote_service_ips(v: &RemoteServiceIps) -> Result<RemoteServiceIps> {
+    let list = |raw: &[String], what: &str| -> Result<Vec<String>> {
+        if raw.len() > 64 {
+            return Err(invalid(
+                what,
+                &raw.len().to_string(),
+                "lists at most 64 entries",
+            ));
+        }
+        let mut out = BTreeSet::new();
+        for item in raw {
+            let cidr = parse_cidr_strict(item.trim(), what)?;
+            let min = match cidr.version {
+                IpVersion::V4 => 8,
+                IpVersion::V6 => 16,
+            };
+            if cidr.prefix < min {
+                return Err(invalid(what, item, "must be /8 (IPv6 /16) or longer"));
+            }
+            out.insert(format_cidr(cidr));
+        }
+        Ok(out.into_iter().collect())
+    };
+    Ok(RemoteServiceIps {
+        smtp: list(&v.smtp, "remote SMTP server")?,
+        nameservers: list(&v.nameservers, "remote nameserver")?,
+    })
+}
+
 pub fn cidr_contains(cidr: CidrVal, ip: IpAddrVal) -> bool {
     if cidr.version != ip.version {
         return false;
@@ -1727,10 +1777,12 @@ pub fn classify_ip(ip_str: &str) -> AddressClass {
             if a == 0 || (a == 169 && b == 254) || (a >= 224) {
                 return AddressClass::Forbidden;
             }
+            // 100.64/10 is carrier-grade NAT and 198.18/15 the benchmarking range.
             if a == 10
                 || (a == 172 && (16..=31).contains(&b))
                 || (a == 192 && b == 168)
                 || (a == 100 && (64..=127).contains(&b))
+                || (a == 198 && (18..=19).contains(&b))
             {
                 return AddressClass::Private;
             }
@@ -1750,7 +1802,8 @@ pub fn classify_ip(ip_str: &str) -> AddressClass {
             if (ip.value >> 48) == 0 && (top96 == 0xffff || top96 == 0) {
                 return AddressClass::Forbidden;
             }
-            if g0 == 0x0064 && g1 == 0xff9b {
+            // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) carry an IPv4 address of any kind.
+            if (g0 == 0x0064 && g1 == 0xff9b) || g0 == 0x2002 {
                 return AddressClass::Forbidden;
             }
             if (g0 & 0xffc0) == 0xfe80 || (g0 & 0xffc0) == 0xfec0 || (g0 & 0xff00) == 0xff00 {
@@ -1761,6 +1814,15 @@ pub fn classify_ip(ip_str: &str) -> AddressClass {
             }
             AddressClass::Public
         }
+    }
+}
+
+/// A public address of another network, the only kind an outbound fetch may be pinned to: an
+/// IPv4-mapped IPv6 address never is one, whatever the address inside it.
+pub fn is_public_address(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => false,
+        _ => classify_ip(&ip.to_string()) == AddressClass::Public,
     }
 }
 

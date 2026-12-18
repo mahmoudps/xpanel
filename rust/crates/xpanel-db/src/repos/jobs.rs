@@ -591,6 +591,35 @@ pub fn update_job_progress(
     })
 }
 
+/// Replaces the detail of a job that is still queued or running (step states, live progress).
+pub fn update_job_detail(
+    db: &Db,
+    id: &str,
+    detail: &BTreeMap<String, serde_json::Value>,
+) -> Result<()> {
+    let jid = assert_id(id, "id")?;
+    let detail_json =
+        serde_json::to_string(&redact_secrets(detail)).unwrap_or_else(|_| "{}".to_string());
+    let mode = db.migration_mode();
+    db.transaction(|tx| {
+        require_operational_identity_tx(tx, mode)?;
+        let current = must_exist(query_durable_job_tx(tx, &jid)?, "job", &jid)?;
+        assert_generic_job(&current.kind)?;
+        if current.status != JobStatus::Queued && current.status != JobStatus::Running {
+            return Err(fail_precondition(format!(
+                "job is already {}",
+                current.status.as_str()
+            )));
+        }
+        tx.execute(
+            "UPDATE jobs SET detail = ?1, updated_at = ?2 WHERE id = ?3",
+            params![detail_json, now_iso(), jid],
+        )
+        .map_db()?;
+        Ok(())
+    })
+}
+
 pub fn finish_job(
     db: &Db,
     id: &str,
@@ -703,6 +732,47 @@ pub fn list_jobs(
         let mut stmt = conn.prepare(&sql).map_db()?;
         let rows = stmt
             .query_map(params_from_iter(params), job_from_row)
+            .map_db()?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_db()?);
+        }
+        Ok(out)
+    })
+}
+
+/// One job row's live facts: what a `job.changed` event announces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobChange {
+    pub id: Id,
+    pub kind: String,
+    pub account_id: Option<Id>,
+    pub status: String,
+    pub progress: i64,
+    pub updated_at: String,
+}
+
+/// The jobs whose row changed after `after` (`updated_at`), oldest change first.
+pub fn list_jobs_changed_after(db: &Db, after: &str, limit: usize) -> Result<Vec<JobChange>> {
+    let lim = clamp_limit(Some(limit), 50, 500)?;
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, kind, account_id, status, progress, updated_at FROM jobs
+                 WHERE updated_at > ?1 ORDER BY updated_at ASC LIMIT ?2",
+            )
+            .map_db()?;
+        let rows = stmt
+            .query_map(params![after, lim as i64], |row| {
+                Ok(JobChange {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    account_id: row.get(2)?,
+                    status: row.get(3)?,
+                    progress: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })
             .map_db()?;
         let mut out = Vec::new();
         for r in rows {

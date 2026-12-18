@@ -9,6 +9,7 @@ import {
   checkRouteNavigation,
   classifySpacingScale,
   evaluateVisualBaseline,
+  isDeclaredUnavailable,
   pickEffectiveTouchTarget,
   scanStaticDesignCompliance,
 } from './design-qa-gates.mjs'
@@ -234,5 +235,15 @@ describe('design-qa-gates static compliance & scale checks', () => {
       height: 30,
     })
     assert.equal(pickEffectiveTouchTarget({ width: 0, height: 0 }, []), null)
+  })
+
+  it('lists declared unavailable API answers apart from other HTTP errors in G14', () => {
+    assert.equal(isDeclaredUnavailable({ code: 'ENGINE_UNAVAILABLE', reason: 'host_gated' }), true)
+    assert.equal(isDeclaredUnavailable({ code: 'PRECONDITION_FAILED', message: 'Confined account file helper is unavailable on this host' }), true)
+    assert.equal(isDeclaredUnavailable({ code: 'SERVICE_UNAVAILABLE' }), true)
+    assert.equal(isDeclaredUnavailable({ code: 'CONFLICT' }), false)
+    assert.equal(isDeclaredUnavailable({ code: 'INTERNAL' }), false)
+    assert.equal(isDeclaredUnavailable(null), false)
+    assert.equal(isDeclaredUnavailable('ENGINE_UNAVAILABLE'), false)
   })
 })

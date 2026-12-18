@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActionMenu,
   Button,
@@ -20,6 +20,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
+import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -78,32 +79,18 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<MailQueueResponse | null>(null);
+  const queue = useLiveResource(
+    (signal) => apiGet<MailQueueResponse>('/api/server/mail-queue', { signal }),
+    { topics: ['state', 'job', 'host:mailQueue'] },
+  );
+  const { data, loading, reload: loadQueue } = queue;
+  const error = queue.error ? extractErrorMessage(queue.error, locale).message : null;
   const [queueFilter, setQueueFilter] = useState<'all' | QueueBucket>('all');
   const [selectedRow, setSelectedRow] = useState<MailQueueMessage | null>(null);
   const [pendingAction, setPendingAction] = useState<{
     action: QueueAction;
     rows: readonly MailQueueMessage[];
   } | null>(null);
-
-  const loadQueue = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiGet<MailQueueResponse>('/api/server/mail-queue');
-      setData(res);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadQueue();
-  }, [loadQueue]);
 
   const filteredMessages = useMemo(() => {
     const all = data?.messages ?? [];
@@ -259,15 +246,15 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         const first = r.recipients[0];
         const extra = r.recipientCount - 1;
         return (
-          <div className="ds-stack-xs">
-            <div className="ds-cluster-xs">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Bdi>{first ? first.address : '-'}</Bdi>
               {extra > 0 ? (
                 <StatusBadge tone="neutral" label={`+${formatNumber(extra, locale)}`} />
               ) : null}
             </div>
             {first?.delayReason ? (
-              <span className="ds-text-muted ds-text-xs">{first.delayReason}</span>
+              <span className="text-muted text-[12px]">{first.delayReason}</span>
             ) : null}
           </div>
         );
@@ -294,7 +281,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       cell: (r) => {
         const isMaildrop = r.queue === 'maildrop';
         return (
-          <div className="ds-cluster-xs ds-justify-end">
+          <div className="flex flex-wrap items-center gap-2 justify-end">
             <Button size="sm" variant="ghost" onClick={() => setSelectedRow(r)}>
               {bi(locale, 'Details', 'التفاصيل')}
             </Button>
@@ -351,7 +338,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
   const flushableRows = filteredMessages.filter((m) => m.queue === 'deferred');
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -549,30 +536,30 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         }
       >
         {selectedRow ? (
-          <div className="ds-stack-md">
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Sender', 'المرسل')}</span>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Sender', 'المرسل')}</span>
               <Bdi>{selectedRow.sender || '<>'}</Bdi>
             </div>
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Message size', 'حجم الرسالة')}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Message size', 'حجم الرسالة')}</span>
               <span>{formatBytes(selectedRow.sizeBytes, locale)}</span>
             </div>
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Forced expire', 'انتهاء قسري')}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Forced expire', 'انتهاء قسري')}</span>
               <StatusBadge
                 tone={selectedRow.forcedExpire ? 'warn' : 'neutral'}
                 label={selectedRow.forcedExpire ? bi(locale, 'Yes', 'نعم') : bi(locale, 'No', 'لا')}
               />
             </div>
 
-            <div className="ds-stack-sm">
-              <h3 className="ds-section-title">{bi(locale, 'Recipients', 'المستلمون')}</h3>
+            <div className="space-y-2">
+              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Recipients', 'المستلمون')}</h3>
               {selectedRow.recipients.map((rec, idx) => (
-                <div key={`${rec.address}-${idx}`} className="ds-card ds-card-pad-sm ds-stack-xs">
+                <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
                   <Bdi>{rec.address}</Bdi>
                   {rec.delayReason ? (
-                    <p className="ds-text-muted ds-text-xs">{rec.delayReason}</p>
+                    <p className="text-muted text-[12px]">{rec.delayReason}</p>
                   ) : null}
                 </div>
               ))}

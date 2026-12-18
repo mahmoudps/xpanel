@@ -39,8 +39,14 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
+xpanel-cli.workspace = true
 xpanel-core.workspace = true
 xpanel-db.workspace = true
 xpanel-os.workspace = true
 xpanel-peer-identity.workspace = true
 xpanel-state.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tar.workspace = true
+xpanel-agent.workspace = true

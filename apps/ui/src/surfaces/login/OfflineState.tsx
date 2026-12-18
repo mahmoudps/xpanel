@@ -24,7 +24,7 @@ export function OfflineState() {
     <AuthLayout title={t('auth.offlineTitle')}>
       <div className="space-y-4">
         <StatusBadge tone="warn" label="503" />
-        <p className="m-0 text-[14px] leading-[22px] text-text-2">
+        <p className="text-[14px] leading-[22px] text-text-2">
           {context.offlineMessage || t('auth.offlineDefault')}
         </p>
         <Button

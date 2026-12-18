@@ -1,5 +1,5 @@
 import { CheckCircle2, RefreshCw, Save } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -10,6 +10,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -19,6 +20,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -53,52 +55,59 @@ export default function SetupServerPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [wizardInfo, setWizardInfo] = useState<SetupWizardResponse | null>(null)
-  const [settings, setSettings] = useState<ServerSettingsPayload | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [settingsRes, resolversRes, wizardRes, networkRes] = await Promise.all([
+      apiGet<{ settings: ServerSettingsPayload | null; setupComplete: boolean }>('/api/server/settings', { signal }),
+      apiGet<{ revision: string; resolvers: readonly string[] | null }>('/api/server/resolvers', { signal }),
+      apiGet<SetupWizardResponse>('/api/setup/wizard', { signal }).catch(() => null),
+      // The resolvers this server uses now, shown while xPanel does not manage them yet.
+      apiGet<{ resolvers?: { state: string; value: readonly string[] } }>('/api/server/server-observation/network', { signal }).catch(() => null),
+    ])
+    const hostResolvers = networkRes?.resolvers?.state === 'read' ? networkRes.resolvers.value : null
+    return { settings: settingsRes.settings, resolvers: resolversRes, wizardInfo: wizardRes, hostResolvers }
+  })
+  const settings = data?.settings ?? null
+  const wizardInfo = data?.wizardInfo ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [hostname, setHostname] = useState('')
-  const [nameserversText, setNameserversText] = useState('')
-  const [adminEmail, setAdminEmail] = useState('')
-  const [engine, setEngine] = useState<'apache' | 'openlitespeed'>('apache')
+  const savedSettings = useMemo(
+    () =>
+      settings
+        ? {
+            hostname: settings.hostname,
+            nameserversText: settings.nameservers.join('\n'),
+            adminEmail: settings.adminEmail,
+            engine: settings.engine,
+          }
+        : null,
+    [settings],
+  )
+  const settingsForm = useLiveForm(savedSettings, {
+    hostname: '',
+    nameserversText: '',
+    adminEmail: '',
+    engine: 'apache' as 'apache' | 'openlitespeed',
+  })
+  const { hostname, nameserversText, adminEmail, engine } = settingsForm.values
+  const setHostname = (value: string) => settingsForm.set('hostname', value)
+  const setNameserversText = (value: string) => settingsForm.set('nameserversText', value)
+  const setAdminEmail = (value: string) => settingsForm.set('adminEmail', value)
+  const setEngine = (value: 'apache' | 'openlitespeed') => settingsForm.set('engine', value)
 
-  const [resolversRevision, setResolversRevision] = useState('')
-  const [resolversText, setResolversText] = useState('')
+  const savedResolvers = useMemo(
+    () =>
+      data
+        ? { resolversText: (data.resolvers.resolvers ?? data.hostResolvers ?? []).join('\n'), revision: data.resolvers.revision }
+        : null,
+    [data],
+  )
+  const resolversForm = useLiveForm(savedResolvers, { resolversText: '', revision: '' })
+  const { resolversText } = resolversForm.values
+  const setResolversText = (value: string) => resolversForm.set('resolversText', value)
   const [savingSettings, setSavingSettings] = useState(false)
   const [savingHostname, setSavingHostname] = useState(false)
   const [savingResolvers, setSavingResolvers] = useState(false)
   const [initQuotasPending, setInitQuotasPending] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [settingsRes, resolversRes, wizardRes] = await Promise.all([
-        apiGet<{ settings: ServerSettingsPayload | null; setupComplete: boolean }>('/api/server/settings'),
-        apiGet<{ revision: string; resolvers: readonly string[] | null }>('/api/server/resolvers'),
-        apiGet<SetupWizardResponse>('/api/setup/wizard').catch(() => null),
-      ])
-      setSettings(settingsRes.settings)
-      setWizardInfo(wizardRes)
-      if (settingsRes.settings) {
-        setHostname(settingsRes.settings.hostname)
-        setNameserversText(settingsRes.settings.nameservers.join('\n'))
-        setAdminEmail(settingsRes.settings.adminEmail)
-        setEngine(settingsRes.settings.engine)
-      }
-      setResolversRevision(resolversRes.revision)
-      setResolversText((resolversRes.resolvers ?? []).join('\n'))
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleSaveSettings = async () => {
     if (!settings) return
@@ -111,7 +120,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
         adminEmail: adminEmail.trim(),
         engine,
       })
-      setSettings(res.settings)
+      settingsForm.markSaved()
       pushToast({
         title: bi(locale, 'Server settings saved', 'تم حفظ إعدادات الخادم'),
         description: formatReconcileSummary(res.reconcile, locale) ?? undefined,
@@ -156,10 +165,10 @@ export default function SetupServerPage(props: WorkspacePageProps) {
         '/api/server/resolvers',
         {
           resolvers: parseCommaOrLineList(resolversText),
-          expectedRevision: resolversRevision,
+          expectedRevision: resolversForm.values.revision,
         },
       )
-      setResolversRevision(res.revision)
+      resolversForm.markSaved()
       pushToast({
         title: bi(locale, 'DNS resolvers saved', 'تم حفظ محللات DNS'),
         description: res.refused ?? (res.applied ? bi(locale, 'Applied to host', 'تم التطبيق على الخادم') : undefined),
@@ -259,6 +268,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                 title={bi(locale, 'Hostname, nameservers & contact', 'اسم المضيف وخوادم الأسماء والبريد')}
               />
               <CardBody className="ds-form">
+                <LiveFormNotice form={settingsForm} />
                 <Field label={bi(locale, 'Server hostname (FQDN)', 'اسم مضيف الخادم (FQDN)')} required>
                   {({ id }) => (
                     <div className="flex flex-wrap gap-2">
@@ -315,7 +325,13 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               <Card>
                 <CardHeader title={bi(locale, 'DNS resolvers (/etc/resolv.conf)', 'محللات DNS')} />
                 <CardBody className="ds-form">
-                  <Field label={bi(locale, 'Resolver IP addresses (one per line)', 'عناوين IP للمحللات (واحد لكل سطر)')}>
+                  <LiveFormNotice form={resolversForm} />
+                  <Field
+                    label={bi(locale, 'Resolver IP addresses (one per line)', 'عناوين IP للمحللات (واحد لكل سطر)')}
+                    hint={data && data.resolvers.resolvers === null && data.hostResolvers
+                      ? bi(locale, 'In use on this server now. xPanel manages them once you save.', 'المستخدمة على الخادم حاليًا. يديرها xPanel بعد الحفظ.')
+                      : undefined}
+                  >
                     {({ id }) => (
                       <textarea
                         id={id}

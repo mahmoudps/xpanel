@@ -1,0 +1,490 @@
+//! MariaDB maintenance on an account's own databases: check, repair and charset change.
+
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, Result};
+
+use crate::error::xpanel_err;
+use xpanel_os::db::{quote_ident, quote_string};
+
+use crate::executor::LinuxHostExecutor;
+use crate::ports::AccountRecord;
+
+const MAX_TABLES: usize = 1000;
+
+/// Character sets and collations an account may choose, as the previous panel allowed.
+const CHARSETS: &[(&str, &[&str])] = &[
+    (
+        "utf8mb4",
+        &[
+            "utf8mb4_unicode_ci",
+            "utf8mb4_unicode_520_ci",
+            "utf8mb4_general_ci",
+        ],
+    ),
+    ("utf8mb3", &["utf8mb3_unicode_ci", "utf8mb3_general_ci"]),
+    ("latin1", &["latin1_swedish_ci", "latin1_general_ci"]),
+];
+
+/// The account's live (not trashed) MariaDB database called `name`.
+fn owned_database(
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    name: &str,
+) -> Result<String> {
+    databases
+        .iter()
+        .find(|d| {
+            d.name == name
+                && d.account_id == acc.account.id
+                && d.trashed_at.is_none()
+                && (d.engine.is_empty() || d.engine == "mariadb")
+        })
+        .map(|d| d.name.clone())
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "database not found"))
+}
+
+/// Reads `CHECK TABLE` / `REPAIR TABLE` output (Table, Op, Msg_type, Msg_text per row)
+/// into one result per table.
+fn table_results(
+    output: &str,
+    repair: bool,
+) -> std::collections::BTreeMap<String, (&'static str, String)> {
+    let mut out = std::collections::BTreeMap::<String, (&'static str, String)>::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [table, _op, kind, text] = cols[..] else {
+            continue;
+        };
+        let name = table.split_once('.').map_or(table, |(_, t)| t).to_owned();
+        let lower = text.to_ascii_lowercase();
+        let verdict = if lower.contains("doesn't support") {
+            "not-supported"
+        } else if kind.eq_ignore_ascii_case("error") || lower.contains("corrupt") {
+            if repair { "failed" } else { "corrupt" }
+        } else if kind.eq_ignore_ascii_case("status") && lower == "ok" {
+            if repair { "repaired" } else { "ok" }
+        } else {
+            continue;
+        };
+        let entry = out.entry(name).or_insert((verdict, String::new()));
+        // A failure reported for any row of a table decides its result.
+        if matches!(verdict, "corrupt" | "failed" | "not-supported") || entry.1.is_empty() {
+            *entry = (verdict, text.to_owned());
+        }
+    }
+    out
+}
+
+pub async fn maintenance(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+    operation: &str,
+) -> Result<Value> {
+    let repair = match operation {
+        "check" => false,
+        "repair" => true,
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "operation must be check or repair",
+            ));
+        }
+    };
+    let db = owned_database(acc, databases, database)?;
+    let listing = exec
+        .run_mariadb(&format!(
+            "SELECT TABLE_NAME, IFNULL(ENGINE, '') FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = {} AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME LIMIT {};",
+            quote_string(&db)?,
+            MAX_TABLES + 1
+        ))
+        .await?;
+    let tables: Vec<(String, String)> = listing
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(t, e)| (t.to_owned(), e.to_owned()))
+        .collect();
+    if tables.len() > MAX_TABLES {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            format!(
+                "this database has more than {MAX_TABLES} tables; check it with a database client"
+            ),
+        ));
+    }
+    let mut results = std::collections::BTreeMap::new();
+    if !tables.is_empty() {
+        let mut targets = Vec::with_capacity(tables.len());
+        for (t, _) in &tables {
+            targets.push(format!("{}.{}", quote_ident(&db)?, quote_ident(t)?));
+        }
+        let verb = if repair { "REPAIR" } else { "CHECK" };
+        let output = exec
+            .run_mariadb(&format!("{verb} TABLE {};", targets.join(", ")))
+            .await?;
+        results = table_results(&output, repair);
+    }
+    let rows: Vec<Value> = tables
+        .iter()
+        .map(|(name, engine)| {
+            let (result, message) = results
+                .get(name)
+                .cloned()
+                .unwrap_or(("failed", "no result was reported for this table".to_owned()));
+            json!({
+                "name": name,
+                "engine": (!engine.is_empty()).then_some(engine),
+                "result": result,
+                "message": (!message.is_empty() && message != "OK").then_some(message),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "database": db,
+        "action": operation,
+        "observedAt": crate::ports::now_iso_millis_utc(),
+        "tables": rows,
+    }))
+}
+
+pub async fn set_charset(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+    charset: &str,
+    collation: &str,
+) -> Result<Value> {
+    let allowed = CHARSETS
+        .iter()
+        .any(|(cs, cols)| *cs == charset && cols.contains(&collation));
+    if !allowed {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "choose a supported character set and a collation that belongs to it",
+        ));
+    }
+    let db = owned_database(acc, databases, database)?;
+    exec.run_mariadb(&format!(
+        "ALTER DATABASE {} CHARACTER SET = {charset} COLLATE = {collation};",
+        quote_ident(&db)?
+    ))
+    .await?;
+    let now = exec
+        .run_mariadb(&format!(
+            "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA \
+             WHERE SCHEMA_NAME = {};",
+            quote_string(&db)?
+        ))
+        .await?;
+    let (cs, co) = now.trim().split_once('\t').ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the database was not found after the change",
+        )
+    })?;
+    if cs != charset || co != collation {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!("the server reports {cs}/{co} after the change"),
+        ));
+    }
+    Ok(json!({ "database": db, "charset": cs, "collation": co }))
+}
+
+const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
+/// Dumps and imports pass through the agent with no size cap, but must finish before the
+/// management proxy (300 s) gives up on the request.
+const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(280);
+
+pub(crate) fn client_bin(names: &[&'static str]) -> Result<&'static str> {
+    names
+        .iter()
+        .copied()
+        .find(|p| std::path::Path::new(p).exists())
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the MariaDB client tools are not installed",
+            )
+        })
+}
+
+pub(crate) fn admin_args(bin: &str) -> Vec<String> {
+    let mut v = vec![bin.to_owned()];
+    if std::path::Path::new(ADMIN_CNF).exists() {
+        v.push(format!("--defaults-extra-file={ADMIN_CNF}"));
+    }
+    v
+}
+
+async fn schema_exists(exec: &LinuxHostExecutor, name: &str) -> Result<bool> {
+    let out = exec
+        .run_mariadb(&format!(
+            "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = {};",
+            quote_string(name)?
+        ))
+        .await?;
+    Ok(out.trim() != "0")
+}
+
+/// Copies database `from` into a new database `to` with its routines, triggers and events.
+/// The caller moves the desired state and then drops `from`.
+pub async fn copy_database(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    from: &str,
+    to: &str,
+) -> Result<Value> {
+    let src = owned_database(acc, databases, from)?;
+    if !to.starts_with(&format!("{}_", acc.account.username)) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "the new name must start with the account name and _",
+        ));
+    }
+    xpanel_os::validate::db_grant_pattern(to)?;
+    if databases.iter().any(|d| d.name == to) || schema_exists(exec, to).await? {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("database {to} already exists"),
+        ));
+    }
+    let cs = exec
+        .run_mariadb(&format!(
+            "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA \
+             WHERE SCHEMA_NAME = {};",
+            quote_string(&src)?
+        ))
+        .await?;
+    let (charset, collation) = cs.trim().split_once('\t').ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::NotFound,
+            "the database does not exist on the server",
+        )
+    })?;
+    let valid_word =
+        |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid_word(charset) || !valid_word(collation) {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "unexpected character set reported",
+        ));
+    }
+    exec.run_mariadb(&format!(
+        "CREATE DATABASE {} CHARACTER SET {charset} COLLATE {collation};",
+        quote_ident(to)?
+    ))
+    .await?;
+    let mut dump = admin_args(client_bin(&[
+        "/usr/bin/mariadb-dump",
+        "/usr/bin/mysqldump",
+    ])?);
+    dump.extend(
+        [
+            "--single-transaction",
+            "--routines",
+            "--triggers",
+            "--events",
+            "--hex-blob",
+            "--",
+            &src,
+        ]
+        .map(str::to_owned),
+    );
+    let mut load = admin_args(client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?);
+    load.push(format!("--database={to}"));
+    if let Err(e) = exec
+        .run_pipeline(&dump, None, &load, None, TRANSFER_TIMEOUT)
+        .await
+    {
+        // Leave nothing half-copied behind.
+        let _ = exec
+            .run_mariadb(&format!("DROP DATABASE IF EXISTS {};", quote_ident(to)?))
+            .await;
+        return Err(e);
+    }
+    Ok(json!({ "from": src, "to": to }))
+}
+
+/// A dump path inside the account's home: relative, `.sql` or `.sql.gz`, no `..`.
+fn dump_path(home: &str, rel: &str) -> Result<(String, bool)> {
+    let bad = rel.is_empty()
+        || rel.len() > 1024
+        || rel.starts_with('/')
+        || rel.chars().any(char::is_control)
+        || rel
+            .split('/')
+            .any(|seg| seg == ".." || seg == "." || seg.is_empty());
+    let gz = rel.ends_with(".sql.gz");
+    if bad || !(gz || rel.ends_with(".sql")) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "give a .sql or .sql.gz file path relative to the home directory",
+        ));
+    }
+    Ok((format!("{}/{rel}", home.trim_end_matches('/')), gz))
+}
+
+/// Loads a dump from the account's home into one of its databases. The file is read as the
+/// account (so only its own files can be used) and loaded by a temporary MariaDB user that can
+/// reach this one database only, so statements aimed at other databases fail.
+pub async fn import_dump(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+    rel_path: &str,
+) -> Result<Value> {
+    let (abs, gz) = dump_path(&acc.account.home, rel_path)?;
+    let reader: Vec<String> = if gz {
+        vec!["/usr/bin/gzip".into(), "-dc".into(), "--".into(), abs]
+    } else {
+        vec!["/usr/bin/cat".into(), "--".into(), abs]
+    };
+    let db = load_into_database(
+        exec,
+        acc,
+        databases,
+        database,
+        &reader,
+        Some(&acc.account.username),
+    )
+    .await?;
+    Ok(json!({ "database": db, "importedFrom": rel_path }))
+}
+
+/// The client argv that loads a dump. The client runs as root: a dump must not run shell, file
+/// or pager commands (`\!`, `source`, `tee`) or send local files (`LOAD DATA LOCAL INFILE`), and
+/// `--sandbox`, where the client has it, refuses every client command that reaches the system.
+pub fn load_argv(client: &str, cnf: &str, db: &str, sandbox: bool) -> Vec<String> {
+    let mut argv = vec![
+        client.to_owned(),
+        format!("--defaults-extra-file={cnf}"),
+        "--default-character-set=utf8mb4".to_owned(),
+        "--binary-mode".to_owned(),
+        "--local-infile=0".to_owned(),
+    ];
+    if sandbox {
+        argv.push("--sandbox".to_owned());
+    }
+    argv.push(format!("--database={db}"));
+    argv
+}
+
+/// Loads SQL from `reader` (run as `reader_user`, or root) into one of the account's databases.
+/// The load runs as a temporary MariaDB user that can reach this one database only, so
+/// statements aimed at other databases fail.
+pub async fn load_into_database(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+    reader: &[String],
+    reader_user: Option<&str>,
+) -> Result<String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let db = owned_database(acc, databases, database)?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let temp_user = format!("{}_i{}", acc.account.username, &token[..10]);
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    let target = format!("{}@'localhost'", quote_string(&temp_user)?);
+    exec.run_mariadb(&format!(
+        "CREATE USER {target} IDENTIFIED BY {};\nGRANT ALL PRIVILEGES ON {}.* TO {target};",
+        quote_string(&password)?,
+        quote_ident(&xpanel_os::validate::db_grant_pattern(&db)?)?
+    ))
+    .await?;
+    let cnf = format!("/run/xpanel-import-{token}.cnf");
+    let result = async {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&cnf)
+            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
+        f.write_all(format!("[client]\nuser={temp_user}\npassword={password}\n").as_bytes())
+            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
+        drop(f);
+        let client = client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?;
+        let help = exec
+            .run_command(&[client.to_owned(), "--help".to_owned()])
+            .await?;
+        let load = load_argv(client, &cnf, &db, help.stdout.contains("--sandbox"));
+        exec.run_pipeline(reader, reader_user, &load, None, TRANSFER_TIMEOUT)
+            .await
+    }
+    .await;
+    let _ = std::fs::remove_file(&cnf);
+    let cleanup = exec
+        .run_mariadb(&format!("DROP USER IF EXISTS {target};"))
+        .await;
+    result?;
+    cleanup?;
+    Ok(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::table_results;
+
+    #[test]
+    fn a_dump_loads_sandboxed_without_local_files_or_shell_commands() {
+        let argv = super::load_argv("/usr/bin/mariadb", "/run/x.cnf", "alice_db", true);
+        assert_eq!(
+            argv,
+            [
+                "/usr/bin/mariadb",
+                "--defaults-extra-file=/run/x.cnf",
+                "--default-character-set=utf8mb4",
+                "--binary-mode",
+                "--local-infile=0",
+                "--sandbox",
+                "--database=alice_db",
+            ]
+        );
+        let plain = super::load_argv("/usr/bin/mysql", "/run/x.cnf", "alice_db", false);
+        assert!(!plain.contains(&"--sandbox".to_owned()));
+        assert!(plain.contains(&"--binary-mode".to_owned()));
+        assert!(plain.contains(&"--local-infile=0".to_owned()));
+    }
+
+    #[test]
+    fn dump_paths_stay_inside_the_home() {
+        use super::dump_path;
+        assert_eq!(
+            dump_path("/home/a", "backups/x.sql.gz").unwrap(),
+            ("/home/a/backups/x.sql.gz".into(), true)
+        );
+        for bad in [
+            "/etc/shadow.sql",
+            "../b/x.sql",
+            "a/../../x.sql",
+            "x.txt",
+            "a//x.sql",
+            "",
+        ] {
+            assert!(dump_path("/home/a", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn check_and_repair_output_become_per_table_results() {
+        let check = "app.t1\tcheck\tstatus\tOK\n\
+                     app.t2\tcheck\twarning\tTable is marked as crashed\n\
+                     app.t2\tcheck\terror\tCorrupt\n";
+        let r = table_results(check, false);
+        assert_eq!(r["t1"].0, "ok");
+        assert_eq!(r["t2"], ("corrupt", "Corrupt".to_owned()));
+        let repair = "app.t1\trepair\tnote\tThe storage engine for the table doesn't support repair\n\
+                      app.t3\trepair\tstatus\tOK\n";
+        let r = table_results(repair, true);
+        assert_eq!(r["t1"].0, "not-supported");
+        assert_eq!(r["t3"].0, "repaired");
+    }
+}

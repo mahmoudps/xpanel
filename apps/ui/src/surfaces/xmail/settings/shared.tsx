@@ -48,19 +48,21 @@ export function useXmailPageMeta({ surface, section, page }: WorkspacePageProps)
   return { locale, t, pageTitle, sectionTitle, breadcrumbs }
 }
 
-export function formatApiError(err: unknown, locale: LocaleCode): { message: string; unknownOutcome: boolean } {
+export function formatApiError(err: unknown, locale: LocaleCode): { message: string; unknownOutcome: boolean; hostGated: boolean } {
   if (err instanceof ApiError) {
     return {
       message: toAsciiDigits(err.message),
       unknownOutcome: err.unknownOutcome || err.verificationRequired,
+      hostGated: err.hostGated,
     }
   }
   if (err instanceof Error && err.message) {
-    return { message: toAsciiDigits(err.message), unknownOutcome: false }
+    return { message: toAsciiDigits(err.message), unknownOutcome: false, hostGated: false }
   }
   return {
     message: bi(locale, 'An unexpected error prevented completing the request.', 'حدث خطأ غير متوقع حال دون إتمام الطلب.'),
     unknownOutcome: false,
+    hostGated: false,
   }
 }
 
@@ -105,10 +107,17 @@ export function SettingsLoadError({
   error,
   onRetry,
 }: {
-  readonly error: { readonly message: string; readonly unknownOutcome: boolean }
+  readonly error: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean }
   readonly onRetry: () => void
 }) {
-  return <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={onRetry} />
+  return (
+    <ErrorState
+      message={error.message}
+      unknownOutcome={error.unknownOutcome}
+      hostGated={error.hostGated}
+      onRetry={onRetry}
+    />
+  )
 }
 
 export function TechnicalValue({ value }: { readonly value: string | null | undefined }) {

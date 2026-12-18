@@ -1,11 +1,12 @@
 import { Check, RefreshCw, ShieldAlert } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
@@ -14,6 +15,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApplicationBadge,
   EmailPageShell,
@@ -72,76 +74,103 @@ interface GreylistingView {
   readonly domains: readonly GreylistDomainRow[]
 }
 
+interface GreylistFormValues {
+  readonly revision: string
+  readonly domains: GreylistDomainRow[]
+}
+
+function spamPolicyFormValues(s: SpamSettingsState) {
+  return {
+    enabled: s.enabled,
+    spamBoxEnabled: s.spamBoxEnabled,
+    autoDeleteSpam: s.autoDeleteSpam,
+    addHeaderScore: String(s.addHeaderScore),
+    rewriteSubjectScore: String(s.rewriteSubjectScore),
+    greylistScore: String(s.greylistScore),
+    rejectScore: String(s.rejectScore),
+    autoDeleteScore: String(s.autoDeleteScore),
+    allowlistText: s.allowlist.join('\n'),
+    blocklistText: s.blocklist.join('\n'),
+  }
+}
+
+function greylistFormValues(view: GreylistingView): GreylistFormValues {
+  return { revision: view.revision, domains: [...view.domains] }
+}
+
 export function SpamFiltersPage(props: WorkspacePageProps) {
   const { t } = useI18n()
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('policy')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [saving, setSaving] = useState(false)
 
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [spamRes, toolsRes, greyRes] = await Promise.all([
+      apiGet<{ settings: SpamSettingsState }>('/api/mail/spam-settings', { signal }),
+      apiGet<MailToolsView>('/api/account/mailx/mail-tools', { signal }).catch(() => null),
+      apiGet<GreylistingView>('/api/account/mailx/greylisting', { signal }).catch(() => null),
+    ])
+    return { settings: spamRes.settings, toolsView: toolsRes, greylisting: greyRes }
+  }, { topics: ['state', 'job'] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+
   // /api/mail/spam-settings state
-  const [enabled, setEnabled] = useState(true)
-  const [spamBoxEnabled, setSpamBoxEnabled] = useState(true)
-  const [autoDeleteSpam, setAutoDeleteSpam] = useState(false)
-  const [addHeaderScore, setAddHeaderScore] = useState('5.0')
-  const [rewriteSubjectScore, setRewriteSubjectScore] = useState('6.0')
-  const [greylistScore, setGreylistScore] = useState('4.0')
-  const [rejectScore, setRejectScore] = useState('15.0')
-  const [autoDeleteScore, setAutoDeleteScore] = useState('12.0')
-  const [allowlistText, setAllowlistText] = useState('')
-  const [blocklistText, setBlocklistText] = useState('')
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null)
+  const savedPolicy = useMemo(() => (data ? spamPolicyFormValues(data.settings) : null), [data])
+  const policyForm = useLiveForm(savedPolicy, {
+    enabled: true,
+    spamBoxEnabled: true,
+    autoDeleteSpam: false,
+    addHeaderScore: '5.0',
+    rewriteSubjectScore: '6.0',
+    greylistScore: '4.0',
+    rejectScore: '15.0',
+    autoDeleteScore: '12.0',
+    allowlistText: '',
+    blocklistText: '',
+  })
+  const {
+    enabled,
+    spamBoxEnabled,
+    autoDeleteSpam,
+    addHeaderScore,
+    rewriteSubjectScore,
+    greylistScore,
+    rejectScore,
+    autoDeleteScore,
+    allowlistText,
+    blocklistText,
+  } = policyForm.values
+  const setEnabled = (value: boolean) => policyForm.set('enabled', value)
+  const setSpamBoxEnabled = (value: boolean) => policyForm.set('spamBoxEnabled', value)
+  const setAutoDeleteSpam = (value: boolean) => policyForm.set('autoDeleteSpam', value)
+  const setAddHeaderScore = (value: string) => policyForm.set('addHeaderScore', value)
+  const setRewriteSubjectScore = (value: string) => policyForm.set('rewriteSubjectScore', value)
+  const setGreylistScore = (value: string) => policyForm.set('greylistScore', value)
+  const setRejectScore = (value: string) => policyForm.set('rejectScore', value)
+  const setAutoDeleteScore = (value: string) => policyForm.set('autoDeleteScore', value)
+  const setAllowlistText = (value: string) => policyForm.set('allowlistText', value)
+  const setBlocklistText = (value: string) => policyForm.set('blocklistText', value)
+  const updatedAt = data?.settings.updatedAt ?? null
 
   // /api/account/mailx/mail-tools state
-  const [toolsView, setToolsView] = useState<MailToolsView | null>(null)
+  const toolsView = data?.toolsView ?? null
   const [trainingMailbox, setTrainingMailbox] = useState<string | null>(null)
 
   // /api/account/mailx/greylisting state
-  const [greylistRev, setGreylistRev] = useState('')
-  const [greylistState, setGreylistState] = useState('not-saved')
-  const [greylistDomains, setGreylistDomains] = useState<GreylistDomainRow[]>([])
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [spamRes, toolsRes, greyRes] = await Promise.all([
-        apiGet<{ settings: SpamSettingsState }>('/api/mail/spam-settings'),
-        apiGet<MailToolsView>('/api/account/mailx/mail-tools').catch(() => null),
-        apiGet<GreylistingView>('/api/account/mailx/greylisting').catch(() => null),
-      ])
-      const s = spamRes.settings
-      setEnabled(s.enabled)
-      setSpamBoxEnabled(s.spamBoxEnabled)
-      setAutoDeleteSpam(s.autoDeleteSpam)
-      setAddHeaderScore(String(s.addHeaderScore))
-      setRewriteSubjectScore(String(s.rewriteSubjectScore))
-      setGreylistScore(String(s.greylistScore))
-      setRejectScore(String(s.rejectScore))
-      setAutoDeleteScore(String(s.autoDeleteScore))
-      setAllowlistText(s.allowlist.join('\n'))
-      setBlocklistText(s.blocklist.join('\n'))
-      setUpdatedAt(s.updatedAt ?? null)
-
-      if (toolsRes) setToolsView(toolsRes)
-      if (greyRes) {
-        setGreylistRev(greyRes.revision)
-        setGreylistState(greyRes.state)
-        setGreylistDomains([...greyRes.domains])
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
+  const savedGreylist = useMemo(
+    () => (data?.greylisting ? greylistFormValues(data.greylisting) : null),
+    [data],
+  )
+  const greylistForm = useLiveForm<GreylistFormValues>(savedGreylist, { revision: '', domains: [] })
+  const { revision: greylistRev, domains: greylistDomains } = greylistForm.values
+  const setGreylistDomains = (update: (prev: GreylistDomainRow[]) => GreylistDomainRow[]) =>
+    greylistForm.setValues(current => ({ ...current, domains: update(current.domains) }))
+  const greylistState = data?.greylisting?.state ?? 'not-saved'
 
   const handleSavePolicy = async () => {
     if (saving) return
@@ -165,7 +194,9 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         allowlist: parseEntries(allowlistText),
         blocklist: parseEntries(blocklistText),
       })
-      setUpdatedAt(res.settings.updatedAt)
+      policyForm.markSaved()
+      policyForm.setValues(spamPolicyFormValues(res.settings))
+      await loadAll()
       pushToast({
         title: tx('Spam filter policy saved', 'تم حفظ سياسة مكافحة البريد المزعج'),
         tone: 'ok',
@@ -189,9 +220,9 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         domains: greylistDomains.filter(d => d.enabled).map(d => d.domain),
         expectedRevision: greylistRev,
       })
-      setGreylistRev(res.revision)
-      setGreylistState(res.state)
-      setGreylistDomains([...res.domains])
+      greylistForm.markSaved()
+      greylistForm.setValues(greylistFormValues(res))
+      await loadAll()
       pushToast({ title: tx('Greylisting updated', 'تم تحديث القائمة الرمادية'), tone: 'ok' })
     } catch (err) {
       pushToast({
@@ -342,7 +373,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         label:
           activeTab === 'greylist'
             ? tx('Save greylisting', 'حفظ القائمة الرمادية')
-            : props.page.primaryAction ?? tx('Review & apply', 'مراجعة وتطبيق'),
+            : tx('Review & apply', 'مراجعة وتطبيق'),
         icon: <Check className="size-4" />,
         disabled: loading || saving,
         onClick: () => {
@@ -402,6 +433,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                       }
                     />
                     <CardBody className="space-y-6">
+                      <LiveFormNotice form={policyForm} />
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <Switch
                           checked={enabled}
@@ -576,17 +608,20 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
               value: 'greylist',
               label: tx('Greylisting', 'القائمة الرمادية'),
               content: (
-                <DataTable
-                  rows={greylistDomains}
-                  columns={greylistColumns}
-                  getRowId={r => r.domain}
-                  getRowLabel={r => r.domain}
-                  searchable
-                  searchPlaceholder={tx('Search domains...', 'ابحث في النطاقات...')}
-                  searchMatcher={(r, q) => r.domain.toLowerCase().includes(q)}
-                  emptyTitle={tx('No hosted domains', 'لا توجد نطاقات مستضافة')}
-                  toolbarExtra={<ApplicationBadge state={greylistState} />}
-                />
+                <div className="space-y-6">
+                  <LiveFormNotice form={greylistForm} />
+                  <DataTable
+                    rows={greylistDomains}
+                    columns={greylistColumns}
+                    getRowId={r => r.domain}
+                    getRowLabel={r => r.domain}
+                    searchable
+                    searchPlaceholder={tx('Search domains...', 'ابحث في النطاقات...')}
+                    searchMatcher={(r, q) => r.domain.toLowerCase().includes(q)}
+                    emptyTitle={tx('No hosted domains', 'لا توجد نطاقات مستضافة')}
+                    toolbarExtra={<ApplicationBadge state={greylistState} />}
+                  />
+                </div>
               ),
             },
           ]}

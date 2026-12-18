@@ -22,6 +22,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { liveWsClient } from '../../../lib/ws-client.ts'
 import {
   bi,
@@ -82,9 +83,19 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
   const isRoot = principal?.kind === 'root'
 
-  const [plans, setPlans] = useState<readonly PlanRecord[]>([])
-  const [resellers, setResellers] = useState<readonly ResellerRecord[]>([])
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { data: choices, error: choicesError } = useLiveResource(
+    async (signal) => {
+      const [planRes, resellerRes] = await Promise.all([
+        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
+        isRoot ? apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }) : Promise.resolve({ resellers: [] as ResellerRecord[] }),
+      ])
+      return { plans: planRes.plans ?? [], resellers: resellerRes.resellers ?? [] }
+    },
+    { deps: [isRoot] },
+  )
+  const plans: readonly PlanRecord[] = choices?.plans ?? []
+  const resellers: readonly ResellerRecord[] = choices?.resellers ?? []
+  const loadError = choicesError ? extractErrorMessage(choicesError, locale).message : null
 
   const [username, setUsername] = useState('')
   const [primaryDomain, setPrimaryDomain] = useState('')
@@ -96,7 +107,6 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   const [planId, setPlanId] = useState<string>('')
   const [ipMode, setIpMode] = useState<'shared' | 'dedicated:auto'>('shared')
   const [ipv6, setIpv6] = useState('')
-  const [ipAllocation, setIpAllocation] = useState<IpAllocationResponse | null>(null)
 
   const [shell, setShell] = useState<'jailed' | 'none'>('jailed')
   const [enableSpf, setEnableSpf] = useState(true)
@@ -113,48 +123,29 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     readonly percent?: number
   } | null>(null)
 
+  // Preselect the first visible plan once the choices arrive; the user's own pick is never replaced.
   useEffect(() => {
-    let active = true
-    void (async () => {
-      try {
-        const [planRes, resellerRes] = await Promise.all([
-          apiGet<{ plans: readonly PlanRecord[] }>('/api/plans'),
-          isRoot ? apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers') : Promise.resolve({ resellers: [] as ResellerRecord[] }),
-        ])
-        if (!active) return
-        const visiblePlans = planRes.plans ?? []
-        setPlans(visiblePlans)
-        setResellers(resellerRes.resellers ?? [])
-        if (visiblePlans[0]) {
-          setPlanId(visiblePlans[0].id)
-          setShell(visiblePlans[0].shell)
-        }
-      } catch (err) {
-        if (!active) return
-        setLoadError(extractErrorMessage(err, locale).message)
-      }
-    })()
-    return () => { active = false }
-  }, [isRoot, locale])
+    const first = choices?.plans[0]
+    if (first && !planId) {
+      setPlanId(first.id)
+      setShell(first.shell)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [choices])
+
+  const { data: ipAllocation } = useLiveResource(
+    async (signal) => {
+      if (!planId) return null
+      const params = new URLSearchParams({ view: 'allocation', planId })
+      if (isRoot && ownerId) params.set('ownerId', ownerId)
+      return apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal }).catch(() => null)
+    },
+    { deps: [planId, ownerId, isRoot] },
+  )
 
   useEffect(() => {
-    if (!planId) return
-    let active = true
-    const params = new URLSearchParams({ view: 'allocation', planId })
-    if (isRoot && ownerId) params.set('ownerId', ownerId)
-    void apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`)
-      .then((res) => {
-        if (!active) return
-        setIpAllocation(res)
-        if (!res.dedicated.entitled && ipMode !== 'shared') {
-          setIpMode('shared')
-        }
-      })
-      .catch(() => {
-        if (active) setIpAllocation(null)
-      })
-    return () => { active = false }
-  }, [planId, ownerId, isRoot, ipMode])
+    if (ipAllocation && !ipAllocation.dedicated.entitled && ipMode !== 'shared') setIpMode('shared')
+  }, [ipAllocation, ipMode])
 
   const selectedPlan = useMemo(() => plans.find(p => p.id === planId) ?? null, [plans, planId])
 
@@ -246,7 +237,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           message: bi(locale, `Host stage: ${String(ev.payload?.stage ?? 'apply')}`, `مرحلة المضيف: ${String(ev.payload?.stage ?? 'apply')}`),
           percent: 65,
         })
-      } else if (ev.type === 'job.updated' && ev.payload?.kind === 'account.provision') {
+      } else if (ev.type === 'job.changed' && ev.payload?.kind === 'account.provision') {
         const pct = typeof ev.payload.progress === 'number' ? ev.payload.progress : 50
         setJobProgress({
           status: ev.payload.status === 'failed' ? 'failed' : ev.payload.status === 'succeeded' ? 'succeeded' : 'running',
@@ -659,10 +650,10 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           <div className="flex items-start gap-3">
             <CheckCircle2 className="size-6 text-ok shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-3">
-              <h2 className="m-0 text-[20px] leading-[26px] font-semibold text-text">
+              <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                 {bi(locale, 'Account provisioned', 'تم إنشاء الحساب بنجاح')}
               </h2>
-              <p className="m-0 text-[14px] leading-[22px] text-text-2">
+              <p className="text-[14px] leading-[22px] text-text-2">
                 <Bdi>{createdUsername}</Bdi> — <Bdi>{primaryDomain.toLowerCase()}</Bdi>
               </p>
               <div className="flex flex-wrap items-center gap-2">

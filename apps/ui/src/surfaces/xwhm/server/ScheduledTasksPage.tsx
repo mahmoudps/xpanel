@@ -1,5 +1,5 @@
 import { Clock, FileText, Play, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -15,6 +15,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Skeleton,
@@ -25,6 +26,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -87,11 +89,18 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [tasksData, setTasksData] = useState<HostTasksResponse | null>(null)
-  const [timersData, setTimersData] = useState<TimersObservationResponse | null>(null)
-  const [maintData, setMaintData] = useState<MaintenanceScheduleResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [tasksRes, timersRes, maintRes] = await Promise.all([
+      apiGet<HostTasksResponse>('/api/server/host-tools/tasks', { signal }),
+      apiGet<TimersObservationResponse>('/api/server/server-observation/timers', { signal }).catch(() => null),
+      apiGet<MaintenanceScheduleResponse>('/api/server/maintenance-schedule', { signal }).catch(() => null),
+    ])
+    return { tasksData: tasksRes, timersData: timersRes, maintData: maintRes }
+  })
+  const tasksData = data?.tasksData ?? null
+  const timersData = data?.timersData ?? null
+  const maintData = data?.maintData ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingTask, setEditingTask] = useState<RootCronTask | null>(null)
@@ -101,39 +110,21 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
   const [taskComment, setTaskComment] = useState('')
   const [taskEnabled, setTaskEnabled] = useState(true)
   const [savingTask, setSavingTask] = useState(false)
+  // The revision the drawer's fields were read at: a concurrent change makes the save fail (409).
+  const [drawerRevision, setDrawerRevision] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<RootCronTask | null>(null)
   const [logDialog, setLogDialog] = useState<{ task: RootCronTask; content: string; loading: boolean } | null>(null)
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null)
 
-  const [updaterCron, setUpdaterCron] = useState('30 3 * * *')
+  const savedMaint = useMemo(
+    () => (maintData ? { updaterCron: maintData.updater || '30 3 * * *', revision: maintData.revision } : null),
+    [maintData],
+  )
+  const maintForm = useLiveForm(savedMaint, { updaterCron: '30 3 * * *', revision: '' })
+  const { updaterCron } = maintForm.values
+  const setUpdaterCron = (value: string) => maintForm.set('updaterCron', value)
   const [savingMaint, setSavingMaint] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [tasksRes, timersRes, maintRes] = await Promise.all([
-        apiGet<HostTasksResponse>('/api/server/host-tools/tasks'),
-        apiGet<TimersObservationResponse>('/api/server/server-observation/timers').catch(() => null),
-        apiGet<MaintenanceScheduleResponse>('/api/server/maintenance-schedule').catch(() => null),
-      ])
-      setTasksData(tasksRes)
-      setTimersData(timersRes)
-      setMaintData(maintRes)
-      if (maintRes?.updater) {
-        setUpdaterCron(maintRes.updater)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const openCreateDrawer = () => {
     setEditingTask(null)
@@ -142,6 +133,7 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
     setTaskCommand('')
     setTaskComment('')
     setTaskEnabled(true)
+    setDrawerRevision(tasksData?.revision ?? '')
     setDrawerOpen(true)
   }
 
@@ -152,6 +144,7 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
     setTaskCommand(row.command)
     setTaskComment(row.comment ?? '')
     setTaskEnabled(row.enabled)
+    setDrawerRevision(tasksData?.revision ?? '')
     setDrawerOpen(true)
   }
 
@@ -167,7 +160,7 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
     setSavingTask(true)
     try {
       const payload = {
-        expectedRevision: tasksData.revision,
+        expectedRevision: drawerRevision,
         name: taskName.trim(),
         schedule: taskSchedule.trim(),
         command: taskCommand.trim(),
@@ -273,11 +266,12 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
     if (!maintData) return
     setSavingMaint(true)
     try {
-      const res = await apiPut<MaintenanceScheduleResponse>('/api/server/maintenance-schedule', {
+      await apiPut<MaintenanceScheduleResponse>('/api/server/maintenance-schedule', {
         updater: updaterCron.trim(),
-        expectedRevision: maintData.revision,
+        expectedRevision: maintForm.values.revision,
       })
-      setMaintData(res)
+      maintForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Maintenance schedule updated', 'تم تحديث جدول الصيانة'),
@@ -536,6 +530,7 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody className="space-y-6">
+                    <LiveFormNotice form={maintForm} />
                     <CronBuilder value={updaterCron} onChange={setUpdaterCron} />
                     {maintData?.backup ? (
                       <div className="flex items-center justify-between text-[14px] border-t border-border-1 pt-4">

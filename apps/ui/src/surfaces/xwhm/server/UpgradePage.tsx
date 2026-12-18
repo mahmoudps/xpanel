@@ -1,5 +1,5 @@
 import { ArrowUpCircle, CheckCircle2, RefreshCw, RotateCcw, Save } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -24,6 +25,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -115,19 +117,63 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [prefs, setPrefs] = useState<UpdatePreferencesResponse | null>(null)
-  const [upgradePlan, setUpgradePlan] = useState<UpgradePlanResponse | null>(null)
-  const [upgradeStatus, setUpgradeStatus] = useState<UpgradeStatusResponse | null>(null)
-  const [generations, setGenerations] = useState<GenerationsResponse | null>(null)
-  const [packagesInfo, setPackagesInfo] = useState<ReleasePackagesResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const prefsRes = await apiGet<UpdatePreferencesResponse>('/api/server/update-preferences', { signal })
+    const [planRes, statusRes, genRes, pkgRes] = await Promise.allSettled([
+      apiGet<UpgradePlanResponse>('/api/server/upgrade', { signal }),
+      apiGet<UpgradeStatusResponse>('/api/server/upgrade/status', { signal }),
+      apiGet<GenerationsResponse>('/api/generations', { signal }),
+      apiGet<ReleasePackagesResponse>('/api/server/upgrade/packages', { signal }),
+    ])
+    return {
+      prefs: prefsRes,
+      upgradePlan: planRes.status === 'fulfilled' ? planRes.value : null,
+      upgradeStatus: statusRes.status === 'fulfilled' ? statusRes.value : null,
+      generations: genRes.status === 'fulfilled' ? genRes.value : null,
+      packagesInfo: pkgRes.status === 'fulfilled' ? pkgRes.value : null,
+      hostProbeUnavailable:
+        planRes.status === 'rejected' || statusRes.status === 'rejected' || pkgRes.status === 'rejected',
+    }
+  })
+  const prefs = data?.prefs ?? null
+  const upgradePlan = data?.upgradePlan ?? null
+  const upgradeStatus = data?.upgradeStatus ?? null
+  const generations = data?.generations ?? null
+  const packagesInfo = data?.packagesInfo ?? null
+  const hostProbeUnavailable = data?.hostProbeUnavailable ?? false
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [tier, setTier] = useState<UpdateTier>('release')
-  const [updatesMode, setUpdatesMode] = useState<'automatic' | 'manual'>('manual')
-  const [securityPatches, setSecurityPatches] = useState(true)
-  const [majorDelayDays, setMajorDelayDays] = useState('0')
-  const [targetVersion, setTargetVersion] = useState('')
+  const savedPrefs = useMemo(() => {
+    if (!prefs) return null
+    const normalized = normalizeUpdatePreferences(prefs)
+    return {
+      tier: normalized.tier,
+      updatesMode: normalized.updates,
+      securityPatches: normalized.securityPatches,
+      majorDelayDays: String(normalized.majorDelayDays),
+      revision: normalized.revision ?? '',
+    }
+  }, [prefs])
+  const prefsForm = useLiveForm(savedPrefs, {
+    tier: 'release' as UpdateTier,
+    updatesMode: 'manual' as 'automatic' | 'manual',
+    securityPatches: true,
+    majorDelayDays: '0',
+    revision: '',
+  })
+  const { tier, updatesMode, securityPatches, majorDelayDays } = prefsForm.values
+  const setTier = (value: UpdateTier) => prefsForm.set('tier', value)
+  const setUpdatesMode = (value: 'automatic' | 'manual') => prefsForm.set('updatesMode', value)
+  const setSecurityPatches = (value: boolean) => prefsForm.set('securityPatches', value)
+  const setMajorDelayDays = (value: string) => prefsForm.set('majorDelayDays', value)
+
+  const savedTarget = useMemo(
+    () => (data ? { targetVersion: data.upgradePlan?.targetVersion ?? '' } : null),
+    [data],
+  )
+  const targetForm = useLiveForm(savedTarget, { targetVersion: '' })
+  const { targetVersion } = targetForm.values
+  const setTargetVersion = (value: string) => targetForm.set('targetVersion', value)
 
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [runningPreflight, setRunningPreflight] = useState(false)
@@ -136,51 +182,6 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const [rollbackTarget, setRollbackTarget] = useState<GenerationRow | null>(null)
   const [reconciling, setReconciling] = useState(false)
   const [retryingPackages, setRetryingPackages] = useState(false)
-  const [hostProbeUnavailable, setHostProbeUnavailable] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    setHostProbeUnavailable(false)
-    try {
-      const prefsRes = await apiGet<UpdatePreferencesResponse>('/api/server/update-preferences')
-      const [planRes, statusRes, genRes, pkgRes] = await Promise.allSettled([
-        apiGet<UpgradePlanResponse>('/api/server/upgrade'),
-        apiGet<UpgradeStatusResponse>('/api/server/upgrade/status'),
-        apiGet<GenerationsResponse>('/api/generations'),
-        apiGet<ReleasePackagesResponse>('/api/server/upgrade/packages'),
-      ])
-      const plan = planRes.status === 'fulfilled' ? planRes.value : null
-      const status = statusRes.status === 'fulfilled' ? statusRes.value : null
-      const gens = genRes.status === 'fulfilled' ? genRes.value : null
-      const pkgs = pkgRes.status === 'fulfilled' ? pkgRes.value : null
-
-      setHostProbeUnavailable(
-        planRes.status === 'rejected' || statusRes.status === 'rejected' || pkgRes.status === 'rejected',
-      )
-
-      const normalized = normalizeUpdatePreferences(prefsRes)
-      setPrefs(prefsRes)
-      setUpgradePlan(plan)
-      setUpgradeStatus(status)
-      setGenerations(gens)
-      setPackagesInfo(pkgs)
-
-      setTier(normalized.tier)
-      setUpdatesMode(normalized.updates)
-      setSecurityPatches(normalized.securityPatches)
-      setMajorDelayDays(String(normalized.majorDelayDays))
-      setTargetVersion(plan?.targetVersion ?? '')
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleSavePrefs = async () => {
     if (!prefs) return
@@ -194,20 +195,16 @@ export default function UpgradePage(props: WorkspacePageProps) {
     }
     setSavingPrefs(true)
     try {
-      const normalizedCurrent = normalizeUpdatePreferences(prefs)
-      const res = await apiPut<UpdatePreferencesResponse>('/api/server/update-preferences', {
+      const editedRevision = prefsForm.values.revision
+      await apiPut<UpdatePreferencesResponse>('/api/server/update-preferences', {
         tier,
         updates: updatesMode,
         securityPatches,
         majorDelayDays: delay,
-        ...(normalizedCurrent.revision ? { expectedRevision: normalizedCurrent.revision } : {}),
+        ...(editedRevision ? { expectedRevision: editedRevision } : {}),
       })
-      const saved = normalizeUpdatePreferences(res)
-      setPrefs(res)
-      setTier(saved.tier)
-      setUpdatesMode(saved.updates)
-      setSecurityPatches(saved.securityPatches)
-      setMajorDelayDays(String(saved.majorDelayDays))
+      prefsForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Update preferences saved', 'تم حفظ تفضيلات التحديث'),
@@ -508,6 +505,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                       )}
                     />
                     <CardBody className="ds-form">
+                      <LiveFormNotice form={prefsForm} />
                       <Field label={bi(locale, 'Release tier', 'قناة الإصدار')}>
                         {({ id }) => (
                           <Select
@@ -596,6 +594,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                       }
                     />
                     <CardBody className="ds-form">
+                      <LiveFormNotice form={targetForm} />
                       <Field label={bi(locale, 'Target version', 'الإصدار المستهدف')}>
                         {({ id }) => (
                           <Input

@@ -3,10 +3,11 @@
 Owner decisions 2026-11-06 items 11 and 13 and 2026-11-07 items 5 and 10: same outcome as cPanel/WHM, adapted to desired
 state in files, the 1 vCPU / 1 GB budget and two isolated UI themes.
 
-**Demo mode.** `extended/panel/demo-mode.json` lists account ids. `assertRequestAuthorized` refuses every non-read API
-request of a principal of a listed account with `demo_mode_readonly`, so the pages, API tokens and the command-line API
-share one gate. A list that cannot be verified refuses instead of admitting, because showcase credentials are often
-public. Mail, FTP and SSH do not pass through the API, so the page tells root to give a showcase account none of them.
+**Demo mode.** `extended/panel/demo-mode.json` lists account ids. `AppState::authenticate_headers` refuses every
+non-read API request of a principal of a listed account with `demo_mode_readonly`, so the pages, API tokens and the
+command-line API share one gate. A request reads when its route policy says so, or else by its method; the file manager
+decides from its operation, and the web terminal counts as a change. A list that cannot be verified refuses instead of
+admitting, because showcase credentials are often public. Mail, FTP and SSH do not pass through the API, so the page tells root to give a showcase account none of them.
 
 **Hooks.** Only root-owned files in `/usr/local/libexec/xpanel/hooks` register, and their SHA-256 is pinned. Each run
 re-checks ownership, mode and digest, runs as `nobody` through `setpriv --no-new-privs` with an argv array, gets a timeout
@@ -29,11 +30,15 @@ existing xPanel tool id, or `plugin:<key>` for a key the package adds, as cPanel
 Manager lists it while the plugin is installed. The prefix keeps it apart from every catalog key. A name that exists needs `overwrite=true`;
 an item id held by another plugin always conflicts, so an install never changes a plugin it does not name.
 
-**Theme packages** carry only colors and corner radii over a built-in theme, with light and dark token sets and a
+**Theme packages** carry only colors and corner radii over the default built-in theme, with light and dark token sets and a
 4.5:1 contrast check. They contain no CSS, markup or files, so nothing can leak between themes or move a control. The
 cPanel rule about required password-change templates has no meaning here; the equivalent is `missing_required_token`.
-Preview opens one page with `?previewTheme=<id>`: only root gets it, only for a registered theme, under a banner that
-says so. Nothing is saved, and the next page uses root's own theme.
+Every signed-in principal chooses its interface theme in `PUT /api/auth/ui-preferences`; the answer names the
+package's stylesheet, `GET /api/auth/ui-themes/<id>/tokens.css`, which the interface links and marks the document with
+`data-ui-theme="<id>"`. Every rule of that stylesheet requires the attribute, so the built-in theme loads nothing and
+its output never changes. A deleted or altered package falls back to the built-in theme and the preference reads
+`invalid`. The release ships two built-in themes, `default` and `tools-grid` (a different layout, see
+`docs/TOOLS-GRID-THEME.md`); packages build on `default` only, and one preference holds whichever the principal chose.
 
 **Signed catalog.** The trust anchors are the release signing keys in `/etc/xpanel/release-keys.json`. The agent verifies
 a stored catalog on every read and before every install, and keeps the highest accepted sequence, so an older catalog is

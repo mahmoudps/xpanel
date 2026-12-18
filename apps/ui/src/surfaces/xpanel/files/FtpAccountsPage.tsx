@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Unplug } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -9,6 +9,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -19,6 +20,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   CopyValueButton,
@@ -103,18 +105,49 @@ interface FtpMonthlyReport {
 const LOCAL_PART_RE = /^[a-z0-9][a-z0-9._+-]{0,63}$/
 const DIR_RE = /^[^\s/][^\s]{0,239}$/
 
+function anonymousFormValues(view: AnonymousFtpView) {
+  return { enabled: view.enabled, uploads: view.uploads, welcome: view.welcome ?? '', revision: view.revision }
+}
+
 export function FtpAccountsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState('accounts')
+  // The sessions and anonymous FTP tabs load the first time they are opened.
+  const [sessionsOpened, setSessionsOpened] = useState(false)
+  const [anonymousOpened, setAnonymousOpened] = useState(false)
+  const selectTab = (next: string) => {
+    setTab(next)
+    if (next === 'sessions') setSessionsOpened(true)
+    if (next === 'anonymous') setAnonymousOpened(true)
+  }
 
   // Accounts state
-  const [users, setUsers] = useState<readonly ServiceUserRow[]>([])
-  const [domains, setDomains] = useState<readonly DomainItem[]>([])
-  const [primaryDomain, setPrimaryDomain] = useState('')
-  const [loadingAccounts, setLoadingAccounts] = useState(true)
-  const [accountsError, setAccountsError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const {
+    data: accountsData,
+    loading: loadingAccounts,
+    error: accountsLoadError,
+    reload: loadAccounts,
+  } = useLiveResource(async (signal) => {
+    const [suRes, domRes, home] = await Promise.all([
+      apiGet<{ serviceUsers: ServiceUserRow[] }>('/api/service-users', { signal }),
+      apiGet<{ domains: DomainItem[] }>('/api/domains', { signal }),
+      apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal }).catch(() => null),
+    ])
+    return {
+      users: suRes.serviceUsers.filter(u => u.services.ftp),
+      domains: domRes.domains,
+      primaryDomain: home?.account?.primaryDomain || (domRes.domains[0]?.name ?? ''),
+    }
+  }, { topics: ['state', 'job'] })
+  const users = useMemo<readonly ServiceUserRow[]>(() => accountsData?.users ?? [], [accountsData])
+  const domains = useMemo<readonly DomainItem[]>(() => accountsData?.domains ?? [], [accountsData])
+  const primaryDomain = accountsData?.primaryDomain ?? ''
+  const accountsError = useMemo(
+    () => (accountsLoadError ? formatApiError(accountsLoadError, locale) : null),
+    [accountsLoadError, locale],
+  )
 
   // Create / Edit Drawer
   const [formOpen, setFormOpen] = useState(false)
@@ -135,93 +168,50 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   const [deleteTarget, setDeleteTarget] = useState<ServiceUserRow | null>(null)
 
   // Active Sessions state
-  const [sessionsView, setSessionsView] = useState<FtpSessionsView | null>(null)
-  const [loadingSessions, setLoadingSessions] = useState(false)
-  const [sessionsError, setSessionsError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const {
+    data: sessionsView,
+    loading: loadingSessions,
+    error: sessionsLoadError,
+    reload: loadSessions,
+  } = useLiveResource(async (signal) => {
+    if (!sessionsOpened) return null
+    return apiGet<FtpSessionsView>('/api/account/ftp/sessions', { signal })
+  }, { topics: ['state', 'job'], deps: [sessionsOpened] })
+  const sessionsError = useMemo(
+    () => (sessionsLoadError ? formatApiError(sessionsLoadError, locale) : null),
+    [sessionsLoadError, locale],
+  )
   const [disconnectTarget, setDisconnectTarget] = useState<number | 'all' | null>(null)
 
   // Anonymous FTP & Monthly Report
-  const [anonView, setAnonView] = useState<AnonymousFtpView | null>(null)
-  const [anonEnabled, setAnonEnabled] = useState(false)
-  const [anonUploads, setAnonUploads] = useState(false)
-  const [anonWelcome, setAnonWelcome] = useState('')
+  const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [appliedMonth, setAppliedMonth] = useState(reportMonth)
+  const {
+    data: anonymousData,
+    loading: loadingReport,
+    reload: reloadAnonymousAndReport,
+  } = useLiveResource(async (signal) => {
+    if (!anonymousOpened) return null
+    const [anon, rep] = await Promise.all([
+      apiGet<AnonymousFtpView>('/api/account/ftp/anonymous', { signal }).catch(() => null),
+      apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(appliedMonth)}`, { signal }).catch(() => null),
+    ])
+    return { anon, report: rep }
+  }, { topics: ['state', 'job'], deps: [anonymousOpened, appliedMonth] })
+  const loadAnonymousAndReport = async (month: string) => {
+    setAppliedMonth(month)
+    await reloadAnonymousAndReport()
+  }
+  const anonView = anonymousData?.anon ?? null
+  const report = anonymousData?.report ?? null
+  const savedAnonymous = useMemo(() => (anonView ? anonymousFormValues(anonView) : null), [anonView])
+  const anonForm = useLiveForm(savedAnonymous, { enabled: false, uploads: false, welcome: '', revision: '' })
+  const { enabled: anonEnabled, uploads: anonUploads, welcome: anonWelcome } = anonForm.values
+  const setAnonEnabled = (value: boolean) => anonForm.set('enabled', value)
+  const setAnonUploads = (value: boolean) => anonForm.set('uploads', value)
+  const setAnonWelcome = (value: string) => anonForm.set('welcome', value)
   const [anonBusy, setAnonBusy] = useState(false)
   const [anonError, setAnonError] = useState<string | null>(null)
-  const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7))
-  const [report, setReport] = useState<FtpMonthlyReport | null>(null)
-  const [loadingReport, setLoadingReport] = useState(false)
-
-  const loadAccounts = useCallback(async () => {
-    setLoadingAccounts(true)
-    setAccountsError(null)
-    try {
-      const [suRes, domRes] = await Promise.all([
-        apiGet<{ serviceUsers: ServiceUserRow[] }>('/api/service-users'),
-        apiGet<{ domains: DomainItem[] }>('/api/domains'),
-      ])
-      setUsers(suRes.serviceUsers.filter(u => u.services.ftp))
-      setDomains(domRes.domains)
-      if (domRes.domains[0]?.name) {
-        setPrimaryDomain(prev => prev || domRes.domains[0]!.name)
-        setDomainName(prev => prev || domRes.domains[0]!.name)
-      }
-      void apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true })
-        .then((home) => {
-          if (home.account?.primaryDomain) setPrimaryDomain(home.account.primaryDomain)
-        })
-        .catch(() => {})
-    } catch (err) {
-      setAccountsError(formatApiError(err, locale))
-    } finally {
-      setLoadingAccounts(false)
-    }
-  }, [locale])
-
-  const loadSessions = useCallback(async () => {
-    setLoadingSessions(true)
-    setSessionsError(null)
-    try {
-      const res = await apiGet<FtpSessionsView>('/api/account/ftp/sessions')
-      setSessionsView(res)
-    } catch (err) {
-      setSessionsError(formatApiError(err, locale))
-    } finally {
-      setLoadingSessions(false)
-    }
-  }, [locale])
-
-  const loadAnonymousAndReport = useCallback(async (month: string) => {
-    setLoadingReport(true)
-    setAnonError(null)
-    try {
-      const [anon, rep] = await Promise.all([
-        apiGet<AnonymousFtpView>('/api/account/ftp/anonymous').catch(() => null),
-        apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(month)}`).catch(() => null),
-      ])
-      if (anon) {
-        setAnonView(anon)
-        setAnonEnabled(anon.enabled)
-        setAnonUploads(anon.uploads)
-        setAnonWelcome(anon.welcome ?? '')
-      }
-      setReport(rep)
-    } finally {
-      setLoadingReport(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadAccounts()
-  }, [loadAccounts])
-
-  useEffect(() => {
-    if (tab === 'sessions' && !sessionsView && !loadingSessions) {
-      void loadSessions()
-    }
-    if (tab === 'anonymous' && !anonView && !loadingReport) {
-      void loadAnonymousAndReport(reportMonth)
-    }
-  }, [tab, sessionsView, loadingSessions, loadSessions, anonView, loadingReport, loadAnonymousAndReport, reportMonth])
 
   const openCreateDrawer = useCallback(() => {
     setEditingUser(null)
@@ -363,12 +353,11 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         enabled: anonEnabled,
         uploads: anonEnabled && anonUploads,
         welcome: anonWelcome,
-        expectedRevision: anonView.revision,
+        expectedRevision: anonForm.values.revision,
       })
-      setAnonView(updated)
-      setAnonEnabled(updated.enabled)
-      setAnonUploads(updated.uploads)
-      setAnonWelcome(updated.welcome ?? '')
+      anonForm.markSaved()
+      anonForm.setValues(anonymousFormValues(updated))
+      await reloadAnonymousAndReport()
       pushToast({ title: bi(locale, 'Anonymous FTP updated', 'تم تحديث FTP المجهول'), tone: 'ok' })
     } catch (err) {
       setAnonError(formatApiError(err, locale).message)
@@ -546,7 +535,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
 
       <Tabs
         value={tab}
-        onValueChange={setTab}
+        onValueChange={selectTab}
         items={[
           {
             value: 'accounts',
@@ -647,6 +636,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                     }
                   />
                   <CardBody className="space-y-4">
+                    <LiveFormNotice form={anonForm} />
                     {anonView ? (
                       <>
                         <Switch
@@ -693,7 +683,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                         </div>
                       </>
                     ) : (
-                      <p className="m-0 text-[13px] text-muted">
+                      <p className="text-[13px] text-muted">
                         {bi(locale, 'Anonymous FTP configuration is unavailable for this account.', 'إعدادات FTP المجهول غير متاحة لهذا الحساب.')}
                       </p>
                     )}
@@ -702,7 +692,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
 
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-end justify-between gap-4">
-                    <h2 className="m-0 text-[20px] leading-[26px] font-semibold text-text">
+                    <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                       {bi(locale, 'Monthly FTP transfer summary', 'ملخص نقل FTP الشهري')}
                     </h2>
                     <div className="flex items-end gap-2">

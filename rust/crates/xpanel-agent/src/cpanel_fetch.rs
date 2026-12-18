@@ -1,0 +1,656 @@
+//! Fetching a cPanel account over SSH: the source runs its own `pkgacct` and this server copies
+//! the archive into the cPanel import folder, where it is read exactly like an uploaded archive.
+//!
+//! The connection uses the dedicated transfer key (`/root/.ssh/xpanel_transfer_ed25519`, created
+//! on first use; root adds its public half to the source) and a host key root confirmed: the
+//! scan shows the source's fingerprints, the fetch accepts only the pinned one. The pinned key
+//! lives in a 0600 known-hosts file that is removed after the fetch. No secret is ever passed as
+//! an argument, and remote output is parsed, never handed to a shell.
+
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt as _;
+use tokio::process::Command;
+use xpanel_core::{ErrorCode, Result};
+
+use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES};
+use crate::error::xpanel_err;
+use crate::executor::{HostAction, LinuxHostExecutor};
+
+pub const TRANSFER_SSH_KEY: &str = "/root/.ssh/xpanel_transfer_ed25519";
+const SSH: &str = "/usr/bin/ssh";
+const KEYSCAN: &str = "/usr/bin/ssh-keyscan";
+const KEYGEN: &str = "/usr/bin/ssh-keygen";
+const PKGACCT: &str = "/usr/local/cpanel/scripts/pkgacct";
+/// pkgacct of a large account and its copy may take long; each SSH command has this bound.
+const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+const KEYSCAN_TIMEOUT_MS: u64 = 30_000;
+/// Host keys a scan may report; more means the answer is not an SSH server's.
+const MAX_HOST_KEYS: usize = 16;
+
+/// Where the source is reached: validated host, port and cPanel user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKey {
+    pub key_type: String,
+    pub fingerprint: String,
+    /// The scanned `host type base64` line, kept for the pinned known-hosts file.
+    pub line: String,
+}
+
+fn invalid(message: &str) -> xpanel_core::XpanelError {
+    xpanel_err(ErrorCode::Validation, message)
+}
+
+/// A DNS name or an IPv4 address, as the source host of a fetch.
+pub fn is_source_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            (1..=63).contains(&l.len())
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
+        && labels
+            .last()
+            .is_some_and(|t| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// `SHA256:` and 43 base64 characters, as `ssh-keygen -l -E sha256` prints it.
+pub fn is_host_key_fingerprint(value: &str) -> bool {
+    value.strip_prefix("SHA256:").is_some_and(|rest| {
+        let rest = rest.strip_suffix('=').unwrap_or(rest);
+        rest.len() == 43
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    })
+}
+
+/// A cPanel user name as pkgacct takes it.
+pub fn is_cpanel_user(value: &str) -> bool {
+    let b = value.as_bytes();
+    (1..=16).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+pub fn parse_source(body: &Value) -> Result<Source> {
+    let host = body["host"]
+        .as_str()
+        .filter(|h| is_source_host(h))
+        .ok_or_else(|| invalid("the source host must be a DNS name or an IPv4 address"))?;
+    let port = body["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p > 0)
+        .ok_or_else(|| invalid("the SSH port must be 1 to 65535"))?;
+    Ok(Source {
+        host: host.to_ascii_lowercase(),
+        port,
+    })
+}
+
+/// The keys of `ssh-keyscan` output, each with its SHA-256 fingerprint.
+/// The keys in `ssh-keyscan` output. Each known-hosts line is rebuilt from the parsed key and the
+/// host this server asked for, so nothing the source sent is written as is.
+pub fn parse_keyscan(source: &Source, stdout: &str) -> Vec<HostKey> {
+    let pattern = if source.port == 22 {
+        source.host.clone()
+    } else {
+        format!("[{}]:{}", source.host, source.port)
+    };
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (_, key) = l.split_once(' ')?;
+            let parsed = crate::root_ssh_keys::parse_public_key(key).ok()?;
+            let blob = parsed.canonical_line.split(' ').nth(1)?;
+            Some(HostKey {
+                line: format!("{pattern} {} {blob}", parsed.key_type),
+                key_type: parsed.key_type,
+                fingerprint: parsed.fingerprint,
+            })
+        })
+        .take(MAX_HOST_KEYS)
+        .collect()
+}
+
+pub fn keyscan_argv(source: &Source) -> Vec<String> {
+    [
+        KEYSCAN,
+        "-T",
+        "10",
+        "-p",
+        &source.port.to_string(),
+        "-t",
+        "ed25519,ecdsa,rsa",
+        "--",
+        &source.host,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// `ssh` with the transfer key and only the pinned host key; `remote` is a fixed command of
+/// validated words, so the remote shell that joins them sees nothing it could expand.
+pub fn ssh_argv(source: &Source, known_hosts: &Path, remote: &[&str]) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        SSH,
+        "-F",
+        "/dev/null",
+        "-i",
+        TRANSFER_SSH_KEY,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+        "-o",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    argv.push(format!("UserKnownHostsFile={}", known_hosts.display()));
+    argv.extend(["-o", "ConnectTimeout=20", "-p"].map(str::to_owned));
+    argv.push(source.port.to_string());
+    argv.push("--".to_owned());
+    argv.push(format!("root@{}", source.host));
+    argv.extend(remote.iter().map(|s| (*s).to_owned()));
+    argv
+}
+
+/// The first word of `sha256sum` output when it is a digest.
+pub fn parse_remote_digest(stdout: &str) -> Option<String> {
+    let first = stdout.split_whitespace().next()?;
+    (first.len() == 64
+        && first
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| first.to_owned())
+}
+
+/// The scanned host keys, for root to compare with the source before confirming one.
+pub async fn host_keys(body: &Value) -> Result<Value> {
+    let source = parse_source(body)?;
+    let keys = scan(&source).await?;
+    Ok(json!({
+        "host": source.host,
+        "port": source.port,
+        "hostKeys": keys.iter().map(|k| json!({ "type": k.key_type, "fingerprint": k.fingerprint })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn scan(source: &Source) -> Result<Vec<HostKey>> {
+    let out = LinuxHostExecutor::with_limits(KEYSCAN_TIMEOUT_MS, 256 * 1024)
+        .run_command(&keyscan_argv(source))
+        .await?;
+    let keys = parse_keyscan(source, &out.stdout);
+    if keys.is_empty() {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the source did not present an SSH host key; check the host and port",
+        ));
+    }
+    Ok(keys)
+}
+
+/// The transfer public key and its fingerprint; the key pair is created on first use and the
+/// private half never leaves this server.
+pub async fn transfer_key(executor: &LinuxHostExecutor) -> Result<Value> {
+    if !Path::new(TRANSFER_SSH_KEY).exists() {
+        executor
+            .run_action(&HostAction::EnsureDir {
+                path: "/root/.ssh".to_owned(),
+                mode: 0o700,
+                owner: "root".to_owned(),
+                group: "root".to_owned(),
+            })
+            .await?;
+        let made = executor
+            .run_command(
+                &[
+                    KEYGEN,
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    "xpanel-transfer",
+                    "-f",
+                    TRANSFER_SSH_KEY,
+                ]
+                .map(str::to_owned),
+            )
+            .await?;
+        if !made.ok {
+            return Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the transfer key could not be created",
+            ));
+        }
+    }
+    let public = executor
+        .read_file(&format!("{TRANSFER_SSH_KEY}.pub"))
+        .await?
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the transfer public key is missing",
+            )
+        })?;
+    let key = crate::root_ssh_keys::parse_public_key(public.trim())?;
+    Ok(json!({ "publicKey": key.canonical_line, "fingerprint": key.fingerprint }))
+}
+
+/// Removes a file when dropped, so a temporary known-hosts file never outlives the fetch.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn io_err(e: std::io::Error) -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::ServiceUnavailable,
+        format!("the archive could not be stored: {e}"),
+    )
+}
+
+/// Copies at most `expected` bytes from `reader` into a new 0640 file; more bytes than the
+/// source reported, or a different digest, fail and remove the file.
+pub async fn store_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    target: &Path,
+    expected: u64,
+    digest: &str,
+) -> Result<u64> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(target)
+        .map_err(io_err)?;
+    let guard = Removed(target.to_path_buf());
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(io_err)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > expected {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the source sent more bytes than its archive holds",
+            ));
+        }
+        hash.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(io_err)?;
+    }
+    file.sync_all().map_err(io_err)?;
+    if total != expected || crate::crypto_util::hex_encode(&hash.finalize()) != digest {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the copied cPanel archive does not match the source digest",
+        ));
+    }
+    std::mem::forget(guard);
+    Ok(total)
+}
+
+fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
+    let detail: String = stderr
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(300)
+        .collect();
+    xpanel_err(
+        ErrorCode::PreconditionFailed,
+        format!("{step} failed on the source: {}", detail.trim()),
+    )
+}
+
+/// Runs pkgacct for `cpanelUser` on the source over the pinned connection and stores its
+/// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`.
+pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
+    if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
+        return Err(invalid("invalid archive reference"));
+    }
+    let source = parse_source(body)?;
+    let user = body["cpanelUser"]
+        .as_str()
+        .filter(|u| is_cpanel_user(u))
+        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
+    let pinned = body["hostKeyFingerprint"]
+        .as_str()
+        .filter(|f| is_host_key_fingerprint(f))
+        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+    if !Path::new(TRANSFER_SSH_KEY).exists() {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the transfer key does not exist yet; open the transfer key, add it to the source and try again",
+        ));
+    }
+    let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
+    let keys = scan(&source).await?;
+    let lines: Vec<&str> = keys
+        .iter()
+        .filter(|k| k.fingerprint == pinned)
+        .map(|k| k.line.as_str())
+        .collect();
+    if lines.is_empty() {
+        return Err(xpanel_err(
+            ErrorCode::Forbidden,
+            "the source SSH host key does not match the confirmed fingerprint",
+        ));
+    }
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: IMPORT_STAGING_DIR.to_owned(),
+            mode: 0o711,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    let known_hosts = PathBuf::from(IMPORT_STAGING_DIR).join(format!("{id}.known_hosts"));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&known_hosts)
+        .map_err(io_err)?;
+    let _known = Removed(known_hosts.clone());
+    f.write_all(format!("{}\n", lines.join("\n")).as_bytes())
+        .map_err(io_err)?;
+    drop(f);
+
+    let remote_dir = format!("/root/xpanel-transfer-{id}");
+    let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
+    let target_dir = state_root.join("server/transfers/cpanel");
+    let outcome = copy_archive(
+        &executor,
+        &source,
+        &known_hosts,
+        user,
+        &remote_dir,
+        &remote_file,
+        &target_dir,
+        id,
+    )
+    .await;
+    let _ = executor
+        .run_command(&ssh_argv(
+            &source,
+            &known_hosts,
+            &["/usr/bin/rm", "-rf", "--", &remote_dir],
+        ))
+        .await;
+    let (bytes, sha256) = outcome?;
+    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256 }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn copy_archive(
+    executor: &LinuxHostExecutor,
+    source: &Source,
+    known_hosts: &Path,
+    user: &str,
+    remote_dir: &str,
+    remote_file: &str,
+    target_dir: &Path,
+    id: &str,
+) -> Result<(u64, String)> {
+    let run = |remote: Vec<&str>, step: &'static str| {
+        let argv = ssh_argv(source, known_hosts, &remote);
+        async move {
+            let out = executor.run_command(&argv).await?;
+            if out.ok {
+                Ok(out.stdout)
+            } else {
+                Err(fetch_failed(step, &out.stderr))
+            }
+        }
+    };
+    run(
+        vec!["/usr/bin/mkdir", "-m", "0700", "--", remote_dir],
+        "preparing the export folder",
+    )
+    .await?;
+    run(
+        vec![PKGACCT, "--skipbwdata", user, remote_dir],
+        "cPanel pkgacct",
+    )
+    .await?;
+    let size = run(
+        vec!["/usr/bin/stat", "-c", "%s", "--", remote_file],
+        "reading the archive size",
+    )
+    .await?;
+    let bytes: u64 = size
+        .trim()
+        .parse()
+        .map_err(|_| fetch_failed("reading the archive size", "unexpected answer"))?;
+    if bytes == 0 || bytes > MAX_TOTAL_BYTES {
+        return Err(xpanel_err(
+            ErrorCode::LimitExceeded,
+            format!("the cPanel archive must be 1 to {MAX_TOTAL_BYTES} bytes"),
+        ));
+    }
+    let digest = parse_remote_digest(
+        &run(
+            vec!["/usr/bin/sha256sum", "--", remote_file],
+            "digesting the archive",
+        )
+        .await?,
+    )
+    .ok_or_else(|| fetch_failed("digesting the archive", "unexpected answer"))?;
+
+    let part = target_dir.join(format!("{id}.part"));
+    let argv = ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]);
+    LinuxHostExecutor::validate_argv(&argv)?;
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "ssh has no output"))?;
+    let copied = tokio::time::timeout(STEP_TIMEOUT, async {
+        let stored = store_stream(stdout, &part, bytes, &digest).await;
+        let status = child.wait().await;
+        (stored, status)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "copying the cPanel archive did not finish in time",
+        )
+    })?;
+    let stored = copied.0?;
+    if !copied.1.is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_file(&part);
+        return Err(fetch_failed("copying the archive", ""));
+    }
+    std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
+    Ok((stored, digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ED: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo";
+    const ED_FP: &str = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+
+    #[test]
+    fn keyscan_output_yields_each_key_with_its_fingerprint() {
+        let out = format!(
+            "# cp.example.com:2222 SSH-2.0-OpenSSH_9.6\n[cp.example.com]:2222 {ED}\n\n[cp.example.com]:2222 not-a-key AAAA\n"
+        );
+        let source = Source {
+            host: "cp.example.com".to_owned(),
+            port: 2222,
+        };
+        let keys = parse_keyscan(&source, &out);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].key_type, "ssh-ed25519");
+        assert_eq!(keys[0].fingerprint, ED_FP);
+        assert_eq!(keys[0].line, format!("[cp.example.com]:2222 {ED}"));
+        assert!(parse_keyscan(&source, "garbage\n# only a comment\n").is_empty());
+    }
+
+    #[test]
+    fn source_fields_are_checked_before_anything_runs() {
+        let ok = json!({ "host": "CP.Example.com", "port": 22 });
+        assert_eq!(
+            parse_source(&ok).unwrap(),
+            Source {
+                host: "cp.example.com".into(),
+                port: 22
+            }
+        );
+        assert!(parse_source(&json!({ "host": "203.0.113.7", "port": 2222 })).is_ok());
+        for bad in [
+            json!({ "host": "-oProxyCommand=x", "port": 22 }),
+            json!({ "host": "a b.example.com", "port": 22 }),
+            json!({ "host": "localhost", "port": 22 }),
+            json!({ "host": "cp.example.com", "port": 0 }),
+            json!({ "host": "cp.example.com", "port": 70000 }),
+        ] {
+            assert!(parse_source(&bad).is_err(), "{bad}");
+        }
+        assert!(is_host_key_fingerprint(ED_FP));
+        assert!(!is_host_key_fingerprint("SHA256:short"));
+        assert!(!is_host_key_fingerprint("MD5:aa:bb"));
+        assert!(is_cpanel_user("bob2"));
+        assert!(!is_cpanel_user("Bob"));
+        assert!(!is_cpanel_user("bob;rm"));
+    }
+
+    #[test]
+    fn ssh_uses_the_transfer_key_and_only_the_pinned_host_key() {
+        let source = Source {
+            host: "cp.example.com".into(),
+            port: 2222,
+        };
+        let argv = ssh_argv(
+            &source,
+            Path::new("/var/lib/xpanel-import-staging/x.known_hosts"),
+            &[
+                "/usr/bin/sha256sum",
+                "--",
+                "/root/xpanel-transfer-x/cpmove-bob.tar.gz",
+            ],
+        );
+        let joined = argv.join(" ");
+        assert_eq!(argv[0], "/usr/bin/ssh");
+        for part in [
+            "-i /root/.ssh/xpanel_transfer_ed25519",
+            "-o BatchMode=yes",
+            "-o StrictHostKeyChecking=yes",
+            "-o UserKnownHostsFile=/var/lib/xpanel-import-staging/x.known_hosts",
+            "-o GlobalKnownHostsFile=/dev/null",
+            "-p 2222 -- root@cp.example.com /usr/bin/sha256sum -- /root/xpanel-transfer-x/cpmove-bob.tar.gz",
+        ] {
+            assert!(joined.contains(part), "{joined}");
+        }
+        assert!(LinuxHostExecutor::validate_argv(&argv).is_ok());
+        assert_eq!(
+            keyscan_argv(&source).join(" "),
+            "/usr/bin/ssh-keyscan -T 10 -p 2222 -t ed25519,ecdsa,rsa -- cp.example.com"
+        );
+    }
+
+    #[test]
+    fn remote_digest_is_taken_only_when_it_is_one() {
+        let d = "a".repeat(64);
+        assert_eq!(
+            parse_remote_digest(&format!("{d}  /root/x/cpmove-bob.tar.gz\n")),
+            Some(d)
+        );
+        assert_eq!(parse_remote_digest("sha256sum: no such file\n"), None);
+        assert_eq!(parse_remote_digest(&"A".repeat(64)), None);
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_kept_only_with_the_announced_size_and_digest() {
+        let dir = std::env::temp_dir().join(format!("xpanel-fetch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = b"cpmove archive bytes".to_vec();
+        let digest = crate::crypto_util::sha256_hex(&data);
+        let good = dir.join("good.part");
+        assert_eq!(
+            store_stream(&data[..], &good, data.len() as u64, &digest)
+                .await
+                .unwrap(),
+            data.len() as u64
+        );
+        assert_eq!(std::fs::read(&good).unwrap(), data);
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&good).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        // More bytes than announced, a different digest, or an existing file: nothing is kept.
+        let long = dir.join("long.part");
+        assert!(store_stream(&data[..], &long, 4, &digest).await.is_err());
+        assert!(!long.exists());
+        let wrong = dir.join("wrong.part");
+        assert!(
+            store_stream(&data[..], &wrong, data.len() as u64, &"0".repeat(64))
+                .await
+                .is_err()
+        );
+        assert!(!wrong.exists());
+        assert!(
+            store_stream(&data[..], &good, data.len() as u64, &digest)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&good).unwrap(), data);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

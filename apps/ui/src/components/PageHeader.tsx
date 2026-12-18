@@ -12,7 +12,7 @@ export interface BreadcrumbItem {
 
 export interface PageHeaderProps {
   readonly title: string
-  readonly subtitle?: string
+  readonly subtitle?: ReactNode
   readonly breadcrumbs: readonly BreadcrumbItem[]
   readonly statusPill?: ReactNode
   readonly primaryAction?: {
@@ -38,7 +38,8 @@ export function PageHeader({
 
   return (
     <div className={`ds-page-head ${className}`.trim()}>
-      <div className="min-w-0 flex-1">
+      {/* A 20rem basis wraps the actions onto their own row on narrow screens. */}
+      <div className="min-w-0 grow basis-80">
         {breadcrumbs.length > 0 && (
           <nav aria-label={t('shell.breadcrumb')}>
             <ol className="ds-page-head__breadcrumbs">
@@ -65,7 +66,7 @@ export function PageHeader({
           <h1 className="ds-page-head__title">{title}</h1>
           {statusPill}
         </div>
-        {subtitle && <p className="mt-1 mb-0 text-[13px] leading-[20px] text-muted">{subtitle}</p>}
+        {subtitle && <p className="mt-1 text-[13px] leading-[20px] text-muted">{subtitle}</p>}
       </div>
 
       {(primaryAction || secondaryActions.length > 0) && (

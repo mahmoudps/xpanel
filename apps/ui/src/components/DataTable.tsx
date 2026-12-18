@@ -171,7 +171,7 @@ export function DataTable<T>({
                 }}
                 placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
                 aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
-                className="ds-input ps-9 pe-8"
+                className="ds-input ds-input--search"
               />
               {query && (
                 <button

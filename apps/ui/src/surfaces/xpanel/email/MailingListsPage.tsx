@@ -1,5 +1,5 @@
 import { Check, KeyRound, Plus, RefreshCw, Shield, Trash2, Users, XCircle } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -17,6 +17,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApplicationBadge,
   EmailPageShell,
@@ -84,17 +85,37 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [lists, setLists] = useState<MailingListRecord[]>([])
-  const [domains, setDomains] = useState<DomainItem[]>([])
-  const [deliveryMap, setDeliveryMap] = useState<Record<string, ListDeliveryRow>>({})
-  const [compositeRevision, setCompositeRevision] = useState<string>('')
+  const { data, loading, error: loadError, reload: loadLists } = useLiveResource(async (signal) => {
+    const [mlRes, domRes, toolsRes] = await Promise.all([
+      apiGet<{ mailingLists?: MailingListRecord[] }>('/api/mail/mailing-lists', { signal }),
+      apiGet<unknown>('/api/domains', { signal }),
+      apiGet<{ lists?: ListDeliveryRow[]; compositeRevision?: string }>('/api/account/mailx/mail-tools/lists', { signal }).catch(() => null),
+    ])
+    const deliveryMap: Record<string, ListDeliveryRow> = {}
+    for (const item of toolsRes?.lists ?? []) {
+      deliveryMap[item.address.toLowerCase()] = item
+    }
+    return {
+      lists: Array.isArray(mlRes.mailingLists) ? mlRes.mailingLists : [],
+      domains: extractDomainList(domRes),
+      deliveryMap,
+      compositeRevision: typeof toolsRes?.compositeRevision === 'string' ? toolsRes.compositeRevision : '',
+    }
+  }, { topics: ['state', 'job'] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const lists = useMemo<MailingListRecord[]>(() => data?.lists ?? [], [data])
+  const domains = useMemo<DomainItem[]>(() => data?.domains ?? [], [data])
+  const deliveryMap = useMemo<Record<string, ListDeliveryRow>>(() => data?.deliveryMap ?? {}, [data])
+  const compositeRevision = data?.compositeRevision ?? ''
 
   // Create drawer
   const [createOpen, setCreateOpen] = useState(false)
   const [createName, setCreateName] = useState('')
-  const [createDomain, setCreateDomain] = useState('')
+  const [createDomainChoice, setCreateDomain] = useState('')
+  const createDomain = createDomainChoice || (domains[0]?.name ?? '')
   const [createModeration, setCreateModeration] = useState<'members' | 'open' | 'moderated'>('members')
   const [createSelfSub, setCreateSelfSub] = useState<'closed' | 'open'>('closed')
   const [createArchive, setCreateArchive] = useState(true)
@@ -125,42 +146,6 @@ export function MailingListsPage(props: WorkspacePageProps) {
 
   // Delete dialog
   const [deleteTarget, setDeleteTarget] = useState<MailingListRecord | null>(null)
-
-  const loadLists = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [mlRes, domRes, toolsRes] = await Promise.all([
-        apiGet<{ mailingLists?: MailingListRecord[] }>('/api/mail/mailing-lists'),
-        apiGet<unknown>('/api/domains'),
-        apiGet<{ lists?: ListDeliveryRow[]; compositeRevision?: string }>('/api/account/mailx/mail-tools/lists').catch(() => null),
-      ])
-      setLists(Array.isArray(mlRes.mailingLists) ? mlRes.mailingLists : [])
-      const nextDomains = extractDomainList(domRes)
-      setDomains(nextDomains)
-      if (!createDomain && nextDomains.length > 0) {
-        setCreateDomain(nextDomains[0]!.name)
-      }
-      if (toolsRes) {
-        const map: Record<string, ListDeliveryRow> = {}
-        for (const item of toolsRes.lists ?? []) {
-          map[item.address.toLowerCase()] = item
-        }
-        setDeliveryMap(map)
-        if (typeof toolsRes.compositeRevision === 'string') {
-          setCompositeRevision(toolsRes.compositeRevision)
-        }
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [createDomain, t])
-
-  useEffect(() => {
-    void loadLists()
-  }, [loadLists])
 
   const handleCreateList = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -426,7 +411,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Create list', 'إنشاء قائمة'),
+        label: tx('Create list', 'إنشاء قائمة'),
         icon: <Plus className="size-4" />,
         disabled: domains.length === 0,
         onClick: () => {
@@ -615,11 +600,11 @@ export function MailingListsPage(props: WorkspacePageProps) {
         ) : modData ? (
           <div className="space-y-6">
             <div className="space-y-2">
-              <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+              <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                 {tx('Subscribers', 'المشتركون')} ({formatNumber(modData.members.length, locale)})
               </h3>
               {modData.members.length === 0 ? (
-                <p className="m-0 text-[13px] text-muted">{tx('No subscribers in this list.', 'لا يوجد مشتركون في هذه القائمة.')}</p>
+                <p className="text-[13px] text-muted">{tx('No subscribers in this list.', 'لا يوجد مشتركون في هذه القائمة.')}</p>
               ) : (
                 <div className="max-h-40 overflow-y-auto rounded-control border border-line bg-subtle p-2 space-y-1">
                   {modData.members.map(member => (
@@ -709,7 +694,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
 
             <div className="pt-4 border-t border-line space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                   {tx('Held moderation queue', 'قائمة الرسائل المعلّقة للإشراف')}
                 </h3>
                 <Button variant="secondary" size="sm" loading={queueLoading} onClick={() => { void loadHeldQueue() }}>
@@ -725,8 +710,8 @@ export function MailingListsPage(props: WorkspacePageProps) {
                       <div key={msg.id} className="rounded-control border border-line bg-subtle p-3 space-y-2">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="m-0 font-medium text-text truncate">{msg.subject || tx('(No subject)', '(بدون موضوع)')}</p>
-                            <p className="m-0 text-[12px] text-muted">
+                            <p className="font-medium text-text truncate">{msg.subject || tx('(No subject)', '(بدون موضوع)')}</p>
+                            <p className="text-[12px] text-muted">
                               <LtrCode>{msg.from}</LtrCode> · <LtrCode>{formatBytes(msg.size, locale)}</LtrCode> · <LtrCode>{formatDateTime(msg.at, locale)}</LtrCode>
                             </p>
                           </div>

@@ -7,8 +7,13 @@ closed in both themes.
 ## DNS cluster
 
 - **Transport.** Members are other xPanel servers, reached at a saved address on xWHM port 2087, so the cluster does not
-  depend on the DNS it serves. The client finishes the TLS handshake, compares SHA-256 of the peer's public key with the
-  saved pin, and only then creates the request on that socket. The token is never written to an unchecked peer.
+  depend on the DNS it serves. The host agent calls a member with `curl`: the member name is the TLS server name and the
+  Host header, `resolve` sends the connection to the saved address, and `pinnedpubkey` compares SHA-256 of the presented
+  public key with the saved pin before any request byte is written. The token and the request body travel only in the curl
+  configuration on standard input, never as an argument.
+- **The member token is sealed at rest.** `extended/dns/cluster.json` keeps each outbound token sealed with the server
+  secret (AES-256-GCM, as transfer credentials are). The panel unseals the tokens a request needs and hands them to the
+  agent for that request only; no view, audit row or error carries a token or a sealed token.
 - **The pin is the public key, not the certificate.** The management certificate renews every 60 to 90 days, so a
   certificate pin would break every cluster at each renewal. `certbot` now runs with `--reuse-key`, which keeps the key
   and the pin across renewals. Rotating the key is an operator act: the member shows `pin_mismatch` until the new pin is
@@ -24,17 +29,20 @@ closed in both themes.
 - **Conflicts are refused, not merged.** An account zone or another member's copy is never overwritten, even when forced.
   A copy edited on the member, a repeated serial with different records, or an older serial can be overwritten from the
   source after a confirmation. Copies are never sent on, so zones cannot loop. A full mesh needs each pair configured.
-- **No daemon.** The agent's existing minute tick does one `stat` of the zone directory while nothing changed. A member
-  gets one heartbeat in five minutes so an outage shows without a zone change. A failing member backs off to one attempt
-  per hour, and passes are bounded to 64 commands.
+- **No daemon and no timer.** Root runs a pass from the page: push this server's zones to the members, or pull theirs
+  here, for all zones or one. A pass is bounded to 64 zone commands per member; a longer list says `pending` and the next
+  pass carries on. A member that fails as many times in a row as the failure threshold is disabled until root resets it;
+  a reset clears the failures and calls the member once, so the page shows its state at once. Zone changes are not pushed
+  on their own: nothing in the panel holds the member tokens between requests.
 - **DNSSEC.** A signed zone is withheld, with a visible state, because a member without the keys would answer unsigned
   under a published DS. If the key store cannot be read the zone is withheld too. Copying keys is not built.
 - **Same backend rule.** Every member is PowerDNS with the BIND backend, so the cPanel rule cannot be broken. Resellers
   cannot run their own cluster: the tool is root only.
 
-Exercised: the real peer handler with two state stores, and the real pinned client against a loopback TLS server. Only two
-real hosts can prove nginx ingress, the address seen through it, PowerDNS answering after commit, and an outage across a
-network.
+Exercised: the peer handler and the push and pull passes against a state store with a scripted member, the curl
+configuration, and the panel routes against a stub agent. Only two real hosts can prove curl's pin check against a real
+management certificate, nginx ingress and the address seen through it, PowerDNS answering after commit, and an outage
+across a network.
 
 ## Database server profiles
 

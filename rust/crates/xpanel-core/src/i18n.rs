@@ -5,7 +5,7 @@ use crate::display::normalize_ascii_digits;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 pub const CONTEXT_SEPARATOR: char = '\u{0004}';
 pub const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
@@ -907,10 +907,57 @@ fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
     })
 }
 
+/// The shipped backend messages as a catalog of `locale`: Arabic carries its translations, the
+/// source locale repeats each message.
+pub fn shipped_catalog(locale: Locale) -> PoCatalog {
+    let entries = embedded_ar_catalog()
+        .iter()
+        .map(|(key, ar)| {
+            let (context, id) = match key.split_once(CONTEXT_SEPARATOR) {
+                Some((ctx, id)) => (Some(ctx.to_owned()), id.to_owned()),
+                None => (None, key.clone()),
+            };
+            let translation = match locale {
+                Locale::Ar => ar.clone(),
+                Locale::En => id.clone(),
+            };
+            PoEntry {
+                context,
+                id,
+                translation,
+                comments: Vec::new(),
+            }
+        })
+        .collect();
+    let header = BTreeMap::from([
+        (
+            "Content-Type".to_owned(),
+            "text/plain; charset=UTF-8".to_owned(),
+        ),
+        ("Language".to_owned(), locale.as_str().to_owned()),
+    ]);
+    PoCatalog { header, entries }
+}
+
 pub struct Translator<'a> {
     locale: Locale,
     catalog: Option<&'a BTreeMap<String, String>>,
     owned_catalog: Option<BTreeMap<String, String>>,
+    installed: Option<Arc<BTreeMap<String, String>>>,
+}
+
+/// Catalogs an administrator uploaded, installed by the process that serves them; `translator`
+/// looks there before the shipped messages.
+static INSTALLED: RwLock<BTreeMap<&'static str, Arc<BTreeMap<String, String>>>> =
+    RwLock::new(BTreeMap::new());
+
+/// Installs (or, with `None`, removes) the uploaded catalog of `locale` in this process.
+pub fn install_catalog(locale: Locale, catalog: Option<BTreeMap<String, String>>) {
+    let mut installed = INSTALLED.write().unwrap_or_else(|e| e.into_inner());
+    match catalog {
+        Some(c) => installed.insert(locale.as_str(), Arc::new(c)),
+        None => installed.remove(locale.as_str()),
+    };
 }
 
 impl<'a> Translator<'a> {
@@ -920,11 +967,13 @@ impl<'a> Translator<'a> {
                 locale,
                 catalog: None,
                 owned_catalog: None,
+                installed: None,
             },
             Locale::Ar => Self {
                 locale,
                 catalog: Some(embedded_ar_catalog()),
                 owned_catalog: None,
+                installed: None,
             },
         }
     }
@@ -934,6 +983,7 @@ impl<'a> Translator<'a> {
             locale,
             catalog: None,
             owned_catalog: Some(catalog),
+            installed: None,
         }
     }
 
@@ -942,6 +992,9 @@ impl<'a> Translator<'a> {
     }
 
     fn lookup(&self, key: &str) -> Option<&str> {
+        if let Some(found) = self.installed.as_ref().and_then(|c| c.get(key)) {
+            return Some(found);
+        }
         if let Some(cat) = self.catalog {
             return cat.get(key).map(String::as_str);
         }
@@ -966,7 +1019,14 @@ impl<'a> Translator<'a> {
 }
 
 pub fn translator(locale: Locale) -> Translator<'static> {
-    Translator::embedded(locale)
+    Translator {
+        installed: INSTALLED
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(locale.as_str())
+            .cloned(),
+        ..Translator::embedded(locale)
+    }
 }
 
 // ---- Catalog Upload Validation --------------------------------------------------------------
@@ -1039,11 +1099,9 @@ fn entry_lines(text: &str, expected_count: usize) -> Option<Vec<usize>> {
     }
 }
 
-pub fn validate_locale_catalog(
-    locale: Locale,
-    text: &str,
-    shipped: &PoCatalog,
-) -> CatalogValidation {
+/// Checks an uploaded PO catalog for the locale `tag` (a built-in locale or a saved copy) against
+/// the shipped messages: every msgid must be known and keep its placeholders.
+pub fn validate_locale_catalog(tag: &str, text: &str, shipped: &PoCatalog) -> CatalogValidation {
     let refuse = |field: &str, code: &str, line: Option<usize>| CatalogValidation {
         entries: Vec::new(),
         problems: vec![CatalogProblem {
@@ -1056,7 +1114,7 @@ pub fn validate_locale_catalog(
         problem_count: 1,
     };
 
-    if locale == SOURCE_LOCALE {
+    if tag == SOURCE_LOCALE.as_str() {
         return refuse("catalog", "source_locale", None);
     }
     if text.len() > MAX_CATALOG_BYTES {
@@ -1087,7 +1145,7 @@ pub fn validate_locale_catalog(
             return refuse("catalog", "encoding", None);
         }
     }
-    if catalog.header.get("Language").map(String::as_str) != Some(locale.as_str()) {
+    if catalog.header.get("Language").map(String::as_str) != Some(tag) {
         return refuse("Language", "language_mismatch", None);
     }
     if catalog.entries.is_empty() {
@@ -1202,4 +1260,28 @@ pub fn isolate_client_values(
             (k.clone(), new_val)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod installed_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn an_installed_catalog_wins_over_the_shipped_messages_until_removed() {
+        let shipped = embedded_ar_catalog()
+            .iter()
+            .next()
+            .map(|(k, v)| (k.clone(), v.clone()));
+        let (key, ar) = shipped.expect("the shipped catalog has messages");
+        let msgid = "Only an installed catalog translates this test message";
+        install_catalog(
+            Locale::Ar,
+            Some(BTreeMap::from([(msgid.to_owned(), "مثبت".to_owned())])),
+        );
+        assert_eq!(translator(Locale::Ar).t(msgid), "مثبت");
+        // A message the upload does not carry keeps its shipped translation.
+        assert_eq!(translator(Locale::Ar).lookup(&key), Some(ar.as_str()));
+        install_catalog(Locale::Ar, None);
+        assert_eq!(translator(Locale::Ar).t(msgid), msgid);
+    }
 }

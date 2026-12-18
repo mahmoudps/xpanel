@@ -29,7 +29,15 @@ export function Tabs({ items, value, defaultValue, onValueChange, className = ''
       dir={dir}
       className={className}
     >
-      <RadixTabs.List className="flex flex-wrap items-center gap-1 border-b border-line mb-4">
+      <RadixTabs.List
+        className="flex flex-wrap items-center gap-1 border-b border-line mb-4"
+        onFocus={event => {
+          // The list is a tab stop only to reach the tabs: hand its focus to the active tab.
+          if (event.target === event.currentTarget) {
+            event.currentTarget.querySelector<HTMLElement>('[role="tab"][data-state="active"]')?.focus()
+          }
+        }}
+      >
         {items.map(item => (
           <RadixTabs.Trigger
             key={item.value}

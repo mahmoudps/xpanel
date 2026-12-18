@@ -140,7 +140,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/webmail/mailing-lists", get(webmail_mailing_lists))
         .route(
             "/api/webmail/mailing-lists/admin",
-            get(webmail_mailing_lists_admin).post(webmail_mailing_lists_admin),
+            post(webmail_mailing_lists_admin),
         )
         .route(
             "/api/webmail/mailing-lists/moderation",
@@ -148,9 +148,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/webmail/mailing-lists/{id}/subscription",
-            get(webmail_mailing_list_subscription)
-                .post(webmail_mailing_list_subscription)
-                .put(webmail_mailing_list_subscription),
+            put(webmail_mailing_list_subscription),
         )
         .route(
             "/api/webmail/boxtrapper",
@@ -332,6 +330,26 @@ fn parse_positive_uid(uid_raw: &str) -> Result<u64, ApiError> {
         ));
     }
     Ok(parsed)
+}
+
+/// The host state of the mailbox's routing records, read off the request thread.
+async fn routing_application(
+    state: &AppState,
+    pick: impl Fn(&xpanel_state::MailRoutingState) -> Value + Send + 'static,
+) -> Result<Value, ApiError> {
+    let store = state.store.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::mail_routing::routing_application(&store, db.as_deref(), pick)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::unchanged(
+            ErrorCode::ServiceUnavailable,
+            "the mail routing state could not be read",
+        )
+    })?
+    .map_err(ApiError::from)
 }
 
 fn validate_safe_folder_name(folder: &str) -> Result<(), ApiError> {
@@ -1214,10 +1232,10 @@ async fn webmail_drafts(
             "subject",
             "text",
             "html",
-            "inReplyTo",
-            "references",
             "identityId",
+            "expectedIdentityRevision",
             "attachments",
+            "expectedDraft",
         ],
         "webmail draft",
     )?;
@@ -1262,12 +1280,9 @@ async fn webmail_send(
             "subject",
             "text",
             "html",
-            "inReplyTo",
-            "references",
             "identityId",
+            "expectedIdentityRevision",
             "attachments",
-            "draftUid",
-            "draftFolder",
         ],
         "webmail send",
     )?;
@@ -1474,17 +1489,21 @@ async fn webmail_folders(
             "webmail folder create accepts no query parameters",
         )?;
         let map = parse_json_object(&body)?;
-        reject_unknown_keys(
-            &map,
-            &["folder", "name", "parent", "subscribe"],
-            "webmail folder create",
-        )?;
-        if let Some(name) = map
-            .get("folder")
-            .or_else(|| map.get("name"))
+        reject_unknown_keys(&map, &["name", "parent"], "webmail folder create")?;
+        let name = map
+            .get("name")
             .and_then(Value::as_str)
-        {
-            validate_safe_folder_name(name)?;
+            .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "name is required"))?;
+        validate_safe_folder_name(name)?;
+        match map.get("parent") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(parent)) => validate_safe_folder_name(parent)?,
+            Some(_) => {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "parent must be a folder name or null",
+                ));
+            }
         }
         let result = state
             .mailbox_op(
@@ -1519,15 +1538,12 @@ async fn webmail_folders_rename(
     .await?;
     ensure_no_query(uri.query(), "folder rename accepts no query parameters")?;
     let map = parse_json_object(&body)?;
-    reject_unknown_keys(
-        &map,
-        &["from", "to", "folder", "newName"],
-        "webmail folder rename",
-    )?;
-    for key in ["from", "to", "folder", "newName"] {
-        if let Some(v) = map.get(key).and_then(Value::as_str) {
-            validate_safe_folder_name(v)?;
-        }
+    reject_unknown_keys(&map, &["folder", "name"], "webmail folder rename")?;
+    for key in ["folder", "name"] {
+        let v = map.get(key).and_then(Value::as_str).ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Validation, "folder and name are required")
+        })?;
+        validate_safe_folder_name(v)?;
     }
     let result = state
         .mailbox_op(
@@ -1561,10 +1577,9 @@ async fn webmail_folders_delete(
     .await?;
     ensure_no_query(uri.query(), "folder delete accepts no query parameters")?;
     let map = parse_json_object(&body)?;
-    reject_unknown_keys(&map, &["folder", "name"], "webmail folder delete")?;
+    reject_unknown_keys(&map, &["folder", "confirm"], "webmail folder delete")?;
     let folder = map
         .get("folder")
-        .or_else(|| map.get("name"))
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "folder is required"))?;
@@ -2021,42 +2036,39 @@ async fn webmail_forwarders(
         "webmail forwarders accepts no query parameters",
     )?;
     if method == Method::GET {
-        let result = state
-            .mailbox_op(
-                Some(&caller),
-                "webmail.forwarders.read",
-                json!({
-                    "mailbox": ctx.mailbox,
-                    "accountId": ctx.account_id,
-                }),
-            )
+        let mut view = state
+            .store_read("webmail.forwarders.read", json!({ "caller": caller }))
             .await?;
-        Ok(json_response(result))
-    } else {
-        let parsed = parse_json_value(&body)?;
-        let result = state
-            .mailbox_op(
-                Some(&caller),
-                "webmail.forwarders.update",
-                json!({
-                    "mailbox": ctx.mailbox,
-                    "accountId": ctx.account_id,
-                    "body": parsed,
-                }),
-            )
-            .await?;
-        emit_mailbox_audit(
-            &state,
+        view["application"] = if view["forwarding"].is_null() {
+            Value::Null
+        } else {
+            let mailbox = ctx.mailbox.clone();
+            routing_application(&state, move |r| {
+                crate::mail_routing::mailbox_forwarding_records(r, &mailbox)
+            })
+            .await?
+        };
+        return Ok(json_response(view));
+    }
+    let parsed = parse_json_value(&body)?;
+    let result = state
+        .store_mutate(
             &caller,
-            &ctx,
             "webmail.forwarders.update",
-            &ctx.mailbox,
-            "ok",
-            None,
+            json!({ "caller": caller, "body": parsed }),
         )
         .await?;
-        Ok(json_response(result))
-    }
+    emit_mailbox_audit(
+        &state,
+        &caller,
+        &ctx,
+        "webmail.forwarders.update",
+        &ctx.mailbox,
+        "ok",
+        None,
+    )
+    .await?;
+    Ok(json_response(result))
 }
 
 async fn webmail_spam_preferences(
@@ -2079,41 +2091,29 @@ async fn webmail_spam_preferences(
     ensure_no_query(uri.query(), "spam-preferences accepts no query parameters")?;
     if method == Method::GET {
         let result = state
-            .mailbox_op(
-                Some(&caller),
-                "webmail.spam_preferences.read",
-                json!({
-                    "mailbox": ctx.mailbox,
-                    "accountId": ctx.account_id,
-                }),
-            )
+            .store_read("webmail.spam_preferences.read", json!({ "caller": caller }))
             .await?;
-        Ok(json_response(result))
-    } else {
-        let parsed = parse_json_value(&body)?;
-        let result = state
-            .mailbox_op(
-                Some(&caller),
-                "webmail.spam_preferences.update",
-                json!({
-                    "mailbox": ctx.mailbox,
-                    "accountId": ctx.account_id,
-                    "body": parsed,
-                }),
-            )
-            .await?;
-        emit_mailbox_audit(
-            &state,
+        return Ok(json_response(result));
+    }
+    let parsed = parse_json_value(&body)?;
+    let result = state
+        .store_mutate(
             &caller,
-            &ctx,
             "webmail.spam_preferences.update",
-            &ctx.mailbox,
-            "ok",
-            None,
+            json!({ "caller": caller, "body": parsed }),
         )
         .await?;
-        Ok(json_response(result))
-    }
+    emit_mailbox_audit(
+        &state,
+        &caller,
+        &ctx,
+        "webmail.spam_preferences.update",
+        &ctx.mailbox,
+        "ok",
+        None,
+    )
+    .await?;
+    Ok(json_response(result))
 }
 
 async fn webmail_mailing_lists(
@@ -2122,7 +2122,7 @@ async fn webmail_mailing_lists(
     meta: Option<Extension<RequestMeta>>,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, _) = require_mailbox(
         &state,
         &headers,
         meta.as_deref(),
@@ -2131,25 +2131,19 @@ async fn webmail_mailing_lists(
         &["email", "email_accounts", "mailing_lists"],
     )
     .await?;
+    ensure_no_query(uri.query(), "mailbox list operations accept no selectors")?;
     let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.mailing_lists.list",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "query": Value::Object(query_map_json(uri.query())),
-            }),
-        )
+        .store_read("webmail.mailing_lists.read", json!({ "caller": caller }))
         .await?;
     Ok(json_response(result))
 }
 
+/// List administration from webmail: every call names the list and its administrator password,
+/// like a Mailman sign-in; five wrong passwords lock the list's sign-in for 15 minutes.
 async fn webmail_mailing_lists_admin(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    method: Method,
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
@@ -2157,29 +2151,105 @@ async fn webmail_mailing_lists_admin(
         &state,
         &headers,
         meta.as_deref(),
-        &method,
+        &Method::POST,
         "/api/webmail/mailing-lists/admin",
         &["email", "email_accounts", "mailing_lists"],
     )
     .await?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
+    ensure_no_query(uri.query(), "mailbox list operations accept no selectors")?;
+    let parsed = parse_json_object(&body)?;
+    let invalid = |msg: &str| ApiError::unchanged(ErrorCode::Validation, msg.to_owned());
+    if parsed.len() != 4
+        || !["list", "password", "op", "member"]
+            .iter()
+            .all(|k| parsed.contains_key(*k))
+    {
+        return Err(invalid(
+            "list administration takes list, password, op and member",
+        ));
+    }
+    let list = parsed["list"]
+        .as_str()
+        .filter(|l| l.contains('@') && l.len() <= 254)
+        .ok_or_else(|| invalid("the list is its email address"))?
+        .trim()
+        .to_ascii_lowercase();
+    let password = parsed["password"]
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= 1024)
+        .ok_or_else(|| invalid("list administration needs the list password"))?;
+    let op = parsed["op"]
+        .as_str()
+        .filter(|o| ["read", "add", "remove"].contains(o))
+        .ok_or_else(|| invalid("op must be read, add or remove"))?;
+    let member = match (op, &parsed["member"]) {
+        ("read", Value::Null) => None,
+        ("read", _) => return Err(invalid("a read names no member")),
+        (_, Value::String(m)) => Some(m.clone()),
+        _ => return Err(invalid("a member is one email address")),
     };
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.mailing_lists.admin",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "method": method.as_str(),
-                "query": Value::Object(query_map_json(uri.query())),
-                "body": parsed,
-            }),
+    let secret = state
+        .store_read(
+            "webmail.mailing_lists.admin_secret",
+            json!({ "caller": caller, "list": list }),
         )
         .await?;
+    let list_id = secret["id"].as_str().unwrap_or_default().to_owned();
+    let hash = secret["hash"].as_str().unwrap_or_default();
+    let verified = crate::auth::verify_password_argon2id(password, hash)
+        .await
+        .unwrap_or(false);
+    let signin = state
+        .store_mutate(
+            &caller,
+            "webmail.mailing_lists.admin_signin",
+            json!({ "caller": caller, "id": list_id, "verified": verified }),
+        )
+        .await?;
+    if !verified {
+        let locked = signin["locked"].as_bool() == Some(true);
+        let mut e = ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "the list password is not correct".to_owned(),
+        );
+        e.detail.insert(
+            "reason".to_owned(),
+            json!(if locked {
+                "list_admin_locked"
+            } else {
+                "list_password_wrong"
+            }),
+        );
+        return Err(e);
+    }
+    let Some(member) = member else {
+        let mut members: Vec<Value> = secret["members"].as_array().cloned().unwrap_or_default();
+        members.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        return Ok(json_response(json!({
+            "address": secret["address"], "members": members, "stateChanged": false,
+        })));
+    };
+    let result = state
+        .store_mutate(
+            &caller,
+            "webmail.mailing_lists.members",
+            json!({ "caller": caller, "id": list_id, "add": op == "add", "member": member }),
+        )
+        .await?;
+    emit_mailbox_audit(
+        &state,
+        &caller,
+        &ctx,
+        if op == "add" {
+            "webmail.mailing_list.member_added"
+        } else {
+            "webmail.mailing_list.member_removed"
+        },
+        &list,
+        "ok",
+        None,
+    )
+    .await?;
     Ok(json_response(result))
 }
 
@@ -2225,7 +2295,6 @@ async fn webmail_mailing_list_subscription(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    method: Method,
     Path(id): Path<String>,
     OriginalUri(uri): OriginalUri,
     body: Bytes,
@@ -2235,31 +2304,36 @@ async fn webmail_mailing_list_subscription(
         &state,
         &headers,
         meta.as_deref(),
-        &method,
+        &Method::PUT,
         &path,
         &["email", "email_accounts", "mailing_lists"],
     )
     .await?;
     validate_resource_id(&id, "mailing list")?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
+    ensure_no_query(uri.query(), "mailbox list operations accept no selectors")?;
+    let parsed = parse_json_value(&body)?;
     let result = state
-        .mailbox_op(
-            Some(&caller),
+        .store_mutate(
+            &caller,
             "webmail.mailing_lists.subscription",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "listId": id,
-                "method": method.as_str(),
-                "query": Value::Object(query_map_json(uri.query())),
-                "body": parsed,
-            }),
+            json!({ "caller": caller, "id": id, "body": parsed }),
         )
         .await?;
+    let subscribed = parsed["subscribed"].as_bool() == Some(true);
+    emit_mailbox_audit(
+        &state,
+        &caller,
+        &ctx,
+        if subscribed {
+            "webmail.mailing_list.subscribed"
+        } else {
+            "webmail.mailing_list.unsubscribed"
+        },
+        &id,
+        "ok",
+        None,
+    )
+    .await?;
     Ok(json_response(result))
 }
 
@@ -2362,18 +2436,31 @@ async fn webmail_security_get(
     )
     .await?;
     ensure_no_query(uri.query(), "webmail security accepts no query parameters")?;
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.security.read",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "serviceUserId": ctx.service_user_id,
-            }),
-        )
-        .await?;
-    Ok(json_response(result))
+    let view = crate::mailbox_security::view(&state, &caller, &ctx).await?;
+    Ok(json_response(view))
+}
+
+/// The JSON object of a mailbox security change: only `keys` may be supplied.
+async fn security_change(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    uri: &axum::http::Uri,
+    path: &str,
+    body: &Bytes,
+    keys: &[&str],
+) -> Result<(CallerContext, MailboxContext, Map<String, Value>), ApiError> {
+    let (caller, ctx) = require_mailbox(state, headers, meta, &Method::POST, path, &[]).await?;
+    ensure_no_query(uri.query(), "mailbox security accepts no query parameters")?;
+    if body.len() > 8 * 1024 {
+        return Err(ApiError::unchanged(
+            ErrorCode::LimitExceeded,
+            "the request is too large",
+        ));
+    }
+    let map = parse_json_object(body)?;
+    reject_unknown_keys(&map, keys, "mailbox security")?;
+    Ok((caller, ctx, map))
 }
 
 async fn webmail_security_password(
@@ -2383,45 +2470,29 @@ async fn webmail_security_password(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, ctx, map) = security_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
+        &uri,
         "/api/webmail/security/password",
-        &[],
+        &body,
+        &["currentPassword", "newPassword"],
     )
     .await?;
-    ensure_no_query(uri.query(), "password change accepts no query parameters")?;
-    let map = parse_json_object(&body)?;
-    reject_unknown_keys(
-        &map,
-        &["currentPassword", "newPassword"],
-        "webmail password update",
-    )?;
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.security.password",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "serviceUserId": ctx.service_user_id,
-                "body": Value::Object(map),
-            }),
-        )
-        .await?;
+    let resp =
+        crate::mailbox_security::change_password(&state, &headers, &caller, &ctx, &map).await?;
     emit_mailbox_audit(
         &state,
         &caller,
         &ctx,
-        "webmail.security.password",
+        "webmail.password_changed",
         &ctx.mailbox,
         "ok",
         None,
     )
     .await?;
-    Ok(json_response(result))
+    Ok(resp)
 }
 
 async fn webmail_security_2fa_setup(
@@ -2431,30 +2502,18 @@ async fn webmail_security_2fa_setup(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, ctx, map) = security_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
+        &uri,
         "/api/webmail/security/2fa/setup",
-        &[],
+        &body,
+        &["password"],
     )
     .await?;
-    ensure_no_query(uri.query(), "2fa setup accepts no query parameters")?;
-    let parsed = parse_json_value(&body)?;
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.security.2fa.setup",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "serviceUserId": ctx.service_user_id,
-                "body": parsed,
-            }),
-        )
-        .await?;
-    Ok(json_response(result))
+    let setup = crate::mailbox_security::setup(&state, &headers, &caller, &ctx, &map).await?;
+    Ok(json_response(setup))
 }
 
 async fn webmail_security_2fa_enable(
@@ -2464,34 +2523,22 @@ async fn webmail_security_2fa_enable(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, ctx, map) = security_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
+        &uri,
         "/api/webmail/security/2fa/enable",
-        &[],
+        &body,
+        &["code"],
     )
     .await?;
-    ensure_no_query(uri.query(), "2fa enable accepts no query parameters")?;
-    let parsed = parse_json_value(&body)?;
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.security.2fa.enable",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "serviceUserId": ctx.service_user_id,
-                "body": parsed,
-            }),
-        )
-        .await?;
+    let result = crate::mailbox_security::enable(&state, &caller, &map).await?;
     emit_mailbox_audit(
         &state,
         &caller,
         &ctx,
-        "webmail.security.2fa.enable",
+        "auth.2fa_enabled",
         &ctx.mailbox,
         "ok",
         None,
@@ -2507,34 +2554,22 @@ async fn webmail_security_2fa_disable(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, ctx, map) = security_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
+        &uri,
         "/api/webmail/security/2fa/disable",
-        &[],
+        &body,
+        &["password", "code", "recoveryCode"],
     )
     .await?;
-    ensure_no_query(uri.query(), "2fa disable accepts no query parameters")?;
-    let parsed = parse_json_value(&body)?;
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.security.2fa.disable",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "serviceUserId": ctx.service_user_id,
-                "body": parsed,
-            }),
-        )
-        .await?;
+    let result = crate::mailbox_security::disable(&state, &headers, &caller, &ctx, &map).await?;
     emit_mailbox_audit(
         &state,
         &caller,
         &ctx,
-        "webmail.security.2fa.disable",
+        "auth.2fa_disabled",
         &ctx.mailbox,
         "ok",
         None,
@@ -2616,21 +2651,41 @@ async fn webmail_mailbox_settings(
     } else {
         Value::Null
     };
-    let result = state
+    let target = json!({
+        "mailbox": ctx.mailbox,
+        "accountId": ctx.account_id,
+        "body": parsed,
+    });
+    if method == Method::GET {
+        let result = state
+            .mailbox_op(Some(&caller), "webmail.mailbox_settings.read", target)
+            .await?;
+        return Ok(json_response(result));
+    }
+    let before = state
         .mailbox_op(
             Some(&caller),
-            if method == Method::GET {
-                "webmail.mailbox_settings.read"
-            } else {
-                "webmail.mailbox_settings.update"
-            },
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "body": parsed,
-            }),
+            "webmail.mailbox_settings.read",
+            target.clone(),
         )
         .await?;
+    let result = state
+        .mailbox_op(Some(&caller), "webmail.mailbox_settings.update", target)
+        .await?;
+    // plus addressing lives in the mailbox's Sieve policy: a change reaches the host now
+    if before["settings"]["plusFolders"] != result["settings"]["plusFolders"]
+        && let Err(mut err) = state
+            .forward_agent_json(Some(&caller), Method::POST, "/state/apply", Some(json!({})))
+            .await
+    {
+        err.message = format!(
+            "The settings were saved but applying plus addressing to the server failed: {}",
+            err.message
+        );
+        err.detail
+            .insert("stateChanged".to_owned(), Value::Bool(true));
+        return Err(err);
+    }
     Ok(json_response(result))
 }
 
@@ -2670,11 +2725,11 @@ async fn webmail_identities(
         reject_unknown_keys(
             &map,
             &[
-                "name",
                 "displayName",
                 "email",
                 "replyTo",
-                "signOff",
+                "textSignature",
+                "htmlSignature",
                 "isDefault",
             ],
             "webmail identity",
@@ -2735,11 +2790,10 @@ async fn webmail_identity_item(
         reject_unknown_keys(
             &map,
             &[
-                "name",
                 "displayName",
-                "email",
                 "replyTo",
-                "signOff",
+                "textSignature",
+                "htmlSignature",
                 "isDefault",
             ],
             "webmail identity",
@@ -2819,26 +2873,26 @@ async fn webmail_autoresponder_impl(
     )
     .await?;
     ensure_no_query(raw_query, "autoresponder accepts no query parameters")?;
-    let parsed = if method == Method::PUT {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            if method == Method::GET {
-                "webmail.autoresponder.read"
-            } else {
-                "webmail.autoresponder.update"
-            },
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "body": parsed,
-            }),
-        )
+    let result = if method == Method::GET {
+        let mut view = state
+            .store_read("mail.vacation.get", json!({ "caller": caller }))
+            .await?;
+        let mailbox = ctx.mailbox.clone();
+        view["application"] = routing_application(&state, move |r| {
+            crate::mail_routing::mailbox_vacation_records(r, &mailbox)
+        })
         .await?;
+        view
+    } else {
+        let parsed = parse_json_value(&body)?;
+        state
+            .store_mutate(
+                &caller,
+                "mail.vacation.put",
+                json!({ "caller": caller, "body": parsed }),
+            )
+            .await?
+    };
     Ok(json_response(result))
 }
 
@@ -2850,7 +2904,7 @@ async fn webmail_filters(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, _) = require_mailbox(
         &state,
         &headers,
         meta.as_deref(),
@@ -2860,32 +2914,21 @@ async fn webmail_filters(
     )
     .await?;
     ensure_no_query(uri.query(), "webmail filters accepts no query parameters")?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
-    let op = if method == Method::GET {
-        "webmail.filters.list"
-    } else {
-        "webmail.filters.create"
-    };
+    if method == Method::GET {
+        let result = state
+            .store_read("mail.filters.list", json!({ "caller": caller }))
+            .await?;
+        return Ok(json_response(result));
+    }
+    let parsed = parse_json_value(&body)?;
     let result = state
-        .mailbox_op(
-            Some(&caller),
-            op,
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "body": parsed,
-            }),
+        .store_mutate(
+            &caller,
+            "mail.filters.create",
+            json!({ "caller": caller, "body": parsed }),
         )
         .await?;
-    Ok(if method == Method::POST {
-        json_status(result, StatusCode::CREATED)
-    } else {
-        json_response(result)
-    })
+    Ok(json_status(result, StatusCode::CREATED))
 }
 
 async fn webmail_filters_reorder(
@@ -2895,7 +2938,7 @@ async fn webmail_filters_reorder(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, _) = require_mailbox(
         &state,
         &headers,
         meta.as_deref(),
@@ -2907,14 +2950,10 @@ async fn webmail_filters_reorder(
     ensure_no_query(uri.query(), "filters reorder accepts no query parameters")?;
     let parsed = parse_json_value(&body)?;
     let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.filters.reorder",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "body": parsed,
-            }),
+        .store_mutate(
+            &caller,
+            "mail.filters.reorder",
+            json!({ "caller": caller, "body": parsed }),
         )
         .await?;
     Ok(json_response(result))
@@ -2927,7 +2966,7 @@ async fn webmail_filters_test(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
+    let (caller, _) = require_mailbox(
         &state,
         &headers,
         meta.as_deref(),
@@ -2939,14 +2978,9 @@ async fn webmail_filters_test(
     ensure_no_query(uri.query(), "filters test accepts no query parameters")?;
     let parsed = parse_json_value(&body)?;
     let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.filters.test",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "body": parsed,
-            }),
+        .store_read(
+            "mail.filters.test",
+            json!({ "caller": caller, "body": parsed }),
         )
         .await?;
     Ok(json_response(result))
@@ -2962,7 +2996,7 @@ async fn webmail_filter_item(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let path = format!("/api/webmail/filters/{id}");
-    let (caller, ctx) = require_mailbox(
+    let (caller, _) = require_mailbox(
         &state,
         &headers,
         meta.as_deref(),
@@ -2973,26 +3007,17 @@ async fn webmail_filter_item(
     .await?;
     validate_resource_id(&id, "filter")?;
     ensure_no_query(uri.query(), "filter item accepts no query parameters")?;
-    let parsed = if method == Method::PATCH {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
+    let parsed = parse_json_value(&body)?;
     let op = if method == Method::DELETE {
-        "webmail.filters.delete"
+        "mail.filters.delete"
     } else {
-        "webmail.filters.update"
+        "mail.filters.update"
     };
     let result = state
-        .mailbox_op(
-            Some(&caller),
+        .store_mutate(
+            &caller,
             op,
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "id": id,
-                "body": parsed,
-            }),
+            json!({ "caller": caller, "id": id, "body": parsed }),
         )
         .await?;
     Ok(json_response(result))
@@ -3065,18 +3090,15 @@ async fn webmail_contacts_export(
         &["email", "email_accounts", "email.calendars_contacts"],
     )
     .await?;
-    let suffix = uri
-        .query()
-        .filter(|q| !q.is_empty())
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    let agent_path = format!(
-        "/accounts/{}/webmail/{}/contacts/export{suffix}",
-        ctx.account.username, ctx.mailbox
-    );
-    state
-        .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
-        .await
+    ensure_no_query(uri.query(), "contacts export accepts no query parameters")?;
+    let result = state
+        .mailbox_op(
+            Some(&caller),
+            "webmail.contacts.export",
+            json!({ "mailbox": ctx.mailbox, "accountId": ctx.account_id }),
+        )
+        .await?;
+    Ok(json_response(result))
 }
 
 async fn webmail_contacts_import(
@@ -3096,7 +3118,9 @@ async fn webmail_contacts_import(
     )
     .await?;
     ensure_no_query(uri.query(), "contacts import accepts no query parameters")?;
-    let parsed = parse_json_value(&body)?;
+    let map = parse_json_object(&body)?;
+    reject_unknown_keys(&map, &["vcard"], "contacts import")?;
+    let parsed = Value::Object(map);
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -3132,10 +3156,29 @@ async fn webmail_contact_item(
     .await?;
     validate_resource_id(&id, "contact")?;
     ensure_no_query(uri.query(), "contact item accepts no query parameters")?;
-    let parsed = if matches!(method, Method::PATCH | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
+    let parsed = match method {
+        Method::GET => Value::Null,
+        Method::DELETE => {
+            let map = parse_json_object(&body)?;
+            reject_unknown_keys(&map, &["expectedRevision"], "contact delete")?;
+            Value::Object(map)
+        }
+        _ => {
+            let map = parse_json_object(&body)?;
+            reject_unknown_keys(
+                &map,
+                &[
+                    "fullName",
+                    "email",
+                    "phone",
+                    "organization",
+                    "title",
+                    "expectedRevision",
+                ],
+                "contact update",
+            )?;
+            Value::Object(map)
+        }
     };
     let op = match method {
         Method::GET => "webmail.contacts.read",
@@ -3175,18 +3218,15 @@ async fn webmail_contact_item_export(
     )
     .await?;
     validate_resource_id(&id, "contact")?;
-    let suffix = uri
-        .query()
-        .filter(|q| !q.is_empty())
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    let agent_path = format!(
-        "/accounts/{}/webmail/{}/contacts/{id}/export{suffix}",
-        ctx.account.username, ctx.mailbox
-    );
-    state
-        .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
-        .await
+    ensure_no_query(uri.query(), "contact export accepts no query parameters")?;
+    let result = state
+        .mailbox_op(
+            Some(&caller),
+            "webmail.contacts.export",
+            json!({ "mailbox": ctx.mailbox, "accountId": ctx.account_id, "id": id }),
+        )
+        .await?;
+    Ok(json_response(result))
 }
 
 async fn webmail_contact_item_share(
@@ -3210,11 +3250,8 @@ async fn webmail_contact_item_share(
     .await?;
     validate_resource_id(&id, "contact")?;
     ensure_no_query(uri.query(), "contact share accepts no query parameters")?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
+    // a revoke names its principal and revision in the body too
+    let parsed = parse_json_value(&body)?;
     let op = if method == Method::DELETE {
         "webmail.contacts.unshare"
     } else {
@@ -3341,10 +3378,10 @@ async fn webmail_contact_group_item(
         uri.query(),
         "contact group mutation accepts no query parameters",
     )?;
-    let parsed = if method == Method::PATCH && !body.is_empty() {
-        parse_json_value(&body)?
-    } else {
+    let parsed = if body.is_empty() {
         Value::Null
+    } else {
+        parse_json_value(&body)?
     };
     let op = if method == Method::DELETE {
         "webmail.contact_groups.delete"
@@ -3435,10 +3472,14 @@ async fn webmail_calendar_item(
     .await?;
     validate_resource_id(&id, "calendar")?;
     ensure_no_query(uri.query(), "calendar item accepts no query parameters")?;
-    let parsed = if matches!(method, Method::PATCH | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
+    let parsed = match method {
+        Method::GET => Value::Null,
+        Method::DELETE => {
+            let map = parse_json_object(&body)?;
+            reject_unknown_keys(&map, &["expectedRevision"], "calendar delete")?;
+            Value::Object(map)
+        }
+        _ => parse_json_value(&body)?,
     };
     let op = match method {
         Method::GET => "webmail.calendars.read",
@@ -3481,11 +3522,8 @@ async fn webmail_calendar_share(
     .await?;
     validate_resource_id(&id, "calendar")?;
     ensure_no_query(uri.query(), "calendar share accepts no query parameters")?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
+    // a revoke names its principal and revision in the body too
+    let parsed = parse_json_value(&body)?;
     let op = if method == Method::DELETE {
         "webmail.calendars.unshare"
     } else {
@@ -3688,7 +3726,9 @@ async fn webmail_calendar_event_item(
         "calendar event mutation accepts no query parameters",
     )?;
     let parsed = if method == Method::DELETE {
-        Value::Null
+        let map = parse_json_object(&body)?;
+        reject_unknown_keys(&map, &["expectedRevision"], "calendar event delete")?;
+        Value::Object(map)
     } else {
         parse_json_value(&body)?
     };

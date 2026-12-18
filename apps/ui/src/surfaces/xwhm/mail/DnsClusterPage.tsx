@@ -1,5 +1,5 @@
-import { KeyRound, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Copy, KeyRound, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
@@ -9,6 +9,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -19,6 +20,7 @@ import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -38,6 +40,7 @@ interface ClusterMember {
     readonly state?: string
     readonly failures?: number
     readonly lastCheckAt?: string | null
+    readonly pending?: boolean
   } | null
 }
 
@@ -92,17 +95,39 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [cluster, setCluster] = useState<DnsClusterResponse | null>(null)
-  const [secCluster, setSecCluster] = useState<SecDnsClusterResponse | null>(null)
+  const clusterResource = useLiveResource(async (signal) => {
+    const [cluster, secCluster] = await Promise.all([
+      apiGet<DnsClusterResponse>('/api/server/dns-cluster', { signal }),
+      apiGet<SecDnsClusterResponse>('/api/server/sec/dns-cluster', { signal }),
+    ])
+    return { cluster, secCluster }
+  })
+  const { loading, reload: loadCluster } = clusterResource
+  const error = clusterResource.error ? extractErrorMessage(clusterResource.error, locale) : null
+  const cluster = clusterResource.data?.cluster ?? null
+  const secCluster = clusterResource.data?.secCluster ?? null
 
-  const [enabled, setEnabled] = useState(false)
-  const [threshold, setThreshold] = useState('10')
+  const savedSettings = useMemo(
+    () =>
+      cluster
+        ? { enabled: cluster.enabled, threshold: String(cluster.failureThreshold ?? 10), revision: cluster.revision }
+        : null,
+    [cluster],
+  )
+  const settingsForm = useLiveForm(savedSettings, { enabled: false, threshold: '10', revision: '' })
+  const { enabled, threshold } = settingsForm.values
+  const setEnabled = (value: boolean) => settingsForm.set('enabled', value)
+  const setThreshold = (value: string) => settingsForm.set('threshold', value)
   const [savingSettings, setSavingSettings] = useState(false)
 
   // Add member dialog
-  const [addMemberOpen, setAddMemberOpen] = useState(false)
+  const [addMemberOpen, setAddMemberOpenState] = useState(false)
+  // Each dialog sends the cluster revision it opened on: a concurrent change is refused, not overwritten.
+  const [memberRevision, setMemberRevision] = useState('')
+  const setAddMemberOpen = (open: boolean) => {
+    if (open) setMemberRevision(cluster?.revision ?? '')
+    setAddMemberOpenState(open)
+  }
   const [mName, setMName] = useState('')
   const [mAddress, setMAddress] = useState('')
   const [mPort, setMPort] = useState('2087')
@@ -113,7 +138,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
   const [memberError, setMemberError] = useState<string | null>(null)
 
   // Issue inbound token dialog
-  const [inboundOpen, setInboundOpen] = useState(false)
+  const [inboundOpen, setInboundOpenState] = useState(false)
+  const [inboundRevision, setInboundRevision] = useState('')
+  const setInboundOpen = (open: boolean) => {
+    if (open) setInboundRevision(cluster?.revision ?? '')
+    setInboundOpenState(open)
+  }
   const [inName, setInName] = useState('')
   const [inAddress, setInAddress] = useState('')
   const [issuedToken, setIssuedToken] = useState<string | null>(null)
@@ -135,43 +165,18 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
   const [peerAddress, setPeerAddress] = useState('')
   const [savingPeers, setSavingPeers] = useState(false)
 
-  const loadCluster = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [cRes, sRes] = await Promise.all([
-        apiGet<DnsClusterResponse>('/api/server/dns-cluster', { signal }),
-        apiGet<SecDnsClusterResponse>('/api/server/sec/dns-cluster', { signal }),
-      ])
-      setCluster(cRes)
-      setSecCluster(sRes)
-      setEnabled(cRes.enabled)
-      setThreshold(String(cRes.failureThreshold ?? 10))
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadCluster(controller.signal)
-    return () => controller.abort()
-  }, [loadCluster])
-
   const handleSaveClusterSettings = async () => {
     if (!cluster || savingSettings) return
     setSavingSettings(true)
     try {
-      const next = await apiPut<DnsClusterResponse>('/api/server/dns-cluster', {
+      await apiPut<DnsClusterResponse>('/api/server/dns-cluster', {
         enabled,
         failureThreshold: Math.max(1, Number.parseInt(threshold, 10) || 10),
-        expectedRevision: cluster.revision,
+        expectedRevision: settingsForm.values.revision,
       })
-      setCluster(next)
+      settingsForm.markSaved()
       pushToast({ title: bi(locale, 'Cluster settings saved', 'تم حفظ إعدادات الكتلة'), tone: 'ok' })
+      await loadCluster()
     } catch (err) {
       pushToast({ title: bi(locale, 'Save failed', 'فشل الحفظ'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -184,22 +189,22 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     setAddingMember(true)
     setMemberError(null)
     try {
-      const next = await apiPost<DnsClusterResponse>('/api/server/dns-cluster/members', {
+      await apiPost<DnsClusterResponse>('/api/server/dns-cluster/members', {
         name: mName.trim().toLowerCase(),
         address: mAddress.trim(),
         port: Number.parseInt(mPort, 10) || 2087,
         pin: mPin.trim(),
         token: mToken.trim(),
         role: mRole,
-        expectedRevision: cluster.revision,
+        expectedRevision: memberRevision,
       })
-      setCluster(next)
       setAddMemberOpen(false)
       setMName('')
       setMAddress('')
       setMPin('')
       setMToken('')
       pushToast({ title: bi(locale, 'Cluster member added', 'تمت إضافة عضو الكتلة'), tone: 'ok' })
+      await loadCluster()
     } catch (err) {
       setMemberError(extractErrorMessage(err, locale).message)
     } finally {
@@ -209,9 +214,9 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
 
   const handleResetMember = async (name: string) => {
     try {
-      const next = await apiPost<DnsClusterResponse>(`/api/server/dns-cluster/members/${encodeURIComponent(name)}/reset`, {})
-      setCluster(next)
+      await apiPost<DnsClusterResponse>(`/api/server/dns-cluster/members/${encodeURIComponent(name)}/reset`, {})
       pushToast({ title: bi(locale, 'Member re-enabled', 'تمت إعادة تفعيل العضو'), description: name, tone: 'ok' })
+      await loadCluster()
     } catch (err) {
       pushToast({ title: bi(locale, 'Reset failed', 'فشلت إعادة التفعيل'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     }
@@ -224,13 +229,13 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       const next = await apiPost<DnsClusterResponse>('/api/server/dns-cluster/inbound', {
         name: inName.trim().toLowerCase(),
         address: inAddress.trim(),
-        expectedRevision: cluster.revision,
+        expectedRevision: inboundRevision,
       })
-      setCluster(next)
       setIssuedToken(next.token ?? null)
       setInName('')
       setInAddress('')
       pushToast({ title: bi(locale, 'Inbound token issued', 'تم إصدار رمز الوارد'), tone: 'ok' })
+      await loadCluster()
     } catch (err) {
       pushToast({ title: bi(locale, 'Failed to issue token', 'فشل إصدار الرمز'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -263,14 +268,14 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     setSavingPeers(true)
     try {
       const nextPeers = [...secCluster.policy.peers, { name: peerName.trim().toLowerCase(), address: peerAddress.trim() }]
-      const saved = await apiPut<SecDnsClusterResponse>('/api/server/sec/dns-cluster', {
+      await apiPut<SecDnsClusterResponse>('/api/server/sec/dns-cluster', {
         expectedRevision: secCluster.revision,
         policy: { peers: nextPeers },
       })
-      setSecCluster(saved)
       setPeerName('')
       setPeerAddress('')
       pushToast({ title: bi(locale, 'PowerDNS peer saved', 'تم حفظ نظير PowerDNS'), tone: 'ok' })
+      await loadCluster()
     } catch (err) {
       pushToast({ title: bi(locale, 'Failed to save peer', 'فشل حفظ النظير'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -316,10 +321,15 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       id: 'runtime',
       header: t('common.status'),
       cell: r => (
-        <StatusBadge
-          tone={r.runtime?.state === 'ok' ? 'ok' : r.runtime?.state ? 'warn' : 'neutral'}
-          label={r.runtime?.state ?? bi(locale, 'Saved', 'محفوظ')}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge
+            tone={r.runtime?.state === 'ok' ? 'ok' : r.runtime?.state ? 'warn' : 'neutral'}
+            label={r.runtime?.state ?? bi(locale, 'Saved', 'محفوظ')}
+          />
+          {r.runtime?.pending && (
+            <StatusBadge tone="info" label={bi(locale, 'Changes pending', 'تغييرات بانتظار المزامنة')} />
+          )}
+        </div>
       ),
       mobileRole: 'metric',
     },
@@ -366,10 +376,37 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         <Card>
           <CardHeader
             title={bi(locale, 'Cluster synchronization settings', 'إعدادات مزامنة الكتلة')}
-            subtitle={cluster.pin ? bi(locale, `This server TLS pin: ${cluster.pin}`, `بصمة TLS لهذا الخادم: ${cluster.pin}`) : undefined}
           />
           <CardBody>
             <div className="ds-form">
+              <Field
+                label={bi(locale, 'This server TLS pin (SPKI SHA-256)', 'بصمة TLS لهذا الخادم (SPKI SHA-256)')}
+                hint={bi(locale, 'Give this pin to the other members when they add this server.', 'أعطِ هذه البصمة للأعضاء الآخرين عند إضافتهم لهذا الخادم.')}
+              >
+                {({ id, describedBy }) => cluster.pin ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input id={id} aria-describedby={describedBy} readOnly technicalLtr value={cluster.pin} className="flex-1 min-w-0 font-mono" />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leadingIcon={<Copy className="size-3.5" aria-hidden="true" />}
+                      onClick={() => {
+                        const pin = cluster.pin
+                        if (!pin) return
+                        navigator.clipboard.writeText(pin).then(
+                          () => pushToast({ tone: 'ok', title: bi(locale, 'Pin copied', 'تم نسخ البصمة') }),
+                          () => pushToast({ tone: 'bad', title: bi(locale, 'The pin could not be copied', 'تعذّر نسخ البصمة') }),
+                        )
+                      }}
+                    >
+                      {bi(locale, 'Copy', 'نسخ')}
+                    </Button>
+                  </div>
+                ) : (
+                  <p id={id} className="text-[13px] text-muted">{bi(locale, 'The pin of this server could not be read.', 'تعذّرت قراءة بصمة هذا الخادم.')}</p>
+                )}
+              </Field>
+              <LiveFormNotice form={settingsForm} />
               <Switch
                 checked={enabled}
                 onCheckedChange={setEnabled}
@@ -465,7 +502,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
               label={bi(locale, 'Include zones not yet configured on this server', 'تضمين المناطق غير المهيأة على هذا الخادم بعد')}
             />
             {syncResult !== null && (
-              <pre className="m-0 rounded-control bg-code text-code-text p-3 text-[12px] overflow-x-auto font-mono">
+              <pre className="rounded-control bg-code text-code-text p-3 text-[12px] overflow-x-auto font-mono">
                 <Bdi>{JSON.stringify(syncResult, null, 2)}</Bdi>
               </pre>
             )}
@@ -620,10 +657,10 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         <div className="ds-form">
           {issuedToken ? (
             <div className="rounded-control border border-ok-line bg-ok-soft p-4 space-y-2">
-              <p className="m-0 text-[13px] font-semibold text-text">
+              <p className="text-[13px] font-semibold text-text">
                 {bi(locale, 'Copy this token now. It is never displayed again.', 'انسخ هذا الرمز الآن، فلن يُعرض مرة أخرى.')}
               </p>
-              <p className="m-0 font-mono text-[13px] break-all text-text"><Bdi>{issuedToken}</Bdi></p>
+              <p className="font-mono text-[13px] break-all text-text"><Bdi>{issuedToken}</Bdi></p>
             </div>
           ) : (
             <>
@@ -647,11 +684,11 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         destructive
         onConfirm={async () => {
           if (!removeMember || !cluster) return
-          const next = await apiDelete<DnsClusterResponse>(`/api/server/dns-cluster/members/${encodeURIComponent(removeMember.name)}`, {
+          await apiDelete<DnsClusterResponse>(`/api/server/dns-cluster/members/${encodeURIComponent(removeMember.name)}`, {
             expectedRevision: cluster.revision,
           })
-          setCluster(next)
           pushToast({ title: bi(locale, 'Member removed', 'تمت إزالة العضو'), tone: 'ok' })
+          await loadCluster()
         }}
       />
 
@@ -664,11 +701,11 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         destructive
         onConfirm={async () => {
           if (!revokeInbound || !cluster) return
-          const next = await apiDelete<DnsClusterResponse>(`/api/server/dns-cluster/inbound/${encodeURIComponent(revokeInbound.name)}`, {
+          await apiDelete<DnsClusterResponse>(`/api/server/dns-cluster/inbound/${encodeURIComponent(revokeInbound.name)}`, {
             expectedRevision: cluster.revision,
           })
-          setCluster(next)
           pushToast({ title: bi(locale, 'Inbound token revoked', 'تم إلغاء رمز الوارد'), tone: 'ok' })
+          await loadCluster()
         }}
       />
     </div>

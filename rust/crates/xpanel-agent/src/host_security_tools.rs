@@ -1,4 +1,4 @@
-//! Host security-tools observation and extended policy persistence for `/host/security-tools/*`.
+//! Host security-tools observation and server policy persistence for `/host/security-tools/*`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,7 +12,7 @@ use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err;
 use crate::ports::now_iso_utc;
 use crate::routes::AgentAppState;
-use crate::state_store::{atomic_write_json, read_json_if_exists};
+use crate::state_store::read_json_if_exists;
 
 const DANGEROUS_PHP_FUNCTIONS: &[&str] = &[
     "exec",
@@ -27,7 +27,8 @@ const DANGEROUS_PHP_FUNCTIONS: &[&str] = &[
     "show_source",
 ];
 
-fn tool_state_path(state: &AgentAppState, key: &str) -> Result<std::path::PathBuf> {
+/// `security-tools/<key>.json` in the server scope.
+fn tool_state_rel(key: &str) -> Result<String> {
     if key.is_empty()
         || !key
             .bytes()
@@ -38,22 +39,22 @@ fn tool_state_path(state: &AgentAppState, key: &str) -> Result<std::path::PathBu
             "invalid security state key",
         ));
     }
-    Ok(state
-        .store
-        .root_dir()
-        .join("extended")
-        .join("security-tools")
-        .join(format!("{key}.json")))
+    Ok(xpanel_state::paths::server_file(&format!(
+        "security-tools/{key}.json"
+    )))
 }
 
-fn read_tool_state(state: &AgentAppState, key: &str) -> Result<Option<Value>> {
-    let path = tool_state_path(state, key)?;
-    read_json_if_exists(&path)
+pub(crate) fn read_tool_state(state: &AgentAppState, key: &str) -> Result<Option<Value>> {
+    read_json_if_exists(&state.store.root_dir().join(tool_state_rel(key)?))
 }
 
-fn write_tool_state(state: &AgentAppState, key: &str, value: &Value) -> Result<()> {
-    let path = tool_state_path(state, key)?;
-    atomic_write_json(&path, value, 0o600)
+pub(crate) fn write_tool_state(state: &AgentAppState, key: &str, value: &Value) -> Result<()> {
+    crate::state_store::write_state_setting(
+        state.store.root_dir(),
+        &tool_state_rel(key)?,
+        value,
+        0o600,
+    )
 }
 
 fn compute_rev(tag: &str, value: &Value) -> String {
@@ -143,6 +144,7 @@ async fn run_if_present(
 
 pub async fn dispatch_security_tools(
     state: &AgentAppState,
+    actor: &str,
     method: &str,
     subpath: &str,
     query: Option<&str>,
@@ -180,17 +182,7 @@ pub async fn dispatch_security_tools(
         "dns-providers/zone" => {
             handle_dns_provider_zone(state, q.get("domain").map(String::as_str))
         }
-        "dns-providers/purge" if method == "POST" => {
-            let domain = body
-                .get("domain")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if domain.is_empty() {
-                return Err(xpanel_err(ErrorCode::Validation, "domain is required"));
-            }
-            Ok(json!({ "ok": true, "domain": domain, "purgedAt": now_iso_utc() }))
-        }
+        "dns-providers/purge" if method == "POST" => handle_dns_provider_purge(state, body).await,
         "auto-dns" => handle_simple_policy(
             state,
             method,
@@ -204,15 +196,14 @@ pub async fn dispatch_security_tools(
             handle_simple_policy(state, method, "fork-bomb", body, json!({ "enabled": true }))
         }
         "php-functions" => handle_php_functions(state, method, body),
-        "antivirus" => handle_antivirus_get(state).await,
-        "antivirus/scan" if method == "POST" => handle_antivirus_action(state, "scan", body).await,
-        "antivirus/update" if method == "POST" => {
-            handle_antivirus_action(state, "update", body).await
+        "antivirus" => crate::antivirus::read(state).await,
+        "antivirus/scan" if method == "POST" => crate::antivirus::scan(state, body, actor).await,
+        "antivirus/update" if method == "POST" => crate::antivirus::update(state, actor).await,
+        "antivirus/quarantine" if method == "POST" => {
+            crate::antivirus::quarantine(state, body, actor).await
         }
-        "antivirus/quarantine" | "antivirus/restore" | "antivirus/delete" if method == "POST" => {
-            let act = subpath.rsplit('/').next().unwrap_or("scan");
-            handle_antivirus_action(state, act, body).await
-        }
+        "antivirus/restore" if method == "POST" => crate::antivirus::restore(state, body).await,
+        "antivirus/delete" if method == "POST" => crate::antivirus::delete(state, body).await,
         "antivirus-scope" => handle_simple_policy(
             state,
             method,
@@ -240,7 +231,11 @@ pub async fn dispatch_security_tools(
         }
         "webdisk-tls" => handle_webdisk_tls(state, method, body),
         "waf-rules" => handle_waf_rules(state, method, body),
-        "waf-rules/deploy" if method == "POST" => handle_waf_rules_deploy(state, body),
+        "waf-rules/deploy" if method == "POST" => change_waf_rules(state, body, true, actor).await,
+        "waf-rules/discard" if method == "POST" => {
+            change_waf_rules(state, body, false, actor).await
+        }
+        "waf-status" => Ok(waf_status(state)),
         "waf-vendors" => handle_waf_vendors(state, method, body),
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
@@ -314,7 +309,20 @@ fn read_dns_providers_file(state: &AgentAppState) -> Result<Value> {
 }
 
 fn format_dns_providers_response(state: &AgentAppState, stored: &Value) -> Result<Value> {
-    let accounts = stored.get("accounts").cloned().unwrap_or_else(|| json!([]));
+    // The API token stays in the 0600 state file; views and revisions carry only its digest.
+    let accounts: Vec<Value> = stored
+        .get("accounts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let mut a = a.clone();
+            if let Some(obj) = a.as_object_mut() {
+                obj.remove("token");
+            }
+            a
+        })
+        .collect();
     let links = stored.get("links").cloned().unwrap_or_else(|| json!([]));
     let mut domains: Vec<String> = state
         .store
@@ -355,12 +363,22 @@ fn handle_dns_provider_account_add(state: &AgentAppState, body: &Value) -> Resul
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "account label is required"))?;
+    // Cloudflare API tokens are 40 URL-safe characters; nothing else is kept in the file.
     let token = body
         .get("token")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "API token is required"))?;
+        .filter(|t| {
+            t.len() == 40
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "a Cloudflare API token of 40 characters is required",
+            )
+        })?;
     let token_id = format!("cf_{}", &sha256_hex(token.as_bytes())[..12]);
     let now = now_iso_utc();
     let id = format!(
@@ -372,6 +390,7 @@ fn handle_dns_provider_account_add(state: &AgentAppState, body: &Value) -> Resul
         "provider": "cloudflare",
         "label": label,
         "tokenId": token_id,
+        "token": token,
         "createdAt": now,
         "verifiedAt": now,
     });
@@ -496,6 +515,158 @@ fn handle_dns_provider_zone(state: &AgentAppState, domain: Option<&str>) -> Resu
     }))
 }
 
+const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
+
+/// One Cloudflare v4 API call with the account token; the token travels only in the curl
+/// config on stdin. Returns the envelope's `result`.
+async fn cloudflare_call(
+    state: &AgentAppState,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value> {
+    use crate::alerts::{curl_config, curl_send, public_address};
+    use xpanel_state::monitoring_alerts::https_target;
+    let refused = |message: &str, reason: &str| {
+        let mut e = xpanel_err(ErrorCode::ServiceUnavailable, message);
+        e.detail.insert("reason".into(), json!(reason));
+        e
+    };
+    let url = format!("{CLOUDFLARE_API}{path}");
+    let (host, port) = https_target(&url)
+        .ok_or_else(|| refused("invalid provider URL", "provider_unreachable"))?;
+    let address = public_address(&host, port)
+        .await
+        .map_err(|_| refused("Cloudflare could not be reached", "provider_unreachable"))?;
+    let mut headers = vec![
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        ("accept".to_owned(), "application/json".to_owned()),
+    ];
+    let payload = body.map(Value::to_string);
+    if payload.is_some() {
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    }
+    let config = curl_config(
+        &crate::alerts::HttpsRequest {
+            method,
+            url: &url,
+            headers: &headers,
+            body: payload.as_deref(),
+        },
+        &host,
+        port,
+        address,
+    );
+    let (status, text) = curl_send(&state.executor, &config)
+        .await
+        .map_err(|_| refused("Cloudflare could not be reached", "provider_unreachable"))?;
+    let envelope: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    match envelope.get("success").and_then(Value::as_bool) {
+        Some(true) if (200..300).contains(&status) => Ok(envelope["result"].clone()),
+        Some(_) => {
+            let code = if matches!(status, 401 | 403) {
+                ErrorCode::Forbidden
+            } else {
+                ErrorCode::PreconditionFailed
+            };
+            let mut e = xpanel_err(code, "Cloudflare refused the request");
+            e.detail.insert("reason".into(), json!("provider_refused"));
+            e.detail.insert("providerStatus".into(), json!(status));
+            Err(e)
+        }
+        None => Err(refused(
+            "Cloudflare returned an unrecognized response",
+            "provider_response_invalid",
+        )),
+    }
+}
+
+/// Purges every cached file of a linked domain's Cloudflare zone.
+async fn handle_dns_provider_purge(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let domain = body
+        .get("domain")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| crate::dns_host::is_zone(d))
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a lowercase domain is required"))?;
+    let stored = read_dns_providers_file(state)?;
+    let find = |list: &str, key: &str, value: &str| {
+        stored[list]
+            .as_array()
+            .and_then(|a| a.iter().find(|i| i[key].as_str() == Some(value)))
+            .cloned()
+    };
+    let link = find("links", "domain", domain).ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::NotFound,
+            "the domain is not linked to a provider account",
+        )
+    })?;
+    let token = find("accounts", "id", link["accountId"].as_str().unwrap_or(""))
+        .and_then(|a| a["token"].as_str().map(str::to_owned))
+        .ok_or_else(|| {
+            let mut e = xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the provider account has no saved API token; connect it again",
+            );
+            e.detail.insert("reason".into(), json!("token_missing"));
+            e
+        })?;
+    // The zone id comes from Cloudflare itself: exactly one zone of this name in the account.
+    let found = cloudflare_call(
+        state,
+        &token,
+        "GET",
+        &format!("/zones?name={domain}&per_page=5"),
+        None,
+    )
+    .await?;
+    let ids: Vec<&str> = found
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|z| z["name"].as_str() == Some(domain))
+        .filter_map(|z| z["id"].as_str())
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    let [zone_id] = ids[..] else {
+        return Err(xpanel_err(
+            ErrorCode::NotFound,
+            "this Cloudflare account has no zone with exactly this name",
+        ));
+    };
+    let purged = cloudflare_call(
+        state,
+        &token,
+        "POST",
+        &format!("/zones/{zone_id}/purge_cache"),
+        Some(&json!({ "purge_everything": true })),
+    )
+    .await
+    .map_err(|mut e| {
+        if e.detail.get("reason") == Some(&json!("provider_unreachable")) {
+            e.message =
+                "the purge outcome is unknown; check the Cloudflare dashboard before retrying"
+                    .into();
+            e.detail.insert("verificationRequired".into(), json!(true));
+        }
+        e
+    })?;
+    // Cloudflare answers with the zone id once the purge is accepted; there is no cache to read back.
+    if purged["id"].as_str() != Some(zone_id) {
+        let mut e = xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the purge outcome is unknown; check the Cloudflare dashboard before retrying",
+        );
+        e.detail.insert("verificationRequired".into(), json!(true));
+        return Err(e);
+    }
+    Ok(
+        json!({ "domain": domain, "zoneId": zone_id, "outcome": "accepted", "observedAt": now_iso_utc() }),
+    )
+}
+
 fn handle_simple_policy(
     state: &AgentAppState,
     method: &str,
@@ -521,66 +692,37 @@ fn handle_simple_policy(
     }))
 }
 
+/// The outbound limits, with the holds and live counters the mail log tick keeps
+/// (`outbound_usage`).
 fn handle_outbound_spam(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "enabled": true,
-        "mailboxHourly": 120,
-        "mailboxDaily": 600,
-        "accountHourly": 300,
-        "accountDaily": 2000,
-        "domainHourly": 250,
-        "domainDaily": 1500,
-        "rules": [],
-    });
+    let default_policy =
+        serde_json::to_value(xpanel_state::mail_outbound::Policy::default()).unwrap_or_default();
     let res = handle_simple_policy(state, method, "outbound-spam", body, default_policy)?;
+    let live = crate::outbound_usage::view(&crate::autossl::open_store(state));
     Ok(json!({
         "revision": res["revision"],
         "policy": res["policy"],
-        "holds": [],
-        "usage": [],
+        "holds": live["holds"],
+        "usage": live["usage"],
     }))
 }
 
 async fn handle_autossl(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "enabled": true,
-        "renewDays": 30,
-        "replaceInvalid": true,
-        "adminNotify": "failures",
-        "userNotify": "failures",
-        "excludedAccounts": [],
-        "excludedDomains": [],
-    });
-    let res = handle_simple_policy(state, method, "autossl", body, default_policy)?;
-    let timer_out = run_if_present(
+    let res = handle_simple_policy(
         state,
-        &["/usr/bin/systemctl", "/bin/systemctl"],
-        &[
-            "show",
-            "xpanel-autossl.timer",
-            "--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSec",
-        ],
-    )
-    .await;
-    let active = timer_out
-        .as_deref()
-        .is_some_and(|txt| txt.contains("ActiveState=active"));
-    let renew_days = res["policy"]
-        .get("renewDays")
-        .and_then(Value::as_u64)
-        .unwrap_or(30);
+        method,
+        "autossl",
+        body,
+        xpanel_state::autossl::autossl_default_policy(),
+    )?;
+    let last = crate::autossl::read_last_run(state)?;
+    let (scheduler, log) = xpanel_state::autossl::autossl_status(&res["policy"], last.as_ref());
     Ok(json!({
         "revision": res["revision"],
         "policy": res["policy"],
-        "scheduler": {
-            "state": if active { "active" } else { "disabled" },
-            "nextRunAt": Value::Null,
-            "lastRunAt": Value::Null,
-            "reason": if active { Value::Null } else { Value::String("systemd timer inactive or absent".to_owned()) },
-            "renewDays": renew_days,
-        },
+        "scheduler": scheduler,
         "queue": [],
-        "log": [],
+        "log": log,
     }))
 }
 
@@ -622,61 +764,6 @@ fn handle_php_functions(state: &AgentAppState, method: &str, body: &Value) -> Re
         );
     }
     Ok(out)
-}
-
-async fn handle_antivirus_get(state: &AgentAppState) -> Result<Value> {
-    let clam_ver = run_if_present(state, &["/usr/bin/clamscan"], &["--version"]).await;
-    let engine_state = if clam_ver.is_some() {
-        "read"
-    } else {
-        "not_installed"
-    };
-    let updater_present = Path::new("/usr/bin/freshclam").exists();
-    let accounts: Vec<Value> = state
-        .store
-        .list_account_records()?
-        .into_iter()
-        .map(|a| {
-            json!({
-                "username": a.account.username,
-                "status": if a.account.status == xpanel_core::AccountStatus::Suspended { "suspended" } else { "active" },
-            })
-        })
-        .collect();
-    let scans = read_tool_state(state, "antivirus-scans")?
-        .and_then(|v| v.get("scans").cloned())
-        .unwrap_or_else(|| json!([]));
-    Ok(json!({
-        "observedAt": now_iso_utc(),
-        "engine": {
-            "state": engine_state,
-            "version": clam_ver.as_deref().map(str::trim),
-            "signatureVersion": Value::Null,
-            "signatureDate": Value::Null,
-        },
-        "updater": { "present": updater_present },
-        "jobsAvailable": clam_ver.is_some(),
-        "accounts": accounts,
-        "scans": scans,
-    }))
-}
-
-async fn handle_antivirus_action(
-    _state: &AgentAppState,
-    action: &str,
-    _body: &Value,
-) -> Result<Value> {
-    if first_existing(&["/usr/bin/clamscan"]).is_none() {
-        return Err(xpanel_err(
-            ErrorCode::EngineUnavailable,
-            format!("ClamAV is not installed on this host (cannot execute {action})"),
-        ));
-    }
-    Ok(json!({
-        "ok": true,
-        "action": action,
-        "observedAt": now_iso_utc(),
-    }))
 }
 
 async fn handle_intrusion_get(state: &AgentAppState) -> Result<Value> {
@@ -761,37 +848,113 @@ fn parse_fail2ban_jail(name: &str, raw: &str) -> Value {
     })
 }
 
-async fn handle_ssh_autoban(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "enabled": true,
-        "failures": 5,
-        "windowMin": 10,
-        "banMin": 60,
-    });
-    let existing = read_tool_state(state, "ssh-autoban")?;
-    let state_label = if existing.is_some() {
-        "saved"
+fn autoban_policy(state: &AgentAppState) -> Result<(bool, crate::ssh_autoban::Policy)> {
+    match read_tool_state(state, "ssh-autoban")? {
+        Some(saved) => Ok((true, crate::ssh_autoban::parse_policy(&saved)?)),
+        None => Ok((false, crate::ssh_autoban::DEFAULT_POLICY)),
+    }
+}
+
+fn autoban_ledger(state: &AgentAppState) -> Result<crate::ssh_autoban::Ledger> {
+    Ok(read_tool_state(state, "ssh-autoban-bans")?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// One SSH auto-ban pass; the agent runs it every minute and right after a policy change.
+pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
+    let (_, policy) = autoban_policy(state)?;
+    let ledger = autoban_ledger(state)?;
+    if !policy.enabled && ledger.bans.is_empty() {
+        return Ok(());
+    }
+    let live = crate::firewall_services::read_bans(&state.executor).await;
+    if live.state != "read" {
+        return Ok(());
+    }
+    let live: std::collections::BTreeSet<String> = live
+        .bans
+        .iter()
+        .map(|b| b.address.split('/').next().unwrap_or_default().to_owned())
+        .collect();
+    let journal = if policy.enabled {
+        state
+            .executor
+            .run_command(&crate::ssh_autoban::journal_argv(policy.window_min))
+            .await
+            .map(|r| r.stdout)
+            .unwrap_or_default()
     } else {
-        "default"
+        String::new()
     };
-    let res = handle_simple_policy(state, method, "ssh-autoban", body, default_policy)?;
+    let panel_access: Option<Value> =
+        read_json_if_exists(&state.store.root_dir().join("server/sec-panel-access.json"))
+            .unwrap_or(None);
+    let allowlist = crate::ssh_autoban::allowlist_from_panel_access(panel_access.as_ref());
+    let pass = crate::ssh_autoban::plan(&policy, &journal, &live, &ledger, &allowlist, unix_now());
+    let mut ledger = pass.ledger;
+    for (address, secs) in &pass.add {
+        let Some(argv) = crate::ssh_autoban::ban_argv(address, *secs) else {
+            continue;
+        };
+        if !state.executor.run_command(&argv).await.is_ok_and(|r| r.ok) {
+            // Not banned on the host: keep the ledger truthful and retry on the next pass.
+            ledger
+                .bans
+                .retain(|b| b.address != *address || live.contains(address));
+        }
+    }
+    for address in &pass.remove {
+        if let Some(argv) = crate::ssh_autoban::unban_argv(address) {
+            let _ = state.executor.run_command(&argv).await;
+        }
+    }
+    write_tool_state(state, "ssh-autoban-bans", &json!(ledger))
+}
+
+async fn handle_ssh_autoban(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
+    let (saved, mut policy) = autoban_policy(state)?;
+    let mut revision = compute_rev("ssh-autoban", &json!(policy));
+    let mut reconcile = Value::Null;
+    if matches!(method, "PUT" | "POST") {
+        check_expected_revision(
+            body,
+            &revision,
+            "ssh-autoban policy changed; reload before saving",
+        )?;
+        policy = crate::ssh_autoban::parse_policy(body.get("policy").unwrap_or(&Value::Null))?;
+        write_tool_state(state, "ssh-autoban", &json!(policy))?;
+        revision = compute_rev("ssh-autoban", &json!(policy));
+        reconcile = json!(match enforce_ssh_autoban(state).await {
+            Ok(()) => "applied",
+            Err(_) => "failed",
+        });
+    }
+    let mut banned = crate::ssh_autoban::ban_entries(&autoban_ledger(state)?, &policy);
     let intrusion = handle_intrusion_get(state).await?;
-    let mut banned = Vec::new();
     if let Some(jails) = intrusion.get("jails").and_then(Value::as_array) {
         for jail in jails {
             let jail_name = jail.get("name").and_then(Value::as_str).unwrap_or("sshd");
-            if let Some(ips) = jail.get("banned").and_then(Value::as_array) {
-                for ip in ips {
-                    if let Some(addr) = ip.as_str() {
-                        banned.push(json!({
-                            "address": addr,
-                            "since": Value::Null,
-                            "until": Value::Null,
-                            "reason": "fail2ban active ban",
-                            "jail": jail_name,
-                        }));
-                    }
-                }
+            for addr in jail
+                .get("banned")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                banned.push(json!({
+                    "address": addr,
+                    "since": Value::Null,
+                    "until": Value::Null,
+                    "reason": "fail2ban active ban",
+                    "jail": jail_name,
+                }));
             }
         }
     }
@@ -801,11 +964,13 @@ async fn handle_ssh_autoban(state: &AgentAppState, method: &str, body: &Value) -
         "state"
     };
     Ok(json!({
-        "state": if matches!(method, "PUT" | "POST") { "saved" } else { state_label },
-        "policy": res["policy"],
-        "revision": res["revision"],
+        "state": if saved || matches!(method, "PUT" | "POST") { "saved" } else { "default" },
+        "enforcement": if policy.enabled { "enforced" } else { "disabled" },
+        "policy": policy,
+        "revision": revision,
         "banned": banned,
         "source": source,
+        "reconcile": reconcile,
     }))
 }
 
@@ -822,6 +987,15 @@ async fn handle_ssh_unban(state: &AgentAppState, body: &Value) -> Result<Value> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("sshd");
+    if jail == "xpanel" {
+        let argv = crate::ssh_autoban::unban_argv(address)
+            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "address must be an IP address"))?;
+        let mut ledger = autoban_ledger(state)?;
+        crate::ssh_autoban::record_unban(&mut ledger, address, unix_now());
+        write_tool_state(state, "ssh-autoban-bans", &json!(ledger))?;
+        let res = state.executor.run_command(&argv).await?;
+        return Ok(json!({ "ok": res.ok, "address": address, "jail": jail }));
+    }
     if first_existing(&["/usr/bin/fail2ban-client"]).is_none() {
         return Err(xpanel_err(
             ErrorCode::EngineUnavailable,
@@ -912,6 +1086,10 @@ async fn build_isolation_report(state: &AgentAppState, username: &str) -> Result
         "expected": slice_unit,
         "observed": if slice_active { "tracked" } else { "inactive" },
     }));
+    let abi = run_if_present(state, &[crate::compiler::BIND_GUARD], &["--abi"])
+        .await
+        .and_then(|out| out.trim().parse::<i64>().ok());
+    checks.push(bind_guard_check(abi));
 
     let mut ok_count = 0usize;
     let mut drift_count = 0usize;
@@ -939,6 +1117,25 @@ async fn build_isolation_report(state: &AgentAppState, username: &str) -> Result
         "counts": { "ok": ok_count, "drift": drift_count, "unavailable": unavail_count },
         "checks": checks,
     }))
+}
+
+/// The TCP bind guard every account process starts under, from the installed guard's own report
+/// of the kernel's Landlock ABI (`None`: the guard is not installed or did not answer).
+fn bind_guard_check(abi: Option<i64>) -> Value {
+    let expected = "TCP bind limited to the application's own port (Landlock ABI 4 or later)";
+    let (state, observed) = match abi {
+        None => ("drift", "xpanel-bind-guard is not installed".to_owned()),
+        Some(n) if n >= 4 => ("ok", format!("Landlock ABI {n}")),
+        Some(0) => (
+            "unavailable",
+            "Landlock is not enabled in this kernel; only systemd SocketBindDeny applies, and only where systemd has BPF".to_owned(),
+        ),
+        Some(n) => (
+            "unavailable",
+            format!("Landlock ABI {n} cannot restrict TCP bind; only systemd SocketBindDeny applies, and only where systemd has BPF"),
+        ),
+    };
+    json!({ "id": "tcp-bind-guard", "state": state, "expected": expected, "observed": observed })
 }
 
 fn handle_isolation_policy(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
@@ -993,41 +1190,167 @@ fn handle_webdisk_tls(state: &AgentAppState, method: &str, body: &Value) -> Resu
     Ok(out)
 }
 
+/// The saved custom rules with the host's ModSecurity state. A save changes only the staged
+/// rules and engine; the deployed ones change only through deploy and discard.
 fn handle_waf_rules(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "engine": "inherit",
-        "deployedEngine": "inherit",
-        "staged": [],
-        "deployed": [],
-    });
-    handle_simple_policy(state, method, "waf-rules", body, default_policy)
+    let mut policy = read_tool_state(state, "waf-rules")?.unwrap_or_else(crate::waf::default_rules);
+    let rev = compute_rev("waf-rules", &policy);
+    if matches!(method, "PUT" | "POST") {
+        require_revision(body, &rev, "WAF rules changed; reload before saving")?;
+        let mut next = crate::waf::parse_rules(body.get("policy").unwrap_or(body))?;
+        next["deployed"] = policy["deployed"].clone();
+        next["deployedEngine"] = policy["deployedEngine"].clone();
+        write_tool_state(state, "waf-rules", &next)?;
+        policy = next;
+    }
+    Ok(json!({
+        "revision": compute_rev("waf-rules", &policy),
+        "policy": policy,
+        "modsecurity": modsecurity_state(state)?,
+    }))
 }
 
-fn handle_waf_rules_deploy(state: &AgentAppState, body: &Value) -> Result<Value> {
-    let cur = handle_waf_rules(state, "GET", body)?;
-    check_expected_revision(
-        body,
-        cur.get("revision").and_then(Value::as_str).unwrap_or(""),
-        "WAF custom rules changed; reload before deploying",
-    )?;
-    let mut policy = cur["policy"].clone();
-    let engine = policy
-        .get("engine")
-        .and_then(Value::as_str)
-        .unwrap_or("inherit")
-        .to_owned();
-    let staged = policy.get("staged").cloned().unwrap_or_else(|| json!([]));
-    if let Some(obj) = policy.as_object_mut() {
-        obj.insert("deployedEngine".to_owned(), Value::String(engine));
-        obj.insert("deployed".to_owned(), staged);
+fn require_revision(body: &Value, current: &str, message: &str) -> Result<()> {
+    match body.get("expectedRevision").and_then(Value::as_str) {
+        Some(expected) if expected == current => Ok(()),
+        Some(_) => {
+            let mut e = xpanel_err(ErrorCode::Conflict, message);
+            e.detail.insert("stateChanged".to_owned(), json!(false));
+            Err(e)
+        }
+        None => Err(xpanel_err(
+            ErrorCode::Validation,
+            "expectedRevision is required",
+        )),
     }
-    write_tool_state(state, "waf-rules", &policy)?;
-    let rev = compute_rev("waf-rules", &policy);
-    Ok(json!({
-        "revision": rev,
-        "policy": policy,
-        "reconcile": "requested",
-    }))
+}
+
+/// ModSecurity on this host for the saved WAF policy: `verified`, `off` or `host_gated`.
+fn modsecurity_state(state: &AgentAppState) -> Result<Value> {
+    let enabled =
+        read_json_if_exists::<Value>(&state.store.root_dir().join("server/sec-waf.json"))?
+            .and_then(|r| r["policy"]["modsecurity"].as_bool())
+            .unwrap_or(true);
+    Ok(crate::waf::modsecurity_for(
+        enabled,
+        state.os.family,
+        &crate::waf::HostProbe,
+        &Value::Null,
+        &[],
+    )
+    .1)
+}
+
+/// Deploy makes the staged rules live; discard puts the deployed ones back into the draft. A
+/// deploy is applied at once, and a web server that refuses it keeps the previous rules, in the
+/// saved state too.
+async fn change_waf_rules(
+    state: &AgentAppState,
+    body: &Value,
+    deploy: bool,
+    actor: &str,
+) -> Result<Value> {
+    if body.as_object().is_none_or(|o| o.len() != 1) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "only expectedRevision is accepted",
+        ));
+    }
+    let saved = read_tool_state(state, "waf-rules")?
+        .ok_or_else(|| xpanel_err(ErrorCode::PreconditionFailed, "there are no saved rules"))?;
+    require_revision(
+        body,
+        &compute_rev("waf-rules", &saved),
+        "WAF rules changed; reload before saving",
+    )?;
+    let mut next = saved.clone();
+    if deploy {
+        let modsec = modsecurity_state(state)?;
+        let enabled_rules = saved["staged"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|x| x["enabled"] == json!(true)));
+        if enabled_rules && modsec["state"] != json!("verified") {
+            let mut e = xpanel_err(
+                ErrorCode::EngineUnavailable,
+                "ModSecurity is not active on this server, so these rules would protect nothing",
+            );
+            e.detail.insert("reason".to_owned(), json!("host_gated"));
+            e.detail.insert("modsecurity".to_owned(), modsec);
+            e.detail.insert("stateChanged".to_owned(), json!(false));
+            return Err(e);
+        }
+        next["deployed"] = saved["staged"].clone();
+        next["deployedEngine"] = saved["engine"].clone();
+    } else {
+        next["staged"] = saved["deployed"].clone();
+        next["engine"] = saved["deployedEngine"].clone();
+    }
+    write_tool_state(state, "waf-rules", &next)?;
+    let revision = compute_rev("waf-rules", &next);
+    if !deploy {
+        return Ok(json!({ "revision": revision, "policy": next }));
+    }
+    let outcome = state
+        .reconciler
+        .reconcile_async(false, actor, crate::ports::LiveEventScope::default())
+        .await;
+    let refused = match &outcome {
+        Ok(o) if o.status != "failed" => None,
+        Ok(o) => Some(o.error.clone().unwrap_or_default()),
+        Err(e) => Some(e.message.clone()),
+    };
+    if let Some(why) = refused {
+        // nginx -t refused the rules: the previous generation still runs, so the file says so too.
+        write_tool_state(state, "waf-rules", &saved)?;
+        let mut e = xpanel_err(
+            ErrorCode::ConfigTestFailed,
+            "the web server refused these rules; the previous rules stay active",
+        );
+        e.detail.insert("rolledBack".to_owned(), json!(true));
+        e.detail
+            .insert("reason".to_owned(), json!("waf_rules_refused"));
+        e.detail.insert("stateChanged".to_owned(), json!(false));
+        e.detail.insert("detail".to_owned(), json!(why));
+        return Err(e);
+    }
+    Ok(json!({ "revision": revision, "policy": next, "reconcile": "applied" }))
+}
+
+/// The live edge: the module, the CRS and whether the running nginx.conf carries the WAF lists
+/// and ModSecurity (read from the file, never from saved state).
+fn waf_status(state: &AgentAppState) -> Value {
+    let paths = crate::waf::modsec_paths(state.os.family);
+    let probe = crate::waf::HostProbe;
+    let main = xpanel_os::profiles::profile_for_supported_os(&state.os)
+        .ok()
+        .and_then(|p| fs::read_to_string(format!("{}/nginx.conf", p.paths.nginx_root)).ok());
+    let crs_dir = paths
+        .crs_dirs
+        .iter()
+        .find(|d| crate::waf::Probe::dir(&probe, d))
+        .copied();
+    let crs_version = crs_dir
+        .and_then(|d| fs::read_to_string(format!("{d}/crs-setup.conf")).ok())
+        .and_then(|t| {
+            t.lines().take(12).find_map(|l| {
+                let at = l.find(" ver.")? + 5;
+                let v: String = l[at..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                (v.split('.').count() == 3).then_some(v)
+            })
+        });
+    json!({
+        "observedAt": now_iso_utc(),
+        "modsecurity": modsecurity_state(state).unwrap_or(Value::Null),
+        "connector": { "nginx": crate::waf::Probe::file(&probe, paths.nginx_module) },
+        "crs": { "dir": crs_dir, "version": crs_version },
+        "active": {
+            "lists": main.as_ref().map(|m| m.contains("# xPanel WAF: server-wide lists")),
+            "modsecurity": main.as_ref().map(|m| m.lines().any(|l| l.trim() == "modsecurity on;")),
+        },
+    })
 }
 
 fn handle_waf_vendors(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
@@ -1046,4 +1369,20 @@ fn handle_waf_vendors(state: &AgentAppState, method: &str, body: &Value) -> Resu
         ],
     });
     handle_simple_policy(state, method, "waf-vendors", body, default_policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_guard_check_reports_the_kernel_capability() {
+        assert_eq!(bind_guard_check(Some(6))["state"], "ok");
+        assert_eq!(bind_guard_check(Some(6))["observed"], "Landlock ABI 6");
+        assert_eq!(bind_guard_check(Some(4))["state"], "ok");
+        assert_eq!(bind_guard_check(Some(3))["state"], "unavailable");
+        assert_eq!(bind_guard_check(Some(0))["state"], "unavailable");
+        assert_eq!(bind_guard_check(None)["state"], "drift");
+        assert_eq!(bind_guard_check(None)["id"], "tcp-bind-guard");
+    }
 }

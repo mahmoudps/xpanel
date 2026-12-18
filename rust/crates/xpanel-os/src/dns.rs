@@ -1126,12 +1126,22 @@ pub struct BindZoneFile {
 }
 
 pub fn parse_bind_ttl(raw: &str) -> Option<u32> {
+    parse_bind_duration(raw).filter(|&n| n <= MAX_TTL)
+}
+
+/// A BIND duration (`1209600`, `2w`, `1h30m`) up to 2^31 - 1 seconds (RFC 2181), as the SOA
+/// refresh, retry and expire timers take; record TTLs are bounded further by `parse_bind_ttl`.
+fn parse_bind_duration(raw: &str) -> Option<u32> {
+    const MAX_DURATION: u64 = i32::MAX as u64;
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
     if s.bytes().all(|b| b.is_ascii_digit()) {
-        return s.parse::<u32>().ok().filter(|&n| n > 0 && n <= MAX_TTL);
+        return s
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0 && u64::from(n) <= MAX_DURATION);
     }
     let mut total: u64 = 0;
     let mut num = 0u64;
@@ -1160,7 +1170,7 @@ pub fn parse_bind_ttl(raw: &str) -> Option<u32> {
     if has_digit {
         total = total.checked_add(num)?;
     }
-    if total == 0 || total > MAX_TTL as u64 {
+    if total == 0 || total > MAX_DURATION {
         None
     } else {
         Some(total as u32)
@@ -1427,11 +1437,11 @@ pub fn parse_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneFile> {
                 let serial = parse_bind_ttl(&rest[2])
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| rest[2].clone());
-                let refresh = parse_bind_ttl(&rest[3])
+                let refresh = parse_bind_duration(&rest[3])
                     .ok_or_else(|| invalid("BIND SOA refresh", &rest[3], "invalid TTL"))?;
-                let retry = parse_bind_ttl(&rest[4])
+                let retry = parse_bind_duration(&rest[4])
                     .ok_or_else(|| invalid("BIND SOA retry", &rest[4], "invalid TTL"))?;
-                let expire = parse_bind_ttl(&rest[5])
+                let expire = parse_bind_duration(&rest[5])
                     .ok_or_else(|| invalid("BIND SOA expire", &rest[5], "invalid TTL"))?;
                 let minimum = parse_bind_ttl(&rest[6])
                     .ok_or_else(|| invalid("BIND SOA minimum", &rest[6], "invalid TTL"))?;
@@ -1460,6 +1470,34 @@ pub fn parse_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneFile> {
         records,
         skipped,
     })
+}
+
+/// The published records of a saved zone: the SOA the server serves (from the first configured
+/// nameserver and the saved serial) unless the zone saves its own, then the saved records.
+/// The generation compiler and the zone file export both start from it.
+pub fn published_zone_records(
+    zone: &str,
+    serial: u64,
+    primary_ns: Option<&str>,
+    saved: Vec<ZoneRecord>,
+) -> Vec<ZoneRecord> {
+    if saved.iter().any(|r| r.record_type == ZoneRecordType::Soa) {
+        return saved;
+    }
+    let primary = primary_ns
+        .map(|n| n.trim_end_matches('.').to_string())
+        .unwrap_or_else(|| format!("ns1.{zone}"));
+    let serial = if serial == 0 { 2026010101 } else { serial };
+    let mut out = vec![ZoneRecord {
+        zone: zone.to_string(),
+        name: "@".to_string(),
+        record_type: ZoneRecordType::Soa,
+        ttl: 3600,
+        content: format!("{primary}. hostmaster.{zone}. {serial} 3600 1800 1209600 3600"),
+        priority: None,
+    }];
+    out.extend(saved);
+    out
 }
 
 pub fn render_bind_zone(zone_input: &str, records: &[ZoneRecord]) -> Result<String> {

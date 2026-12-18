@@ -13,6 +13,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -25,11 +26,11 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPut } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource, type LiveForm } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainCustomConfig,
-  DomainItem,
   DomainWorkspaceResponse,
   FpmMode,
   PhpHandler,
@@ -60,6 +61,21 @@ function formatKeyValueLines(obj: Readonly<Record<string, string>> | undefined, 
   return Object.entries(obj).map(([k, v]) => `${k}${separator}${v}`).join('\n')
 }
 
+/**
+ * A live form scoped to the selected domain: switching domains shows the new domain's saved
+ * values instead of flagging them as a change underneath the previous domain's edits.
+ */
+function useDomainForm<F extends { readonly domainId: string }>(saved: F | null, initial: F): LiveForm<F> {
+  const form = useLiveForm(saved, initial)
+  const { discard } = form
+  const savedDomainId = saved?.domainId
+  const shownDomainId = form.values.domainId
+  useEffect(() => {
+    if (savedDomainId !== undefined && savedDomainId !== shownDomainId) discard()
+  }, [savedDomainId, shownDomainId, discard])
+  return form
+}
+
 export function SiteSettingsPage(props: WorkspacePageProps) {
   const { page } = props
   const { t } = useI18n()
@@ -68,128 +84,177 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const [workspace, setWorkspace] = useState<DomainWorkspaceResponse | null>(null)
-  const [selectedId, setSelectedId] = useState('')
-  const [siteDetail, setSiteDetail] = useState<SiteSettingsResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [resetCustomOpen, setResetCustomOpen] = useState(false)
 
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadWorkspace,
+  } = useLiveResource((signal) => apiGet<DomainWorkspaceResponse>('/api/domains', { signal }))
+  const loadError = workspaceError ? parseApiError(workspaceError, t('states.errorDefaultBody')).message : null
+
+  const requestedId = searchParams.get('domain')
+  const selectedDomain = useMemo(
+    () => workspace?.domains.find(d => d.id === requestedId) ?? workspace?.domains[0] ?? null,
+    [workspace?.domains, requestedId],
+  )
+  const selectedId = selectedDomain?.id ?? ''
+
+  const {
+    data: detailData,
+    loading: detailLoading,
+    error: detailError,
+    reload: reloadDetail,
+  } = useLiveResource(
+    async (signal) =>
+      selectedId
+        ? { domainId: selectedId, detail: await apiGet<SiteSettingsResponse>(`/api/domains/${selectedId}/site-settings`, { signal }) }
+        : null,
+    { deps: [selectedId] },
+  )
+  const siteDetail = detailData?.domainId === selectedId ? detailData.detail : null
+  const shownError = actionError ?? (detailError ? parseApiError(detailError, t('states.errorDefaultBody')).message : null)
+
   // General & Lifecycle form state
-  const [docRoot, setDocRoot] = useState('')
-  const [runDirectory, setRunDirectory] = useState('')
-  const [unlimitedQuota, setUnlimitedQuota] = useState(true)
-  const [pathQuotaMb, setPathQuotaMb] = useState('1024')
-  const [expiresAt, setExpiresAt] = useState('')
-  const [recordVisitorLog, setRecordVisitorLog] = useState(true)
-  const [stoppedMessage, setStoppedMessage] = useState('')
+  const revision = workspace?.revision ?? ''
+  const savedGeneral = useMemo(
+    () =>
+      selectedDomain
+        ? {
+            domainId: selectedDomain.id,
+            revision,
+            docRoot: selectedDomain.docRoot,
+            runDirectory: selectedDomain.site?.runDirectory ?? '',
+            unlimitedQuota: selectedDomain.pathQuotaMb === 'unlimited',
+            pathQuotaMb: typeof selectedDomain.pathQuotaMb === 'number' ? String(selectedDomain.pathQuotaMb) : '1024',
+            expiresAt: selectedDomain.expiresAt ? selectedDomain.expiresAt.slice(0, 10) : '',
+            recordVisitorLog: selectedDomain.site?.visitorLogOff !== true,
+            stoppedMessage: selectedDomain.site?.stoppedMessage ?? '',
+          }
+        : null,
+    [selectedDomain, revision],
+  )
+  const generalForm = useDomainForm(savedGeneral, {
+    domainId: '',
+    revision: '',
+    docRoot: '',
+    runDirectory: '',
+    unlimitedQuota: true,
+    pathQuotaMb: '1024',
+    expiresAt: '',
+    recordVisitorLog: true,
+    stoppedMessage: '',
+  })
+  const { docRoot, runDirectory, unlimitedQuota, pathQuotaMb, expiresAt, recordVisitorLog, stoppedMessage } = generalForm.values
+  const setDocRoot = (value: string) => generalForm.set('docRoot', value)
+  const setRunDirectory = (value: string) => generalForm.set('runDirectory', value)
+  const setUnlimitedQuota = (value: boolean) => generalForm.set('unlimitedQuota', value)
+  const setPathQuotaMb = (value: string) => generalForm.set('pathQuotaMb', value)
+  const setExpiresAt = (value: string) => generalForm.set('expiresAt', value)
+  const setRecordVisitorLog = (value: boolean) => generalForm.set('recordVisitorLog', value)
+  const setStoppedMessage = (value: string) => generalForm.set('stoppedMessage', value)
 
   // PHP & Isolation form state
-  const [phpVersion, setPhpVersion] = useState('8.3')
-  const [phpHandler, setPhpHandler] = useState<PhpHandler>('fpm')
-  const [fpmMode, setFpmMode] = useState<FpmMode>('ondemand')
-  const [fpmMaxChildren, setFpmMaxChildren] = useState('4')
-  const [fpmMaxRequests, setFpmMaxRequests] = useState('500')
-  const [fpmIdleTimeout, setFpmIdleTimeout] = useState('10')
-  const [isolated, setIsolated] = useState(false)
+  const savedPhp = useMemo(
+    () =>
+      selectedDomain
+        ? {
+            domainId: selectedDomain.id,
+            revision,
+            phpVersion: selectedDomain.php?.version ?? '8.3',
+            phpHandler: selectedDomain.php?.handler ?? ('fpm' as PhpHandler),
+            fpmMode: selectedDomain.php?.fpm?.mode ?? ('ondemand' as FpmMode),
+            fpmMaxChildren: String(selectedDomain.php?.fpm?.maxChildren ?? 4),
+            fpmMaxRequests: String(selectedDomain.php?.fpm?.maxRequests ?? 500),
+            fpmIdleTimeout: String(selectedDomain.php?.fpm?.processIdleTimeoutSec ?? 10),
+            isolated: selectedDomain.site?.isolated === true,
+          }
+        : null,
+    [selectedDomain, revision],
+  )
+  const phpForm = useDomainForm(savedPhp, {
+    domainId: '',
+    revision: '',
+    phpVersion: '8.3',
+    phpHandler: 'fpm' as PhpHandler,
+    fpmMode: 'ondemand' as FpmMode,
+    fpmMaxChildren: '4',
+    fpmMaxRequests: '500',
+    fpmIdleTimeout: '10',
+    isolated: false,
+  })
+  const { phpVersion, phpHandler, fpmMode, fpmMaxChildren, fpmMaxRequests, fpmIdleTimeout, isolated } = phpForm.values
+  const setPhpVersion = (value: string) => phpForm.set('phpVersion', value)
+  const setPhpHandler = (value: PhpHandler) => phpForm.set('phpHandler', value)
+  const setFpmMode = (value: FpmMode) => phpForm.set('fpmMode', value)
+  const setFpmMaxChildren = (value: string) => phpForm.set('fpmMaxChildren', value)
+  const setFpmMaxRequests = (value: string) => phpForm.set('fpmMaxRequests', value)
+  const setFpmIdleTimeout = (value: string) => phpForm.set('fpmIdleTimeout', value)
+  const setIsolated = (value: boolean) => phpForm.set('isolated', value)
 
   // Server Directives form state
-  const [nginxInclude, setNginxInclude] = useState('')
-  const [apacheInclude, setApacheInclude] = useState('')
-  const [userIniText, setUserIniText] = useState('')
-  const [customHeadersText, setCustomHeadersText] = useState('')
-  const [cacheBypassText, setCacheBypassText] = useState('')
+  const savedDirectives = useMemo(() => {
+    if (!selectedId || (detailData?.domainId !== selectedId && !detailError)) return null
+    const cfg: DomainCustomConfig | undefined = siteDetail?.customConfigView
+    return {
+      domainId: selectedId,
+      nginxInclude: cfg?.nginxInclude ?? '',
+      apacheInclude: cfg?.apacheInclude ?? '',
+      userIniText: formatKeyValueLines(cfg?.userIni, ' = '),
+      customHeadersText: formatKeyValueLines(cfg?.customHeaders, ': '),
+      cacheBypassText: (cfg?.cacheBypassPaths ?? []).join('\n'),
+    }
+  }, [selectedId, detailData?.domainId, detailError, siteDetail])
+  const directivesForm = useDomainForm(savedDirectives, {
+    domainId: '',
+    nginxInclude: '',
+    apacheInclude: '',
+    userIniText: '',
+    customHeadersText: '',
+    cacheBypassText: '',
+  })
+  const { nginxInclude, apacheInclude, userIniText, customHeadersText, cacheBypassText } = directivesForm.values
+  const setNginxInclude = (value: string) => directivesForm.set('nginxInclude', value)
+  const setApacheInclude = (value: string) => directivesForm.set('apacheInclude', value)
+  const setUserIniText = (value: string) => directivesForm.set('userIniText', value)
+  const setCustomHeadersText = (value: string) => directivesForm.set('customHeadersText', value)
+  const setCacheBypassText = (value: string) => directivesForm.set('cacheBypassText', value)
 
   // Traffic & Deny Rules state
-  const [siteConnections, setSiteConnections] = useState('')
-  const [ipConnections, setIpConnections] = useState('')
-  const [rateKb, setRateKb] = useState('')
-  const [denyRules, setDenyRules] = useState<readonly SiteDenyRule[]>([])
+  const savedTraffic = useMemo(
+    () =>
+      selectedDomain
+        ? {
+            domainId: selectedDomain.id,
+            revision,
+            siteConnections: selectedDomain.site?.traffic?.siteConnections ? String(selectedDomain.site.traffic.siteConnections) : '',
+            ipConnections: selectedDomain.site?.traffic?.ipConnections ? String(selectedDomain.site.traffic.ipConnections) : '',
+            rateKb: selectedDomain.site?.traffic?.rateKbPerConnection ? String(selectedDomain.site.traffic.rateKbPerConnection) : '',
+            denyRules: selectedDomain.site?.denyRules ?? ([] as readonly SiteDenyRule[]),
+          }
+        : null,
+    [selectedDomain, revision],
+  )
+  const trafficForm = useDomainForm(savedTraffic, {
+    domainId: '',
+    revision: '',
+    siteConnections: '',
+    ipConnections: '',
+    rateKb: '',
+    denyRules: [] as readonly SiteDenyRule[],
+  })
+  const { siteConnections, ipConnections, rateKb, denyRules } = trafficForm.values
+  const setSiteConnections = (value: string) => trafficForm.set('siteConnections', value)
+  const setIpConnections = (value: string) => trafficForm.set('ipConnections', value)
+  const setRateKb = (value: string) => trafficForm.set('rateKb', value)
+  const setDenyRules = (next: (current: readonly SiteDenyRule[]) => readonly SiteDenyRule[]) =>
+    trafficForm.setValues(current => ({ ...current, denyRules: next(current.denyRules) }))
   const [newDenyName, setNewDenyName] = useState('')
   const [newDenyDir, setNewDenyDir] = useState('')
   const [newDenyExt, setNewDenyExt] = useState('')
-
-  const syncDomainIntoForms = useCallback((domain: DomainItem, detail?: SiteSettingsResponse | null) => {
-    setDocRoot(domain.docRoot)
-    setRunDirectory(domain.site?.runDirectory ?? '')
-    setUnlimitedQuota(domain.pathQuotaMb === 'unlimited')
-    setPathQuotaMb(typeof domain.pathQuotaMb === 'number' ? String(domain.pathQuotaMb) : '1024')
-    setExpiresAt(domain.expiresAt ? domain.expiresAt.slice(0, 10) : '')
-    setRecordVisitorLog(domain.site?.visitorLogOff !== true)
-    setStoppedMessage(domain.site?.stoppedMessage ?? '')
-
-    setPhpVersion(domain.php?.version ?? '8.3')
-    setPhpHandler(domain.php?.handler ?? 'fpm')
-    setFpmMode(domain.php?.fpm?.mode ?? 'ondemand')
-    setFpmMaxChildren(String(domain.php?.fpm?.maxChildren ?? 4))
-    setFpmMaxRequests(String(domain.php?.fpm?.maxRequests ?? 500))
-    setFpmIdleTimeout(String(domain.php?.fpm?.processIdleTimeoutSec ?? 10))
-    setIsolated(domain.site?.isolated === true)
-
-    setSiteConnections(domain.site?.traffic?.siteConnections ? String(domain.site.traffic.siteConnections) : '')
-    setIpConnections(domain.site?.traffic?.ipConnections ? String(domain.site.traffic.ipConnections) : '')
-    setRateKb(domain.site?.traffic?.rateKbPerConnection ? String(domain.site.traffic.rateKbPerConnection) : '')
-    setDenyRules(domain.site?.denyRules ?? [])
-
-    const cfg: DomainCustomConfig | undefined = detail?.customConfigView
-    setNginxInclude(cfg?.nginxInclude ?? '')
-    setApacheInclude(cfg?.apacheInclude ?? '')
-    setUserIniText(formatKeyValueLines(cfg?.userIni, ' = '))
-    setCustomHeadersText(formatKeyValueLines(cfg?.customHeaders, ': '))
-    setCacheBypassText((cfg?.cacheBypassPaths ?? []).join('\n'))
-  }, [])
-
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<DomainWorkspaceResponse>('/api/domains')
-      setWorkspace(data)
-      const requested = searchParams.get('domain')
-      const matched = data.domains.find(d => d.id === requested) ?? data.domains[0]
-      if (matched) {
-        setSelectedId(matched.id)
-      }
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [searchParams, t])
-
-  useEffect(() => {
-    void loadWorkspace()
-  }, [loadWorkspace])
-
-  const selectedDomain = useMemo(
-    () => workspace?.domains.find(d => d.id === selectedId) ?? null,
-    [workspace?.domains, selectedId],
-  )
-
-  const loadDomainDetail = useCallback(async (domain: DomainItem) => {
-    setDetailLoading(true)
-    setActionError(null)
-    try {
-      const detail = await apiGet<SiteSettingsResponse>(`/api/domains/${domain.id}/site-settings`)
-      setSiteDetail(detail)
-      syncDomainIntoForms(domain, detail)
-    } catch (err) {
-      setSiteDetail(null)
-      syncDomainIntoForms(domain, null)
-      setActionError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setDetailLoading(false)
-    }
-  }, [syncDomainIntoForms, t])
-
-  useEffect(() => {
-    if (selectedDomain) {
-      void loadDomainDetail(selectedDomain)
-    }
-  }, [selectedDomain, loadDomainDetail])
 
   const buildSiteOptionsPatch = useCallback((overrides: Partial<SiteOptions> & { clearIsolated?: boolean; clearRunDir?: boolean; clearVisitorLogOff?: boolean; clearStoppedMsg?: boolean; clearTraffic?: boolean; clearDeny?: boolean } = {}): SiteOptions => {
     const existing = selectedDomain?.site ?? {}
@@ -224,18 +289,18 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         stoppedMessage: stoppedMessage.trim() || undefined,
         clearStoppedMsg: !stoppedMessage.trim(),
       })
-      const res = await apiPut<DomainWorkspaceResponse & SiteSettingsResponse>(
+      await apiPut<DomainWorkspaceResponse & SiteSettingsResponse>(
         `/api/domains/${selectedDomain.id}/site-settings`,
         {
-          expectedRevision: workspace.revision,
+          expectedRevision: generalForm.values.revision,
           docRoot: docRoot.trim(),
           expiresAt: expiresAt.trim() ? expiresAt.trim() : null,
           pathQuotaMb: parsedQuota,
           site: sitePatch,
         },
       )
-      if (res.domains && res.revision) setWorkspace(res)
-      if (res.customConfigView) setSiteDetail(prev => prev ? { ...prev, customConfigView: res.customConfigView } : prev)
+      generalForm.markSaved()
+      await Promise.all([loadWorkspace(), reloadDetail()])
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -251,11 +316,11 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     setSaving(true)
     setActionError(null)
     try {
-      const res = await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
+      await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
         expectedRevision: workspace.revision,
         suspended: suspend,
       })
-      if (res.domains && res.revision) setWorkspace(res)
+      await loadWorkspace()
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -271,7 +336,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     setSaving(true)
     setActionError(null)
     try {
-      let latestRevision = workspace.revision
+      let latestRevision = phpForm.values.revision
       const nextPhp = {
         ...selectedDomain.php,
         version: phpVersion,
@@ -290,10 +355,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
           expectedRevision: latestRevision,
           php: nextPhp,
         })
-        if (res.domains && res.revision) {
-          setWorkspace(res)
-          latestRevision = res.revision
-        }
+        if (res.revision) latestRevision = res.revision
       }
 
       const isolationChanged = isolated !== (selectedDomain.site?.isolated === true)
@@ -302,12 +364,13 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
           isolated: isolated ? true : undefined,
           clearIsolated: !isolated,
         })
-        const res = await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
+        await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
           expectedRevision: latestRevision,
           site: sitePatch,
         })
-        if (res.domains && res.revision) setWorkspace(res)
       }
+      phpForm.markSaved()
+      await loadWorkspace()
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -323,14 +386,15 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     setSaving(true)
     setActionError(null)
     try {
-      const res = await apiPut<{ config: DomainCustomConfig }>(`/api/domains/${selectedDomain.id}/custom-config`, {
+      await apiPut<{ config: DomainCustomConfig }>(`/api/domains/${selectedDomain.id}/custom-config`, {
         nginxInclude,
         apacheInclude,
         userIni: parseKeyValueLines(userIniText, '='),
         customHeaders: parseKeyValueLines(customHeadersText, ':'),
         cacheBypassPaths: cacheBypassText.split('\n').map(s => s.trim()).filter(Boolean),
       })
-      setSiteDetail(prev => prev ? { ...prev, customConfigView: res.config } : prev)
+      directivesForm.markSaved()
+      await reloadDetail()
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -344,7 +408,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
   const handleResetDirectives = async () => {
     if (!selectedDomain) return
     await apiDelete(`/api/domains/${selectedDomain.id}/custom-config`)
-    await loadDomainDetail(selectedDomain)
+    await reloadDetail()
     pushToast({ title: copy.common.saved, tone: 'ok' })
   }
 
@@ -374,11 +438,12 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         denyRules: denyRules.length > 0 ? denyRules : undefined,
         clearDeny: denyRules.length === 0,
       })
-      const res = await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
-        expectedRevision: workspace.revision,
+      await apiPut<DomainWorkspaceResponse>(`/api/domains/${selectedDomain.id}/site-settings`, {
+        expectedRevision: trafficForm.values.revision,
         site: sitePatch,
       })
-      if (res.domains && res.revision) setWorkspace(res)
+      trafficForm.markSaved()
+      await loadWorkspace()
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -412,6 +477,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
               />
               <CardBody>
                 <div className="ds-form">
+                  <LiveFormNotice form={generalForm} />
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Field label={copy.siteSettings.docRootLabel}>
                       {({ id }) => (
@@ -556,6 +622,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             <CardHeader title={copy.siteSettings.tabPhp} />
             <CardBody>
               <div className="ds-form">
+                <LiveFormNotice form={phpForm} />
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <Field label={copy.siteSettings.phpVersionLabel}>
                     {({ id }) => (
@@ -676,6 +743,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             />
             <CardBody>
               <div className="ds-form">
+                <LiveFormNotice form={directivesForm} />
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <TextareaField
                     label={copy.siteSettings.nginxIncludeLabel}
@@ -754,8 +822,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             <CardHeader title={copy.siteSettings.tabTraffic} />
             <CardBody>
               <div className="space-y-6">
+                <LiveFormNotice form={trafficForm} />
                 <div className="space-y-4">
-                  <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                  <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                     {copy.siteSettings.trafficLimitTitle}
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -802,7 +871,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 </div>
 
                 <div className="space-y-4 pt-4 border-t border-line">
-                  <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                  <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                     {copy.siteSettings.denyRulesTitle}
                   </h3>
                   {denyRules.length > 0 && (
@@ -932,6 +1001,10 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     newDenyName,
     newDenyDir,
     newDenyExt,
+    generalForm,
+    phpForm,
+    directivesForm,
+    trafficForm,
   ])
 
   return (
@@ -978,7 +1051,6 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                     id={id}
                     value={selectedId}
                     onValueChange={(next) => {
-                      setSelectedId(next)
                       setSearchParams({ domain: next }, { replace: true })
                     }}
                     options={(workspace?.domains ?? []).map(d => ({ value: d.id, label: d.name }))}
@@ -999,13 +1071,13 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
               </div>
             </div>
             {isAlias && (
-              <p className="mt-4 mb-0 text-[13px] leading-[20px] text-warn">
+              <p className="mt-4 text-[13px] leading-[20px] text-warn">
                 {copy.siteSettings.aliasReadOnlyNotice}
               </p>
             )}
           </Card>
 
-          {actionError && <ErrorState message={actionError} />}
+          {shownError && <ErrorState message={shownError} />}
 
           {detailLoading ? (
             <Skeleton heightClass="h-80" />

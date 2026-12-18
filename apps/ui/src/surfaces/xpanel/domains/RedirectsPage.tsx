@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -19,9 +19,10 @@ import {
   type DataTableColumn,
   type TabItem,
 } from '../../../components/index.ts'
-import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { ApiError, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -50,13 +51,33 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
-  const [workspace, setWorkspace] = useState<DomainWorkspaceResponse | null>(null)
-  const [selectedDomainId, setSelectedDomainId] = useState('')
-  const [directiveView, setDirectiveView] = useState<WebDirectiveRedirectsResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [rulesLoading, setRulesLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [rulesError, setRulesError] = useState<string | null>(null)
+  const [pickedDomainId, setSelectedDomainId] = useState('')
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadDomains,
+  } = useLiveResource((signal) => apiGet<DomainWorkspaceResponse>('/api/domains', { signal }))
+  const loadError = workspaceError ? parseApiError(workspaceError, t('states.errorDefaultBody')).message : null
+  const workspaceDomains = workspace?.domains
+  const selectedDomainId = useMemo(() => {
+    if (!workspaceDomains) return ''
+    if (pickedDomainId && workspaceDomains.some(d => d.id === pickedDomainId)) return pickedDomainId
+    return workspaceDomains.find(d => d.kind !== 'alias')?.id ?? workspaceDomains[0]?.id ?? ''
+  }, [workspaceDomains, pickedDomainId])
+  const {
+    data: directiveView,
+    loading: rulesLoading,
+    error: rulesLoadError,
+    reload: loadPathRedirects,
+  } = useLiveResource(
+    (signal) =>
+      selectedDomainId
+        ? apiGet<WebDirectiveRedirectsResponse>(`/api/domains/${selectedDomainId}/web-directives/redirects`, { signal })
+        : Promise.resolve(null),
+    { deps: [selectedDomainId] },
+  )
+  const rulesError = rulesLoadError ? parseApiError(rulesLoadError, t('states.errorDefaultBody')).message : null
   const [activeTab, setActiveTab] = useState('path-rules')
 
   // Add/Edit path redirect Drawer
@@ -66,6 +87,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const [rulePath, setRulePath] = useState('')
   const [ruleTarget, setRuleTarget] = useState('')
   const [ruleFormError, setRuleFormError] = useState<string | null>(null)
+  const [ruleRevision, setRuleRevision] = useState('')
   const [savingRule, setSavingRule] = useState(false)
 
   // Delete path redirect ConfirmDialog
@@ -78,48 +100,6 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const [domainEditError, setDomainEditError] = useState<string | null>(null)
   const [savingDomainRedirect, setSavingDomainRedirect] = useState(false)
 
-  const loadDomains = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<DomainWorkspaceResponse>('/api/domains')
-      setWorkspace(data)
-      setSelectedDomainId(prev => {
-        if (prev && data.domains.some(d => d.id === prev)) return prev
-        return data.domains.find(d => d.kind !== 'alias')?.id ?? data.domains[0]?.id ?? ''
-      })
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  const loadPathRedirects = useCallback(async (domainId: string) => {
-    if (!domainId) return
-    setRulesLoading(true)
-    setRulesError(null)
-    try {
-      const view = await apiGet<WebDirectiveRedirectsResponse>(`/api/domains/${domainId}/web-directives/redirects`)
-      setDirectiveView(view)
-    } catch (err) {
-      setDirectiveView(null)
-      setRulesError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setRulesLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadDomains()
-  }, [loadDomains])
-
-  useEffect(() => {
-    if (selectedDomainId) {
-      void loadPathRedirects(selectedDomainId)
-    }
-  }, [selectedDomainId, loadPathRedirects])
-
   const nonAliasDomains = useMemo(
     () => (workspace?.domains ?? []).filter(d => d.kind !== 'alias'),
     [workspace?.domains],
@@ -131,8 +111,9 @@ export function RedirectsPage(props: WorkspacePageProps) {
     setRulePath('')
     setRuleTarget('')
     setRuleFormError(null)
+    setRuleRevision(directiveView?.document.revision ?? '')
     setRuleDrawerOpen(true)
-  }, [])
+  }, [directiveView?.document.revision])
 
   const openEditRuleDrawer = useCallback((entry: RedirectRuleEntry) => {
     setEditingPath(entry.path)
@@ -140,8 +121,9 @@ export function RedirectsPage(props: WorkspacePageProps) {
     setRulePath(entry.path)
     setRuleTarget(entry.target)
     setRuleFormError(null)
+    setRuleRevision(directiveView?.document.revision ?? '')
     setRuleDrawerOpen(true)
-  }, [])
+  }, [directiveView?.document.revision])
 
   const handleSaveRule = async () => {
     if (!directiveView || !selectedDomainId) return
@@ -166,14 +148,14 @@ export function RedirectsPage(props: WorkspacePageProps) {
       }
       const existing = directiveView.model.entries
       const filtered = existing.filter(item => item.path !== (editingPath ?? pathTrimmed))
-      const updated = await apiPut<WebDirectiveRedirectsResponse>(
+      await apiPut<WebDirectiveRedirectsResponse>(
         `/api/domains/${selectedDomainId}/web-directives/redirects`,
         {
-          expectedRevision: directiveView.document.revision,
+          expectedRevision: ruleRevision,
           model: { entries: [...filtered, nextEntry] },
         },
       )
-      setDirectiveView(updated)
+      await loadPathRedirects()
       setRuleDrawerOpen(false)
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
@@ -188,14 +170,14 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const handleDeleteRule = async () => {
     if (!deleteTarget || !directiveView || !selectedDomainId) return
     const nextEntries = directiveView.model.entries.filter(item => item.path !== deleteTarget.path)
-    const updated = await apiPut<WebDirectiveRedirectsResponse>(
+    await apiPut<WebDirectiveRedirectsResponse>(
       `/api/domains/${selectedDomainId}/web-directives/redirects`,
       {
         expectedRevision: directiveView.document.revision,
         model: { entries: nextEntries },
       },
     )
-    setDirectiveView(updated)
+    await loadPathRedirects()
     pushToast({ title: copy.common.deleted, description: deleteTarget.path, tone: 'ok' })
   }
 
@@ -355,8 +337,9 @@ export function RedirectsPage(props: WorkspacePageProps) {
           {rulesError ? (
             <ErrorState
               message={rulesError}
+              hostGated={rulesLoadError instanceof ApiError && rulesLoadError.hostGated}
               onRetry={() => {
-                if (selectedDomainId) void loadPathRedirects(selectedDomainId)
+                void loadPathRedirects()
               }}
             />
           ) : rulesLoading && !directiveView ? (
@@ -414,6 +397,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
     copy.redirects,
     copy.common.selectDomain,
     rulesError,
+    rulesLoadError,
     rulesLoading,
     directiveView,
     ruleColumns,
@@ -456,7 +440,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
             icon: <RefreshCw className="size-4" />,
             onSelect: () => {
               void loadDomains()
-              if (selectedDomainId) void loadPathRedirects(selectedDomainId)
+              void loadPathRedirects()
             },
           },
         ]}
@@ -465,6 +449,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
+          hostGated={workspaceError instanceof ApiError && workspaceError.hostGated}
           onRetry={() => {
             void loadDomains()
           }}

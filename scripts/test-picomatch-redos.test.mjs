@@ -43,7 +43,9 @@ describe('picomatch GHSA-fc5q-39xc-vjpf mitigation', () => {
       }
     }
     const elapsed = performance.now() - started
-    assert.ok(elapsed < 80, `Expected < 80ms, took ${elapsed.toFixed(2)}ms`)
+    // Catastrophic backtracking on a 5000-character near miss takes seconds; linear matching
+    // takes tens of milliseconds, so this bound separates the two even on a loaded machine.
+    assert.ok(elapsed < 1000, `Expected < 1000ms, took ${elapsed.toFixed(2)}ms`)
   })
 
   it('preserves ordinary matching semantics and blocks unsafe compileRe option switching', () => {

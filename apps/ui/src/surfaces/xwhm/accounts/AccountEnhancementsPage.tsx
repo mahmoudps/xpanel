@@ -1,5 +1,5 @@
 import { Pencil, Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -20,6 +20,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import {
@@ -96,10 +97,20 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
 
   const isRoot = principal?.kind === 'root'
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [rootView, setRootView] = useState<RootEnhancementsView | null>(null)
-  const [resellerView, setResellerView] = useState<ResellerEnhancementsView | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
+      if (isRoot) {
+        const res = await apiGet<RootEnhancementsView>('/api/server/account-enhancements', { signal })
+        return { rootView: res, resellerView: null }
+      }
+      const res = await apiGet<ResellerEnhancementsView>('/api/accounts/enhancements', { signal })
+      return { rootView: null, resellerView: res }
+    },
+    { deps: [isRoot] },
+  )
+  const rootView = data?.rootView ?? null
+  const resellerView = data?.resellerView ?? null
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [defDialogOpen, setDefDialogOpen] = useState(false)
   const [defId, setDefId] = useState('')
@@ -122,28 +133,6 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
 
   const [saving, setSaving] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      if (isRoot) {
-        const res = await apiGet<RootEnhancementsView>('/api/server/account-enhancements')
-        setRootView(res)
-      } else {
-        const res = await apiGet<ResellerEnhancementsView>('/api/accounts/enhancements')
-        setResellerView(res)
-      }
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [isRoot, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const saveRootDocument = async (mutate: (doc: {
     definitions: EnhancementDefinition[]
     planAssignments: Record<string, Record<string, true | number>>
@@ -160,11 +149,11 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
     mutate(draft)
     setSaving(true)
     try {
-      const next = await apiPut<RootEnhancementsView>('/api/server/account-enhancements', {
+      await apiPut<RootEnhancementsView>('/api/server/account-enhancements', {
         expectedRevision: rootView.revision,
         ...draft,
       })
-      setRootView(next)
+      await load()
       pushToast({ title: successTitle, tone: 'ok' })
       return true
     } catch (err) {

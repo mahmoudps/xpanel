@@ -8,15 +8,11 @@ use xpanel_core::rules::DB_USER_MAX;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use crate::crypto::{hex_upper, sha1};
-use crate::time_util::{now_epoch_millis, parse_iso_millis, parse_strict_utc_instant_millis};
 use crate::types::{HostAction, SqlEngine};
 use crate::validate::{
     assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6, db_grant_pattern, invalid,
-    normalize_hostname, parse_cidr_strict, validate_username, validation_err,
+    parse_cidr_strict, validate_username, validation_err,
 };
-
-pub const DB_TRASH_PREFIX: &str = "__xpanel_trash_";
-pub const DB_TRASH_DEFAULT_DAYS: u32 = 30;
 
 pub const MARIADB_PRIVILEGES: &[&str] = &[
     "SELECT",
@@ -38,6 +34,10 @@ pub const MARIADB_PRIVILEGES: &[&str] = &[
     "TRIGGER",
     "REFERENCES",
 ];
+
+/// Tweak Settings: SQL keys in `server/tweak-settings.json`, with the value used when unset.
+pub const TWEAK_AUTOTUNE_LIMITS: (&str, bool) = ("sql.autotuneLimits", true);
+pub const TWEAK_INNODB_BY_RAM: (&str, bool) = ("sql.innodbBufferPoolByRam", false);
 
 pub const DEFAULT_DB_PRIVILEGES: &[&str] = &[
     "SELECT",
@@ -81,21 +81,6 @@ pub fn quote_string(val: &str) -> Result<String> {
 
 pub fn assert_database_name(name: &str) -> Result<String> {
     let trimmed = name.trim();
-    if let Some(rest) = trimmed.strip_prefix(DB_TRASH_PREFIX) {
-        if rest.is_empty()
-            || trimmed.len() > 64
-            || !trimmed
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        {
-            return Err(invalid(
-                "trash database name",
-                name,
-                "invalid trash schema name",
-            ));
-        }
-        return Ok(trimmed.to_string());
-    }
     let _ = db_grant_pattern(trimmed)?;
     Ok(trimmed.to_string())
 }
@@ -113,30 +98,39 @@ pub fn assert_db_user(user: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// A MariaDB account host the panel manages: localhost, an exact IP address, or an IPv4
+/// `address/netmask` network. Any-host (`%`) patterns and DNS names are refused.
 pub fn assert_db_host(host: &str) -> Result<String> {
     let h = host.trim();
-    if matches!(h, "localhost" | "127.0.0.1" | "::1" | "%") {
+    if matches!(h, "localhost" | "127.0.0.1" | "::1") {
         return Ok(h.to_string());
     }
-    if h.contains('/') {
-        let cidr = parse_cidr_strict(h, "database host CIDR")?;
-        return Ok(crate::validate::format_cidr(cidr));
+    if let Some((ip, mask)) = h.split_once('/') {
+        let ip = canonical_ipv4(ip, "database host network")?;
+        let mask = canonical_ipv4(mask, "database host netmask")?;
+        let bits: u32 = mask
+            .parse::<std::net::Ipv4Addr>()
+            .map(u32::from)
+            .unwrap_or(0);
+        if bits == 0 || bits.leading_ones() + bits.trailing_zeros() != 32 {
+            return Err(invalid(
+                "database host",
+                host,
+                "netmask must be contiguous and not empty",
+            ));
+        }
+        return Ok(format!("{ip}/{mask}"));
     }
     if let Ok(v4) = canonical_ipv4(h, "database host IPv4") {
         return Ok(v4);
     }
-    if let Ok(v6) = canonical_ipv6(h, "database host IPv6") {
-        return Ok(v6);
-    }
-    // Wildcard IPv4 pattern e.g. 192.168.1.%
-    if h.ends_with(".%") {
-        let prefix = h.trim_end_matches(".%");
-        let octs: Vec<&str> = prefix.split('.').collect();
-        if (1..=3).contains(&octs.len()) && octs.iter().all(|o| o.parse::<u8>().is_ok()) {
-            return Ok(h.to_string());
-        }
-    }
-    normalize_hostname(h, "database host")
+    canonical_ipv6(h, "database host IPv6").map_err(|_| {
+        invalid(
+            "database host",
+            host,
+            "use localhost, an exact IP address or an IPv4 address/netmask",
+        )
+    })
 }
 
 pub fn normalize_privileges(privs: Option<&[String]>) -> Result<Vec<&'static str>> {
@@ -259,6 +253,30 @@ pub fn set_user_password(
     )])
 }
 
+/// An `ed25519` user from its stored hash (43 base64 characters, as `mysql.user` keeps it):
+/// created when missing, then altered so an existing user converges to the same hash.
+pub fn ed25519_user(user: &str, host: &str, hash: &str) -> Result<Vec<String>> {
+    let u = assert_db_user(user)?;
+    let h = assert_db_host(host)?;
+    if hash.len() != 43
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    {
+        return Err(invalid(
+            "ed25519 hash",
+            "[redacted]",
+            "expected 43 base64 characters",
+        ));
+    }
+    let target = format!("{}@{}", quote_string(&u)?, quote_string(&h)?);
+    let using = quote_string(hash)?;
+    Ok(vec![
+        format!("CREATE USER IF NOT EXISTS {target} IDENTIFIED VIA ed25519 USING {using};"),
+        format!("ALTER USER {target} IDENTIFIED VIA ed25519 USING {using};"),
+    ])
+}
+
 pub fn drop_user(user: &str, host: &str) -> Result<Vec<String>> {
     let u = assert_db_user(user)?;
     let h = assert_db_host(host)?;
@@ -371,78 +389,6 @@ pub fn account_user_grants(username: &str, grants: &[DbGrantSpec]) -> Result<Vec
     Ok(stmts)
 }
 
-pub fn trash_database(
-    name: &str,
-    trash_name: &str,
-    account_username: &str,
-    deleted_at_iso: &str,
-    purge_at_iso: &str,
-) -> Result<Vec<String>> {
-    let src = assert_database_name(name)?;
-    if src.starts_with(DB_TRASH_PREFIX) {
-        return Err(invalid("database", name, "already in trash"));
-    }
-    let dst = assert_database_name(trash_name)?;
-    if !dst.starts_with(DB_TRASH_PREFIX) {
-        return Err(invalid(
-            "trash database",
-            trash_name,
-            &format!("must start with \"{DB_TRASH_PREFIX}\""),
-        ));
-    }
-    let user = validate_username(account_username)?;
-    parse_strict_utc_instant_millis(deleted_at_iso).ok_or_else(|| {
-        invalid(
-            "deletedAt",
-            deleted_at_iso,
-            "must be strict UTC ISO instant",
-        )
-    })?;
-    parse_strict_utc_instant_millis(purge_at_iso)
-        .ok_or_else(|| invalid("purgeAt", purge_at_iso, "must be strict UTC ISO instant"))?;
-    let comment = format!(
-        "xpanel-trash;account={user};original={src};deletedAt={deleted_at_iso};purgeAt={purge_at_iso}"
-    );
-    Ok(vec![
-        format!("CREATE DATABASE {};", quote_ident(&dst)?),
-        format!(
-            "ALTER DATABASE {} COMMENT = {};",
-            quote_ident(&dst)?,
-            quote_string(&comment)?
-        ),
-        format!(
-            "-- Move tables from {} to {} (orchestrated via RENAME TABLE)",
-            quote_ident(&src)?,
-            quote_ident(&dst)?
-        ),
-        format!("DROP DATABASE IF EXISTS {};", quote_ident(&src)?),
-    ])
-}
-
-pub fn restore_database(trash_name: &str, target_name: &str) -> Result<Vec<String>> {
-    let src = assert_database_name(trash_name)?;
-    if !src.starts_with(DB_TRASH_PREFIX) {
-        return Err(invalid("trash_name", trash_name, "not a trash database"));
-    }
-    let dst = assert_database_name(target_name)?;
-    if dst.starts_with(DB_TRASH_PREFIX) {
-        return Err(invalid(
-            "target_name",
-            target_name,
-            "target cannot be trash",
-        ));
-    }
-    Ok(vec![
-        format!("CREATE DATABASE {};", quote_ident(&dst)?),
-        format!(
-            "-- Restore tables from {} to {} (orchestrated via RENAME TABLE)",
-            quote_ident(&src)?,
-            quote_ident(&dst)?
-        ),
-        format!("DROP DATABASE IF EXISTS {};", quote_ident(&src)?),
-    ])
-}
-
 pub fn drop_database(name: &str) -> Result<Vec<String>> {
     let db = assert_database_name(name)?;
     Ok(vec![format!(
@@ -451,51 +397,15 @@ pub fn drop_database(name: &str) -> Result<Vec<String>> {
     )])
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TrashCommentMeta {
-    pub account: String,
-    pub original: String,
-    pub deleted_at: String,
-    pub purge_at: String,
-}
-
-pub fn parse_trash_comment(comment: &str) -> Option<TrashCommentMeta> {
-    let trimmed = comment.trim();
-    if !trimmed.starts_with("xpanel-trash;") {
-        return None;
-    }
-    let mut account = None;
-    let mut original = None;
-    let mut deleted_at = None;
-    let mut purge_at = None;
-    for part in trimmed.split(';').skip(1) {
-        let (k, v) = part.split_once('=')?;
-        match k {
-            "account" => account = Some(v.to_string()),
-            "original" => original = Some(v.to_string()),
-            "deletedAt" => deleted_at = Some(v.to_string()),
-            "purgeAt" => purge_at = Some(v.to_string()),
-            _ => {}
-        }
-    }
-    Some(TrashCommentMeta {
-        account: account?,
-        original: original?,
-        deleted_at: deleted_at?,
-        purge_at: purge_at?,
-    })
-}
-
-pub fn is_trash_due(comment: &str, now_ms: Option<i64>) -> bool {
-    let Some(meta) = parse_trash_comment(comment) else {
-        return false;
-    };
-    let Some(purge_ms) = parse_iso_millis(&meta.purge_at) else {
-        return false;
-    };
-    let now = now_ms.unwrap_or_else(now_epoch_millis);
-    now >= purge_ms
+/// Comment that marks a database as trashed (`Some(iso)`) or clears the mark (`None`).
+pub fn database_trash_comment(name: &str, trashed_at: Option<&str>) -> Result<Vec<String>> {
+    let d = assert_database_name(name)?;
+    let comment = trashed_at.map_or(String::new(), |at| format!("xpanel-trash:{at}"));
+    Ok(vec![format!(
+        "ALTER DATABASE {} COMMENT = {};",
+        quote_ident(&d)?,
+        quote_string(&comment)?
+    )])
 }
 
 pub fn sql_action(engine: SqlEngine, statements: Vec<String>) -> Result<HostAction> {
@@ -667,4 +577,29 @@ pub fn render_mongo_provision_json(input: &MongoProvisionInput) -> Result<String
             format!("serialize mongo provision document: {e}"),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ed25519_user;
+
+    #[test]
+    fn ed25519_users_take_a_quoted_43_character_hash_only() {
+        let hash = "ZIgUREUg5PVgQ6LskhXmO+eZLS0nC8be6HPjYWR4YJY";
+        let sql = ed25519_user("al_u", "localhost", hash).unwrap();
+        assert_eq!(
+            sql[0],
+            format!(
+                "CREATE USER IF NOT EXISTS 'al_u'@'localhost' IDENTIFIED VIA ed25519 USING '{hash}';"
+            )
+        );
+        assert!(sql[1].starts_with("ALTER USER 'al_u'@'localhost' IDENTIFIED VIA ed25519"));
+        for bad in [
+            "short",
+            "*0123456789ABCDEF0123456789ABCDEF01234567",
+            "ZIgUREUg5PVgQ6LskhXmO+eZLS0nC8be6HPjYWR4YJ'",
+        ] {
+            assert!(ed25519_user("al_u", "localhost", bad).is_err(), "{bad}");
+        }
+    }
 }

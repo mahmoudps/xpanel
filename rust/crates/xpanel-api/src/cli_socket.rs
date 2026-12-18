@@ -27,7 +27,10 @@ pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
 pub const MAX_CLI_CONNECTIONS: usize = 32;
 pub const MAX_CLI_REQUESTS_PER_UID: usize = 4;
 pub const MAX_CLI_BODY_BYTES: usize = 1024 * 1024;
-pub const CLI_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const CLI_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// As long as the panel's nginx waits for the API (`proxy_read_timeout 300s`), so a host change
+/// that reconciles answers the CLI as it answers the browser.
+pub const CLI_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const FORWARDED_HEADERS: &[&str] = &[
     "accept",
@@ -315,7 +318,7 @@ where
 
     let (parts, incoming) = req.into_parts();
     let body_bytes = match tokio::time::timeout(
-        CLI_REQUEST_TIMEOUT,
+        CLI_BODY_TIMEOUT,
         axum::body::to_bytes(axum::body::Body::new(incoming), MAX_CLI_BODY_BYTES),
     )
     .await
@@ -386,12 +389,17 @@ where
         path: Some(parsed_path),
     });
 
-    match tokio::time::timeout(CLI_REQUEST_TIMEOUT, router.oneshot(axum_req)).await {
+    match tokio::time::timeout(CLI_RESPONSE_TIMEOUT, router.oneshot(axum_req)).await {
         Ok(Ok(mut resp)) => {
             resp.headers_mut().remove("set-cookie");
             Ok(resp)
         }
-        _ => Ok(cli_problem(
+        Err(_) => Ok(cli_problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "no answer within 300 s; the host may still be working on this request, so read its state before retrying",
+        )),
+        Ok(Err(_)) => Ok(cli_problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
             "the command-line API call failed",

@@ -1392,3 +1392,40 @@ pub fn assert_db_privileges(privs: &[&str]) -> Result<Vec<String>> {
         Ok(set.into_iter().map(str::to_string).collect())
     }
 }
+
+/// A literal IP address that routes on the public internet: no private, shared (100.64/10),
+/// loopback, link-local, multicast or reserved range, and no IPv6 zone or IPv4-mapped form.
+pub fn is_public_ip(raw: &str) -> bool {
+    if raw.contains('%') {
+        return false;
+    }
+    let Ok(ip) = raw.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            if o[0] == 0
+                || o[0] == 10
+                || o[0] == 127
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+                || (o[0] == 169 && o[1] == 254)
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+                || (224..=255).contains(&o[0])
+            {
+                return false;
+            }
+            raw == v4.to_string()
+        }
+        std::net::IpAddr::V6(v6) => {
+            if v6.is_unspecified() || v6.is_loopback() || v6.to_ipv4_mapped().is_some() {
+                return false;
+            }
+            let seg = v6.segments();
+            !((seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                || (seg[0] & 0xff00) == 0xff00)
+        }
+    }
+}

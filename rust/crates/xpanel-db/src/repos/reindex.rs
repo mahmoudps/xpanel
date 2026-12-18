@@ -1049,7 +1049,11 @@ fn reindex_inner(
             fts_entries += 1;
         }
 
-        for db_item in databases {
+        // The index holds MariaDB databases; PostgreSQL ones are read from the state store.
+        for db_item in databases
+            .iter()
+            .filter(|d| d.engine.is_empty() || d.engine == "mariadb")
+        {
             let acc = account_by_id
                 .get(db_item.account_id.as_str())
                 .copied()
@@ -1438,4 +1442,79 @@ pub fn list_indexed_plans(db: &Db, owner_id: Option<Option<&str>>) -> Result<Vec
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgresql_databases_stay_out_of_the_mariadb_index() {
+        let db = Db::open_test().unwrap();
+        let account: Account = serde_json::from_value(serde_json::json!({
+            "id": "11111111-1111-4111-8111-111111111111", "username": "al", "uid": 20000, "gid": 20000,
+            "home": "/home/al", "primaryDomain": "al.example", "planId": "22222222-2222-4222-8222-222222222222",
+            "ownerId": null, "status": "active", "suspendReason": null, "contactEmail": "a@al.example",
+            "ipv4": "192.0.2.1", "shell": "none", "createdAt": "2026-12-16T00:00:00Z"
+        }))
+        .unwrap();
+        let database = |id: &str, engine: &str, name: &str| ReindexDatabaseInput {
+            id: id.to_owned(),
+            account_id: account.id.clone(),
+            engine: engine.to_owned(),
+            name: name.to_owned(),
+            trashed_at: None,
+        };
+        let snapshot = ReindexSnapshot {
+            plans: vec![IndexedPlanRow {
+                id: account.plan_id.clone(),
+                name: "basic".to_owned(),
+                owner_id: None,
+                feature_list_id: "55555555-5555-4555-8555-555555555555".to_owned(),
+                disk_mb: Limit::Unlimited,
+                bandwidth_mb_month: Limit::Unlimited,
+                memory_mb: Limit::Unlimited,
+                cpu_percent: Limit::Unlimited,
+                max_processes: Limit::Unlimited,
+                php_workers: Limit::Unlimited,
+                dedicated_ip: false,
+                shell: account.shell,
+            }],
+            accounts: vec![account.clone()],
+            domains: vec![ReindexDomainInput {
+                id: "66666666-6666-4666-8666-666666666666".to_owned(),
+                account_id: account.id.clone(),
+                name: account.primary_domain.clone(),
+                kind: DomainKind::Primary,
+                parent_id: None,
+                doc_root: "/home/al/public_html".to_owned(),
+                site_type: SiteType::Php,
+                upstream: None,
+                redirect_to: None,
+                redirect_code: None,
+                php_version: "8.3".to_owned(),
+                php_handler: "fpm".to_owned(),
+                wildcard: false,
+                certificate_id: None,
+                suspended: false,
+                expires_at: None,
+                path_quota_mb: None,
+            }],
+            databases: vec![
+                database("33333333-3333-4333-8333-333333333333", "mariadb", "al_m"),
+                database("44444444-4444-4444-8444-444444444444", "postgresql", "al_p"),
+            ],
+            ..ReindexSnapshot::default()
+        };
+        reindex_from_snapshot(&db, &snapshot)
+            .expect("a PostgreSQL database does not break the reindex");
+        let engines: Vec<String> = db
+            .with_conn(|c| {
+                let mut st = c.prepare("SELECT engine FROM idx_databases").map_db()?;
+                let rows = st.query_map([], |r| r.get(0)).map_db()?;
+                rows.collect::<std::result::Result<_, _>>().map_db()
+            })
+            .unwrap();
+        assert_eq!(engines, ["mariadb"]);
+    }
 }

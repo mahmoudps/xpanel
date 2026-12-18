@@ -29,13 +29,15 @@ export class ApiError extends Error {
   readonly lockedUntil: string | null
   readonly reason: string | null
   readonly fields: readonly ApiFieldError[]
+  /** The API declared that this host cannot serve the request (a missing engine, helper or setup), not that it failed. */
+  readonly hostGated: boolean
 
   constructor(status: number, message: string, detail: ApiErrorDetail = {}) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = detail.code ?? detail.error ?? `HTTP_${status}`
-    this.unknownOutcome = detail.unknownOutcome === true || status === 503
+    this.unknownOutcome = detail.unknownOutcome === true
     this.verificationRequired = detail.verificationRequired === true
     this.stateChanged = detail.stateChanged === true
     this.mfaRequired = detail.mfaRequired === true
@@ -43,6 +45,7 @@ export class ApiError extends Error {
     this.lockedUntil = typeof detail.lockedUntil === 'string' ? detail.lockedUntil : null
     this.reason = typeof detail.reason === 'string' ? detail.reason : null
     this.fields = Array.isArray(detail.fields) ? detail.fields : []
+    this.hostGated = this.code === 'ENGINE_UNAVAILABLE' || this.code === 'PRECONDITION_FAILED'
   }
 }
 
@@ -153,7 +156,10 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       listenerMismatchListener?.(message)
     }
 
-    throw new ApiError(response.status, message, detail)
+    // A 503 leaves a change's outcome unknown unless the server says nothing changed; a read changes nothing.
+    const unknownOutcome =
+      detail.unknownOutcome === true || (isMutation && response.status === 503 && detail.stateChanged !== false)
+    throw new ApiError(response.status, message, { ...detail, unknownOutcome })
   }
 
   if (response.status === 204) {

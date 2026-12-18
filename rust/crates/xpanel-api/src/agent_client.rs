@@ -29,6 +29,7 @@ pub fn is_download_path(path_and_query: &str) -> bool {
         || clean.starts_with("/host/logs/raw/")
         || clean.starts_with("/host/panel-backups/")
         || clean.starts_with("/files/share/")
+        || clean.starts_with("/transfers/packages/")
         || clean.ends_with("/dump")
         || clean == "/host/support/bundle"
         || (clean.starts_with("/accounts/") && clean.ends_with("/files"))
@@ -408,14 +409,62 @@ fn assert_root_owned_dir(dir: &Path) -> Result<()> {
 
 fn route_timeout(path: &str) -> Option<Duration> {
     let clean = path.split('?').next().unwrap_or(path);
+    // Reading a whole account archive and restoring its home and databases runs as long as
+    // the archive is large; the API must not give up while the host still writes the account.
+    if clean.starts_with("/transfers/cpanel-imports/") {
+        return Some(Duration::from_secs(4 * 3600));
+    }
     if clean == "/reconcile"
         || clean == "/state/apply"
         || clean.starts_with("/generations/")
         || clean.starts_with("/host/upgrade")
         || clean.contains("/backup")
         || clean.starts_with("/transfers/")
+        || clean.ends_with("/certificates/issue")
+        || clean == "/host/domain-forwards/certificate"
+        // A container change or policy save reconciles, which starts units that pull images.
+        || clean == "/host/software/containers/op"
+        || clean == "/host/software/containers/policy"
+        // A software-center preview resolves the package manager's plan before any change.
+        || clean.starts_with("/host/software-center/")
     {
         return Some(Duration::from_secs(180));
+    }
+    // A DNS cluster pass calls each member in turn; a member's commit reconciles over there.
+    if clean == "/host/dns-cluster/sync" {
+        return Some(Duration::from_secs(300));
+    }
+    if clean == "/host/dns-cluster/peer" {
+        return Some(Duration::from_secs(180));
+    }
+    // A live transfer step on a linked node suspends or releases an account and applies it
+    // there (the agent allows 280 s); the drain waits up to 30 s for queued mail.
+    if clean == "/host/nodes/call" {
+        return Some(Duration::from_secs(300));
+    }
+    if clean == "/host/mail/queue/drain" {
+        return Some(Duration::from_secs(90));
+    }
+    // A site application change streams up to 128 MiB into the account and reads it back in
+    // up to six worker stages (110 s for the apply, 50 s for each read).
+    if (clean.starts_with("/accounts/")
+        && (clean.ends_with("/applications/jobs") || clean.ends_with("/applications/recover")))
+        || clean == "/host/site-software/jobs"
+    {
+        return Some(Duration::from_secs(300));
+    }
+    // A Git clone (120 s) or a deployment with its 240 s task limit, each with its read-backs.
+    if clean.starts_with("/accounts/") && clean.ends_with("/git") {
+        return Some(Duration::from_secs(300));
+    }
+    // Database copies, imports and repairs, and announcement mail, may run up to the agent's
+    // 280-290 s budgets.
+    if clean == "/host/announcements/email"
+        || clean.ends_with("/databases/copy")
+        || clean.ends_with("/databases/import")
+        || clean.ends_with("/databases/maintenance")
+    {
+        return Some(Duration::from_secs(295));
     }
     None
 }
@@ -472,4 +521,24 @@ fn map_agent_problem(status: StatusCode, body: &[u8]) -> XpanelError {
         _ => ErrorCode::ServiceUnavailable,
     };
     XpanelError::new(code, "the protected host request was refused")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_software_changes_wait_as_long_as_the_reconcile_they_run() {
+        for path in [
+            "/host/software/containers/op",
+            "/host/software/containers/policy",
+            "/host/software-center/preview",
+        ] {
+            assert_eq!(route_timeout(path), route_timeout("/reconcile"));
+        }
+        assert_eq!(
+            route_timeout("/host/software/containers/scope?account=a"),
+            None
+        );
+    }
 }

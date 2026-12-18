@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Button,
   Card,
@@ -24,6 +24,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
+import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -113,46 +114,35 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
   const [showDeliveries, setShowDeliveries] = useState(true);
   const [senderFilter, setSenderFilter] = useState('');
   const [recipientFilter, setRecipientFilter] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<DeliveryLogResponse | null>(null);
   const [selectedMessage, setSelectedMessage] = useState<DeliveryMessage | null>(null);
 
   const [traceAddress, setTraceAddress] = useState('');
   const [tracing, setTracing] = useState(false);
   const [traceResult, setTraceResult] = useState<MailTraceResponse | null>(null);
 
-  const loadDelivery = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const hours =
-      windowPreset === '6h' ? 6 : windowPreset === '24h' ? 24 : windowPreset === '72h' ? 72 : 168;
-    const now = Date.now();
-    const since = new Date(now - hours * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-    const until = new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const delivery = useLiveResource(
+    (signal) => {
+      const hours =
+        windowPreset === '6h' ? 6 : windowPreset === '24h' ? 24 : windowPreset === '72h' ? 72 : 168;
+      const now = Date.now();
+      const since = new Date(now - hours * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const until = new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-    const params = new URLSearchParams({
-      since,
-      until,
-      show_deliveries: showDeliveries ? '1' : '0',
-    });
-    if (statusFilter !== 'all') params.set('status', statusFilter);
-    if (senderFilter.trim()) params.set('sender', senderFilter.trim());
-    if (recipientFilter.trim()) params.set('recipient', recipientFilter.trim());
+      const params = new URLSearchParams({
+        since,
+        until,
+        show_deliveries: showDeliveries ? '1' : '0',
+      });
+      if (statusFilter !== 'all') params.set('status', statusFilter);
+      if (senderFilter.trim()) params.set('sender', senderFilter.trim());
+      if (recipientFilter.trim()) params.set('recipient', recipientFilter.trim());
 
-    try {
-      const res = await apiGet<DeliveryLogResponse>(`/api/server/mail-log/delivery?${params.toString()}`);
-      setData(res);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale, recipientFilter, senderFilter, showDeliveries, statusFilter, windowPreset]);
-
-  useEffect(() => {
-    void loadDelivery();
-  }, [loadDelivery]);
+      return apiGet<DeliveryLogResponse>(`/api/server/mail-log/delivery?${params.toString()}`, { signal });
+    },
+    { deps: [recipientFilter, senderFilter, showDeliveries, statusFilter, windowPreset] },
+  );
+  const { data, loading, reload: loadDelivery } = delivery;
+  const error = delivery.error ? extractErrorMessage(delivery.error, locale).message : null;
 
   const handleTrace = async () => {
     const address = traceAddress.trim();
@@ -197,9 +187,9 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       header: bi(locale, 'Sender', 'المرسل'),
       sortValue: (r) => r.sender,
       cell: (r) => (
-        <div className="ds-stack-xs">
+        <div className="space-y-2">
           <Bdi>{r.sender || '<>'}</Bdi>
-          {r.saslUsername ? <Bdi className="ds-text-muted ds-text-xs">{r.saslUsername}</Bdi> : null}
+          {r.saslUsername ? <Bdi className="text-muted text-[12px]">{r.saslUsername}</Bdi> : null}
         </div>
       ),
     },
@@ -210,7 +200,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
         const first = r.recipients[0];
         const extra = r.recipientCount - 1;
         return (
-          <div className="ds-cluster-xs">
+          <div className="flex flex-wrap items-center gap-2">
             <Bdi>{first ? first.address : '-'}</Bdi>
             {extra > 0 ? <StatusBadge tone="neutral" label={`+${formatNumber(extra, locale)}`} /> : null}
           </div>
@@ -244,14 +234,9 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Query Postfix delivery transcripts, DSN codes, and destination address traces.',
-          'استعلم عن سجلات تسليم Postfix ورموز DSN وتتبع مسار عناوين الوجهة.',
-        )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (
@@ -303,7 +288,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 </CardBody>
               </Card>
             ) : (
-              <div className="ds-stack-md">
+              <div className="space-y-4">
                 <DataTable
                   rows={data?.messages ?? []}
                   columns={columns}
@@ -316,31 +301,35 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                     r.recipients.some((rec) => rec.address.toLowerCase().includes(q))
                   }
                   toolbarExtra={
-                    <div className="ds-cluster-sm">
-                      <Select
-                        ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
-                        value={windowPreset}
-                        onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
-                        options={[
-                          { value: '6h', label: bi(locale, '6 hours', '6 ساعات') },
-                          { value: '24h', label: bi(locale, '24 hours', '24 ساعة') },
-                          { value: '72h', label: bi(locale, '72 hours', '72 ساعة') },
-                          { value: '7d', label: bi(locale, '7 days', '7 أيام') },
-                        ]}
-                      />
-                      <Select
-                        ariaLabel={bi(locale, 'Delivery status', 'حالة التسليم')}
-                        value={statusFilter}
-                        onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
-                        options={[
-                          { value: 'all', label: bi(locale, 'All statuses', 'كل الحالات') },
-                          { value: 'sent', label: bi(locale, 'Sent', 'مرسل') },
-                          { value: 'deferred', label: bi(locale, 'Deferred', 'مؤجل') },
-                          { value: 'bounced', label: bi(locale, 'Bounced', 'مرتد') },
-                          { value: 'rejected', label: bi(locale, 'Rejected', 'مرفوض') },
-                          { value: 'queued', label: bi(locale, 'Queued', 'في الطابور') },
-                        ]}
-                      />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="w-44">
+                        <Select
+                          ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
+                          value={windowPreset}
+                          onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
+                          options={[
+                            { value: '6h', label: bi(locale, '6 hours', '6 ساعات') },
+                            { value: '24h', label: bi(locale, '24 hours', '24 ساعة') },
+                            { value: '72h', label: bi(locale, '72 hours', '72 ساعة') },
+                            { value: '7d', label: bi(locale, '7 days', '7 أيام') },
+                          ]}
+                        />
+                      </div>
+                      <div className="w-44">
+                        <Select
+                          ariaLabel={bi(locale, 'Delivery status', 'حالة التسليم')}
+                          value={statusFilter}
+                          onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
+                          options={[
+                            { value: 'all', label: bi(locale, 'All statuses', 'كل الحالات') },
+                            { value: 'sent', label: bi(locale, 'Sent', 'مرسل') },
+                            { value: 'deferred', label: bi(locale, 'Deferred', 'مؤجل') },
+                            { value: 'bounced', label: bi(locale, 'Bounced', 'مرتد') },
+                            { value: 'rejected', label: bi(locale, 'Rejected', 'مرفوض') },
+                            { value: 'queued', label: bi(locale, 'Queued', 'في الطابور') },
+                          ]}
+                        />
+                      </div>
                     </div>
                   }
                   emptyTitle={bi(locale, 'No matching delivery records', 'لا توجد سجلات تسليم مطابقة')}
@@ -354,7 +343,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <Card>
                   <CardHeader title={bi(locale, 'Server log query filters', 'مرشحات استعلام السجل')} />
                   <CardBody>
-                    <div className="ds-form-grid">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <Field label={bi(locale, 'Sender substring', 'جزء من عنوان المرسل')}>
                         {({ id, describedBy }) => (
                           <Input
@@ -399,7 +388,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
             value: 'trace',
             label: bi(locale, 'Address trace', 'تتبع المسار'),
             content: (
-              <div className="ds-stack-md">
+              <div className="space-y-4">
                 <Card>
                   <CardHeader
                     title={bi(locale, 'Mail delivery path trace', 'تتبع مسار تسليم البريد')}
@@ -410,7 +399,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                     )}
                   />
                   <CardBody>
-                    <div className="ds-cluster-sm">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Field label={bi(locale, 'Destination email address', 'عنوان البريد الوجهة')}>
                         {({ id, describedBy }) => (
                           <Input
@@ -451,13 +440,13 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                       }
                     />
                     <CardBody>
-                      <div className="ds-stack-sm">
+                      <div className="space-y-2">
                         {traceResult.steps.map((step, idx) => (
-                          <div key={`${step.step}-${idx}`} className="ds-split-row">
-                            <div className="ds-stack-xs">
+                          <div key={`${step.step}-${idx}`} className="flex items-center justify-between gap-2">
+                            <div className="space-y-2">
                               <Bdi>{step.step}</Bdi>
                               {step.reason ? (
-                                <span className="ds-text-muted ds-text-xs">{step.reason}</span>
+                                <span className="text-muted text-[12px]">{step.reason}</span>
                               ) : null}
                             </div>
                             <StatusBadge
@@ -489,51 +478,51 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
         description={selectedMessage ? formatTimestamp(selectedMessage.lastSeen, locale) : undefined}
       >
         {selectedMessage ? (
-          <div className="ds-stack-md">
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Sender', 'المرسل')}</span>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Sender', 'المرسل')}</span>
               <Bdi>{selectedMessage.sender || '<>'}</Bdi>
             </div>
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Size', 'الحجم')}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Size', 'الحجم')}</span>
               <span>
                 {selectedMessage.size !== null ? formatBytes(selectedMessage.size, locale) : '-'}
               </span>
             </div>
             {selectedMessage.client ? (
-              <div className="ds-split-row">
-                <span className="ds-text-muted">{bi(locale, 'Client', 'العميل')}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted">{bi(locale, 'Client', 'العميل')}</span>
                 <Bdi>{selectedMessage.client}</Bdi>
               </div>
             ) : null}
 
-            <div className="ds-stack-sm">
-              <h3 className="ds-section-title">{bi(locale, 'Recipients', 'المستلمون')}</h3>
+            <div className="space-y-2">
+              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Recipients', 'المستلمون')}</h3>
               {selectedMessage.recipients.map((rec, idx) => (
-                <div key={`${rec.address}-${idx}`} className="ds-card ds-card-pad-sm ds-stack-xs">
-                  <div className="ds-split-row">
+                <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
                     <Bdi>{rec.address}</Bdi>
                     <StatusBadge tone={statusTone(rec.status)} label={rec.status} />
                   </div>
                   {rec.relay ? (
-                    <span className="ds-text-muted ds-text-xs">
+                    <span className="text-muted text-[12px]">
                       <Bdi>{rec.relay}</Bdi>
                     </span>
                   ) : null}
-                  {rec.response ? <p className="ds-text-muted ds-text-xs">{rec.response}</p> : null}
+                  {rec.response ? <p className="text-muted text-[12px]">{rec.response}</p> : null}
                 </div>
               ))}
             </div>
 
-            <div className="ds-stack-sm">
-              <h3 className="ds-section-title">{bi(locale, 'Timeline events', 'الخط الزمني للأحداث')}</h3>
+            <div className="space-y-2">
+              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Timeline events', 'الخط الزمني للأحداث')}</h3>
               {selectedMessage.events.map((ev, idx) => (
-                <div key={`${ev.at}-${idx}`} className="ds-card ds-card-pad-sm ds-stack-xs">
-                  <div className="ds-split-row">
-                    <span className="ds-text-muted ds-text-xs">{formatTimestamp(ev.at, locale)}</span>
+                <div key={`${ev.at}-${idx}`} className="ds-card p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted text-[12px]">{formatTimestamp(ev.at, locale)}</span>
                     <StatusBadge tone="neutral" label={`${ev.source}:${ev.kind}`} />
                   </div>
-                  <p className="ds-text-xs">{ev.text}</p>
+                  <p className="text-[12px]">{ev.text}</p>
                 </div>
               ))}
             </div>

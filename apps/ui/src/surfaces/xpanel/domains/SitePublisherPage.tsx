@@ -9,6 +9,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -17,9 +18,10 @@ import {
   Wizard,
   useToast,
 } from '../../../components/index.ts'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -29,6 +31,20 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
+interface PublisherDraft {
+  readonly template: SitePublisherTemplateId
+  readonly lang: 'en' | 'ar'
+  readonly title: string
+  readonly message: string
+  readonly email: string
+  readonly phone: string
+  readonly revision: string
+}
+
+function selectedDomainName(domains: readonly { readonly id: string; readonly name: string }[] | undefined, id: string): string {
+  return domains?.find(d => d.id === id)?.name ?? ''
+}
+
 export function SitePublisherPage(props: WorkspacePageProps) {
   const { page } = props
   const { t } = useI18n()
@@ -36,21 +52,15 @@ export function SitePublisherPage(props: WorkspacePageProps) {
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
-  const [workspace, setWorkspace] = useState<DomainWorkspaceResponse | null>(null)
-  const [selectedDomainId, setSelectedDomainId] = useState('')
-  const [publisherView, setPublisherView] = useState<SitePublisherView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [viewLoading, setViewLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [pickedDomainId, setSelectedDomainId] = useState('')
   const [actionError, setActionError] = useState<string | null>(null)
-
-  // Draft state
-  const [template, setTemplate] = useState<SitePublisherTemplateId>('coming-soon')
-  const [pageLang, setPageLang] = useState<'en' | 'ar'>(locale)
-  const [title, setTitle] = useState('')
-  const [message, setMessage] = useState('')
-  const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadDomains,
+  } = useLiveResource((signal) => apiGet<DomainWorkspaceResponse>('/api/domains', { signal }))
+  const loadError = workspaceError ? parseApiError(workspaceError, t('states.errorDefaultBody')).message : null
 
   // Preview & submit state
   const [previewHtml, setPreviewHtml] = useState<string | null>(null)
@@ -66,62 +76,53 @@ export function SitePublisherPage(props: WorkspacePageProps) {
     [workspace?.domains],
   )
 
-  const loadDomains = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<DomainWorkspaceResponse>('/api/domains')
-      setWorkspace(data)
-      const firstEligible = data.domains.find(
-        d => !d.suspended && d.kind !== 'alias' && (d.siteType === 'php' || d.siteType === 'static') && !d.redirect && !d.upstream,
-      )
-      setSelectedDomainId(prev => {
-        if (prev && data.domains.some(d => d.id === prev)) return prev
-        return firstEligible?.id ?? ''
-      })
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
+  const selectedDomainId = useMemo(() => {
+    const all = workspace?.domains
+    if (!all) return ''
+    if (pickedDomainId && all.some(d => d.id === pickedDomainId)) return pickedDomainId
+    return eligibleDomains[0]?.id ?? ''
+  }, [workspace?.domains, eligibleDomains, pickedDomainId])
 
-  const loadPublisherView = useCallback(async (domainId: string) => {
-    if (!domainId) return
-    setViewLoading(true)
-    setActionError(null)
-    try {
-      const view = await apiGet<SitePublisherView>(`/api/domains/${domainId}/site-publisher`)
-      setPublisherView(view)
-    } catch (err) {
-      setPublisherView(null)
-      setActionError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setViewLoading(false)
-    }
-  }, [t])
+  const {
+    data: publisherView,
+    loading: viewLoading,
+    error: viewLoadError,
+    reload: loadPublisherView,
+  } = useLiveResource(
+    (signal) =>
+      selectedDomainId
+        ? apiGet<SitePublisherView>(`/api/domains/${selectedDomainId}/site-publisher`, { signal })
+        : Promise.resolve(null),
+    { deps: [selectedDomainId] },
+  )
+  // The draft is the edit; it keeps the publisher revision it began from.
+  const savedDraft = useMemo<PublisherDraft | null>(
+    () =>
+      publisherView
+        ? { template: 'coming-soon', lang: locale, title: selectedDomainName(workspace?.domains, selectedDomainId), message: '', email: '', phone: '', revision: publisherView.revision }
+        : null,
+    [publisherView, locale, workspace?.domains, selectedDomainId],
+  )
+  const draft = useLiveForm<PublisherDraft>(savedDraft, { template: 'coming-soon', lang: locale, title: '', message: '', email: '', phone: '', revision: '' })
+  const { template, lang: pageLang, title, message, email, phone } = draft.values
+  const setTemplate = (value: SitePublisherTemplateId) => draft.set('template', value)
+  const setPageLang = (value: 'en' | 'ar') => draft.set('lang', value)
+  const setTitle = (value: string) => draft.set('title', value)
+  const setMessage = (value: string) => draft.set('message', value)
+  const setEmail = (value: string) => draft.set('email', value)
+  const setPhone = (value: string) => draft.set('phone', value)
+  // A host-gated read names what is missing beside the status pill; a banner arriving late shifted the wizard.
+  const viewHostGated = viewLoadError instanceof ApiError && viewLoadError.hostGated ? viewLoadError.message : null
+  const shownError = actionError ?? (viewLoadError && !viewHostGated ? parseApiError(viewLoadError, t('states.errorDefaultBody')).message : null)
 
   useEffect(() => {
-    void loadDomains()
-  }, [loadDomains])
-
-  useEffect(() => {
-    if (selectedDomainId) {
-      setPreviewHtml(null)
-      void loadPublisherView(selectedDomainId)
-    }
-  }, [selectedDomainId, loadPublisherView])
+    setPreviewHtml(null)
+  }, [selectedDomainId])
 
   const selectedDomain = useMemo(
     () => eligibleDomains.find(d => d.id === selectedDomainId) ?? null,
     [eligibleDomains, selectedDomainId],
   )
-
-  useEffect(() => {
-    if (selectedDomain && !title) {
-      setTitle(selectedDomain.name)
-    }
-  }, [selectedDomain, title])
 
   const draftPayload = useMemo(() => ({
     template,
@@ -154,14 +155,15 @@ export function SitePublisherPage(props: WorkspacePageProps) {
     setPublishing(true)
     setActionError(null)
     try {
-      const updated = await apiPost<SitePublisherView>(
+      await apiPost<SitePublisherView>(
         `/api/domains/${selectedDomainId}/site-publisher/publish`,
         {
-          expectedRevision: publisherView.revision,
+          expectedRevision: draft.values.revision,
           draft: draftPayload,
         },
       )
-      setPublisherView(updated)
+      draft.markSaved()
+      await loadPublisherView()
       pushToast({ title: copy.sitePublisher.publishedToast, description: selectedDomain?.name, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -174,11 +176,11 @@ export function SitePublisherPage(props: WorkspacePageProps) {
 
   const handleRollback = async () => {
     if (!selectedDomainId || !publisherView) return
-    const updated = await apiPost<SitePublisherView>(
+    await apiPost<SitePublisherView>(
       `/api/domains/${selectedDomainId}/site-publisher/rollback`,
       { expectedRevision: publisherView.revision },
     )
-    setPublisherView(updated)
+    await loadPublisherView()
     pushToast({ title: copy.sitePublisher.rolledBackToast, description: selectedDomain?.name, tone: 'ok' })
   }
 
@@ -222,7 +224,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
+        statusPill={<LiveReadState state={viewHostGated ? 'host-gated' : (page.disposition ?? 'verified')} detail={viewHostGated ?? undefined} />}
         secondaryActions={[
           {
             id: 'refresh',
@@ -230,7 +232,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
             icon: <RefreshCw className="size-4" />,
             onSelect: () => {
               void loadDomains()
-              if (selectedDomainId) void loadPublisherView(selectedDomainId)
+              void loadPublisherView()
             },
           },
           {
@@ -250,7 +252,8 @@ export function SitePublisherPage(props: WorkspacePageProps) {
             void loadDomains()
           }}
         />
-      ) : loading && !workspace ? (
+      ) : (loading && !workspace) || (viewLoading && !publisherView && !viewLoadError) ? (
+        // The first publisher read settles the header's status line too, so the wizard waits for it.
         <Skeleton heightClass="h-96" />
       ) : eligibleDomains.length === 0 ? (
         <Card>
@@ -261,7 +264,8 @@ export function SitePublisherPage(props: WorkspacePageProps) {
         </Card>
       ) : (
         <div className="space-y-4">
-          {actionError && <ErrorState message={actionError} />}
+          {shownError && <ErrorState message={shownError} />}
+          <LiveFormNotice form={draft} />
 
           <Wizard
             preflightKey={preflightKey}
@@ -292,7 +296,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                           id={id}
                           value={selectedDomainId}
                           onValueChange={setSelectedDomainId}
-                          options={eligibleDomains.map(d => ({ value: d.id, label: d.name }))}
+                          options={eligibleDomains.map(d => ({ value: d.id, label: d.name, technical: true }))}
                         />
                       )}
                     </Field>

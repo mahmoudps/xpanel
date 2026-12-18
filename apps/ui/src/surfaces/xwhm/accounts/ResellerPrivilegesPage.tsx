@@ -1,5 +1,5 @@
 import { CheckSquare, Plus, Save, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -10,6 +10,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -21,6 +22,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ALL_RESELLER_ACLS,
   bi,
@@ -37,11 +39,30 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [resellers, setResellers] = useState<readonly ResellerRecord[]>([])
-  const [aclLists, setAclLists] = useState<readonly ResellerAclListRecord[]>([])
-  const [draftAclByReseller, setDraftAclByReseller] = useState<Readonly<Record<string, ReadonlySet<ResellerAclKey>>>>({})
+  const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const [resRes, listRes] = await Promise.all([
+      apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }),
+      apiGet<{ lists: readonly ResellerAclListRecord[] }>('/api/resellers/acl-lists', { signal }),
+    ])
+    return { resellers: resRes.resellers ?? [], aclLists: listRes.lists ?? [] }
+  })
+  const resellers: readonly ResellerRecord[] = data?.resellers ?? []
+  const aclLists: readonly ResellerAclListRecord[] = data?.aclLists ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
+
+  // Sorted keys, so a draft that toggles back to the saved set compares equal to it.
+  const savedAcl = useMemo(() => {
+    if (!data) return null
+    const out: Record<string, readonly ResellerAclKey[]> = {}
+    for (const r of data.resellers) out[r.id] = [...r.acl].sort()
+    return out
+  }, [data])
+  const aclForm = useLiveForm<Readonly<Record<string, readonly ResellerAclKey[]>>>(savedAcl, {})
+  const draftAclByReseller = useMemo(() => {
+    const out: Record<string, ReadonlySet<ResellerAclKey>> = {}
+    for (const [id, acl] of Object.entries(aclForm.values)) out[id] = new Set(acl)
+    return out
+  }, [aclForm.values])
   const [savingMatrix, setSavingMatrix] = useState(false)
 
   const [listDialogOpen, setListDialogOpen] = useState(false)
@@ -56,31 +77,6 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
 
   const [deleteListTarget, setDeleteListTarget] = useState<ResellerAclListRecord | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [resRes, listRes] = await Promise.all([
-        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers'),
-        apiGet<{ lists: readonly ResellerAclListRecord[] }>('/api/resellers/acl-lists'),
-      ])
-      const loadedResellers = resRes.resellers ?? []
-      setResellers(loadedResellers)
-      setAclLists(listRes.lists ?? [])
-      const nextDraft: Record<string, ReadonlySet<ResellerAclKey>> = {}
-      for (const r of loadedResellers) nextDraft[r.id] = new Set(r.acl)
-      setDraftAclByReseller(nextDraft)
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const dirtyResellerIds = useMemo(() => {
     return resellers
       .filter((r) => {
@@ -93,11 +89,11 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
   }, [resellers, draftAclByReseller])
 
   const toggleResellerAcl = (resellerId: string, key: ResellerAclKey, checked: boolean) => {
-    setDraftAclByReseller((prev) => {
+    aclForm.setValues((prev) => {
       const nextSet = new Set(prev[resellerId] ?? [])
       if (checked) nextSet.add(key)
       else nextSet.delete(key)
-      return { ...prev, [resellerId]: nextSet }
+      return { ...prev, [resellerId]: [...nextSet].sort() }
     })
   }
 
@@ -114,6 +110,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         description: formatNumber(dirtyResellerIds.length, locale),
         tone: 'ok',
       })
+      aclForm.markSaved()
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -254,6 +251,8 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       />
 
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void load()} />}
+
+      <LiveFormNotice form={aclForm} />
 
       {loading ? (
         <TableSkeleton rows={6} columns={4} />

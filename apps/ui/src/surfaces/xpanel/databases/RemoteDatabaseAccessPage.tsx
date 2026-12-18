@@ -1,5 +1,5 @@
 import { AlertTriangle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -15,6 +15,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   fetchRemoteDbAccess,
@@ -24,7 +25,7 @@ import {
   normalizeRemoteHostInput,
 } from './api.ts'
 import { useDbI18n } from './i18n.ts'
-import type { RemoteDbAccessEntry, RemoteDbAccessResponse, WorkspacePageProps } from './types.ts'
+import type { RemoteDbAccessEntry, WorkspacePageProps } from './types.ts'
 
 export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection, td } = useDbI18n()
@@ -33,14 +34,24 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [policy, setPolicy] = useState<RemoteDbAccessResponse | null>(null)
+  const { data: policy, loading, error: policyError, reload: loadPolicy } = useLiveResource(
+    () => fetchRemoteDbAccess(),
+  )
+  const loadError = useMemo(
+    () =>
+      policyError
+        ? {
+            message: policyError instanceof ApiError ? policyError.message : t('states.errorDefaultBody'),
+            unknownOutcome: policyError instanceof ApiError ? policyError.unknownOutcome : false,
+          }
+        : null,
+    [policyError, t],
+  )
 
   // Add / Edit Dialog
   const [editorOpen, setEditorOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<RemoteDbAccessEntry | null>(null)
+  const [editorRevision, setEditorRevision] = useState('')
   const [hostInput, setHostInput] = useState('')
   const [commentInput, setCommentInput] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
@@ -48,28 +59,6 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
 
   // Remove Confirm
   const [removeTarget, setRemoveTarget] = useState<RemoteDbAccessEntry | null>(null)
-
-  const loadPolicy = useCallback(async (isInitial = false) => {
-    if (isInitial) setLoading(true)
-    else setRefreshing(true)
-    setLoadError(null)
-    try {
-      const data = await fetchRemoteDbAccess()
-      setPolicy(data)
-    } catch (err) {
-      setLoadError({
-        message: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
-        unknownOutcome: err instanceof ApiError ? err.unknownOutcome : false,
-      })
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadPolicy(true)
-  }, [loadPolicy])
 
   const canChange = policy?.capability.canChange === true
   const entries = policy?.entries ?? []
@@ -86,16 +75,18 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
     setHostInput('')
     setCommentInput('')
     setFormError(null)
+    setEditorRevision(policy?.revision ?? '')
     setEditorOpen(true)
-  }, [])
+  }, [policy?.revision])
 
   const openEditDialog = useCallback((entry: RemoteDbAccessEntry) => {
     setEditTarget(entry)
     setHostInput(entry.host)
     setCommentInput(entry.comment)
     setFormError(null)
+    setEditorRevision(policy?.revision ?? '')
     setEditorOpen(true)
-  }, [])
+  }, [policy?.revision])
 
   const showGlobalBlocked = isGlobalAnyHostWildcard(hostInput)
   const showWildcardWarning = !showGlobalBlocked && hasWildcardOrBroadCidr(hostInput)
@@ -116,21 +107,23 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
     setSaving(true)
     setFormError(null)
     try {
-      const updated = editTarget
-        ? await mutateRemoteDbAccess({
-            action: 'edit',
-            expectedRevision: policy.revision,
-            host: editTarget.host,
-            replacement: normalized,
-            comment: cleanComment,
-          })
-        : await mutateRemoteDbAccess({
-            action: 'add',
-            expectedRevision: policy.revision,
-            host: normalized,
-            comment: cleanComment,
-          })
-      setPolicy(updated)
+      await mutateRemoteDbAccess(
+        editTarget
+          ? {
+              action: 'edit',
+              expectedRevision: editorRevision,
+              host: editTarget.host,
+              replacement: normalized,
+              comment: cleanComment,
+            }
+          : {
+              action: 'add',
+              expectedRevision: editorRevision,
+              host: normalized,
+              comment: cleanComment,
+            },
+      )
+      await loadPolicy()
       pushToast({
         title: editTarget
           ? td('remote.hostUpdated', { host: normalized })
@@ -238,8 +231,8 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
             id: 'refresh',
             label: t('common.refresh'),
             icon: <RefreshCw className="size-4" />,
-            disabled: refreshing,
-            onSelect: () => { void loadPolicy(false) },
+            disabled: loading,
+            onSelect: () => { void loadPolicy() },
           },
         ]}
       />
@@ -248,7 +241,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         <ErrorState
           message={loadError.message}
           unknownOutcome={loadError.unknownOutcome}
-          onRetry={() => { void loadPolicy(true) }}
+          onRetry={() => { void loadPolicy() }}
         />
       )}
 
@@ -256,7 +249,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         <ErrorState
           unknownOutcome={policy.capability.reason === 'native_drift'}
           message={td('remote.capabilityBlocked', { reason: policy.capability.reason })}
-          onRetry={() => { void loadPolicy(false) }}
+          onRetry={() => { void loadPolicy() }}
         />
       )}
 
@@ -334,8 +327,8 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
             >
               <AlertTriangle className="size-4 shrink-0 mt-0.5 text-warn" aria-hidden="true" />
               <div className="min-w-0 space-y-0.5">
-                <p className="m-0 text-[13px] leading-[20px] font-semibold">{td('remote.wildcardWarningTitle')}</p>
-                <p className="m-0 text-[12px] leading-[18px] text-text-2">{td('remote.wildcardWarningBody')}</p>
+                <p className="text-[13px] leading-[20px] font-semibold">{td('remote.wildcardWarningTitle')}</p>
+                <p className="text-[12px] leading-[18px] text-text-2">{td('remote.wildcardWarningBody')}</p>
               </div>
             </div>
           )}
@@ -384,12 +377,12 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         destructive
         onConfirm={async () => {
           if (!removeTarget || !policy) return
-          const updated = await mutateRemoteDbAccess({
+          await mutateRemoteDbAccess({
             action: 'remove',
             expectedRevision: policy.revision,
             host: removeTarget.host,
           })
-          setPolicy(updated)
+          await loadPolicy()
           pushToast({ title: td('remote.hostRemoved', { host: removeTarget.host }), tone: 'ok' })
         }}
       />

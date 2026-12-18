@@ -93,11 +93,13 @@ pub fn now_ms() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp_nanos() as i64 / 1_000_000
 }
 
+/// `YYYY-MM-DDTHH:MM:SS.sssZ`, the one stored form; RFC 3339 formatting would drop trailing
+/// fraction zeros, which saved files then refuse.
 pub fn format_ms_iso(ms: i64) -> String {
-    let dt = OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
-        .unwrap_or_else(|_| OffsetDateTime::now_utc());
-    dt.format(&Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
+    xpanel_state::format_iso_utc(
+        OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+            .unwrap_or_else(|_| OffsetDateTime::now_utc()),
+    )
 }
 
 pub fn now_iso_utc() -> String {
@@ -315,6 +317,16 @@ pub fn seal_mailbox_password(password: &str, server_secret: &str) -> Result<Vec<
     seal_secret_blob("mailbox-seal", password.as_bytes(), server_secret)
 }
 
+/// The source API token of a saved transfer credential, sealed by `transfers_credentials_create`.
+pub fn unseal_transfer_token(sealed: &[u8], server_secret: &str) -> Result<String, ApiError> {
+    let corrupt = (
+        "the stored source credential could not be unsealed; save it again",
+        ErrorCode::PreconditionFailed,
+    );
+    let bytes = unseal_secret_blob("transfer-credential-seal", sealed, server_secret, corrupt)?;
+    String::from_utf8(bytes).map_err(|_| ApiError::unchanged(corrupt.1, corrupt.0))
+}
+
 pub fn unseal_mailbox_password(sealed: &[u8], server_secret: &str) -> Result<String, ApiError> {
     let bytes = unseal_secret_blob(
         "mailbox-seal",
@@ -443,25 +455,6 @@ pub fn session_expired(
         || now_ms.saturating_sub(last_seen_at_ms) >= idle_cap
 }
 
-pub fn caller_has_scope(caller: &CallerContext, scope: &str) -> bool {
-    let resource = scope.rsplit_once(':').map(|(r, _)| r).unwrap_or(scope);
-    let resource_wildcard = format!("{resource}:*");
-    if caller
-        .scopes
-        .iter()
-        .any(|s| s == "*" || s == scope || s == &resource_wildcard)
-    {
-        return true;
-    }
-    if caller.is_mailbox {
-        let non_mailbox = caller.scopes.iter().any(|s| !s.starts_with("mailbox:"));
-        if !non_mailbox && matches!(resource, "webmail" | "mail" | "auth") {
-            return true;
-        }
-    }
-    false
-}
-
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
     if pathname == "/api/webmail" || pathname.starts_with("/api/webmail/") {
         return true;
@@ -477,6 +470,9 @@ pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
         "/api/auth/ui-preferences" | "/api/auth/personal-preferences"
     ) && matches!(method, "GET" | "PUT")
     {
+        return true;
+    }
+    if method == "GET" && is_ui_theme_stylesheet(pathname) {
         return true;
     }
     if method == "POST"
@@ -552,11 +548,23 @@ pub fn team_roles_allow_tool(roles: &[TeamRole], tool_id: &str, group_id: Option
     })
 }
 
+/// `/api/auth/ui-themes/{id}/tokens.css`: the stylesheet of the theme a principal chose, open to
+/// every principal that may read its own interface preferences.
+pub fn is_ui_theme_stylesheet(pathname: &str) -> bool {
+    pathname
+        .strip_prefix("/api/auth/ui-themes/")
+        .and_then(|rest| rest.strip_suffix("/tokens.css"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 pub fn assert_team_request_allowed(
     team: &TeamPrincipal,
     pathname: &str,
     method: &str,
 ) -> Result<(), ApiError> {
+    if method == "GET" && is_ui_theme_stylesheet(pathname) {
+        return Ok(());
+    }
     let key = format!("{method} {pathname}");
     if matches!(
         key.as_str(),
@@ -801,4 +809,23 @@ pub fn force_password_change_blocks_route(
                 "/api/auth/logout" | "/api/auth/change-password" | "/api/auth/password"
             ));
     !allowed
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn timestamps_always_carry_three_fraction_digits() {
+        assert_eq!(
+            super::format_ms_iso(1_765_879_200_000),
+            "2025-12-16T10:00:00.000Z"
+        );
+        assert_eq!(
+            super::format_ms_iso(1_765_879_200_120),
+            "2025-12-16T10:00:00.120Z"
+        );
+        assert_eq!(
+            super::format_ms_iso(1_765_879_200_007),
+            "2025-12-16T10:00:00.007Z"
+        );
+    }
 }

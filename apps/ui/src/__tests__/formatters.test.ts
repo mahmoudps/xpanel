@@ -102,20 +102,13 @@ describe('formatters', () => {
     expect(formatDateTime('not-a-date', 'ar')).toBe('—')
 
     const iso = '2026-12-14T15:30:00.000Z'
-    const enUtc = formatDateTime(iso, 'en', 'UTC')
-    const arUtc = formatDateTime(iso, 'ar', 'UTC')
-    const arInvalidTz = formatDateTime(iso, 'ar', 'Invalid/Zone_Name')
-
-    expect(enUtc).toContain('2026')
-    expect(enUtc).toContain('15:30')
-    expect(enUtc).not.toMatch(NON_ASCII_DIGIT_RE)
-
-    expect(arUtc).toContain('2026')
-    expect(arUtc).toContain('15:30')
-    expect(arUtc).not.toMatch(NON_ASCII_DIGIT_RE)
-
-    expect(arInvalidTz).not.toBe('—')
-    expect(arInvalidTz).not.toMatch(NON_ASCII_DIGIT_RE)
+    expect(formatDateTime(iso, 'en')).toBe('2026-12-14 15:30 UTC')
+    expect(formatDateTime(iso, 'ar')).toBe('2026-12-14 15:30 UTC')
+    expect(formatDateTime(iso, 'en', 'UTC')).toBe('2026-12-14 15:30 UTC')
+    expect(formatDateTime(iso, 'ar', 'Asia/Amman')).toBe('2026-12-14 18:30 Asia/Amman')
+    expect(formatDateTime('2026-12-14T00:05:00.000Z', 'en')).toBe('2026-12-14 00:05 UTC')
+    expect(formatDateTime(iso, 'ar', 'Invalid/Zone_Name')).toBe('2026-12-14 15:30 UTC')
+    expect(formatDateTime(iso, 'ar', 'local')).not.toMatch(NON_ASCII_DIGIT_RE)
   })
 
   it('formats relative time deterministically across seconds, minutes, hours, and days in en and ar', () => {

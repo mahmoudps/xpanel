@@ -1,5 +1,5 @@
 import { RefreshCw, Wrench } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import {
   Bdi,
@@ -20,6 +20,7 @@ import {
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -28,6 +29,16 @@ import {
 } from './shared.tsx'
 
 type HealthState = 'ok' | 'problem' | 'unavailable'
+
+interface RepairPreview {
+  readonly accounts: readonly { readonly username: string; readonly ownership: HealthState; readonly sample: string | null }[]
+}
+
+interface RepairRun {
+  readonly accounts: number
+  readonly job: { readonly id: string; readonly kind: string; readonly status: string } | null
+  readonly reconcile: string | null
+}
 
 interface HealthItem {
   readonly name: string
@@ -88,61 +99,72 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [checking, setChecking] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [rows, setRows] = useState<readonly AccountHealthRow[]>([])
-  const [observedAt, setObservedAt] = useState<string | null>(null)
-  const [hostState, setHostState] = useState<'read' | 'unavailable'>('read')
+  const [checkError, setCheckError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [filter, setFilter] = useState<'all' | 'problem' | 'unavailable' | 'ok'>('all')
   const [selectedAccount, setSelectedAccount] = useState<AccountHealthRow | null>(null)
 
   const [repairAccounts, setRepairAccounts] = useState<readonly string[] | null>(null)
-  const [repairPreview, setRepairPreview] = useState<unknown>(null)
+  const [repairPreview, setRepairPreview] = useState<RepairPreview | null>(null)
   const [fixOwnership, setFixOwnership] = useState(true)
   const [fixRerender, setFixRerender] = useState(false)
   const [repairing, setRepairing] = useState(false)
 
+  const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
+    const first = await apiGet<HealthReport>('/api/accounts/health', { signal })
+    const accounts = [...first.accounts]
+    for (let i = 0; i < first.pending.length; i += 50) {
+      const chunk = first.pending.slice(i, i + 50)
+      const q = chunk.map(u => `username=${encodeURIComponent(u)}`).join('&')
+      const next = await apiGet<HealthReport>(`/api/accounts/health?${q}`, { signal })
+      accounts.push(...next.accounts)
+    }
+    return { accounts, observedAt: first.observedAt, host: first.host }
+  })
+
+  // Rechecks of chosen accounts apply on top of the full report they were run against; a newer full report replaces them.
+  const [recheck, setRecheck] = useState<{
+    readonly base: typeof data
+    readonly accounts: ReadonlyMap<string, AccountHealthRow>
+    readonly observedAt: string | null
+    readonly host: 'read' | 'unavailable'
+  } | null>(null)
+  const currentRecheck = recheck && recheck.base === data ? recheck : null
+  const rows = useMemo<readonly AccountHealthRow[]>(() => {
+    const merged = new Map((data?.accounts ?? []).map(r => [r.username, r]))
+    for (const [username, row] of currentRecheck?.accounts ?? []) merged.set(username, row)
+    return [...merged.values()]
+  }, [data, currentRecheck])
+  const observedAt = currentRecheck ? currentRecheck.observedAt : (data?.observedAt ?? null)
+  const hostState = currentRecheck?.host ?? data?.host ?? 'read'
+  const error = checkError ?? (loadError ? extractErrorMessage(loadError, locale) : null)
+
   const runHealthCheck = useCallback(async (usernames?: readonly string[]) => {
     setChecking(true)
-    setError(null)
+    setCheckError(null)
     try {
       if (usernames && usernames.length > 0) {
-        const nextMap = new Map(rows.map(r => [r.username, r]))
+        const nextMap = new Map(currentRecheck?.accounts ?? [])
+        let nextObservedAt = observedAt
+        let nextHost = hostState
         for (let i = 0; i < usernames.length; i += 50) {
           const chunk = usernames.slice(i, i + 50)
           const q = chunk.map(u => `username=${encodeURIComponent(u)}`).join('&')
           const report = await apiGet<HealthReport>(`/api/accounts/health?${q}`)
-          setObservedAt(report.observedAt)
-          setHostState(report.host)
+          nextObservedAt = report.observedAt
+          nextHost = report.host
           for (const acc of report.accounts) nextMap.set(acc.username, acc)
         }
-        setRows([...nextMap.values()])
+        setRecheck({ base: data, accounts: nextMap, observedAt: nextObservedAt, host: nextHost })
       } else {
-        const first = await apiGet<HealthReport>('/api/accounts/health')
-        setObservedAt(first.observedAt)
-        setHostState(first.host)
-        const accList = [...first.accounts]
-        for (let i = 0; i < first.pending.length; i += 50) {
-          const chunk = first.pending.slice(i, i + 50)
-          const q = chunk.map(u => `username=${encodeURIComponent(u)}`).join('&')
-          const next = await apiGet<HealthReport>(`/api/accounts/health?${q}`)
-          accList.push(...next.accounts)
-        }
-        setRows(accList)
+        await reload()
       }
     } catch (err) {
-      setError(extractErrorMessage(err, locale))
+      setCheckError(extractErrorMessage(err, locale))
     } finally {
       setChecking(false)
-      setLoading(false)
     }
-  }, [locale, rows])
-
-  useEffect(() => {
-    void runHealthCheck()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [locale, data, currentRecheck, observedAt, hostState, reload])
 
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
@@ -160,7 +182,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
     setFixOwnership(true)
     setFixRerender(false)
     try {
-      const preview = await apiPost<unknown>('/api/accounts/repair/preview', { accounts: names })
+      const preview = await apiPost<RepairPreview>('/api/accounts/repair/preview', { accounts: names })
       setRepairPreview(preview)
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -180,10 +202,14 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
     if (fixes.length === 0) return
     setRepairing(true)
     try {
-      await apiPost('/api/accounts/repair/run', { accounts: repairAccounts, fixes })
+      const res = await apiPost<RepairRun>('/api/accounts/repair/run', { accounts: repairAccounts, fixes })
       pushToast({
-        title: bi(locale, 'Repair submitted', 'تم إرسال طلب الإصلاح'),
-        description: repairAccounts.join(', '),
+        title: res.job
+          ? bi(locale, 'Ownership repair queued', 'تمت جدولة إصلاح الملكية')
+          : bi(locale, 'Configuration re-rendered', 'تمت إعادة توليد الإعدادات'),
+        description: res.job
+          ? bi(locale, `Job ${res.job.id} checks ownership again when it ends.`, `تتحقق المهمة ${res.job.id} من الملكية مجدداً عند انتهائها.`)
+          : repairAccounts.join(', '),
         tone: 'ok',
       })
       setRepairAccounts(null)
@@ -385,7 +411,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
               return (
                 <div key={check.id} className="rounded-control border border-line bg-subtle p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                    <h2 className="text-[16px] leading-[24px] font-semibold text-text">
                       {label ? bi(locale, label.en, label.ar) : check.id}
                     </h2>
                     <StatusBadge
@@ -399,16 +425,16 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                       }
                     />
                   </div>
-                  <p className="m-0 text-[13px] leading-[20px] text-text-2">
+                  <p className="text-[13px] leading-[20px] text-text-2">
                     <Bdi>{check.reason}</Bdi>
                   </p>
                   {check.evidence && (
-                    <pre className="m-0 p-2 rounded-control bg-code text-code-text text-[12px] leading-[18px] overflow-x-auto" dir="ltr">
+                    <pre className="p-2 rounded-control bg-code text-code-text text-[12px] leading-[18px] overflow-x-auto" dir="ltr">
                       {check.evidence}
                     </pre>
                   )}
                   {check.items && check.items.length > 0 && (
-                    <ul className="m-0 ps-4 space-y-1 text-[13px] leading-[20px]">
+                    <ul className="ps-4 space-y-1 text-[13px] leading-[20px]">
                       {check.items.map(item => (
                         <li key={item.name} className="flex items-center justify-between gap-2">
                           <Bdi className="font-mono">{item.name}</Bdi>
@@ -457,9 +483,24 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
       >
         <div className="space-y-4">
           {repairPreview !== null && (
-            <pre className="m-0 p-3 rounded-control bg-code text-code-text text-[12px] leading-[18px] max-h-48 overflow-auto" dir="ltr">
-              {JSON.stringify(repairPreview, null, 2)}
-            </pre>
+            <ul className="p-0 list-none space-y-2">
+              {repairPreview.accounts.map(row => (
+                <li key={row.username} className="flex flex-wrap items-center gap-2 text-[14px] leading-[22px]">
+                  <Bdi className="font-mono">{row.username}</Bdi>
+                  <StatusBadge
+                    tone={row.ownership === 'ok' ? 'ok' : 'warn'}
+                    label={
+                      row.ownership === 'ok'
+                        ? bi(locale, 'Ownership correct', 'الملكية سليمة')
+                        : row.ownership === 'problem'
+                          ? bi(locale, 'Wrong owner found', 'توجد ملكية خاطئة')
+                          : bi(locale, 'Could not check', 'تعذر الفحص')
+                    }
+                  />
+                  {row.sample && <Bdi className="font-mono text-[12px] text-muted break-all">{row.sample}</Bdi>}
+                </li>
+              ))}
+            </ul>
           )}
           <label className="flex items-center gap-3 min-h-[44px] sm:min-h-0 cursor-pointer text-[14px] leading-[22px]">
             <input
@@ -477,7 +518,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
               onChange={e => setFixRerender(e.target.checked)}
               className="size-4 accent-accent cursor-pointer"
             />
-            <span>{bi(locale, 'Re-render web, PHP, quota, and cgroup configuration', 'إعادة توليد إعدادات الويب وPHP والحصص والموارد')}</span>
+            <span>{bi(locale, 'Re-render web, PHP, quota, and cgroup configuration for the whole server', 'إعادة توليد إعدادات الويب وPHP والحصص والموارد للخادم كله')}</span>
           </label>
         </div>
       </Dialog>

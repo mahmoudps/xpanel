@@ -1,5 +1,5 @@
 import { Lock, Plus, RefreshCw, Shield, Trash2, Unlock, UserPlus } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -17,6 +17,8 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { LeechProtectionSection } from '../ops/SecurityPages.tsx'
 import {
   bi,
   FilesLoadError,
@@ -78,9 +80,16 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
   const validUsername = ACCOUNT_USERNAME_RE.test(username)
   const endpoint = `/api/web-features/${encodeURIComponent(username)}/directory-privacy`
 
-  const [view, setView] = useState<DirectoryPrivacyView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const { data: view, loading, error: rawLoadError, reload: loadDirectories } = useLiveResource(async (signal) => {
+    if (!validUsername) {
+      throw new Error(bi(locale, 'Directory privacy requires an active hosting account context.', 'تتطلب خصوصية المجلدات سياق حساب استضافة نشط.'))
+    }
+    return apiGet<DirectoryPrivacyView>(endpoint, { signal })
+  }, { topics: ['state', 'job'], deps: [endpoint, validUsername] })
+  const loadError = useMemo(
+    () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
+    [rawLoadError, locale],
+  )
   const [lastVerification, setLastVerification] = useState<DirectoryPrivacyView['application'] | null>(null)
 
   // Add Directory Dialog
@@ -107,31 +116,6 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
 
   // Remove Protection ConfirmDialog
   const [removeTarget, setRemoveTarget] = useState<DirectoryPrivacyEntry | null>(null)
-
-  const loadDirectories = useCallback(async () => {
-    if (!validUsername) {
-      setLoading(false)
-      setLoadError({
-        message: bi(locale, 'Directory privacy requires an active hosting account context.', 'تتطلب خصوصية المجلدات سياق حساب استضافة نشط.'),
-        unknownOutcome: false,
-      })
-      return
-    }
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<DirectoryPrivacyView>(endpoint)
-      setView(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [validUsername, endpoint, locale])
-
-  useEffect(() => {
-    void loadDirectories()
-  }, [loadDirectories])
 
   const openEditorDrawer = useCallback((entry: DirectoryPrivacyEntry) => {
     setEditingDir(entry)
@@ -439,7 +423,10 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       {loading ? (
         <FilesTableLoading rows={5} columns={5} />
       ) : loadError ? (
-        <FilesLoadError error={loadError} onRetry={() => { void loadDirectories() }} />
+        // Keep the five-row skeleton's height so the error does not pull the leech card up.
+        <div className="min-h-[236px]">
+          <FilesLoadError error={loadError} onRetry={() => { void loadDirectories() }} />
+        </div>
       ) : (
         <DataTable
           rows={view?.directories ?? []}
@@ -479,6 +466,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           }
         />
       )}
+
+      <LeechProtectionSection />
 
       {/* Protect New Directory Dialog */}
       <Dialog
@@ -617,13 +606,13 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           </Field>
 
           <div className="space-y-3 pt-2 border-t border-line">
-            <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text flex items-center gap-2">
+            <h2 className="text-[16px] leading-[24px] font-semibold text-text flex items-center gap-2">
               <Shield className="size-4 text-accent" aria-hidden="true" />
               <span>{bi(locale, 'Authorized .htpasswd users', 'المستخدمون المصرح لهم (.htpasswd)')}</span>
             </h2>
 
             {editUsers.length === 0 ? (
-              <p className="m-0 text-[13px] leading-[20px] text-muted">
+              <p className="text-[13px] leading-[20px] text-muted">
                 {bi(locale, 'No users configured yet. Add a user below.', 'لا يوجد مستخدمون بعد. أضف مستخدماً أدناه.')}
               </p>
             ) : (
@@ -731,7 +720,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       >
         <pre
           dir="ltr"
-          className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto"
+          className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto"
         >
           {previewDir?.directives.join('\n') ?? ''}
         </pre>

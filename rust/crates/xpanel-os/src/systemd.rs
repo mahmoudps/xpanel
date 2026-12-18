@@ -16,13 +16,11 @@ use crate::types::{
 };
 use crate::validate::{
     DAV_PUBLIC_PORTS, assert_abs_path, assert_account, assert_account_id, assert_account_ref,
-    assert_id, assert_line, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6,
-    format_cidr, format_ip, invalid, normalize_hostname, parse_cidr_strict, parse_forward_target,
-    parse_ip, parse_port_spec, sh_quote, to_systemd_io_device, validate_home, validate_username,
-    validation_err,
+    assert_id, assert_line, canonical_ipv4, canonical_ipv6, format_cidr, format_ip, invalid,
+    normalize_hostname, parse_cidr_strict, parse_forward_target, parse_ip, parse_port_spec,
+    sh_quote, to_systemd_io_device, validate_home, validate_username, validation_err,
 };
-use crate::web::{XP_FPM_LOG_DIR, XP_FPM_RUN_DIR, cert_paths};
-use crate::web_backend::{fpm_conf_dir, fpm_unit_name};
+use crate::web::cert_paths;
 
 pub const ACCOUNT_SLICE_PREFIX: &str = "xpanel-";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
@@ -321,57 +319,6 @@ pub fn isolation(username: &str, opts: &UnitIsolationOptions) -> Result<Vec<Stri
     Ok(lines)
 }
 
-pub fn render_fpm_unit(
-    account: &Account,
-    php_version: &str,
-    fpm_binary: &str,
-    unit_dir: Option<&str>,
-) -> Result<RenderedFile> {
-    assert_account(account)?;
-    let ver = crate::validate::assert_php_version(php_version)?;
-    let bin = assert_abs_path("fpm_binary", fpm_binary)?;
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let unit = fpm_unit_name(&account.username, ver);
-    let conf = format!("{}/php-fpm.conf", fpm_conf_dir(ver)?);
-    let sock_dir = XP_FPM_RUN_DIR;
-    let log_dir = format!("{XP_FPM_LOG_DIR}/{}", account.username);
-    let iso = isolation(
-        &account.username,
-        &UnitIsolationOptions {
-            home: account.home.clone(),
-            writable_paths: vec![sock_dir.to_string(), log_dir],
-            read_only_paths: vec![fpm_conf_dir(ver)?],
-            protect_home_tmpfs: true,
-            allow_execmem: true,
-        },
-    )?;
-    let content = format!(
-        "# Managed by xPanel — isolated PHP-FPM {ver} master for {}\n\
-[Unit]\n\
-Description=xPanel PHP {ver} FPM instance for {}\n\
-After=network-online.target\n\n\
-[Service]\n\
-Type=simple\n\
-ExecStart={bin} --nodaemonize --fpm-config {conf}\n\
-ExecReload=/bin/kill -USR2 $MAINPID\n\
-Restart=on-failure\n\
-RestartSec=3\n\
-RuntimeDirectory=xpanel-fpm\n\
-RuntimeDirectoryPreserve=yes\n\
-{}\n\n\
-[Install]\n\
-WantedBy=multi-user.target\n",
-        account.username,
-        account.username,
-        iso.join("\n")
-    );
-    Ok(RenderedFile {
-        path: format!("{dir}/{unit}"),
-        content,
-        mode: 0o644,
-    })
-}
-
 pub fn verify_fpm_unit_isolation(unit_content: &str, username: &str) -> Result<Vec<String>> {
     let u = validate_username(username)?;
     let slice = account_slice_name(&u)?;
@@ -389,164 +336,6 @@ pub fn verify_fpm_unit_isolation(unit_content: &str, username: &str) -> Result<V
         }
     }
     Ok(issues)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppPaths {
-    pub unit_name: String,
-    pub unit_path: String,
-    pub socket_path: String,
-    pub log_dir: String,
-}
-
-pub fn app_paths(account: &Account, app_id: &str, unit_dir: Option<&str>) -> Result<AppPaths> {
-    assert_account(account)?;
-    let id = assert_id(app_id, "app id")?;
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let unit_name = format!("xpanel-app-{}-{id}.service", account.username);
-    Ok(AppPaths {
-        unit_path: format!("{dir}/{unit_name}"),
-        unit_name,
-        socket_path: format!("/run/xpanel-apps/{}-{id}.sock", account.username),
-        log_dir: format!("{}/logs/apps/{id}", account.home),
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppUnitSpec {
-    pub id: String,
-    pub runtime: String,
-    pub working_dir: String,
-    pub entry_command: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-}
-
-pub fn render_app_units(
-    account: &Account,
-    spec: &AppUnitSpec,
-    unit_dir: Option<&str>,
-) -> Result<Vec<RenderedFile>> {
-    let paths = app_paths(account, &spec.id, unit_dir)?;
-    let workdir = validate_home(&spec.working_dir, Some(&account.username))?;
-    if spec.entry_command.is_empty() {
-        return Err(validation_err("app entryCommand cannot be empty"));
-    }
-    let mut quoted_cmd = Vec::with_capacity(spec.entry_command.len());
-    for arg in &spec.entry_command {
-        quoted_cmd.push(sh_quote(arg, "app entryCommand arg")?);
-    }
-    let mut env_lines = Vec::new();
-    for (k, v) in &spec.env {
-        assert_line("env var name", k, 64)?;
-        if !k
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        {
-            return Err(invalid("env var name", k, "must match [A-Z0-9_]+"));
-        }
-        assert_line("env var value", v, 1024)?;
-        env_lines.push(format!("Environment={}={}", k, sh_quote(v, "env val")?));
-    }
-    if let Some(p) = spec.port {
-        if p < 1024 {
-            return Err(invalid(
-                "app port",
-                &p.to_string(),
-                "unprivileged account apps must bind >= 1024",
-            ));
-        }
-        env_lines.push(format!("Environment=PORT={p}"));
-    }
-    let iso = isolation(
-        &account.username,
-        &UnitIsolationOptions {
-            home: account.home.clone(),
-            writable_paths: vec![workdir.clone(), paths.log_dir.clone()],
-            read_only_paths: Vec::new(),
-            protect_home_tmpfs: true,
-            allow_execmem: true,
-        },
-    )?;
-    let env_block = if env_lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", env_lines.join("\n"))
-    };
-    let unit_content = format!(
-        "# Managed by xPanel — isolated {} runtime {}\n\
-[Unit]\n\
-Description=xPanel {} app {} ({})\n\
-After=network-online.target\n\n\
-[Service]\n\
-Type=simple\n\
-WorkingDirectory={workdir}\n\
-ExecStart={}\n\
-Restart=on-failure\n\
-RestartSec=3\n\
-{env_block}{}\n\n\
-[Install]\n\
-WantedBy=multi-user.target\n",
-        spec.runtime,
-        spec.id,
-        spec.runtime,
-        spec.id,
-        account.username,
-        quoted_cmd.join(" "),
-        iso.join("\n")
-    );
-    Ok(vec![RenderedFile {
-        path: paths.unit_path,
-        content: unit_content,
-        mode: 0o644,
-    }])
-}
-
-pub fn render_wsgi_launcher(
-    account: &Account,
-    app_id: &str,
-    wsgi_module: &str,
-    venv_python: &str,
-) -> Result<RenderedFile> {
-    assert_account(account)?;
-    let id = assert_id(app_id, "app id")?;
-    assert_line("wsgi_module", wsgi_module, 128)?;
-    let py = assert_abs_path("venv_python", venv_python)?;
-    let content = format!(
-        "#!/bin/sh\n\
-# Managed by xPanel — WSGI launcher for {}\n\
-exec {} -m gunicorn --workers 2 --bind unix:/run/xpanel-apps/{}-{id}.sock {}\n",
-        account.username,
-        sh_quote(py, "python")?,
-        account.username,
-        sh_quote(wsgi_module, "wsgi_module")?
-    );
-    Ok(RenderedFile {
-        path: format!("{}/apps/{id}/wsgi-start.sh", account.home),
-        content,
-        mode: 0o750,
-    })
-}
-
-pub fn render_static_wsgi(account: &Account, app_id: &str) -> Result<RenderedFile> {
-    assert_account(account)?;
-    let id = assert_id(app_id, "app id")?;
-    let content = format!(
-        "# Managed by xPanel — placeholder WSGI entrypoint for {}/{id}\n\
-def application(environ, start_response):\n\
-    start_response('200 OK', [('Content-Type', 'text/plain; charset=utf-8')])\n\
-    return [b'xPanel Python runtime ready']\n",
-        account.username
-    );
-    Ok(RenderedFile {
-        path: format!("{}/apps/{id}/passenger_wsgi.py", account.home),
-        content,
-        mode: 0o644,
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,49 +460,6 @@ pub fn render_account_memcached_unit(
     memory_mb: u32,
 ) -> Result<Vec<RenderedFile>> {
     render_cache_unit(account, "memcached", memory_mb, None)
-}
-
-pub fn render_container_unit(
-    account: &Account,
-    container_id: &str,
-    image: &str,
-    unit_dir: Option<&str>,
-) -> Result<RenderedFile> {
-    assert_account(account)?;
-    let id = assert_id(container_id, "container_id")?;
-    assert_line("image", image, 256)?;
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let slice = account_slice_name(&account.username)?;
-    let unit_name = format!("xpanel-ctr-{}-{id}.service", account.username);
-    let q_img = sh_quote(image, "container image")?;
-    let content = format!(
-        "# Managed by xPanel — isolated container unit for {}\n\
-[Unit]\n\
-Description=xPanel container {id} for {}\n\
-After=network-online.target\n\n\
-[Service]\n\
-Type=simple\n\
-User={}\n\
-Group={}\n\
-Slice={slice}\n\
-ExecStart=/usr/bin/podman run --rm --name xpanel-{}-{id} --cgroups=no-conmon {q_img}\n\
-ExecStop=/usr/bin/podman stop -t 10 xpanel-{}-{id}\n\
-Restart=on-failure\n\
-RestartSec=5\n\n\
-[Install]\n\
-WantedBy=multi-user.target\n",
-        account.username,
-        account.username,
-        account.username,
-        account.username,
-        account.username,
-        account.username
-    );
-    Ok(RenderedFile {
-        path: format!("{dir}/{unit_name}"),
-        content,
-        mode: 0o644,
-    })
 }
 
 pub fn render_login_slice_dropin(account: &Account) -> Result<RenderedFile> {
@@ -872,6 +618,84 @@ pub fn cron_to_on_calendar(expr: &str) -> Result<String> {
     Ok(format!("{prefix}*-{month}-{dom} {hour}:{minute}:00"))
 }
 
+/// One cron field as the values it allows: `*`, `a`, `a-b`, each with an optional `/step`.
+fn expand_cron_field(field: &str, min: u32, max: u32) -> Result<Vec<bool>> {
+    let mut on = vec![false; max as usize + 1];
+    for item in field.split(',') {
+        let (range, step) = match item.split_once('/') {
+            Some((r, s)) => (r, Some(s)),
+            None => (item, None),
+        };
+        let num = |v: &str| {
+            v.parse::<u32>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))
+                .ok_or_else(|| invalid("cron field", field, "value out of range"))
+        };
+        let step = match step {
+            Some(s) => s
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| invalid("cron field", field, "step must be 1 or more"))?,
+            None => 1,
+        };
+        let (lo, hi) = match range.split_once('-') {
+            _ if range == "*" => (min, max),
+            Some((a, b)) => (num(a)?, num(b)?),
+            None if step > 1 => (num(range)?, max),
+            None => (num(range)?, num(range)?),
+        };
+        if lo > hi {
+            return Err(invalid("cron field", field, "range runs backwards"));
+        }
+        for v in (lo..=hi).step_by(step as usize) {
+            on[v as usize] = true;
+        }
+    }
+    Ok(on)
+}
+
+/// Local calendar fields of one instant: year, month 1-12, day 1-31, weekday 0-6 from Sunday,
+/// hour and minute.
+pub type CalendarFields = (i32, u32, u32, u32, u32, u32);
+
+/// The next `count` starts (Unix seconds) of a cron schedule after `from`, as its timer runs them:
+/// `local` gives the timer's calendar fields of an instant, and every field must match, as in the
+/// single `OnCalendar=` expression `cron_to_on_calendar` renders.
+pub fn cron_next_runs(
+    expr: &str,
+    from: i64,
+    count: usize,
+    local: impl Fn(i64) -> CalendarFields,
+) -> Result<Vec<i64>> {
+    let s = parse_cron_schedule(expr)?;
+    let minutes = expand_cron_field(&s.minute, 0, 59)?;
+    let hours = expand_cron_field(&s.hour, 0, 23)?;
+    let days = expand_cron_field(&s.dom, 1, 31)?;
+    let months = expand_cron_field(&s.month, 1, 12)?;
+    let mut weekdays = expand_cron_field(&s.dow, 0, 7)?;
+    weekdays[0] |= weekdays[7];
+    let mut out = Vec::new();
+    let mut t = (from.div_euclid(60) + 1) * 60;
+    let limit = t + 4 * 366 * 86_400;
+    while t <= limit && out.len() < count {
+        let (_, month, day, weekday, hour, minute) = local(t);
+        let (hour, minute) = (i64::from(hour), i64::from(minute));
+        if !months[month as usize] || !days[day as usize] || !weekdays[weekday as usize] {
+            t += ((24 - hour) * 60 - minute) * 60;
+        } else if !hours[hour as usize] {
+            t += (60 - minute) * 60;
+        } else {
+            if minutes[minute as usize] {
+                out.push(t);
+            }
+            t += 60;
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CronUnitNames {
@@ -914,6 +738,9 @@ pub struct CronJobInput {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Longest run of one start in seconds (1 to 7 days); none leaves the job unbounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runtime_sec: Option<u64>,
 }
 
 fn default_cron_enabled() -> bool {
@@ -941,6 +768,18 @@ pub fn render_cron_units(
         },
     )?;
     let q_cmd = sh_quote(&job.command, "cron command")?;
+    // A oneshot service is bounded by its start timeout: RuntimeMaxSec does not apply to it.
+    let timeout = match job.max_runtime_sec {
+        None => String::new(),
+        Some(sec @ 1..=604_800) => format!("TimeoutStartSec={sec}s\n"),
+        Some(sec) => {
+            return Err(invalid(
+                "maxRuntimeSec",
+                &sec.to_string(),
+                "must be 1 to 604800 seconds",
+            ));
+        }
+    };
     let service = format!(
         "# Managed by xPanel — isolated cron service for {}\n\
 [Unit]\n\
@@ -950,7 +789,7 @@ OnFailure=xpanel-cron-notify@%N.service\n\n\
 Type=oneshot\n\
 WorkingDirectory={}\n\
 ExecStart=/bin/sh -lc {q_cmd}\n\
-{}\n",
+{timeout}{}\n",
         account.username,
         job.id,
         account.username,
@@ -1422,7 +1261,7 @@ pub struct AuthFailureEvent {
 pub fn parse_auth_failures(log_text: &str) -> Vec<AuthFailureEvent> {
     static IP_RE: OnceLock<Regex> = OnceLock::new();
     let re = IP_RE.get_or_init(|| {
-        Regex::new(r"(?:from|rhost=|client=)([0-9a-fA-F:.]+)").expect("valid ip regex")
+        Regex::new(r"(?:from |rhost=|client=)([0-9a-fA-F:.]+)").expect("valid ip regex")
     });
     let mut events = Vec::new();
     for line in log_text.lines() {
@@ -1846,94 +1685,6 @@ done\n",
         content,
         mode: 0o750,
     })
-}
-
-pub fn render_directory_privacy_files(
-    account: &Account,
-    protected_dir: &str,
-    realm: &str,
-    htpasswd_lines: &[String],
-) -> Result<Vec<RenderedFile>> {
-    assert_account(account)?;
-    let dir = validate_home(protected_dir, Some(&account.username))?;
-    assert_str_max("realm", realm, 128)?;
-    assert_no_control("realm", realm, 128)?;
-    let htpasswd_path = format!(
-        "{}/.htpasswds/{}.passwd",
-        account.home,
-        hex_lower(&sha256(dir.as_bytes()))
-    );
-    let mut clean_lines = Vec::with_capacity(htpasswd_lines.len());
-    for l in htpasswd_lines {
-        assert_line("htpasswd line", l, 256)?;
-        clean_lines.push(l.to_string());
-    }
-    let htaccess = format!(
-        "# BEGIN xPanel Directory Privacy\n\
-AuthType Basic\n\
-AuthName \"{}\"\n\
-AuthUserFile \"{}\"\n\
-Require valid-user\n\
-# END xPanel Directory Privacy\n",
-        realm.replace('"', "'"),
-        htpasswd_path
-    );
-    Ok(vec![
-        RenderedFile {
-            path: htpasswd_path,
-            content: if clean_lines.is_empty() {
-                String::new()
-            } else {
-                format!("{}\n", clean_lines.join("\n"))
-            },
-            mode: 0o640,
-        },
-        RenderedFile {
-            path: format!("{dir}/.htaccess"),
-            content: htaccess,
-            mode: 0o644,
-        },
-    ])
-}
-
-pub fn render_hotlink_protection_directives(
-    allowed_domains: &[String],
-    extensions: &[String],
-    allow_direct: bool,
-) -> Result<String> {
-    if extensions.is_empty() {
-        return Err(validation_err(
-            "hotlink protection requires at least one extension",
-        ));
-    }
-    let mut clean_exts = Vec::with_capacity(extensions.len());
-    for ext in extensions {
-        let e = ext.trim().trim_start_matches('.').to_ascii_lowercase();
-        if e.is_empty() || !e.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(invalid("extension", ext, "expected alphanumeric extension"));
-        }
-        clean_exts.push(e);
-    }
-    let mut lines = vec![
-        "# BEGIN xPanel Hotlink Protection".to_string(),
-        "RewriteEngine On".to_string(),
-    ];
-    if allow_direct {
-        lines.push("RewriteCond %{HTTP_REFERER} !^$".to_string());
-    }
-    for d in allowed_domains {
-        let host = normalize_hostname(d, "allowed_domain")?;
-        lines.push(format!(
-            "RewriteCond %{{HTTP_REFERER}} !^https?://(www\\.)?{} [NC]",
-            host.replace('.', "\\.")
-        ));
-    }
-    lines.push(format!(
-        "RewriteRule \\.({})$ - [F,NC,L]",
-        clean_exts.join("|")
-    ));
-    lines.push("# END xPanel Hotlink Protection".to_string());
-    Ok(format!("{}\n", lines.join("\n")))
 }
 
 // =================================================================================================
@@ -2686,6 +2437,75 @@ pub fn render_host_tasks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn utc(secs: i64) -> CalendarFields {
+        let days = secs.div_euclid(86_400);
+        let (y, m, d) = crate::time_util::civil_from_days(days);
+        let rem = secs.rem_euclid(86_400);
+        let weekday = (days + 4).rem_euclid(7) as u32;
+        (
+            y,
+            u32::from(m),
+            u32::from(d),
+            weekday,
+            (rem / 3600) as u32,
+            (rem % 3600 / 60) as u32,
+        )
+    }
+
+    fn at(y: i32, mo: u8, d: u8, h: u8, mi: u8) -> i64 {
+        crate::time_util::utc_ymdhms_to_epoch_secs(y, mo, d, h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn cron_next_runs_follow_the_timer_calendar() {
+        // 2026-12-16 is a Wednesday.
+        let from = at(2026, 12, 16, 10, 7);
+        let runs = cron_next_runs("*/15 * * * *", from, 3, utc).unwrap();
+        assert_eq!(
+            runs,
+            [
+                at(2026, 12, 16, 10, 15),
+                at(2026, 12, 16, 10, 30),
+                at(2026, 12, 16, 10, 45)
+            ]
+        );
+        let runs = cron_next_runs("30 2 * * 1-5", from, 3, utc).unwrap();
+        assert_eq!(
+            runs,
+            [
+                at(2026, 12, 17, 2, 30),
+                at(2026, 12, 18, 2, 30),
+                at(2026, 12, 21, 2, 30)
+            ]
+        );
+        let runs = cron_next_runs("@monthly", from, 2, utc).unwrap();
+        assert_eq!(runs, [at(2027, 1, 1, 0, 0), at(2027, 2, 1, 0, 0)]);
+        // Sunday is 0 or 7; a run exactly at `from` is not "next".
+        let sunday = cron_next_runs("0 0 * * 7", at(2026, 12, 20, 0, 0), 1, utc).unwrap();
+        assert_eq!(sunday, [at(2026, 12, 27, 0, 0)]);
+        // Both day fields set: the rendered calendar needs both, as the timer does.
+        assert_eq!(
+            cron_to_on_calendar("0 0 13 * 5").unwrap(),
+            "Fri *-*-13 0:0:00"
+        );
+        let runs = cron_next_runs("0 0 13 * 5", from, 1, utc).unwrap();
+        assert_eq!(runs, [at(2027, 8, 13, 0, 0)]);
+        assert!(
+            cron_next_runs("0 0 30 2 *", from, 1, utc)
+                .unwrap()
+                .is_empty()
+        );
+        for bad in [
+            "61 * * * *",
+            "* * * * 8",
+            "5-1 * * * *",
+            "*/0 * * * *",
+            "* * *",
+        ] {
+            assert!(cron_next_runs(bad, from, 1, utc).is_err(), "{bad}");
+        }
+    }
 
     fn sample_command_task(id: &str, cycle: HostTaskCycle, enabled: bool) -> HostTask {
         HostTask {

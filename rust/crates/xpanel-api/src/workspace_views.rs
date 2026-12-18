@@ -3,9 +3,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 use xpanel_core::{ErrorCode, Limit, Principal, XpanelError};
+use xpanel_state::backup_target;
 use xpanel_state::validate::panel_config_revision;
-use xpanel_state::{Domain, ServerIpEntry, StateStore, StoredAccount, now_iso_utc};
+use xpanel_state::{
+    BackupDestination, BackupSchedule, ServerIpEntry, StateStore, StoredCertificate, now_iso_utc,
+};
 
 use crate::CallerContext;
 
@@ -23,8 +27,8 @@ fn scope_key(reseller_id: Option<&str>) -> &str {
 /// Canonical payload for `GET /api/server/support` (`SupportSummaryPayload`).
 pub(crate) fn build_server_support(store: &StateStore) -> xpanel_core::Result<Value> {
     let saved = store
-        .extended()
-        .read_or_default("server/support.json", json!({}))?;
+        .server_settings()
+        .read_or_default("support.json", json!({}))?;
     let tickets = saved.get("tickets").cloned().unwrap_or_else(|| json!([]));
     let contact = saved
         .get("contact")
@@ -229,27 +233,42 @@ pub(crate) fn build_accounts_preflight(
     }))
 }
 
-/// Canonical payload for `GET /api/server/account-templates` (`AccountTemplatesView`).
-pub(crate) fn build_server_account_templates(store: &StateStore) -> xpanel_core::Result<Value> {
-    let rel = "server/account-templates.json";
-    let exists = store.extended().read_value_if_exists(rel)?.is_some();
-    let doc = store
-        .extended()
-        .read_or_default(rel, json!({ "templates": [] }))?;
-    let templates = doc.get("templates").cloned().unwrap_or_else(|| json!([]));
-    let plans: Vec<Value> = store
-        .list_plans(None)?
-        .into_iter()
-        .map(|p| json!({ "id": p.id, "name": p.name }))
-        .collect();
-    let rev = panel_config_revision("account-templates", &templates);
-    Ok(json!({
-        "state": if exists { "saved" } else { "default" },
-        "revision": rev,
-        "templates": templates,
-        "plans": plans,
-        "placeholders": ["{{domain}}", "{{username}}", "{{email}}"],
-    }))
+fn web_templates_rel(reseller_id: Option<&str>) -> xpanel_core::Result<String> {
+    let scope = scope_key(reseller_id);
+    if scope.is_empty()
+        || !scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Validation,
+            "invalid template scope",
+        ));
+    }
+    Ok(format!("accounts/web-templates/{scope}.json"))
+}
+
+fn web_templates_view(raw: &Value, scope: &str) -> Value {
+    let page = |kind: &str| {
+        let shipped = xpanel_os::web::shipped_account_page(if kind == "default" {
+            xpanel_os::web::AccountPageKind::Default
+        } else {
+            xpanel_os::web::AccountPageKind::Suspended
+        });
+        let saved = raw.get(kind);
+        json!({
+            "state": if saved.is_some() { "custom" } else { "shipped" },
+            "html": saved.and_then(|v| v.get("html")).and_then(Value::as_str).unwrap_or(&shipped),
+            "updatedAt": saved.and_then(|v| v.get("updatedAt")).cloned().unwrap_or(Value::Null),
+            "shipped": shipped,
+        })
+    };
+    json!({
+        "scope": scope,
+        "revision": panel_config_revision("web-templates", raw),
+        "variables": ["%contact%"],
+        "pages": { "default": page("default"), "suspended": page("suspended") },
+    })
 }
 
 /// Canonical payload for `GET /api/accounts/web-templates` (`WebTemplatesView`).
@@ -257,144 +276,84 @@ pub(crate) fn build_accounts_web_templates(
     store: &StateStore,
     reseller_id: Option<&str>,
 ) -> xpanel_core::Result<Value> {
-    let scope = scope_key(reseller_id);
-    let rel = format!("accounts/web-templates/{scope}.json");
-    let doc = store
-        .extended()
-        .read_or_default(&rel, json!({ "templates": {} }))?;
-    let templates = doc.get("templates").and_then(Value::as_object);
-    let shipped_default =
-        "<!doctype html><html><body><h1>{{domain}}</h1><p>Site ready.</p></body></html>";
-    let shipped_suspended =
-        "<!doctype html><html><body><h1>{{domain}}</h1><p>Account suspended.</p></body></html>";
-    let build_page = |kind: &str, shipped: &str| {
-        let entry = templates.and_then(|m| m.get(kind));
-        let html = entry
-            .and_then(|v| v.get("html"))
-            .and_then(Value::as_str)
-            .unwrap_or(shipped);
-        let updated_at = entry
-            .and_then(|v| v.get("updatedAt"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let state = if entry.is_some() { "custom" } else { "shipped" };
-        json!({
-            "state": state,
-            "html": html,
-            "updatedAt": updated_at,
-            "shipped": shipped,
-        })
-    };
-    let pages = json!({
-        "default": build_page("default", shipped_default),
-        "suspended": build_page("suspended", shipped_suspended),
-    });
-    let rev = panel_config_revision("web-templates", &pages);
-    Ok(json!({
-        "scope": scope,
-        "revision": rev,
-        "variables": ["{{domain}}", "{{username}}", "{{email}}"],
-        "pages": pages,
-    }))
+    let raw = store
+        .server_settings()
+        .read_or_default(&web_templates_rel(reseller_id)?, Value::Null)?;
+    Ok(web_templates_view(&raw, scope_key(reseller_id)))
 }
 
-/// Canonical payload for `GET /api/accounts/skeleton` (`SkeletonView`).
-pub(crate) fn build_accounts_skeleton(
+/// Saves one page of the caller's scope (`html`), or restores the shipped one (`None`),
+/// against the read revision; the agent publishes the pages in the next generation.
+pub(crate) fn change_accounts_web_template(
     store: &StateStore,
     reseller_id: Option<&str>,
+    kind: &str,
+    html: Option<&str>,
+    expected: &str,
+    actor: &str,
 ) -> xpanel_core::Result<Value> {
-    let scope = scope_key(reseller_id);
-    let rel = format!("accounts/skeletons/{scope}.json");
-    let doc = store
-        .extended()
-        .read_or_default(&rel, json!({ "files": [] }))?;
-    let files = doc.get("files").cloned().unwrap_or_else(|| json!([]));
-    let rev = panel_config_revision("skeleton", &files);
-    Ok(json!({
-        "scope": scope,
-        "revision": rev,
-        "files": files,
-    }))
-}
-
-/// Canonical payload for `GET /api/server/account-enhancements` & `/api/accounts/enhancements`.
-pub(crate) fn build_account_enhancements(
-    store: &StateStore,
-    reseller_id: Option<&str>,
-) -> xpanel_core::Result<Value> {
-    let rel = "plans/enhancements.json";
-    let exists = store.extended().read_value_if_exists(rel)?.is_some();
-    let raw = store.extended().read_or_default(rel, json!({}))?;
-    let document = if raw.get("document").is_some() {
-        raw.get("document").cloned().unwrap_or_else(|| json!({}))
-    } else {
-        json!({
-            "definitions": raw.get("definitions").cloned().unwrap_or_else(|| json!([])),
-            "planAssignments": raw.get("planAssignments").cloned().unwrap_or_else(|| json!({})),
-            "accountAssignments": raw.get("accountAssignments").cloned().unwrap_or_else(|| json!({})),
-            "resellerLimits": raw.get("resellerLimits").cloned().unwrap_or_else(|| json!({})),
-        })
-    };
-    let rev = panel_config_revision("enhancements", &document);
-
-    if let Some(rid) = reseller_id {
-        let owned_accounts: Vec<Value> = store
-            .list_stored_accounts(None)?
-            .into_iter()
-            .filter(|a| a.owner_id.as_deref() == Some(rid))
-            .map(|a| {
-                let vals = document
-                    .get("accountAssignments")
-                    .and_then(|m| m.get(&a.id))
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                json!({
-                    "id": a.id,
-                    "username": a.username,
-                    "values": vals,
-                })
-            })
-            .collect();
-        let limits = document
-            .get("resellerLimits")
-            .and_then(|m| m.get(rid))
-            .cloned()
-            .unwrap_or(Value::Null);
-        return Ok(json!({
-            "revision": rev,
-            "definitions": document.get("definitions").cloned().unwrap_or_else(|| json!([])),
-            "limits": limits,
-            "usage": {},
-            "accounts": owned_accounts,
-        }));
+    if !matches!(kind, "default" | "suspended") {
+        return Err(XpanelError::new(
+            ErrorCode::NotFound,
+            "unknown web template",
+        ));
     }
+    if let Some(h) = html
+        && (h.trim().is_empty()
+            || h.len() > xpanel_os::web::ACCOUNT_PAGE_MAX_BYTES
+            || h.chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Validation,
+            "a page is 1 byte to 64 KiB of text",
+        ));
+    }
+    let rel = web_templates_rel(reseller_id)?;
+    let raw = store.server_settings().read_or_default(&rel, Value::Null)?;
+    if panel_config_revision("web-templates", &raw) != expected {
+        return Err(XpanelError::new(
+            ErrorCode::Conflict,
+            "the templates changed since they were read; reload before saving",
+        ));
+    }
+    let mut next = raw.as_object().cloned().unwrap_or_default();
+    match html {
+        Some(h) => {
+            next.insert(
+                kind.to_owned(),
+                json!({ "html": h, "updatedAt": xpanel_state::now_iso_utc(), "updatedBy": actor }),
+            );
+        }
+        None => {
+            next.remove(kind);
+        }
+    }
+    let next = Value::Object(next);
+    store.server_settings().write_json(&rel, &next)?;
+    Ok(web_templates_view(&next, scope_key(reseller_id)))
+}
 
-    let plans: Vec<Value> = store
-        .list_plans(None)?
-        .into_iter()
-        .map(|p| json!({ "id": p.id, "name": p.name }))
-        .collect();
-    let accounts: Vec<Value> = store
-        .list_stored_accounts(None)?
-        .into_iter()
-        .map(|a| json!({ "id": a.id, "username": a.username, "ownerId": a.owner_id }))
-        .collect();
-    let resellers: Vec<Value> = store
-        .list_resellers()?
-        .into_iter()
-        .map(|r| json!({ "id": r.id, "username": r.username }))
-        .collect();
-
-    Ok(json!({
-        "state": if exists { "saved" } else { "default" },
-        "revision": rev,
-        "document": document,
-        "directory": {
-            "plans": plans,
-            "accounts": accounts,
-            "resellers": resellers,
-        },
-    }))
+/// One certificate as the certificate pages list it.
+pub(crate) fn certificate_row(
+    c: &StoredCertificate,
+    username: Option<&str>,
+    assigned_domains: &[&str],
+) -> Value {
+    json!({
+        "id": c.id,
+        "accountId": c.account_id,
+        "username": username,
+        "names": c.names,
+        "source": c.source,
+        "challenge": c.challenge,
+        "notBefore": c.not_before,
+        "notAfter": c.not_after,
+        "autoRenew": c.auto_renew,
+        "fingerprintSha256": c.fingerprint_sha256,
+        "renewedAt": c.renewed_at,
+        "assignedDomains": assigned_domains,
+    })
 }
 
 /// Canonical payload for `certificate_workspace.get` & `certificates.list` (`CertWorkspaceResponse`).
@@ -457,11 +416,9 @@ pub(crate) fn build_certificate_workspace(
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
     let extra = store
-        .extended()
+        .server_settings()
         .read_or_default("tls/workspace.json", json!({}))?;
-    let autossl = store
-        .extended()
-        .read_or_default("tls/autossl-scheduler.json", json!({}))?;
+    let autossl = build_autossl_scheduler(store)?;
     let rev = store.authority()?.revision;
 
     let account_rows: Vec<Value> = accounts
@@ -493,20 +450,11 @@ pub(crate) fn build_certificate_workspace(
                 .filter(|d| d.certificate_id.as_deref() == Some(c.id.as_str()))
                 .map(|d| d.name.as_str())
                 .collect();
-            json!({
-                "id": c.id,
-                "accountId": c.account_id,
-                "username": c.account_id.as_deref().and_then(|aid| user_map.get(aid).copied()),
-                "names": c.names,
-                "source": c.source,
-                "challenge": c.challenge,
-                "notBefore": Value::Null,
-                "notAfter": c.not_after,
-                "autoRenew": c.auto_renew,
-                "fingerprintSha256": Value::Null,
-                "renewedAt": Value::Null,
-                "assignedDomains": assigned,
-            })
+            let username = c
+                .account_id
+                .as_deref()
+                .and_then(|aid| user_map.get(aid).copied());
+            certificate_row(c, username, &assigned)
         })
         .collect();
 
@@ -521,311 +469,141 @@ pub(crate) fn build_certificate_workspace(
             "install": true,
             "remove": true,
         },
-        "renewalScheduler": {
-            "state": if autossl.get("enabled").and_then(Value::as_bool).unwrap_or(true) { "unavailable" } else { "disabled" },
-            "enabled": autossl.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-            "nextRunAt": Value::Null,
-            "lastRunAt": autossl.get("lastRunAt").cloned().unwrap_or(Value::Null),
-            "reason": Value::Null,
-            "renewDays": autossl.get("renewDays").cloned().unwrap_or_else(|| json!(30)),
-        },
+        "renewalScheduler": autossl,
         "path": path,
         "settings": extra,
     }))
 }
 
-/// Canonical payload for `GET /api/server/sec/autossl` (`AutoSslResponse`).
+/// AutoSSL scheduler status for the dashboards and the certificate workspace, from the policy
+/// and run record the agent keeps. The policy itself (excluded accounts) stays root-only.
 pub(crate) fn build_autossl_scheduler(store: &StateStore) -> xpanel_core::Result<Value> {
-    let raw = store
-        .extended()
-        .read_or_default("tls/autossl-scheduler.json", json!({}))?;
-    let policy = json!({
-        "enabled": raw.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-        "renewDays": raw.get("renewDays").and_then(Value::as_u64).unwrap_or(30),
-        "replaceInvalid": raw.get("replaceInvalid").and_then(Value::as_bool).unwrap_or(false),
-        "adminNotify": raw.get("adminNotify").and_then(Value::as_str).unwrap_or("problems"),
-        "userNotify": raw.get("userNotify").and_then(Value::as_str).unwrap_or("failures"),
-        "excludedAccounts": raw.get("excludedAccounts").cloned().unwrap_or_else(|| json!([])),
-        "excludedDomains": raw.get("excludedDomains").cloned().unwrap_or_else(|| json!([])),
-    });
-    let rev = panel_config_revision("autossl", &policy);
-    Ok(json!({
-        "revision": rev,
-        "policy": policy,
-        "scheduler": {
-            "state": "unavailable",
-            "nextRunAt": Value::Null,
-            "lastRunAt": raw.get("lastRunAt").cloned().unwrap_or(Value::Null),
-            "reason": Value::Null,
-            "renewDays": policy["renewDays"],
-        },
-        "queue": raw.get("queue").cloned().unwrap_or_else(|| json!([])),
-        "log": raw.get("log").cloned().unwrap_or_else(|| json!([])),
-    }))
+    use xpanel_state::autossl::{
+        AUTOSSL_POLICY_FILE, AUTOSSL_RUN_FILE, autossl_default_policy, autossl_status,
+    };
+    let policy = store
+        .server_settings()
+        .read_or_default(AUTOSSL_POLICY_FILE, autossl_default_policy())?;
+    let last: Option<Value> = store
+        .server_settings()
+        .read_or_default(AUTOSSL_RUN_FILE, None)?;
+    Ok(autossl_status(&policy, last.as_ref()).0)
 }
 
-/// Canonical payload for `GET /api/server/mail-server/{page}`.
-pub(crate) fn build_mail_server_page(store: &StateStore, page: &str) -> xpanel_core::Result<Value> {
-    match page {
-        "routing" => {
-            let accounts = store.list_stored_accounts(None)?;
-            let acct_map: HashMap<&str, &str> = accounts
+const MAIL_ROUTING_MAX_DOMAINS: usize = 2000;
+
+/// The hosted domains of `GET /api/server/mail-server/routing`: mailboxes of active accounts,
+/// the zone that holds each domain, its saved MX records and the saved routing mode.
+pub(crate) fn build_mail_routing_domains(store: &StateStore) -> xpanel_core::Result<Value> {
+    let accounts = store.list_stored_accounts(None)?;
+    let active: HashMap<&str, &str> = accounts
+        .iter()
+        .filter(|a| a.status != xpanel_core::AccountStatus::Terminating)
+        .map(|a| (a.id.as_str(), a.username.as_str()))
+        .collect();
+    let owners: HashMap<&str, &str> = accounts
+        .iter()
+        .map(|a| (a.id.as_str(), a.username.as_str()))
+        .collect();
+    let mut mailboxes: HashMap<String, usize> = HashMap::new();
+    for u in store.list_stored_service_users(None)? {
+        if u.services.email && active.contains_key(u.account_id.as_str()) {
+            *mailboxes.entry(u.domain_id).or_default() += 1;
+        }
+    }
+    let mut zones = store.list_zones(None)?;
+    // The most specific zone holds the domain.
+    zones.sort_by_key(|z| std::cmp::Reverse(z.name.len()));
+    let modes: HashMap<String, String> = crate::mail_policy::stored(store, "routing")?
+        .and_then(|v| v["policy"]["domains"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r["domain"].as_str()?.to_owned(),
+                r["mode"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let mut domains = store.list_domains(None)?;
+    domains.sort_by(|a, b| a.name.cmp(&b.name));
+    let truncated = domains.len() > MAIL_ROUTING_MAX_DOMAINS;
+    let rows: Vec<Value> = domains
+        .iter()
+        .take(MAIL_ROUTING_MAX_DOMAINS)
+        .map(|d| {
+            use crate::account_mailx::{bare, relative_to};
+            let name = bare(&d.name);
+            let found = zones
                 .iter()
-                .map(|a| (a.id.as_str(), a.username.as_str()))
-                .collect();
-            let domains = store.list_domains(None)?;
-            let zones: HashSet<String> = store
-                .list_zones(None)?
-                .into_iter()
-                .map(|z| z.name)
-                .collect();
-            let rows: Vec<Value> = domains
-                .into_iter()
-                .map(|d| {
-                    let has_zone = zones.contains(&d.name);
-                    let mailboxes = store
-                        .list_service_users(Some(&d.account_id))
-                        .map(|u| u.into_iter().filter(|s| s.services.email).count())
-                        .unwrap_or(0);
-                    let state = if !has_zone {
-                        "zone-missing"
-                    } else if mailboxes == 0 {
-                        "no-mailboxes"
-                    } else {
-                        "mx-saved"
-                    };
-                    json!({
-                        "domain": d.name,
-                        "account": acct_map.get(d.account_id.as_str()).copied().unwrap_or("unknown"),
-                        "mailboxes": mailboxes,
-                        "zone": has_zone,
-                        "mx": [],
-                        "state": state,
-                        "mode": "local",
-                    })
+                .find_map(|z| relative_to(&name, &z.name).map(|owner| (z, owner)));
+            let zone = found.as_ref().map(|(z, _)| *z);
+            let mx: Vec<Value> = found
+                .map(|(z, owner)| {
+                    z.records
+                        .iter()
+                        .filter(|r| {
+                            r.r#type == xpanel_state::DnsRecordType::Mx && bare(&r.name) == owner
+                        })
+                        .take(20)
+                        .map(|r| {
+                            json!({
+                                "priority": r.priority.unwrap_or(0),
+                                "host": bare(&r.content).chars().take(255).collect::<String>(),
+                            })
+                        })
+                        .collect()
                 })
-                .collect();
-            Ok(json!({ "domains": rows, "truncated": false }))
-        }
-        "outbound" => Ok(json!({
-            "host": "unavailable",
-            "observedAt": now_iso_utc(),
-            "settings": [],
-        })),
-        "server" => Ok(json!({
-            "host": "unavailable",
-            "observedAt": now_iso_utc(),
-            "sources": {
-                "postfix": "/etc/postfix/main.cf",
-                "master": "/etc/postfix/master.cf",
-                "dovecot": "/etc/dovecot/dovecot.conf",
-                "desired": "desired-state",
-            },
-            "settings": [],
-            "services": [],
-        })),
-        _ => Ok(json!({
-            "routing": store.get_mail_routing()?,
-            "ipConfig": store.get_mail_ip_config()?,
-            "settings": store.extended().read_or_default("mail/server-config.json", json!({}))?,
-        })),
-    }
-}
-
-fn default_mailx_policy(section: &str) -> Value {
-    match section {
-        "spam" => json!({
-            "enabled": true,
-            "rejectScore": 15,
-            "headerScore": 5,
-            "greylistScore": 4,
-            "blockedDomains": [],
-        }),
-        "greylist" => json!({ "domains": [] }),
-        "spamd" => json!({
-            "allowedIps": ["127.0.0.1"],
-            "maxConnPerChild": 200,
-            "children": 4,
-            "timeoutTcp": 30,
-            "timeoutChild": 300,
-        }),
-        "country" => json!({ "blocked": [] }),
-        "bcc" => json!({ "alwaysBcc": Value::Null, "recipient": [], "sender": [] }),
-        "marketing" => json!({
-            "messageRateLimit": 60,
-            "recipientRateLimit": 120,
-            "recipientsPerMessage": 50,
-            "destinationRateDelay": 1,
-            "destinationConcurrency": 5,
-            "rateWindow": 60,
-        }),
-        "routing" => json!({ "domains": [] }),
-        "server" => json!({
-            "postfix": {},
-            "dovecot": {},
-            "rbl": [],
-            "certificates": { "smtp": Value::Null, "submission": Value::Null, "imap": Value::Null },
-        }),
-        "advanced" => json!({ "postfix": {} }),
-        "relay" => json!({
-            "enabled": false,
-            "host": Value::Null,
-            "port": 587,
-            "username": Value::Null,
-            "passwordSet": false,
-        }),
-        _ => json!({}),
-    }
-}
-
-/// Canonical payload for `GET /api/server/mailx/{section}` (`MailxSectionResponse<TPolicy>`).
-pub(crate) fn build_server_mailx_section(
-    store: &StateStore,
-    section: &str,
-) -> xpanel_core::Result<Value> {
-    let saved_doc = store
-        .extended()
-        .read_value_if_exists("server/server-mailx-put.json")?;
-    let defaults = default_mailx_policy(section);
-    let policy = saved_doc
-        .as_ref()
-        .filter(|d| d.get("section").and_then(Value::as_str) == Some(section))
-        .and_then(|d| d.get("policy").cloned())
-        .unwrap_or_else(|| defaults.clone());
-    let revision = panel_config_revision(&format!("mailx-{section}"), &policy);
-    Ok(json!({
-        "section": section,
-        "saved": saved_doc.is_some(),
-        "revision": revision,
-        "policy": policy,
-        "defaults": defaults,
-        "updatedAt": Value::Null,
-        "updatedBy": Value::Null,
-        "host": "unavailable",
-        "observedAt": Value::Null,
-        "state": "default",
-    }))
-}
-
-/// Canonical payload for `GET /api/server/mail/{rest}` & `/api/server/mail/marketing`.
-pub(crate) fn build_server_mail_dispatch(
-    store: &StateStore,
-    path: &str,
-) -> xpanel_core::Result<Value> {
-    match path {
-        "marketing" => {
-            let doc = store
-                .extended()
-                .read_or_default("mail/marketing.json", json!({}))?;
-            let rev = panel_config_revision("mail-marketing", &doc);
-            Ok(json!({
-                "revision": rev,
-                "groups": doc.get("groups").cloned().unwrap_or_else(|| json!([])),
-                "subscribersTotal": doc.get("subscribersTotal").cloned().unwrap_or_else(|| json!(0)),
-                "subscribers": doc.get("subscribers").cloned().unwrap_or_else(|| json!([])),
-                "suppressedTotal": doc.get("suppressedTotal").cloned().unwrap_or_else(|| json!(0)),
-                "suppressed": doc.get("suppressed").cloned().unwrap_or_else(|| json!([])),
-                "templates": doc.get("templates").cloned().unwrap_or_else(|| json!([])),
-                "campaigns": doc.get("campaigns").cloned().unwrap_or_else(|| json!([])),
-                "flows": doc.get("flows").cloned().unwrap_or_else(|| json!([])),
-            }))
-        }
-        "outbound" => {
-            let rev = panel_config_revision("mail-outbound", &json!({}));
-            Ok(json!({
-                "revision": rev,
-                "policy": {
-                    "enabled": true,
-                    "mailboxHourly": 100,
-                    "mailboxDaily": 500,
-                    "accountHourly": 250,
-                    "accountDaily": 1500,
-                    "domainHourly": 250,
-                    "domainDaily": 1500,
-                    "rules": [],
-                },
-                "holds": [],
-                "usage": [],
-            }))
-        }
-        _ => Ok(json!({
-            "mailDomains": store.list_mail_domains(None)?,
-            "routing": store.get_mail_routing()?,
-            "mailIpConfig": store.get_mail_ip_config()?,
-        })),
-    }
+                .unwrap_or_default();
+            let count = mailboxes.get(&d.id).copied().unwrap_or(0);
+            let state = if count == 0 {
+                "no-mailboxes"
+            } else if zone.is_none() {
+                "zone-missing"
+            } else if mx.is_empty() {
+                "mx-missing"
+            } else {
+                "mx-saved"
+            };
+            json!({
+                "domain": d.name,
+                "account": owners.get(d.account_id.as_str()).copied().unwrap_or(""),
+                "mailboxes": count,
+                "zone": zone.is_some(),
+                "mx": mx,
+                "state": state,
+                "mode": modes.get(&name).map_or("local", String::as_str),
+            })
+        })
+        .collect();
+    Ok(json!({ "domains": rows, "truncated": truncated }))
 }
 
 /// Canonical payload for `GET /api/server/nginx-proxy` & `/api/server/nginx-proxy/domains/{domain}`.
-pub(crate) fn build_server_nginx_proxy(
-    store: &StateStore,
-    domain_name: Option<&str>,
-) -> xpanel_core::Result<Value> {
+pub(crate) fn build_server_nginx_proxy(store: &StateStore) -> xpanel_core::Result<Value> {
     let domains = store.list_domains(None)?;
     let accounts = store.list_stored_accounts(None)?;
     let acct_map: HashMap<&str, &str> = accounts
         .iter()
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
-
-    if let Some(dname) = domain_name {
-        let dom = domains
-            .iter()
-            .find(|d| d.name == dname)
-            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-        let account = acct_map
-            .get(dom.account_id.as_str())
-            .copied()
-            .unwrap_or("unknown");
-        let rules = store
-            .get_domain_custom_config(&dom.id)?
-            .map(|c| {
-                c.cache_bypass_paths
-                    .into_iter()
-                    .map(|p| json!({ "path": p, "target": "", "websocket": false, "hostHeader": "", "refusal": Value::Null }))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let rev = panel_config_revision(&format!("nginx-proxy-{dname}"), &json!(&rules));
-        return Ok(json!({
-            "domain": {
-                "name": dom.name,
-                "account": account,
-                "siteType": dom.site_type,
-            },
-            "state": "default",
-            "revision": rev,
-            "limit": 20,
-            "updatedAt": Value::Null,
-            "rules": rules,
+    let mut account_rows = Vec::with_capacity(accounts.len());
+    for a in &accounts {
+        account_rows.push(json!({
+            "id": a.id,
+            "username": a.username,
+            "primaryDomain": a.primary_domain,
+            "rules": crate::nginx_proxy::account_rule_count(store, &a.username)?,
+            "cache": crate::edge_cache::row(store, &a.id)?,
         }));
     }
-
-    let account_rows: Vec<Value> = accounts
-        .iter()
-        .map(|a| {
-            let rev = panel_config_revision(&format!("nginx-acct-{}", a.id), &json!(&a.id));
-            json!({
-                "id": a.id,
-                "username": a.username,
-                "primaryDomain": a.primary_domain,
-                "rules": 0,
-                "cache": {
-                    "state": "default",
-                    "revision": rev,
-                    "enabled": false,
-                    "purgedAt": Value::Null,
-                },
-            })
-        })
-        .collect();
     let domain_rows: Vec<Value> = domains
         .iter()
-        .map(|d| {
-            json!({
-                "name": d.name,
-                "account": acct_map.get(d.account_id.as_str()).copied().unwrap_or("unknown"),
-            })
+        .filter(|d| d.kind != xpanel_core::DomainKind::Alias)
+        .filter_map(|d| {
+            acct_map
+                .get(d.account_id.as_str())
+                .map(|u| json!({ "name": d.name, "account": u }))
         })
         .collect();
     Ok(json!({
@@ -905,14 +683,409 @@ pub(crate) fn build_panel_access(store: &StateStore) -> xpanel_core::Result<Valu
     }))
 }
 
-/// Canonical payload for `backups.workspace.get` & `backups.workspace.dispatch`.
+/// The agent's backup run view (`GET /backups/runs`) in the shape the backups page reads.
+fn backup_runs_wire(observed: &Value) -> Value {
+    let runs: Vec<Value> = observed
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .map(|r| {
+                    json!({
+                        "id": r.get("id"),
+                        "trigger": r.get("trigger").and_then(Value::as_str).unwrap_or("manual"),
+                        "startedAt": r.get("startedAt"),
+                        "finishedAt": r.get("finishedAt"),
+                        "state": r.get("state"),
+                        "accounts": r.get("accounts").cloned().unwrap_or_else(|| json!([])),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "revision": observed.get("revision"),
+        "lastScheduledAt": observed.get("lastScheduledAt"),
+        "runs": runs,
+    })
+}
+
+/// Whether the agent reported its scheduler running, and why not when it did not.
+fn scheduler_state(observed: Option<&Value>) -> (bool, Option<&'static str>) {
+    match observed {
+        Some(v) if v.pointer("/scheduler/state").and_then(Value::as_str) == Some("running") => {
+            (true, None)
+        }
+        Some(_) => (
+            false,
+            Some("The host agent did not report its backup scheduler running"),
+        ),
+        None => (
+            false,
+            Some("The host agent did not answer; the backup scheduler state is unknown"),
+        ),
+    }
+}
+
+/// Usernames of the schedule's selected account ids; `"all"` when none is selected.
+fn selected_usernames(store: &StateStore, ids: &[String]) -> xpanel_core::Result<Value> {
+    if ids.is_empty() {
+        return Ok(json!("all"));
+    }
+    Ok(json!(
+        store
+            .list_stored_accounts(None)?
+            .into_iter()
+            .filter(|a| ids.contains(&a.id))
+            .map(|a| a.username)
+            .collect::<Vec<_>>()
+    ))
+}
+
+fn backups_workspace_revision(
+    destinations: &[BackupDestination],
+    schedule: &BackupSchedule,
+) -> String {
+    panel_config_revision(
+        "backups-workspace",
+        &json!({ "d": destinations, "s": &schedule.updated_at }),
+    )
+}
+
+fn destination_proof(
+    store: &StateStore,
+    id: &str,
+) -> xpanel_core::Result<Option<backup_target::DestinationProof>> {
+    // A proof the agent wrote in another shape is no proof.
+    Ok(store
+        .server_settings()
+        .read_value_if_exists(&format!("{}/{id}.json", backup_target::PROOF_DIR))?
+        .and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// One destination as the panel shows it; `active` means archives are sent to it.
+fn destination_row(store: &StateStore, d: &BackupDestination) -> xpanel_core::Result<Value> {
+    let proof = destination_proof(store, &d.id)?;
+    let state = if backup_target::transport(d).is_err() {
+        "unavailable"
+    } else if !backup_target::proof_current(d, proof.as_ref()) {
+        "unverified"
+    } else if d.enabled {
+        "active"
+    } else {
+        "verified"
+    };
+    let s3 = matches!(d.protocol.as_str(), "s3" | "backblaze");
+    Ok(json!({
+        "id": d.id,
+        "name": d.name,
+        "kind": d.protocol,
+        "endpoint": d.host,
+        "bucket": if s3 { json!(d.bucket_or_path) } else { Value::Null },
+        "region": d.region,
+        "pathPrefix": d.path_prefix,
+        "username": d.username,
+        "retentionDays": d.retention_days,
+        "enabled": d.enabled,
+        "credentialRef": d.credential_ref,
+        "state": state,
+        "effectiveActive": state == "active",
+        "targetDigest": backup_target::target_digest(d),
+        "hostKeys": proof.map(|p| p.host_keys).unwrap_or_default(),
+        "createdAt": d.created_at,
+    }))
+}
+
+fn check_workspace_revision(store: &StateStore, body: &Value) -> xpanel_core::Result<()> {
+    let destinations = store.server_settings().list_backup_destinations()?;
+    let schedule = store.server_settings().get_backup_schedule()?;
+    if body.get("expectedRevision").and_then(Value::as_str)
+        != Some(backups_workspace_revision(&destinations, &schedule).as_str())
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Conflict,
+            "backup settings changed; read them again",
+        ));
+    }
+    Ok(())
+}
+
+/// Creates (`id` None) or edits a destination from `{name, kind, endpoint, bucket, region,
+/// pathPrefix, username, retentionDays, credentialRef}`; the target must be one a transfer can
+/// use. An edit of the target leaves the destination unverified until it is tested again.
+pub(crate) fn save_backup_destination(
+    store: &StateStore,
+    id: Option<&str>,
+    body: &Value,
+) -> xpanel_core::Result<Value> {
+    let invalid = |m: &str| XpanelError::new(ErrorCode::Validation, m);
+    let text = |k: &str| -> Option<String> {
+        body.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let existing = match id {
+        Some(id) => Some(
+            store
+                .server_settings()
+                .get_backup_destination(id)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "destination not found"))?,
+        ),
+        None => None,
+    };
+    let name = text("name")
+        .filter(|n| n.chars().count() <= 120 && !n.chars().any(char::is_control))
+        .ok_or_else(|| invalid("the destination name must be 1 to 120 printable characters"))?;
+    let kind = text("kind").unwrap_or_default();
+    if !backup_target::TRANSFER_KINDS.contains(&kind.as_str()) {
+        return Err(invalid(
+            "the destination kind must be s3, backblaze, sftp, rsync, ftp or local",
+        ));
+    }
+    let retention_days = body
+        .get("retentionDays")
+        .and_then(Value::as_u64)
+        .filter(|d| (1..=3650).contains(d))
+        .ok_or_else(|| invalid("retentionDays must be 1 to 3650"))? as u32;
+    let now = now_iso_utc();
+    let dest = BackupDestination {
+        id: existing
+            .as_ref()
+            .map_or_else(|| Uuid::new_v4().to_string(), |e| e.id.clone()),
+        name,
+        protocol: kind,
+        host: text("endpoint").unwrap_or_default(),
+        bucket_or_path: text("bucket").unwrap_or_default(),
+        enabled: existing.as_ref().is_some_and(|e| e.enabled),
+        retention_days,
+        updated_at: now.clone(),
+        region: text("region"),
+        path_prefix: text("pathPrefix").unwrap_or_default(),
+        username: text("username"),
+        credential_ref: text("credentialRef"),
+        created_at: existing.map_or(now, |e| e.created_at),
+    };
+    backup_target::transport(&dest).map_err(invalid)?;
+    store.server_settings().save_backup_destination(&dest)?;
+    Ok(json!({ "destination": destination_row(store, &dest)? }))
+}
+
+/// The `/api/backups/workspace/destinations[/{id}[/activate|revoke]]` changes.
+pub(crate) fn mutate_backup_destination(
+    store: &StateStore,
+    method: &str,
+    path: &str,
+    body: &Value,
+) -> xpanel_core::Result<Value> {
+    check_workspace_revision(store, body)?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let found = |id: &str| -> xpanel_core::Result<BackupDestination> {
+        store
+            .server_settings()
+            .get_backup_destination(id)?
+            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "destination not found"))
+    };
+    match (method, parts.as_slice()) {
+        ("POST", ["destinations"]) => save_backup_destination(store, None, body),
+        ("PATCH", ["destinations", id]) => save_backup_destination(store, Some(id), body),
+        ("DELETE", ["destinations", id]) => {
+            found(id)?;
+            let mut schedule = store.server_settings().get_backup_schedule()?;
+            if schedule.destination_ids.iter().any(|d| d == id) {
+                schedule.destination_ids.retain(|d| d != id);
+                schedule.updated_at = now_iso_utc();
+                store.server_settings().save_backup_schedule(&schedule)?;
+            }
+            store.server_settings().delete_backup_destination(id)?;
+            store
+                .server_settings()
+                .remove(&format!("{}/{id}.json", backup_target::PROOF_DIR))?;
+            Ok(json!({ "deletedId": id }))
+        }
+        ("POST", ["destinations", id, action @ ("activate" | "revoke")]) => {
+            let mut dest = found(id)?;
+            let activate = *action == "activate";
+            if activate
+                && !backup_target::proof_current(&dest, destination_proof(store, id)?.as_ref())
+            {
+                return Err(XpanelError::with_detail(
+                    ErrorCode::PreconditionFailed,
+                    "test the destination before activating it",
+                    [("stateChanged".to_owned(), json!(false))].into(),
+                ));
+            }
+            dest.enabled = activate;
+            dest.updated_at = now_iso_utc();
+            store.server_settings().save_backup_destination(&dest)?;
+            let row = destination_row(store, &dest)?;
+            Ok(json!({ "outcome": row["state"], "destination": row }))
+        }
+        _ => Err(XpanelError::new(
+            ErrorCode::NotFound,
+            "backup workspace path not found",
+        )),
+    }
+}
+
+fn backup_schedule_wire(
+    store: &StateStore,
+    schedule: &BackupSchedule,
+) -> xpanel_core::Result<Value> {
+    Ok(json!({
+        "enabled": schedule.enabled,
+        "frequency": schedule.frequency,
+        "cron": schedule.cron,
+        "retentionCount": schedule.retention_count,
+        "retentionWeekly": schedule.retention_weekly,
+        "retentionMonthly": schedule.retention_monthly,
+        "compress": schedule.compress,
+        "includeDatabases": schedule.include_databases,
+        "includeMail": schedule.include_mail,
+        "includeDns": schedule.include_dns,
+        "includeControl": schedule.include_control,
+        "selectedAccounts": selected_usernames(store, &schedule.selected_account_ids)?,
+        "destinationIds": schedule.destination_ids,
+        "updatedAt": schedule.updated_at,
+    }))
+}
+
+/// `PUT /api/backups/workspace/schedule`: saves the schedule the agent's scheduler runs.
+pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_core::Result<Value> {
+    let invalid = |m: &str| XpanelError::new(ErrorCode::Validation, m);
+    let current = store.server_settings().get_backup_schedule()?;
+    let destinations = store.server_settings().list_backup_destinations()?;
+    if body.get("expectedRevision").and_then(Value::as_str)
+        != Some(backups_workspace_revision(&destinations, &current).as_str())
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Conflict,
+            "The backup settings changed since they were loaded; reload and try again",
+        ));
+    }
+    let frequency = body.get("frequency").and_then(Value::as_str).unwrap_or("");
+    if !matches!(frequency, "hourly" | "daily" | "weekly" | "monthly") {
+        return Err(invalid(
+            "frequency must be hourly, daily, weekly or monthly",
+        ));
+    }
+    let cron = match body.get("cron") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(c)) if c.trim().is_empty() => None,
+        Some(Value::String(c)) => {
+            let c = c.split_whitespace().collect::<Vec<_>>().join(" ");
+            xpanel_state::backup_cron::BackupCron::parse(&c).ok_or_else(|| {
+                invalid("cron must be five UTC fields (minute hour day month weekday)")
+            })?;
+            Some(c)
+        }
+        Some(_) => return Err(invalid("cron must be a string")),
+    };
+    let retention_count = body
+        .get("retentionCount")
+        .and_then(Value::as_u64)
+        .filter(|n| (1..=3650).contains(n))
+        .ok_or_else(|| invalid("retentionCount must be 1 to 3650"))?;
+    let count = |k: &str, max: u64| -> xpanel_core::Result<u32> {
+        match body.get(k) {
+            None | Some(Value::Null) => Ok(0),
+            Some(v) => v
+                .as_u64()
+                .filter(|n| *n <= max)
+                .map(|n| n as u32)
+                .ok_or_else(|| invalid(&format!("{k} must be 0 to {max}"))),
+        }
+    };
+    let retention_weekly = count("retentionWeekly", 520)?;
+    let retention_monthly = count("retentionMonthly", 240)?;
+    let compress = match body.get("compress") {
+        None | Some(Value::Null) => "gzip",
+        Some(Value::String(c)) if c == "gzip" || c == "zstd" => c.as_str(),
+        Some(_) => return Err(invalid("compress must be gzip or zstd")),
+    };
+    let destination_ids: Vec<String> = match body.get("destinationIds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| invalid("destinationIds must be a list of ids"))?,
+    };
+    for id in &destination_ids {
+        let dest = destinations
+            .iter()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| invalid("destinationIds names an unknown destination"))?;
+        if !dest.enabled
+            || !backup_target::proof_current(dest, destination_proof(store, id)?.as_ref())
+        {
+            return Err(invalid(
+                "only tested and activated destinations can receive scheduled archives",
+            ));
+        }
+    }
+    let accounts = store.list_stored_accounts(None)?;
+    let selected_account_ids = match body.get("selectedAccounts") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(all)) if all == "all" => Vec::new(),
+        Some(Value::Array(names)) => {
+            let mut ids = Vec::new();
+            for n in names {
+                let found = n
+                    .as_str()
+                    .and_then(|n| accounts.iter().find(|a| a.username == n))
+                    .ok_or_else(|| invalid("selectedAccounts names an unknown account"))?;
+                ids.push(found.id.clone());
+            }
+            if ids.is_empty() {
+                return Err(invalid("select at least one account, or all"));
+            }
+            ids
+        }
+        Some(_) => {
+            return Err(invalid(
+                "selectedAccounts must be \"all\" or a list of usernames",
+            ));
+        }
+    };
+    let flag = |k: &str, default: bool| body.get(k).and_then(Value::as_bool).unwrap_or(default);
+    let schedule = BackupSchedule {
+        enabled: flag("enabled", false),
+        frequency: frequency.to_owned(),
+        cron,
+        retention_count: retention_count as u32,
+        retention_weekly,
+        retention_monthly,
+        compress: compress.to_owned(),
+        selected_account_ids,
+        destination_ids,
+        include_databases: flag("includeDatabases", true),
+        include_mail: flag("includeMail", true),
+        include_dns: flag("includeDns", true),
+        include_control: flag("includeControl", true),
+        updated_at: now_iso_utc(),
+    };
+    store.server_settings().save_backup_schedule(&schedule)?;
+    Ok(json!({
+        "schedule": backup_schedule_wire(store, &schedule)?,
+        "revision": backups_workspace_revision(&destinations, &schedule),
+    }))
+}
+
+/// Canonical payload for `backups.workspace.get` & `backups.workspace.dispatch`. `observed` is
+/// the agent's run view, or `None` when the agent did not answer.
 pub(crate) fn build_backups_workspace(
     store: &StateStore,
     path: Option<&str>,
+    observed: Option<&Value>,
+    profiles: &[Value],
 ) -> xpanel_core::Result<Value> {
-    let destinations = store.extended().list_backup_destinations()?;
-    let schedule = store.extended().get_backup_schedule()?;
-    let snapshots = store.extended().list_backup_snapshots(None)?;
+    let destinations = store.server_settings().list_backup_destinations()?;
+    let schedule = store.server_settings().get_backup_schedule()?;
+    // The archives on disk as the agent listed them; none when the agent did not answer.
+    let snapshots: Vec<Value> = observed
+        .and_then(|o| o.get("archives"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let accounts: Vec<Value> = store
         .list_stored_accounts(None)?
         .into_iter()
@@ -925,51 +1098,32 @@ pub(crate) fn build_backups_workspace(
             })
         })
         .collect();
-    let dest_rows: Vec<Value> = destinations
+    let dest_rows = destinations
         .iter()
-        .map(|d| {
-            json!({
-                "id": d.id,
-                "name": d.name,
-                "kind": d.protocol,
-                "endpoint": d.host,
-                "bucket": Value::Null,
-                "region": Value::Null,
-                "pathPrefix": d.bucket_or_path,
-                "username": Value::Null,
-                "retentionDays": d.retention_days,
-                "enabled": d.enabled,
-                "credentialRef": Value::Null,
-                "state": if d.enabled { "unverified" } else { "unavailable" },
-                "effectiveActive": false,
-                "createdAt": d.updated_at,
-            })
-        })
-        .collect();
-    let rev = panel_config_revision(
-        "backups-workspace",
-        &json!({ "d": destinations.len(), "s": &schedule.updated_at }),
-    );
+        .map(|d| destination_row(store, d))
+        .collect::<xpanel_core::Result<Vec<Value>>>()?;
+    let rev = backups_workspace_revision(&destinations, &schedule);
 
     if let Some(sub) = path {
         return match sub {
             "destinations" => Ok(json!({ "destinations": destinations })),
             "schedule" => Ok(json!({ "schedule": schedule })),
             "snapshots" => Ok(json!({ "snapshots": snapshots })),
-            "runs" => Ok(json!({
-                "revision": rev,
-                "lastScheduledAt": Value::Null,
-                "runs": [],
-            })),
+            "runs" => observed.map(backup_runs_wire).ok_or_else(|| {
+                XpanelError::new(
+                    ErrorCode::ServiceUnavailable,
+                    "The host agent did not answer; backup runs are unknown",
+                )
+            }),
             "destination-lifecycle" => Ok(json!({
                 "revision": rev,
                 "destinations": dest_rows,
                 "capabilities": {
-                    "canTest": false,
-                    "profiles": [],
+                    "canTest": !profiles.is_empty(),
+                    "profiles": profiles,
                 },
             })),
-            "credentials" => Ok(json!({ "profiles": [] })),
+            "credentials" => Ok(json!({ "profiles": profiles })),
             _ => Err(XpanelError::new(
                 ErrorCode::NotFound,
                 "backup workspace path not found",
@@ -977,22 +1131,7 @@ pub(crate) fn build_backups_workspace(
         };
     }
 
-    let schedule_wire = json!({
-        "enabled": schedule.enabled,
-        "frequency": schedule.frequency,
-        "cron": "0 3 * * *",
-        "retentionCount": schedule.retain_count,
-        "retentionWeekly": 4,
-        "retentionMonthly": 3,
-        "compress": "zstd",
-        "includeDatabases": schedule.include_databases,
-        "includeMail": schedule.include_mail,
-        "includeDns": true,
-        "includeControl": true,
-        "selectedAccounts": if schedule.selected_account_ids.is_empty() { json!("all") } else { json!(schedule.selected_account_ids) },
-        "destinationIds": schedule.destination_ids,
-        "updatedAt": schedule.updated_at,
-    });
+    let schedule_wire = backup_schedule_wire(store, &schedule)?;
     let dest_items: Vec<Value> = destinations
         .iter()
         .map(|d| json!({ "id": d.id, "name": d.name, "kind": d.protocol, "enabled": d.enabled }))
@@ -1001,13 +1140,14 @@ pub(crate) fn build_backups_workspace(
         .iter()
         .map(|s| {
             json!({
-                "username": s.username,
-                "file": format!("{}.tar.zst", s.id),
-                "bytes": s.size_bytes,
-                "createdAt": s.created_at,
+                "username": s["username"],
+                "file": s["file"],
+                "bytes": s["bytes"],
+                "createdAt": crate::routes::xwhm::archive_created_at(s["file"].as_str().unwrap_or("")),
             })
         })
         .collect();
+    let (scheduler_verified, scheduler_reason) = scheduler_state(observed);
     Ok(json!({
         "destinations": dest_items,
         "schedule": schedule_wire,
@@ -1018,191 +1158,73 @@ pub(crate) fn build_backups_workspace(
         "application": {
             "status": "read",
             "nativeApplied": false,
-            "schedulerVerified": false,
-            "schedulerReason": Value::Null,
+            "schedulerVerified": scheduler_verified,
+            "schedulerReason": scheduler_reason,
         },
     }))
 }
 
 /// Canonical payload for `GET /api/transfers/sessions` & `/api/transfers/credentials` & `convert-addon`.
 pub(crate) fn build_transfers_sessions(store: &StateStore) -> xpanel_core::Result<Value> {
-    let raw_sessions = store.extended().list_transfers()?;
-    let sessions: Vec<Value> = raw_sessions
-        .into_iter()
-        .map(|s| {
-            let rev = panel_config_revision(&s.id, &json!(&s.updated_at));
-            json!({
-                "session": {
-                    "id": s.id,
-                    "state": s.status,
-                    "createdAt": s.updated_at,
-                },
-                "revision": rev,
-                "summary": {
-                    "source": s.source_host,
-                    "state": s.status,
-                    "foundCount": s.selected_accounts.len(),
-                    "selectedCount": s.selected_accounts.len(),
-                    "conflictCount": 0,
-                    "unresolvedConflictCount": 0,
-                    "readyCount": s.selected_accounts.len(),
-                },
-            })
-        })
-        .collect();
     Ok(json!({
-        "sessions": sessions,
-        "cpanelImports": [],
-        "capabilities": {
-            "discover": false,
-            "execute": false,
-            "live": false,
-            "cpanelImport": true,
-            "cpanelUploadMaxBytes": 1_073_741_824u64,
-        },
+        "sessions": crate::transfer_sessions::list(store)?,
+        "cpanelImports": crate::cpanel_imports::list(store)?,
+        "capabilities": crate::transfer_sessions::capabilities(),
     }))
 }
 
+pub(crate) const TRANSFER_CREDENTIAL_LIMIT: usize = 50;
+
+/// Saved source credentials without their sealed tokens: a token never leaves the server, the
+/// fingerprint lets an operator match it.
 pub(crate) fn build_transfers_credentials(store: &StateStore) -> xpanel_core::Result<Value> {
     let doc = store
-        .extended()
+        .server_settings()
         .read_or_default("transfers/credentials.json", json!({ "credentials": [] }))?;
-    let creds = doc.get("credentials").cloned().unwrap_or_else(|| json!([]));
-    let rev = panel_config_revision("transfer-credentials", &creds);
-    Ok(json!({ "revision": rev, "credentials": creds }))
-}
-
-pub(crate) fn build_transfers_convert_addon(store: &StateStore) -> xpanel_core::Result<Value> {
-    let accounts = store.list_stored_accounts(None)?;
-    let acct_map: HashMap<&str, &StoredAccount> =
-        accounts.iter().map(|a| (a.id.as_str(), a)).collect();
-    let candidates: Vec<Value> = store
-        .list_domains(None)?
+    let creds: Vec<Value> = doc
+        .get("credentials")
+        .and_then(Value::as_array)
         .into_iter()
-        .filter(|d| format!("{:?}", d.kind).eq_ignore_ascii_case("addon"))
-        .filter_map(|d| {
-            acct_map.get(d.account_id.as_str()).map(|a| {
-                json!({
-                    "domainId": d.id,
-                    "domain": d.name,
-                    "docRoot": d.doc_root,
-                    "account": {
-                        "id": a.id,
-                        "username": a.username,
-                        "status": format!("{:?}", a.status).to_ascii_lowercase(),
-                    },
-                })
+        .flatten()
+        .map(|c| {
+            json!({
+                "id": c.get("id"),
+                "label": c.get("label"),
+                "kind": c.get("kind"),
+                "fingerprint": c.get("fingerprint"),
+                "createdAt": c.get("createdAt"),
+                "createdBy": c.get("createdBy"),
             })
         })
         .collect();
-    let plans: Vec<Value> = store
-        .list_plans(None)?
-        .into_iter()
-        .map(|p| json!({ "id": p.id, "name": p.name }))
-        .collect();
-    Ok(json!({
-        "candidates": candidates,
-        "plans": plans,
-        "capabilities": {
-            "preview": true,
-            "apply": false,
-            "reason": "host_agent_required",
-        },
-        "journal": [],
-    }))
-}
-
-/// Canonical payload for `GET /api/server/monitoring-alerts` (`MonitoringAlertsView`).
-pub(crate) fn build_monitoring_alerts(store: &StateStore) -> xpanel_core::Result<Value> {
-    let rel = "server/monitoring-alerts.json";
-    let exists = store.extended().read_value_if_exists(rel)?.is_some();
-    let raw = store.extended().read_or_default(rel, json!({}))?;
-    let default_rules = json!([
-        { "id": "load", "enabled": true, "threshold": 4.0 },
-        { "id": "memory", "enabled": true, "threshold": 90 },
-        { "id": "swap", "enabled": false, "threshold": 80 },
-        { "id": "disk-space", "enabled": true, "threshold": 85 },
-        { "id": "disk-inodes", "enabled": true, "threshold": 85 },
-        { "id": "services", "enabled": true, "threshold": Value::Null },
-        { "id": "drift", "enabled": false, "threshold": Value::Null },
-        { "id": "certificates", "enabled": true, "threshold": 14 },
-        { "id": "reboot", "enabled": false, "threshold": Value::Null },
-        { "id": "bandwidth", "enabled": false, "threshold": 90 },
-    ]);
-    let rules = raw
-        .get("rules")
-        .filter(|v| v.is_array())
-        .cloned()
-        .unwrap_or(default_rules);
-    let rev = panel_config_revision("monitoring-alerts", &rules);
-    Ok(json!({
-        "state": if exists { "saved" } else { "default" },
-        "rules": rules,
-        "quiet": raw.get("quiet").cloned().unwrap_or(Value::Null),
-        "updatedAt": raw.get("updatedAt").cloned().unwrap_or(Value::Null),
-        "updatedBy": raw.get("updatedBy").cloned().unwrap_or(Value::Null),
-        "revision": rev,
-        "bounds": {
-            "load": { "unit": "per-processor", "direction": "above", "min": 0.5, "max": 32, "decimals": 1, "default": 4.0 },
-            "memory": { "unit": "percent", "direction": "above", "min": 50, "max": 99, "decimals": 0, "default": 90 },
-            "swap": { "unit": "percent", "direction": "above", "min": 10, "max": 99, "decimals": 0, "default": 80 },
-            "disk-space": { "unit": "percent", "direction": "above", "min": 50, "max": 99, "decimals": 0, "default": 85 },
-            "disk-inodes": { "unit": "percent", "direction": "above", "min": 50, "max": 99, "decimals": 0, "default": 85 },
-            "services": Value::Null,
-            "drift": Value::Null,
-            "certificates": { "unit": "days", "direction": "below", "min": 1, "max": 60, "decimals": 0, "default": 14 },
-            "reboot": Value::Null,
-            "bandwidth": { "unit": "percent", "direction": "above", "min": 50, "max": 100, "decimals": 0, "default": 90 },
-        },
-        "delivery": {
-            "scheduler": { "everyMinutes": 5, "lastRun": Value::Null },
-            "state": "none",
-            "channels": { "alerts": false, "email": 0, "webhook": false, "active": [] },
-            "pending": [],
-            "log": [],
-        },
-        "evaluationState": "none",
-        "evaluation": Value::Null,
-    }))
-}
-
-/// Canonical payload for `GET /api/server/panel/notifications` (`NotificationChannelsView`).
-pub(crate) fn build_panel_notifications(store: &StateStore) -> xpanel_core::Result<Value> {
-    let rel = "panel/notifications.json";
-    let exists = store.extended().read_value_if_exists(rel)?.is_some();
-    let raw = store.extended().read_or_default(rel, json!({}))?;
-    Ok(json!({
-        "state": if exists { "saved" } else { "default" },
-        "settings": {
-            "recipients": raw.get("recipients").cloned().unwrap_or_else(|| json!([])),
-            "events": raw.get("events").cloned().unwrap_or_else(|| json!([])),
-            "webhook": raw.get("webhook").cloned().unwrap_or(Value::Null),
-            "emailMinimumSeverity": raw.get("emailMinimumSeverity").cloned().unwrap_or_else(|| json!("warning")),
-            "telegram": raw.get("telegram").cloned().unwrap_or(Value::Null),
-        },
-        "channels": raw.get("channels").cloned().unwrap_or_else(|| json!({})),
-        "templates": raw.get("templates").cloned().unwrap_or_else(|| json!([])),
-    }))
+    let rev = panel_config_revision("transfer-credentials", &json!(creds));
+    Ok(json!({ "revision": rev, "credentials": creds, "limit": TRANSFER_CREDENTIAL_LIMIT }))
 }
 
 /// Canonical payload for `GET /api/server/file-sharing` (`NfsWorkspaceResponse`).
 pub(crate) fn build_server_file_sharing(store: &StateStore) -> xpanel_core::Result<Value> {
-    let doc = store
-        .extended()
-        .read_or_default("file-sharing/shares.json", json!({ "shares": [] }))?;
-    let shares = doc.get("shares").cloned().unwrap_or_else(|| json!([]));
-    let rev = panel_config_revision("file-sharing", &shares);
+    let read = |rel: &str| -> xpanel_core::Result<(Value, bool)> {
+        let raw = store
+            .server_settings()
+            .read_or_default(rel, json!({ "shares": [] }))?;
+        Ok(match xpanel_os::nfs::parse_share_config(&raw) {
+            Ok(config) => (serde_json::to_value(config).unwrap_or(Value::Null), false),
+            Err(_) => (json!({ "shares": [] }), true),
+        })
+    };
+    let (saved, invalid) = read("file-sharing/shares.json")?;
+    let (active, _) = read("file-sharing/applied.json")?;
     Ok(json!({
-        "config": { "shares": shares },
-        "savedRevision": rev,
-        "activeRevision": rev,
-        "invalid": false,
+        "config": saved,
+        "savedRevision": panel_config_revision("file-sharing", &saved),
+        "activeRevision": panel_config_revision("file-sharing", &active),
+        "invalid": invalid,
         "observed": {
             "state": "unavailable",
             "managedPresent": false,
             "shares": [],
             "foreignExports": [],
-            "reason": Value::Null,
+            "reason": "nfs_observation_unverified",
         },
     }))
 }
@@ -1232,6 +1254,49 @@ pub(crate) fn build_server_ips_overview(store: &StateStore) -> xpanel_core::Resu
             "nameservers": srv.map(|s| s.settings.nameservers).unwrap_or_default(),
         },
     }))
+}
+
+/// The pool entries a reseller may see: its own and delegated addresses, its shared address, the
+/// server's primary shared address its accounts default to, and the addresses of its accounts.
+pub(crate) fn reseller_ip_pool(
+    store: &StateStore,
+    reseller_id: &str,
+) -> xpanel_core::Result<Vec<ServerIpEntry>> {
+    let canonical = |raw: &str| {
+        xpanel_state::account_moves::canonical_ip(raw)
+            .map(|(a, _)| a)
+            .unwrap_or_default()
+    };
+    let reseller = store
+        .get_reseller(reseller_id)?
+        .ok_or_else(|| XpanelError::new(ErrorCode::Forbidden, "reseller context is unavailable"))?;
+    let own: HashSet<String> = reseller
+        .delegated_ips
+        .iter()
+        .chain(&reseller.shared_ip)
+        .map(|a| canonical(a))
+        .filter(|a| !a.is_empty())
+        .collect();
+    let accounts: HashSet<String> = store
+        .list_stored_accounts(None)?
+        .into_iter()
+        .filter(|a| a.owner_id.as_deref() == Some(reseller_id))
+        .map(|a| a.id)
+        .collect();
+    Ok(store
+        .get_ip_pool()?
+        .into_iter()
+        .filter(|e| match e.owner_kind {
+            xpanel_state::IpOwnerKind::Reseller => e.owner_id.as_deref() == Some(reseller_id),
+            xpanel_state::IpOwnerKind::Account => {
+                e.owner_id.as_ref().is_some_and(|id| accounts.contains(id))
+            }
+            xpanel_state::IpOwnerKind::Root => {
+                own.contains(&canonical(&e.address))
+                    || (e.role == xpanel_state::IpRole::Shared && e.is_primary)
+            }
+        })
+        .collect())
 }
 
 /// Canonical payload for `GET /api/ips/usage` (`{ ips: IpUsageRow[] }`).
@@ -1269,117 +1334,6 @@ pub(crate) fn build_ips_usage(store: &StateStore) -> xpanel_core::Result<Value> 
     Ok(json!({ "ips": rows }))
 }
 
-/// Canonical payload for `GET /api/server/trusted-proxies` (`TrustedProxiesResponse`).
-pub(crate) fn build_trusted_proxies(store: &StateStore) -> xpanel_core::Result<Value> {
-    let rel = "server/trusted-proxies.json";
-    let exists = store.extended().read_value_if_exists(rel)?.is_some();
-    let raw = store.extended().read_or_default(rel, json!({}))?;
-    let policy = json!({
-        "cidrs": raw.get("cidrs").or_else(|| raw.get("proxies")).cloned().unwrap_or_else(|| json!([])),
-        "header": raw.get("header").and_then(Value::as_str).unwrap_or("X-Forwarded-For"),
-    });
-    let rev = panel_config_revision("trusted-proxies", &policy);
-    Ok(json!({
-        "state": if exists { "saved" } else { "default" },
-        "policy": policy,
-        "updatedAt": raw.get("updatedAt").cloned().unwrap_or(Value::Null),
-        "revision": rev,
-        "observation": {
-            "state": "unavailable",
-            "active": Value::Null,
-            "activation": "unavailable",
-            "reason": Value::Null,
-        },
-        "application": "idle",
-    }))
-}
-
-/// Canonical payload for `GET /api/server/nodes` (`NodesResponse`).
-pub(crate) fn build_server_nodes(store: &StateStore) -> xpanel_core::Result<Value> {
-    let nodes = store.extended().list_cluster_nodes()?;
-    let srv_hostname = store
-        .get_server_settings()?
-        .map(|s| s.settings.hostname)
-        .filter(|h| !h.is_empty());
-    let rev = panel_config_revision("server-nodes", &json!(&nodes));
-    Ok(json!({
-        "config": { "nodes": nodes },
-        "savedRevision": rev,
-        "invalid": false,
-        "thisServer": {
-            "hostname": srv_hostname,
-            "id": "local",
-        },
-        "singleNode": nodes.is_empty(),
-        "channel": {
-            "verification": "unavailable",
-            "reason": Value::Null,
-        },
-        "invitations": {
-            "active": 0,
-            "expiresAt": Value::Null,
-        },
-        "nodes": nodes,
-    }))
-}
-
-/// Canonical payload for `GET /api/server/panel/languages` (`LanguagesResponse`).
-pub(crate) fn build_panel_languages(store: &StateStore) -> xpanel_core::Result<Value> {
-    let rel = "panel/languages.json";
-    let exists = store.extended().read_value_if_exists(rel)?.is_some();
-    let raw = store.extended().read_or_default(rel, json!({}))?;
-    let offered_set: HashSet<String> = raw
-        .get("offered")
-        .or_else(|| raw.get("locales"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().or_else(|| v.get("tag").and_then(Value::as_str)))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_else(|| HashSet::from(["en".to_owned(), "ar".to_owned()]));
-    let locales = json!([
-        {
-            "tag": "en",
-            "name": "English",
-            "nativeName": "English",
-            "dir": "ltr",
-            "source": "built-in",
-            "offered": offered_set.contains("en"),
-            "messages": 1,
-            "override": false,
-        },
-        {
-            "tag": "ar",
-            "name": "Arabic",
-            "nativeName": "العربية",
-            "dir": "rtl",
-            "source": "built-in",
-            "offered": offered_set.contains("ar"),
-            "messages": 1,
-            "override": false,
-        }
-    ]);
-    let copies = raw.get("copies").cloned().unwrap_or_else(|| json!([]));
-    let default_locale = raw
-        .get("defaultLocale")
-        .and_then(Value::as_str)
-        .unwrap_or("en");
-    let rev = panel_config_revision(
-        "languages",
-        &json!({ "offered": offered_set, "defaultLocale": default_locale }),
-    );
-    Ok(json!({
-        "locales": locales,
-        "defaultLocale": default_locale,
-        "policyState": if exists { "saved" } else { "default" },
-        "updatedAt": raw.get("updatedAt").cloned().unwrap_or(Value::Null),
-        "revision": rev,
-        "copies": copies,
-    }))
-}
-
 /// Canonical payload for `/api/server/panel/developer*` & `/api/account/developer*`.
 pub(crate) fn build_developer_surface(
     store: &StateStore,
@@ -1390,19 +1344,11 @@ pub(crate) fn build_developer_surface(
     } else {
         "xuapi"
     };
-    let functions = if surface == "xwhm" {
-        json!([
-            { "module": "system", "fn": "health", "method": "GET", "path": "/api/server/health", "params": [] },
-            { "module": "accounts", "fn": "list", "method": "GET", "path": "/api/accounts", "params": [] },
-            { "module": "services", "fn": "status", "method": "GET", "path": "/api/services", "params": [] },
-        ])
+    let functions = crate::api_shell::functions(if surface == "xwhm" {
+        xpanel_cli::functions::CliApiCommand::Xwhmapi
     } else {
-        json!([
-            { "module": "account", "fn": "home", "method": "GET", "path": "/api/account/home", "params": [] },
-            { "module": "domains", "fn": "list", "method": "GET", "path": "/api/domains", "params": [] },
-            { "module": "cron", "fn": "list", "method": "GET", "path": "/api/account/cron", "params": [] },
-        ])
-    };
+        xpanel_cli::functions::CliApiCommand::Xuapi
+    });
     Ok(json!({
         "surface": surface,
         "command": command,
@@ -1410,8 +1356,12 @@ pub(crate) fn build_developer_surface(
         "writes": false,
         "rawResponses": true,
         "functions": functions,
-        "operations": [],
-        "webhooks": store.extended().read_or_default("developer/webhooks.json", json!({ "hooks": [] }))?,
+        "operations": crate::api_shell::read_descriptors(if surface == "xwhm" {
+            crate::api_shell::DeveloperSurface::Administrator
+        } else {
+            crate::api_shell::DeveloperSurface::Account
+        }),
+        "webhooks": store.server_settings().read_or_default("developer/webhooks.json", json!({ "hooks": [] }))?,
     }))
 }
 
@@ -1444,97 +1394,6 @@ pub(crate) fn build_account_site_health(
             "http": "unavailable",
             "certificate": "unavailable",
             "php": "unavailable",
-        },
-    }))
-}
-
-/// Canonical payload for `GET /api/account/mailx/{rest}` (including `archive`).
-pub(crate) fn build_account_mailx_dispatch(
-    store: &StateStore,
-    aid: &str,
-    path: &str,
-) -> xpanel_core::Result<Value> {
-    let domains = store.list_domains(Some(aid))?;
-    let users = store.list_service_users(Some(aid))?;
-    let mail_logins: Vec<String> = users
-        .into_iter()
-        .filter(|u| u.services.email)
-        .map(|u| u.login)
-        .collect();
-    if path == "collections" {
-        let mailboxes: Vec<Value> = mail_logins
-            .iter()
-            .map(|login| {
-                json!({
-                    "login": login,
-                    "calendars": [],
-                    "contacts": [],
-                    "count": 0,
-                })
-            })
-            .collect();
-        return Ok(json!({ "mailboxes": mailboxes }));
-    }
-    if path == "archive" {
-        let choices: Vec<Value> = domains
-            .iter()
-            .map(|d| {
-                let dom_boxes: Vec<&str> = mail_logins
-                    .iter()
-                    .filter(|l| l.ends_with(&format!("@{}", d.name)))
-                    .map(String::as_str)
-                    .collect();
-                json!({ "domain": d.name, "mailboxes": dom_boxes })
-            })
-            .collect();
-        let policy = store.extended().read_or_default(
-            &format!("mailx/archive-{aid}.json"),
-            json!({ "domains": [] }),
-        )?;
-        let rev = panel_config_revision(&format!("mailx-archive-{aid}"), &policy);
-        return Ok(json!({
-            "saved": false,
-            "revision": rev,
-            "choices": choices,
-            "policy": policy,
-            "updatedAt": Value::Null,
-            "host": "unavailable",
-            "observedAt": Value::Null,
-            "state": "default",
-            "rows": [],
-            "capabilities": { "retentionJobs": false },
-        }));
-    }
-    Ok(json!({
-        "mailDomains": store.list_mail_domains(Some(aid))?,
-        "routing": store.get_mail_routing()?,
-        "mailIpConfig": store.get_mail_ip_config()?,
-    }))
-}
-
-/// Canonical payload for `GET /api/account/directory-privacy` (`DirectoryPrivacyView`).
-pub(crate) fn build_directory_privacy(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
-    let acc = store
-        .get_account_by_id(aid)?
-        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-    let roots: Vec<Value> = store
-        .list_domains(Some(aid))?
-        .into_iter()
-        .map(|d| json!({ "domain": d.name, "path": d.doc_root }))
-        .collect();
-    let saved = store.extended().read_or_default(
-        &format!("web/directory-privacy/{aid}.json"),
-        json!({ "directories": [] }),
-    )?;
-    Ok(json!({
-        "context": { "accountId": acc.id, "username": acc.username },
-        "roots": roots,
-        "capabilities": { "canSave": false, "reason": "engine" },
-        "directories": saved.get("directories").cloned().unwrap_or_else(|| json!([])),
-        "application": {
-            "status": "read",
-            "httpStatus": Value::Null,
-            "protectionVerified": Value::Null,
         },
     }))
 }
@@ -1586,31 +1445,108 @@ pub(crate) fn build_account_web_disk(store: &StateStore, aid: &str) -> xpanel_co
     }))
 }
 
-/// Canonical payload for `GET /api/account/calendars-contacts/connection` (`DavConfigView`).
+/// The CalDAV/CardDAV listener the edge renders for each served account domain.
+const CALDAV_PORT: u16 = 2080;
+const DAV_PROFILE_PATH: &str = "/api/account/calendars-contacts/connection/apple.mobileconfig";
+
+/// The account's active domains with a covering certificate (served by the DAV listener) and those
+/// without one, as the compiler groups them; both sorted.
+fn dav_served_names(
+    store: &StateStore,
+    aid: &str,
+) -> xpanel_core::Result<(Vec<String>, Vec<String>)> {
+    let certs: Vec<_> = store
+        .list_certificates(None)?
+        .into_iter()
+        .filter(|c| c.account_id.as_deref().is_none_or(|a| a == aid))
+        .collect();
+    let covers = |names: &[String], host: &str| {
+        names.iter().any(|p| {
+            let p = p.to_ascii_lowercase();
+            p == host
+                || p.strip_prefix("*.").is_some_and(|rest| {
+                    host.split_once('.')
+                        .is_some_and(|(l, r)| !l.is_empty() && r == rest)
+                })
+        })
+    };
+    let (mut served, mut unsecured) = (Vec::new(), Vec::new());
+    for d in store.list_domains(Some(aid))? {
+        if d.account_id != aid || d.suspended {
+            continue;
+        }
+        let host = d.name.to_ascii_lowercase();
+        if certs.iter().any(|c| covers(&c.names, &host)) {
+            served.push(d.name);
+        } else {
+            unsecured.push(d.name);
+        }
+    }
+    served.sort();
+    unsecured.sort();
+    Ok((served, unsecured))
+}
+
+/// One login's collection URLs on the first served name of its own domain, else of the account.
+fn dav_principal(kind: &str, login: &str, key: &str, served: &[String]) -> Value {
+    let own = login.split_once('@').map(|(_, d)| d);
+    let Some(domain) = own
+        .filter(|d| served.iter().any(|s| s == d))
+        .or_else(|| served.first().map(String::as_str))
+    else {
+        return json!({ "kind": kind, "login": login, "server": Value::Null, "principal": Value::Null,
+            "calendar": Value::Null, "addressBook": Value::Null, "profile": Value::Null });
+    };
+    let server = format!("https://{domain}:{CALDAV_PORT}/");
+    let principal = format!("{server}{key}/");
+    json!({
+        "kind": kind,
+        "login": login,
+        "server": server,
+        "principal": principal,
+        "calendar": format!("{principal}calendar/"),
+        "addressBook": format!("{principal}addressbook/"),
+        "profile": format!("{DAV_PROFILE_PATH}?principal={key}"),
+    })
+}
+
+/// Canonical payload for `GET /api/account/calendars-contacts/connection` (`DavConfigView`), read
+/// from saved state: the served names, the logins and their collection URLs.
 pub(crate) fn build_dav_connection_info(
     store: &StateStore,
     aid: &str,
 ) -> xpanel_core::Result<Value> {
-    let mut principals = Vec::new();
-    if aid != "global"
-        && let Some(acc) = store.get_account_by_id(aid)?
-    {
-        principals.push(json!({
-            "kind": "main",
-            "login": acc.username,
-            "profile": Value::Null,
-        }));
-        for u in store.list_service_users(Some(aid))? {
-            if u.services.email {
-                principals.push(json!({
-                    "kind": "mailbox",
-                    "login": u.login,
-                    "profile": Value::Null,
-                }));
-            }
-        }
+    let acc = store
+        .get_account_by_id(aid)?
+        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+    let (served, unsecured) = dav_served_names(store, aid)?;
+    let mut principals = vec![dav_principal("main", &acc.username, "main", &served)];
+    let mut users: Vec<_> = store
+        .list_service_users(Some(aid))?
+        .into_iter()
+        .filter(|u| u.services.email)
+        .collect();
+    users.sort_by(|a, b| a.login.cmp(&b.login));
+    for u in users {
+        principals.push(dav_principal(
+            "mailbox",
+            &u.login.to_ascii_lowercase(),
+            &u.id,
+            &served,
+        ));
     }
-    Ok(json!({ "principals": principals }))
+    Ok(json!({
+        "context": { "accountId": acc.id, "username": acc.username },
+        "port": CALDAV_PORT,
+        "addresses": served
+            .iter()
+            .map(|d| json!({ "domain": d, "url": format!("https://{d}:{CALDAV_PORT}/") }))
+            .collect::<Vec<_>>(),
+        "unsecuredDomains": unsecured,
+        "principals": principals,
+        "authentication": "basic-over-tls",
+        "discovery": "srv-and-well-known",
+    }))
 }
 
 /// Canonical payload for `GET /api/account/database-remote-access` (`RemoteDbAccessResponse`).
@@ -1618,220 +1554,65 @@ pub(crate) fn build_db_remote_access(store: &StateStore, aid: &str) -> xpanel_co
     let acc = store
         .get_account_by_id(aid)?
         .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-    let hosts = store.extended().get_remote_db_hosts(aid)?;
     let entries = acc.database_remote_access.unwrap_or_default();
     let users = store.list_database_users(Some(aid))?.len();
     let databases = store.list_databases(Some(aid))?.len();
-    let rev = panel_config_revision(
-        &format!("db-remote-{aid}"),
-        &json!({ "e": &entries, "h": &hosts }),
-    );
+    let rev = db_remote_access_revision(aid, &entries);
     Ok(json!({
         "context": { "accountId": acc.id, "username": acc.username },
         "revision": rev,
         "entries": entries,
-        "hosts": hosts,
-        "limit": 50,
+        "limit": xpanel_state::validate::DATABASE_REMOTE_ACCESS_LIMIT,
         "users": users,
         "databases": databases,
-        "capability": {
-            "canChange": false,
-            "reason": "native_provider_unavailable",
-        },
-        "application": {
-            "status": "read",
-            "nativeQualified": false,
-        },
+        "capability": { "canChange": true, "reason": "qualified" },
+        "application": { "status": "read", "nativeQualified": true },
     }))
 }
 
-/// Canonical payload for `GET /api/account/staging` (`StagingWorkspaceResponse`).
-pub(crate) fn build_staging_list(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
-    let acc = store
-        .get_account_by_id(aid)?
-        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-    let apps = store.extended().list_installed_apps(aid)?;
-    let domains: Vec<Value> = store
-        .list_domains(Some(aid))?
-        .into_iter()
-        .map(|d| json!({ "id": d.id, "name": d.name, "kind": d.kind }))
-        .collect();
-    let rev = panel_config_revision(&format!("staging-{aid}"), &json!(&apps));
-    Ok(json!({
-        "context": { "accountId": acc.id, "username": acc.username },
-        "domains": domains,
-        "records": [],
-        "apps": apps,
-        "revision": rev,
-        "capabilities": { "agent": false },
-    }))
-}
-
-/// Canonical payload for `GET /api/domains/{domainId}/web-directives/{kind}` (`DirectiveResponse<TModel>`).
-pub(crate) fn build_domain_web_directives(
-    store: &StateStore,
-    dom: &Domain,
-    kind: &str,
-) -> xpanel_core::Result<Value> {
-    let cfg = store.get_domain_custom_config(&dom.id)?;
-    let rev = panel_config_revision(&format!("web-dir-{}-{kind}", dom.id), &json!(&cfg));
-    let model = match kind {
-        "hotlink" => json!({
-            "enabled": false,
-            "allowedHosts": [],
-            "extensions": ["jpg", "jpeg", "gif", "png", "bmp"],
-            "allowEmptyReferrer": true,
-            "redirectUrl": Value::Null,
-        }),
-        "indexes" => json!({ "listing": "inherit" }),
-        "redirects" | "error-pages" | "handlers" | "mime-types" => json!({ "entries": [] }),
-        _ => json!({}),
-    };
-    let managed = if matches!(kind, "redirects" | "hotlink") {
-        json!(false)
-    } else {
-        json!({ "present": false })
-    };
-    Ok(json!({
-        "feature": kind,
-        "context": {
-            "accountId": dom.account_id,
-            "domainId": dom.id,
-            "domainName": dom.name,
-            "path": format!("{}/.htaccess", dom.doc_root),
-            "engine": "apache",
-        },
-        "document": {
-            "exists": false,
-            "revision": rev,
-            "sizeBytes": 0,
-            "unmanagedLines": 0,
-        },
-        "managed": managed,
-        "model": model,
-        "conflict": Value::Null,
-        "capabilities": {
-            "canSave": false,
-            "reason": "engine",
-        },
-        "system": [],
-        "domain": dom,
-        "kind": kind,
-        "customConfig": cfg,
-    }))
-}
-
-/// Canonical payload for `GET /api/domains/{domainId}/htaccess` (`HtaccessView`).
-pub(crate) fn build_domain_htaccess(
-    store: &StateStore,
-    dom: &Domain,
-) -> xpanel_core::Result<Value> {
-    let saved = store.extended().read_or_default(
-        &format!("domains/htaccess/{}.json", dom.id),
-        json!({ "content": "" }),
-    )?;
-    let content = saved.get("content").and_then(Value::as_str).unwrap_or("");
-    let rev = panel_config_revision(&format!("htaccess-{}", dom.id), &saved);
-    Ok(json!({
-        "context": {
-            "domainId": dom.id,
-            "domainName": dom.name,
-            "path": format!("{}/.htaccess", dom.doc_root),
-            "engine": "apache",
-        },
-        "document": {
-            "exists": !content.is_empty(),
-            "content": content,
-            "sizeBytes": content.len(),
-            "mtime": Value::Null,
-            "revision": rev,
-        },
-        "versions": [],
-        "policy": { "valid": true, "issues": [] },
-        "capabilities": {
-            "canValidate": false,
-            "canSave": false,
-            "canRestore": false,
-            "reason": "engine",
-        },
-        "domain": dom,
-        "htaccess": saved,
-    }))
-}
-
-/// Canonical payload for `GET /api/account/dynamic-dns` (`DynamicDnsResponse`).
-pub(crate) fn build_account_dynamic_dns(
-    store: &StateStore,
+pub(crate) fn db_remote_access_revision(
     aid: &str,
-) -> xpanel_core::Result<Value> {
-    let saved = store
-        .extended()
-        .read_or_default(&format!("dns/dynamic/{aid}.json"), json!({ "entries": [] }))?;
-    let entries = saved.get("entries").cloned().unwrap_or_else(|| json!([]));
-    let zones: Vec<Value> = store
-        .list_zones(Some(aid))?
-        .into_iter()
-        .map(|z| json!({ "name": z.name }))
-        .collect();
-    let rev = panel_config_revision(&format!("ddns-{aid}"), &entries);
-    Ok(json!({
-        "context": { "accountId": aid },
-        "revision": rev,
-        "entries": entries,
-        "zones": zones,
-        "limit": 25,
-    }))
-}
-
-/// Canonical payload for `GET /api/account/web-stats` (`WebStatsView`).
-pub(crate) fn build_account_web_stats(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
-    let acc = store
-        .get_account_by_id(aid)?
-        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-    let rev = panel_config_revision(&format!("web-stats-{aid}"), &json!(&acc.id));
-    Ok(json!({
-        "context": { "accountId": acc.id, "username": acc.username },
-        "observedAt": now_iso_utc(),
-        "engines": {
-            "analog": { "installed": false, "entitled": true },
-            "awstats": { "installed": false, "entitled": true },
-            "webalizer": { "installed": false, "entitled": true },
-        },
-        "geoip": { "installed": false, "month": Value::Null, "source": "none" },
-        "schedule": { "intervalHours": Value::Null, "lastRunAt": Value::Null, "nextRunAt": Value::Null },
-        "choice": { "choosable": ["awstats", "webalizer", "analog"], "revision": rev },
-        "sites": [],
-        "selection": Value::Null,
-        "months": [],
-        "report": Value::Null,
-    }))
+    entries: &[xpanel_state::DatabaseRemoteAccessEntry],
+) -> String {
+    panel_config_revision(&format!("db-remote-{aid}"), &json!({ "e": entries }))
 }
 
 /// Canonical payload for `GET /api/account/sec/waf` (`AccountWafView`).
+/// The account's ModSecurity switches: one per domain, on unless the account turned it off. The
+/// revision covers the whole switch file, so a save checks it like every other security record.
 pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
-    let saved = store.extended().read_or_default(
-        &format!("web/account-waf/{aid}.json"),
-        json!({ "modsecurity": true }),
-    )?;
-    let default_modsec = saved
-        .get("modsecurity")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let site_modsec = store
-        .get_sec_waf_sites()?
-        .and_then(|s| s.policy.sites.get(aid).map(|e| e.modsecurity));
-    let modsecurity = site_modsec.unwrap_or(default_modsec);
-    let domains: Vec<Value> = store
+    let sites = store.get_sec_waf_sites()?;
+    let revision = sites
+        .as_ref()
+        .map(|r| {
+            panel_config_revision(
+                "sec-waf-sites",
+                &serde_json::to_value(&r.policy).unwrap_or(Value::Null),
+            )
+        })
+        .unwrap_or_else(|| panel_config_revision("sec-waf-sites", &Value::Null));
+    let switches = sites.map(|r| r.policy.sites).unwrap_or_default();
+    let mut names: Vec<String> = store
         .list_domains(Some(aid))?
         .into_iter()
-        .map(|d| json!({ "domain": d.name, "modsecurity": modsecurity }))
+        .map(|d| d.name)
         .collect();
-    let srv_waf = store.get_sec_waf()?;
-    let server_view = srv_waf.map(|rec| {
+    names.sort();
+    let domains: Vec<Value> = names
+        .into_iter()
+        .map(|name| {
+            let modsecurity = switches
+                .get(&name)
+                .filter(|s| s.account_id == aid)
+                .is_none_or(|s| s.modsecurity);
+            json!({ "domain": name, "modsecurity": modsecurity })
+        })
+        .collect();
+    let server_view = store.get_sec_waf()?.map(|rec| {
         json!({
-            "requestsPerSecond": rec.policy.requests_per_second.unwrap_or(0),
-            "burst": rec.policy.burst.unwrap_or(0),
-            "maxBodyMb": rec.policy.max_body_mb.unwrap_or(0),
+            "requestsPerSecond": rec.policy.requests_per_second,
+            "burst": rec.policy.burst,
+            "maxBodyMb": rec.policy.max_body_mb,
             "deniedResponse": rec.policy.denied_response,
             "modsecurity": rec.policy.modsecurity,
             "lists": {
@@ -1841,37 +1622,11 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
             },
         })
     });
-    let rev = panel_config_revision(
-        &format!("account-waf-{aid}"),
-        &json!({ "m": modsecurity, "d": domains.len() }),
-    );
     Ok(json!({
         "server": server_view,
         "live": Value::Null,
-        "revision": rev,
+        "revision": revision,
         "domains": domains,
-    }))
-}
-
-/// Canonical payload for `GET /api/account/ip-blocker` (`IpBlockerView`).
-pub(crate) fn build_account_ip_blocker(
-    store: &StateStore,
-    aid: &str,
-) -> xpanel_core::Result<Value> {
-    let extras = store.extended().get_web_extras(aid)?;
-    let entries: Vec<Value> = extras
-        .ip_blocker
-        .iter()
-        .map(|ip| json!({ "entry": ip, "first": ip, "last": ip }))
-        .collect();
-    let rev = panel_config_revision(&format!("ip-blocker-{aid}"), &json!(&entries));
-    Ok(json!({
-        "revision": rev,
-        "limit": 100,
-        "updatedAt": extras.updated_at,
-        "entries": entries,
-        "accountId": aid,
-        "blockedIps": extras.ip_blocker,
     }))
 }
 
@@ -1884,14 +1639,16 @@ pub(crate) fn build_account_cron(
     let jobs: Vec<Value> = raw_jobs
         .iter()
         .map(|j| {
+            let on_calendar = xpanel_os::systemd::cron_to_on_calendar(&j.schedule).ok();
             json!({
                 "id": j.id,
                 "schedule": j.schedule,
                 "command": j.command,
                 "comment": j.comment,
                 "enabled": j.enabled,
-                "onCalendar": [],
-                "scheduleSupported": true,
+                "maxRuntimeSec": j.max_runtime_sec,
+                "onCalendar": on_calendar.iter().collect::<Vec<_>>(),
+                "scheduleSupported": on_calendar.is_some(),
             })
         })
         .collect();
@@ -1922,11 +1679,92 @@ pub(crate) fn build_account_cron(
             "maxRuntimeSec": 300,
         },
         "capabilities": {
-            "runNow": false,
+            "runNow": true,
             "observation": false,
-            "outputEmail": true,
+            "outputEmail": false,
             "unitPreview": true,
         },
+    }))
+}
+
+/// The calendar fields of an instant in the host's local time, the zone the cron timers'
+/// `OnCalendar=` expressions (which name no zone) are read in.
+fn host_calendar_fields(secs: i64) -> xpanel_os::systemd::CalendarFields {
+    let t: libc::time_t = secs;
+    // SAFETY: localtime_r writes only into the zeroed `tm` it is given and reads `t`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    (
+        tm.tm_year + 1900,
+        (tm.tm_mon + 1) as u32,
+        tm.tm_mday as u32,
+        tm.tm_wday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+    )
+}
+
+/// The host's time zone name: the zoneinfo entry /etc/localtime points to, else UTC.
+fn host_time_zone() -> String {
+    std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| {
+            let s = p.to_string_lossy().into_owned();
+            s.split_once("zoneinfo/").map(|(_, z)| z.to_owned())
+        })
+        .unwrap_or_else(|| "UTC".to_owned())
+}
+
+/// Canonical payload for `POST /api/account/cron/preview`: the timer calendar a schedule renders
+/// and its next starts, computed in the host's zone as the timer runs them.
+pub(crate) fn cron_preview(body: &Value) -> xpanel_core::Result<Value> {
+    let invalid = |msg: &str| XpanelError::new(ErrorCode::Validation, msg);
+    let obj = body
+        .as_object()
+        .ok_or_else(|| invalid("request body must be a JSON object"))?;
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !["schedule", "count"].contains(&k.as_str()))
+    {
+        return Err(invalid(&format!("unsupported field: {k}")));
+    }
+    let count = match obj.get("count") {
+        None => 5,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=10).contains(n))
+            .ok_or_else(|| invalid("count must be a whole number from 1 to 10"))?,
+    };
+    let schedule = obj
+        .get("schedule")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if schedule.len() > 128 {
+        return Err(invalid(
+            "schedule must be a bounded 5-field cron expression",
+        ));
+    }
+    let fields = xpanel_os::systemd::parse_cron_schedule(schedule)?;
+    let on_calendar = xpanel_os::systemd::cron_to_on_calendar(schedule)?;
+    let expanded = [
+        fields.minute,
+        fields.hour,
+        fields.dom,
+        fields.month,
+        fields.dow,
+    ]
+    .join(" ");
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let runs =
+        xpanel_os::systemd::cron_next_runs(schedule, now, count as usize, host_calendar_fields)?;
+    Ok(json!({
+        "schedule": schedule,
+        "expandedSchedule": expanded,
+        "onCalendar": [on_calendar],
+        "nextRuns": runs.into_iter().map(|t| crate::session::format_ms_iso(t * 1000)).collect::<Vec<_>>(),
+        "timezone": host_time_zone(),
+        "stateChanged": false,
     }))
 }
 
@@ -1995,40 +1833,6 @@ pub(crate) fn build_monitoring_performance_history(raw: &Value, query: &str) -> 
     })
 }
 
-/// Canonical payload for `GET /api/account/ftp/anonymous` (`AnonymousFtpView`).
-pub(crate) fn build_ftp_anonymous(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
-    let acc = store
-        .get_account_by_id(aid)?
-        .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-    let saved = store.extended().read_or_default(
-        &format!("ftp/anonymous/{aid}.json"),
-        json!({ "enabled": false, "incomingEnabled": false }),
-    )?;
-    let enabled = saved
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let uploads = saved
-        .get("incomingEnabled")
-        .or_else(|| saved.get("uploads"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let rev = panel_config_revision(&format!("ftp-anon-{aid}"), &saved);
-    Ok(json!({
-        "revision": rev,
-        "server": {
-            "enabled": false,
-            "anonymous": false,
-            "anonymousUploads": false,
-        },
-        "enabled": enabled,
-        "uploads": uploads,
-        "welcome": saved.get("welcome").cloned().unwrap_or(Value::Null),
-        "logins": [],
-        "directory": format!("{}/public_ftp", acc.home),
-    }))
-}
-
 /// Canonical payload for `GET /api/server/default-site` (`DefaultSiteConfigResponse`).
 pub(crate) fn build_server_default_site(store: &StateStore) -> xpanel_core::Result<Value> {
     let srv = store.get_server_settings()?;
@@ -2060,105 +1864,18 @@ pub(crate) fn build_server_default_site(store: &StateStore) -> xpanel_core::Resu
 
 /// Canonical payload for `GET /api/server/ssh` (`SshWorkspaceData`).
 pub(crate) fn build_server_ssh(store: &StateStore) -> xpanel_core::Result<Value> {
-    let srv = store.get_server_settings()?;
-    let port = srv.as_ref().map(|s| s.settings.ssh_port).unwrap_or(22);
-    let ssh = srv.and_then(|s| s.settings.ssh);
+    let srv = store.get_server_settings()?.map(|s| s.settings);
     let keys_doc = store
-        .extended()
-        .read_or_default("server/ssh-keys.json", json!({ "keys": [] }))?;
-    let password_auth = ssh.as_ref().map(|s| s.password_auth).unwrap_or(true);
-    let pubkey_auth = ssh.as_ref().map(|s| s.pubkey_auth).unwrap_or(true);
-    let login_alarm = ssh.as_ref().map(|s| s.login_alarm).unwrap_or(false);
-    let previous_port = ssh.as_ref().and_then(|s| s.previous_port);
-    let root_login = ssh
-        .as_ref()
-        .map(|s| json!(s.root_login))
-        .unwrap_or_else(|| json!("prohibit-password"));
-    let settings_core = json!({
-        "port": port,
-        "passwordAuth": password_auth,
-        "pubkeyAuth": pubkey_auth,
-        "rootLogin": root_login,
-        "loginAlarm": login_alarm,
-        "previousPort": previous_port,
-    });
-    let rev = panel_config_revision("server-ssh", &settings_core);
-    let mut settings = settings_core;
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("revision".to_owned(), json!(rev));
-    }
+        .server_settings()
+        .read_or_default("ssh-keys.json", json!({ "keys": [] }))?;
+    // Before setup saves server.json the page shows the defaults; a save waits for setup.
+    let settings =
+        crate::server_ssh::settings_view(srv.as_ref().unwrap_or(&crate::default_server_settings()));
     Ok(json!({
         "settings": settings,
-        "alarmChannels": [],
+        "alarmChannels": crate::server_ssh::alarm_channels(store)?,
         "host": Value::Null,
-        "ssh": ssh,
+        "ssh": srv.and_then(|s| s.ssh),
         "keys": keys_doc.get("keys").cloned().unwrap_or_else(|| json!([])),
-    }))
-}
-
-/// Canonical payload for `GET /api/server/site-software` (`SiteSoftwareView`).
-pub(crate) fn build_server_site_software(store: &StateStore) -> xpanel_core::Result<Value> {
-    let raw = store
-        .extended()
-        .read_or_default("server/site-software.json", json!({}))?;
-    let offered = raw
-        .get("offered")
-        .or_else(|| raw.get("packages"))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let rev = panel_config_revision("site-software", &offered);
-    Ok(json!({
-        "host": {
-            "trust": { "state": "unavailable", "keyIds": [], "reason": Value::Null },
-            "catalog": {
-                "state": "unavailable",
-                "keyId": Value::Null,
-                "sequence": Value::Null,
-                "issuedAt": Value::Null,
-                "expiresAt": Value::Null,
-                "revision": Value::Null,
-                "applications": [],
-            },
-        },
-        "offer": {
-            "state": "default",
-            "offered": offered,
-            "updatedAt": raw.get("updatedAt").cloned().unwrap_or(Value::Null),
-            "revision": rev,
-        },
-    }))
-}
-
-/// Canonical payload for `GET /api/server/maintenance-schedule` (`MaintenanceScheduleResponse`).
-pub(crate) fn build_maintenance_schedule(store: &StateStore) -> xpanel_core::Result<Value> {
-    let raw = store
-        .extended()
-        .read_or_default("server/ops-maintenance.json", json!({ "enabled": false }))?;
-    let rev = panel_config_revision("maintenance-schedule", &raw);
-    Ok(json!({
-        "revision": rev,
-        "updater": raw.get("updater").and_then(Value::as_str).unwrap_or("30 3 * * *"),
-        "backup": raw.get("backup").cloned().unwrap_or(Value::Null),
-        "enabled": raw.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-    }))
-}
-
-/// Canonical payload for `GET /api/account/edge-cache` (`EdgeCacheView`).
-pub(crate) fn build_account_edge_cache(
-    store: &StateStore,
-    aid: &str,
-) -> xpanel_core::Result<Value> {
-    let saved = store.extended().read_or_default(
-        &format!("web/edge-cache/{aid}.json"),
-        json!({ "enabled": false, "ttlSec": 300, "bypassPaths": [] }),
-    )?;
-    let rev = panel_config_revision(&format!("edge-cache-{aid}"), &saved);
-    Ok(json!({
-        "enabled": saved.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-        "purgedAt": saved.get("purgedAt").cloned().unwrap_or(Value::Null),
-        "updatedAt": saved.get("updatedAt").cloned().unwrap_or(Value::Null),
-        "revision": rev,
-        "ttlSec": saved.get("ttlSec").cloned().unwrap_or_else(|| json!(300)),
-        "bypassPaths": saved.get("bypassPaths").cloned().unwrap_or_else(|| json!([])),
     }))
 }

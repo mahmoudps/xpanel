@@ -1,5 +1,5 @@
 import { Pencil, RefreshCw, Save } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -18,6 +18,7 @@ import {
 import { apiGet, apiPatch } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -34,37 +35,22 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
 
   const isRoot = principal?.kind === 'root'
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [resellers, setResellers] = useState<readonly ResellerRecord[]>([])
-  const [ipPool, setIpPool] = useState<readonly ServerIpRecord[]>([])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const [resRes, ipRes] = await Promise.all([
+      apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }),
+      apiGet<{ ips: readonly ServerIpRecord[] }>('/api/ips', { signal }),
+    ])
+    return { resellers: resRes.resellers ?? [], ipPool: ipRes.ips ?? [] }
+  })
+  const resellers: readonly ResellerRecord[] = data?.resellers ?? []
+  const ipPool: readonly ServerIpRecord[] = data?.ipPool ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [editing, setEditing] = useState<ResellerRecord | null>(null)
   const [sharedIp, setSharedIp] = useState<string>('')
   const [delegatedIpsText, setDelegatedIpsText] = useState('')
   const [nameserversText, setNameserversText] = useState('')
   const [saving, setSaving] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [resRes, ipRes] = await Promise.all([
-        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers'),
-        apiGet<{ ips: readonly ServerIpRecord[] }>('/api/ips'),
-      ])
-      setResellers(resRes.resellers ?? [])
-      setIpPool(ipRes.ips ?? [])
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const openEditor = useCallback((r: ResellerRecord) => {
     setEditing(r)

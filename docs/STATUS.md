@@ -1,6 +1,6 @@
 # Project status
 
-Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. Stage currently reflects the measured `0.1.82` transition baseline; the `0.1.83` Pure-Rust + static-SPA Stage cutover (`xpanel-ctl cutover-from-0.1.82`) remains pending and unverified on Stage until executed and observed.
+Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. Stage runs the Pure-Rust + static-SPA release and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
@@ -20,7 +20,7 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 | Source | Count | Notes / Admission consequence |
 |---|---:|---|
 | Rust workspace crates (`rust/crates/*`) | 12 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
-| Production Rust executables (`rust/bin/*`) | 10 | 8 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`) |
+| Production Rust executables (`rust/bin/*`) | 11 | 9 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`) |
 | Catalog tool definitions (`catalog_manifest.json`) | 600 | 536 in-scope (516 `0.1.69`-sealed single-server + 20 `researched` multi-server/external), 64 `out-of-scope` |
 | Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 200 | 68 xPanel, 113 xWHM, 19 xMail |
 | Registered route aliases | 18 | 7 xPanel, 7 xWHM, 4 xMail (`218` total registered SPA routes) |
@@ -29,8 +29,6 @@ In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay
 
 ## Stage baseline vs. Pure-Rust cutover
 
-- **Measured Stage baseline (`0.1.82`):** Prior Stage deployment baseline before the Pure-Rust cutover.
-- **Pending Pure-Rust Stage cutover (`0.1.83`):** `xpanel-ctl cutover-from-0.1.82` (with pre-cutover DB/file snapshot and `cutover-rollback` in `rust/crates/xpanel-lifecycle/src/cutover.rs`) prepares the transition from `0.1.82` to the Pure-Rust `0.1.83+` release layout (removing legacy Node/addon artifacts, installing `rust/bin/*` + `apps/ui/dist/`, and enabling socket-activated `xpanel-lifecycle.socket`). **No `0.1.83` Stage deployment or qualification outcome is claimed here**; cutover verification requires live execution on Stage and independent post-cutover probes.
 
 ## Verification layers and honest limits
 
@@ -47,7 +45,7 @@ Clean checkouts and CI must bind results to the exact source revision; earlier r
 
 ## Work remaining before launch
 
-1. **Pure-Rust Stage cutover & artifact verification:** Execute and verify the `0.1.82 -> 0.1.83` Stage cutover (`cutover-from-0.1.82`), live health/auth/API/CLI/socket probes, and release-bound qualification across supported Linux profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`).
+1. **Release-bound qualification:** live health/auth/API/CLI/socket probes and qualification across supported Linux profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`).
 2. **Hosting services:** Qualify account creation/removal, Apache `mpm-itk`/PHP-FPM workload identity, cgroup v2 and quota enforcement, MariaDB/PostgreSQL, DNS, certificates, SMTP/IMAP, FTP, and cron with real daemons and cross-account negative controls.
 3. **Security:** Complete target-host ingress/TLS validation, privileged boundary coverage, durable hash-chained audit verification, and process-failure acceptance across all three profiles (`xPanel`, `xWHM`, `xMail`). `XPANEL_ENV=development` disables runtime MFA only in explicit development; production, unset, and unknown modes enforce optional opt-in MFA.
 4. **Recovery:** Prove consistent identity/key/configuration backup, granular and whole-server restore, large-archive safety, real cPanel import, resumable transfers, and upgrade/cutover rollback against actual data and services.

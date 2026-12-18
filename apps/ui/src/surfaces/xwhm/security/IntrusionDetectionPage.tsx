@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { RefreshCw, Save, Search, ShieldOff } from 'lucide-react'
 import {
   Bdi,
@@ -11,6 +11,7 @@ import {
   Dialog,
   Field,
   Input,
+  LiveFormNotice,
   StatusBadge,
   Switch,
   Tabs,
@@ -19,6 +20,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -68,52 +70,55 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'banned' | 'jails' | 'policy'>('banned')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [autoban, setAutoban] = useState<SshAutobanResponse | null>(null)
-  const [intrusion, setIntrusion] = useState<IntrusionRead | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async (signal) => {
+      const [abRes, f2bRes] = await Promise.allSettled([
+        apiGet<SshAutobanResponse>('/api/server/sec/ssh-autoban', { signal }),
+        apiGet<IntrusionRead>('/api/server/security-tools/intrusion', { signal }),
+      ])
+      if (abRes.status === 'rejected' && f2bRes.status === 'rejected') throw abRes.reason
+      return {
+        autoban: abRes.status === 'fulfilled' ? abRes.value : null,
+        intrusion: f2bRes.status === 'fulfilled' ? f2bRes.value : null,
+      }
+    },
+    { topics: ['state', 'job', 'host:ssh'] },
+  )
+  const autoban = data?.autoban ?? null
+  const intrusion = data?.intrusion ?? null
 
   // Policy form
-  const [enabled, setEnabled] = useState(false)
-  const [failures, setFailures] = useState('5')
-  const [windowMin, setWindowMin] = useState('10')
-  const [banMin, setBanMin] = useState('60')
+  const savedPolicy = useMemo(
+    () =>
+      autoban
+        ? {
+            enabled: autoban.policy?.enabled ?? false,
+            failures: autoban.policy ? String(autoban.policy.failures) : '5',
+            windowMin: autoban.policy ? String(autoban.policy.windowMin) : '10',
+            banMin: autoban.policy ? String(autoban.policy.banMin) : '60',
+            revision: autoban.revision,
+          }
+        : null,
+    [autoban],
+  )
+  const policyForm = useLiveForm(savedPolicy, {
+    enabled: false,
+    failures: '5',
+    windowMin: '10',
+    banMin: '60',
+    revision: '',
+  })
+  const { enabled, failures, windowMin, banMin } = policyForm.values
+  const setEnabled = (value: boolean) => policyForm.set('enabled', value)
+  const setFailures = (value: string) => policyForm.set('failures', value)
+  const setWindowMin = (value: string) => policyForm.set('windowMin', value)
+  const setBanMin = (value: string) => policyForm.set('banMin', value)
 
   // Address check / quick unban dialog
   const [lookupOpen, setLookupOpen] = useState(false)
   const [lookupIp, setLookupIp] = useState('')
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [abRes, f2bRes] = await Promise.allSettled([
-      apiGet<SshAutobanResponse>('/api/server/sec/ssh-autoban'),
-      apiGet<IntrusionRead>('/api/server/security-tools/intrusion'),
-    ])
-    if (abRes.status === 'fulfilled') {
-      setAutoban(abRes.value)
-      if (abRes.value.policy) {
-        setEnabled(abRes.value.policy.enabled)
-        setFailures(String(abRes.value.policy.failures))
-        setWindowMin(String(abRes.value.policy.windowMin))
-        setBanMin(String(abRes.value.policy.banMin))
-      }
-    } else if (f2bRes.status === 'rejected') {
-      setError(abRes.reason)
-    }
-    if (f2bRes.status === 'fulfilled') {
-      setIntrusion(f2bRes.value)
-    } else {
-      setIntrusion(null)
-    }
-    setLoading(false)
-  }, [])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleSavePolicy = async () => {
     if (!autoban) return
@@ -122,7 +127,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       const res = await apiPut<SshAutobanResponse & { reconcile?: string }>(
         '/api/server/sec/ssh-autoban',
         {
-          expectedRevision: autoban.revision,
+          expectedRevision: policyForm.values.revision,
           policy: {
             enabled,
             failures: Number(failures),
@@ -131,7 +136,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
           },
         },
       )
-      setAutoban(res)
+      policyForm.markSaved()
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
@@ -416,6 +421,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
+                    <LiveFormNotice form={policyForm} />
                     <Switch
                       checked={enabled}
                       onCheckedChange={setEnabled}

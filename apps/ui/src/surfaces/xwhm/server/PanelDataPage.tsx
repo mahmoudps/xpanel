@@ -1,5 +1,5 @@
 import { Archive, CheckCircle2, Download, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -11,6 +11,7 @@ import {
   DataTable,
   ErrorState,
   Field,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Skeleton,
@@ -20,6 +21,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -51,12 +53,24 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [backupsData, setBackupsData] = useState<PanelBackupsResponse | null>(null)
-  const [cacExport, setCacExport] = useState<ConfigAsCodeExportResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [backupsRes, exportRes] = await Promise.all([
+      apiGet<PanelBackupsResponse>('/api/server/panel-backups', { signal }),
+      apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export', { signal }).catch(() => null),
+    ])
+    return { backupsData: backupsRes, cacExport: exportRes }
+  })
+  const backupsData = data?.backupsData ?? null
+  const cacExport = data?.cacExport ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [bundleJsonText, setBundleJsonText] = useState('')
+  const savedBundle = useMemo(
+    () => (cacExport ? { bundleJsonText: JSON.stringify(cacExport.files, null, 2), revision: cacExport.revision } : null),
+    [cacExport],
+  )
+  const bundleForm = useLiveForm(savedBundle, { bundleJsonText: '', revision: '' })
+  const { bundleJsonText } = bundleForm.values
+  const setBundleJsonText = (value: string) => bundleForm.set('bundleJsonText', value)
   const [previewOutput, setPreviewOutput] = useState<string | null>(null)
   const [overwriteRestore, setOverwriteRestore] = useState(false)
 
@@ -66,30 +80,6 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const [previewing, setPreviewing] = useState(false)
   const [applyingCac, setApplyingCac] = useState(false)
   const [rebuildingIndex, setRebuildingIndex] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [backupsRes, exportRes] = await Promise.all([
-        apiGet<PanelBackupsResponse>('/api/server/panel-backups'),
-        apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export').catch(() => null),
-      ])
-      setBackupsData(backupsRes)
-      setCacExport(exportRes)
-      if (exportRes) {
-        setBundleJsonText(JSON.stringify(exportRes.files, null, 2))
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleCreateSnapshot = async () => {
     setCreatingBackup(true)
@@ -114,18 +104,21 @@ export default function PanelDataPage(props: WorkspacePageProps) {
 
   const handleRestoreSnapshot = async () => {
     if (!restoreTarget) return
-    const res = await apiPost<{ restored?: number; skipped?: number }>('/api/server/panel-backups', {
+    const res = await apiPost<{ restored: number; skipped: number; reconcile: 'applied' | 'noop' | 'failed' }>('/api/server/panel-backups', {
       op: 'restore',
       file: restoreTarget.file,
       overwrite: overwriteRestore,
     })
+    const applied = res.reconcile !== 'failed'
     pushToast({
-      tone: 'ok',
-      title: bi(locale, 'Control snapshot restored', 'تمت استعادة لقطة اللوحة'),
+      tone: applied ? 'ok' : 'warn',
+      title: applied
+        ? bi(locale, 'Control snapshot restored', 'تمت استعادة لقطة اللوحة')
+        : bi(locale, 'Snapshot restored, but the server did not apply it', 'تمت استعادة اللقطة لكن الخادم لم يطبقها'),
       description: bi(
         locale,
-        `Restored ${formatCount(res.restored ?? 0, locale)}, skipped ${formatCount(res.skipped ?? 0, locale)}.`,
-        `تمت استعادة ${formatCount(res.restored ?? 0, locale)} وتخطي ${formatCount(res.skipped ?? 0, locale)}.`,
+        `Restored ${formatCount(res.restored, locale)}, skipped ${formatCount(res.skipped, locale)}.${applied ? '' : ' Review the configuration log before relying on it.'}`,
+        `تمت استعادة ${formatCount(res.restored, locale)} وتخطي ${formatCount(res.skipped, locale)}.${applied ? '' : ' راجع سجل الإعدادات قبل الاعتماد عليها.'}`,
       ),
     })
     await loadAll()
@@ -198,8 +191,9 @@ export default function PanelDataPage(props: WorkspacePageProps) {
     try {
       await apiPost('/api/server/config-as-code/apply', {
         files,
-        expectedRevision: cacExport.revision,
+        expectedRevision: bundleForm.values.revision,
       })
+      bundleForm.markSaved()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Configuration bundle applied', 'تم تطبيق حزمة الإعدادات'),
@@ -392,6 +386,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                     actions={<Archive className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={bundleForm} />
                     <Field label={bi(locale, 'Configuration files map (JSON)', 'خريطة ملفات الإعدادات (JSON)')}>
                       {({ id }) => (
                         <textarea

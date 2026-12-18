@@ -1,5 +1,5 @@
 import { RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -14,6 +14,7 @@ import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import {
@@ -44,9 +45,6 @@ export function TrashPage(props: WorkspacePageProps) {
   const validUsername = USERNAME_RE.test(username)
   const filesEndpoint = `/api/accounts/${encodeURIComponent(username)}/files`
 
-  const [items, setItems] = useState<readonly TrashItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const [purgeTarget, setPurgeTarget] = useState<readonly TrashItem[] | null>(null)
@@ -64,31 +62,18 @@ export function TrashPage(props: WorkspacePageProps) {
     return apiPost<T>(filesEndpoint, body)
   }, [validUsername, filesEndpoint, locale])
 
-  const loadTrash = useCallback(async () => {
+  const { data, loading, error: rawLoadError, reload: loadTrash } = useLiveResource(async () => {
     if (!validUsername) {
-      setLoading(false)
-      setLoadError({
-        message: bi(locale, 'Trash requires an active hosting account context.', 'تتطلب سلة المحذوفات سياق حساب استضافة نشط.'),
-        unknownOutcome: false,
-      })
-      return
+      throw new Error(bi(locale, 'Trash requires an active hosting account context.', 'تتطلب سلة المحذوفات سياق حساب استضافة نشط.'))
     }
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await callFiles<{ items: TrashItem[] }>({ op: 'list-trash' })
-      const sorted = [...res.items].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))
-      setItems(sorted)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [validUsername, callFiles, locale])
-
-  useEffect(() => {
-    void loadTrash()
-  }, [loadTrash])
+    const res = await callFiles<{ items: TrashItem[] }>({ op: 'list-trash' })
+    return [...res.items].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))
+  }, { topics: ['state', 'job'], deps: [validUsername, filesEndpoint] })
+  const items = useMemo<readonly TrashItem[]>(() => data ?? [], [data])
+  const loadError = useMemo(
+    () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
+    [rawLoadError, locale],
+  )
 
   const handleRestore = useCallback(async (targets: readonly TrashItem[], overwrite: boolean) => {
     if (targets.length === 0) return

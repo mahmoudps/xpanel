@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use xpanel_agent::ports::StateSnapshot;
 use xpanel_agent::state_store::FileDesiredStateStore;
 use xpanel_core::ErrorCode;
+use xpanel_state::paths::{self, Scope, ServerRecord};
 use xpanel_state::{DesiredStateStore, MutationOptions};
 
 struct TempStateDir {
@@ -71,12 +72,12 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "server.json",
+        &paths::server_record(ServerRecord::Settings),
         &json!({
             "settings": {
-                "hostname": "panel.captives.net",
-                "nameservers": ["ns1.captives.net", "ns2.captives.net"],
-                "adminEmail": "hostmaster@captives.net",
+                "hostname": "panel.example.net",
+                "nameservers": ["ns1.example.net", "ns2.example.net"],
+                "adminEmail": "hostmaster@example.net",
                 "engine": "apache",
                 "apacheMpm": "itk",
                 "panelPort": 2087,
@@ -106,7 +107,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "firewall.json",
+        &paths::server_record(ServerRecord::Firewall),
         &json!({
             "rules": [],
             "prefixLists": [],
@@ -117,7 +118,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "ip-pool.json",
+        &paths::server_record(ServerRecord::IpPool),
         &json!([
             {
                 "id": "198f5be4-24f6-4027-81cf-40672f3e667c",
@@ -128,7 +129,7 @@ fn seed_canonical_tree(root: &Path) {
                 "role": "shared",
                 "ownerKind": "root",
                 "ownerId": null,
-                "ptrHostname": "panel.captives.net",
+                "ptrHostname": "panel.example.net",
                 "isPrimary": true,
                 "notes": ""
             }
@@ -137,7 +138,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        &format!("feature-lists/{fl_id}.json"),
+        &paths::feature_list(Scope::Server, fl_id),
         &json!({
             "id": fl_id,
             "name": "Standard",
@@ -148,7 +149,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        &format!("plans/{plan_id}.json"),
+        &paths::plan(Scope::Server, plan_id),
         &json!({
             "id": plan_id,
             "name": "Starter",
@@ -185,7 +186,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        &format!("resellers/{reseller_id}.json"),
+        &paths::reseller_file("res1"),
         &json!({
             "id": reseller_id,
             "username": "res1",
@@ -194,18 +195,18 @@ fn seed_canonical_tree(root: &Path) {
             "totalDiskMb": 50000,
             "totalBandwidthMb": 500000,
             "oversell": { "disk": false, "bandwidth": false },
-            "nameservers": ["ns1.captives.net", "ns2.captives.net"],
+            "nameservers": ["ns1.example.net", "ns2.example.net"],
             "delegatedIps": ["192.0.2.10"]
         }),
     );
 
     write_json(
         root,
-        &format!("certificates/{cert_acc_id}.json"),
+        &paths::certificate(Scope::Account("xpa1"), cert_acc_id),
         &json!({
             "id": cert_acc_id,
             "accountId": account_id,
-            "names": ["xpanel-a1.captives.net"],
+            "names": ["xpanel-a1.example.net"],
             "source": "acme",
             "challenge": "http-01",
             "notBefore": "2026-12-01T00:00:00.000Z",
@@ -222,11 +223,11 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        &format!("certificates/{cert_srv_id}.json"),
+        &paths::certificate(Scope::Server, cert_srv_id),
         &json!({
             "id": cert_srv_id,
             "accountId": null,
-            "names": ["panel.captives.net"],
+            "names": ["panel.example.net"],
             "source": "self-signed",
             "challenge": null,
             "notBefore": "2026-12-01T00:00:00.000Z",
@@ -243,16 +244,16 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "zones/xpanel-a1.captives.net.json",
+        &paths::zone(Scope::Account("xpa1"), "xpanel-a1.example.net"),
         &json!({
             "id": zone_id,
             "accountId": account_id,
-            "name": "xpanel-a1.captives.net",
+            "name": "xpanel-a1.example.net",
             "serial": 2026121401,
             "records": [
                 {
                     "id": "12121212-1212-4121-8121-121212121212",
-                    "zone": "xpanel-a1.captives.net",
+                    "zone": "xpanel-a1.example.net",
                     "name": "@",
                     "type": "A",
                     "ttl": 3600,
@@ -272,13 +273,13 @@ fn seed_canonical_tree(root: &Path) {
             "uid": 20000,
             "gid": 20000,
             "home": "/home/xpa1",
-            "primaryDomain": "xpanel-a1.captives.net",
+            "primaryDomain": "xpanel-a1.example.net",
             "planId": plan_id,
             "ownerId": null,
             "status": "active",
             "suspendReason": null,
             "suspendedAt": null,
-            "contactEmail": "xpa1@captives.net",
+            "contactEmail": "xpa1@example.net",
             "ipv4": "192.0.2.10",
             "shell": "jailed",
             "createdAt": "2026-12-01T00:00:00.000Z",
@@ -292,11 +293,11 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "accounts/xpa1/domains/xpanel-a1.captives.net.json",
+        "accounts/xpa1/domains/xpanel-a1.example.net.json",
         &json!({
             "id": domain_id,
             "accountId": account_id,
-            "name": "xpanel-a1.captives.net",
+            "name": "xpanel-a1.example.net",
             "kind": "primary",
             "parentId": null,
             "docRoot": "/home/xpa1/public_html",
@@ -333,7 +334,7 @@ fn seed_canonical_tree(root: &Path) {
             "accountId": account_id,
             "domainId": domain_id,
             "localPart": "info",
-            "login": "info@xpanel-a1.captives.net",
+            "login": "info@xpanel-a1.example.net",
             "passwordHash": "{ARGON2ID}$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g",
             "services": { "email": true, "ftp": false, "webdisk": false },
             "mailboxQuotaMb": 512,
@@ -343,7 +344,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "accounts/xpa1/databases/xpa1_app.json",
+        "accounts/xpa1/databases/mariadb/xpa1_app.json",
         &json!({
             "id": db_id,
             "accountId": account_id,
@@ -355,7 +356,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "accounts/xpa1/db-users/xpa1_usr.json",
+        "accounts/xpa1/databases/mariadb/users/xpa1_usr.json",
         &json!({
             "id": db_user_id,
             "accountId": account_id,
@@ -368,7 +369,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "accounts/xpa1/postgresql/databases/xpa1_pg.json",
+        "accounts/xpa1/databases/postgresql/xpa1_pg.json",
         &json!({
             "id": pg_db_id,
             "accountId": account_id,
@@ -381,7 +382,7 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "accounts/xpa1/postgresql/users/xpa1_pguser.json",
+        "accounts/xpa1/databases/postgresql/users/xpa1_pguser.json",
         &json!({
             "id": pg_user_id,
             "accountId": account_id,
@@ -408,29 +409,30 @@ fn seed_canonical_tree(root: &Path) {
 
     write_json(
         root,
-        "extended/mail/forwarders.json",
+        "accounts/xpa1/mail/forwarders.json",
         &json!([
             {
                 "id": "f1111111-1111-4111-8111-111111111111",
                 "accountId": account_id,
-                "source": "sales@xpanel-a1.captives.net",
-                "destinations": ["info@xpanel-a1.captives.net"]
+                "source": "sales@xpanel-a1.example.net",
+                "destinations": ["info@xpanel-a1.example.net"]
             }
         ]),
     );
     write_json(
         root,
-        "extended/webmail/vacation/info%40xpanel-a1.captives.net.json",
+        "accounts/xpa1/mail/xpanel-a1.example.net/vacations/info%40xpanel-a1.example.net.json",
         &json!({
-            "mailbox": "info@xpanel-a1.captives.net",
+            "mailbox": "info@xpanel-a1.example.net",
             "subject": "OOO",
             "body": "Back soon"
         }),
     );
 
     // Hidden and non-json entries should be ignored by directory scanners.
-    write_json(root, "plans/.ignored.json", &json!({ "broken": true }));
-    fs::write(root.join("plans/README.txt"), "ignore\n").expect("write non-json");
+    let plans = root.join(paths::plans_dir(Scope::Server));
+    write_json(&plans, ".ignored.json", &json!({ "broken": true }));
+    fs::write(plans.join("README.txt"), "ignore\n").expect("write non-json");
 }
 
 #[test]
@@ -446,16 +448,16 @@ fn reads_canonical_packages_state_directory_tree() {
     assert_eq!(snap.accounts[0].account.username, "xpa1");
     assert_eq!(
         snap.accounts[0].account.primary_domain,
-        "xpanel-a1.captives.net"
+        "xpanel-a1.example.net"
     );
     assert_eq!(snap.plans.len(), 1);
     assert!(snap.plans[0].enforce_bandwidth);
     assert_eq!(snap.resellers.len(), 1);
     assert_eq!(snap.feature_lists.len(), 1);
     assert_eq!(snap.domains.len(), 1);
-    assert_eq!(snap.domains[0].name, "xpanel-a1.captives.net");
+    assert_eq!(snap.domains[0].name, "xpanel-a1.example.net");
     assert_eq!(snap.service_users.len(), 1);
-    assert_eq!(snap.service_users[0].login, "info@xpanel-a1.captives.net");
+    assert_eq!(snap.service_users[0].login, "info@xpanel-a1.example.net");
     assert_eq!(
         snap.service_users[0].mail_quota_mb,
         Some(xpanel_core::Limit::Bounded(512))
@@ -463,7 +465,7 @@ fn reads_canonical_packages_state_directory_tree() {
     assert_eq!(snap.databases.len(), 2);
     assert_eq!(snap.database_users.len(), 2);
     assert_eq!(snap.zones.len(), 1);
-    assert_eq!(snap.zones[0].name, "xpanel-a1.captives.net");
+    assert_eq!(snap.zones[0].name, "xpanel-a1.example.net");
     assert_eq!(snap.certificates.len(), 2);
     assert!(snap.certificates.iter().any(|c| c.account_id.is_none()));
     assert_eq!(snap.cron_jobs.len(), 1);
@@ -521,7 +523,7 @@ fn reads_canonical_packages_state_directory_tree() {
     );
     assert!(
         store
-            .get_service_user_by_login("INFO@XPANEL-A1.CAPTIVES.NET")
+            .get_service_user_by_login("INFO@XPANEL-A1.EXAMPLE.NET")
             .unwrap()
             .is_some()
     );
@@ -548,7 +550,7 @@ fn reads_canonical_packages_state_directory_tree() {
     );
     assert_eq!(
         store.get_server_settings().unwrap().unwrap().hostname,
-        "panel.captives.net"
+        "panel.example.net"
     );
 }
 
@@ -626,13 +628,13 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
             "uid": 20001,
             "gid": 20001,
             "home": "/home/xpb2",
-            "primaryDomain": "xpanel-b2.captives.net",
+            "primaryDomain": "xpanel-b2.example.net",
             "planId": "22222222-2222-4222-8222-222222222222",
             "ownerId": null,
             "status": "active",
             "suspendReason": null,
             "suspendedAt": null,
-            "contactEmail": "xpb2@captives.net",
+            "contactEmail": "xpb2@example.net",
             "ipv4": "192.0.2.10",
             "shell": "none",
             "createdAt": "2026-12-14T13:00:00.000Z"
@@ -640,16 +642,17 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
     );
     write_json(
         dir.path(),
-        "zones/xpanel-b2.captives.net.json",
+        &paths::zone(Scope::Account("xpb2"), "xpanel-b2.example.net"),
         &json!({
             "id": "f2222222-2222-4222-8222-222222222222",
             "accountId": second_acc_id,
-            "name": "xpanel-b2.captives.net",
+            "name": "xpanel-b2.example.net",
             "serial": 2026121401,
             "records": []
         }),
     );
-    fs::remove_file(dir.path().join("ip-pool.json")).expect("remove ip-pool");
+    let ip_pool = dir.path().join(paths::server_record(ServerRecord::IpPool));
+    fs::remove_file(&ip_pool).expect("remove ip-pool");
     assert_eq!(store.list_account_records().unwrap().len(), 2);
 
     store
@@ -666,10 +669,13 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
     assert!(!dir.path().join("accounts/xpb2").exists());
     assert!(
         !dir.path()
-            .join("zones/xpanel-b2.captives.net.json")
+            .join(paths::zone(
+                Scope::Account("xpb2"),
+                "xpanel-b2.example.net"
+            ))
             .exists()
     );
-    assert!(dir.path().join("ip-pool.json").is_file());
+    assert!(ip_pool.is_file());
     assert!(!dir.path().join("accounts.json").exists());
 
     let restored = store.read_snapshot().expect("read restored snapshot");
@@ -686,7 +692,7 @@ fn rollback_preserves_full_ts_generation_snapshot_fields() {
     seed_canonical_tree(dir.path());
     write_json(
         dir.path(),
-        "uid-allocator.json",
+        paths::UID_ALLOCATOR_FILE,
         &json!({
             "nextUid": 20002,
             "allocated": [
@@ -706,7 +712,8 @@ fn rollback_preserves_full_ts_generation_snapshot_fields() {
             { "uid": 20000, "username": "xpa1", "allocatedAt": "2026-12-01T00:00:00.000Z" }
         ]
     });
-    ts_val["server"] = read_json(dir.path(), "server.json");
+    let settings = paths::server_record(ServerRecord::Settings);
+    ts_val["server"] = read_json(dir.path(), &settings);
     write_json(dir.path(), "generations/5.json", &ts_val);
 
     store
@@ -719,11 +726,11 @@ fn rollback_preserves_full_ts_generation_snapshot_fields() {
         )
         .expect("rollback gen 5");
 
-    let srv = read_json(dir.path(), "server.json");
+    let srv = read_json(dir.path(), &settings);
     assert_eq!(srv["setupCompletedAt"], "2026-12-01T00:00:00.000Z");
     assert_eq!(srv["settings"]["panelPort"], 2087);
 
-    let uids = read_json(dir.path(), "uid-allocator.json");
+    let uids = read_json(dir.path(), paths::UID_ALLOCATOR_FILE);
     assert_eq!(uids["nextUid"], 20002);
     assert_eq!(uids["allocated"].as_array().unwrap().len(), 2);
 }
@@ -740,13 +747,13 @@ fn rejects_account_directory_username_mismatch() {
             "uid": 20000,
             "gid": 20000,
             "home": "/home/xpa1",
-            "primaryDomain": "xpanel-a1.captives.net",
+            "primaryDomain": "xpanel-a1.example.net",
             "planId": "22222222-2222-4222-8222-222222222222",
             "ownerId": null,
             "status": "active",
             "suspendReason": null,
             "suspendedAt": null,
-            "contactEmail": "xpa1@captives.net",
+            "contactEmail": "xpa1@example.net",
             "ipv4": "192.0.2.10",
             "shell": "jailed",
             "createdAt": "2026-12-01T00:00:00.000Z"
@@ -758,4 +765,1052 @@ fn rejects_account_directory_username_mismatch() {
         .list_account_records()
         .expect_err("mismatched dir name must fail validation");
     assert_eq!(err.code, ErrorCode::Validation);
+}
+
+#[test]
+fn quarantine_reaches_only_an_email_mailbox_of_the_named_account() {
+    let dir = TempStateDir::new("xpanel-quarantine-scope");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let snap = store.read_snapshot().expect("read snapshot");
+    let account_id = snap.accounts[0].account.id.clone();
+    assert_eq!(
+        xpanel_agent::mail_quarantine::owned_mailbox(
+            &store,
+            &account_id,
+            "Info@xpanel-a1.example.net"
+        )
+        .expect("own mailbox"),
+        "info@xpanel-a1.example.net"
+    );
+    for (account, mailbox) in [
+        (account_id.as_str(), "other@xpanel-a1.example.net"),
+        (
+            "00000000-0000-4000-8000-000000000000",
+            "info@xpanel-a1.example.net",
+        ),
+    ] {
+        let err = xpanel_agent::mail_quarantine::owned_mailbox(&store, account, mailbox)
+            .expect_err("foreign mailbox");
+        assert_eq!(err.code, ErrorCode::NotFound);
+    }
+}
+
+#[tokio::test]
+async fn calendars_come_only_from_the_mailboxs_own_calendar_store() {
+    let dir = TempStateDir::new("xpanel-calendar-scope");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let snap = store.read_snapshot().expect("read snapshot");
+    let account_id = snap.accounts[0].account.id.clone();
+    let ctx = xpanel_agent::mail_ops::resolve_mailbox_context(
+        &store,
+        &json!({ "mailbox": "info@xpanel-a1.example.net", "accountId": account_id }),
+        None,
+        None,
+    )
+    .expect("own mailbox");
+    // without the account's calendar server the answer is host-gated, never a local stand-in
+    for op in ["webmail.calendars.list", "webmail.calendars.create"] {
+        let err = xpanel_agent::mail_calendar::handle(
+            &store,
+            &ctx,
+            op,
+            &json!({ "body": { "name": "Work" } }),
+        )
+        .await
+        .expect_err("no calendar server in a test");
+        assert_eq!(err.code, ErrorCode::EngineUnavailable, "{op}");
+        assert_eq!(err.detail["reason"], "host_gated", "{op}");
+        assert_eq!(err.detail["stateChanged"], false, "{op}");
+    }
+    assert!(!ctx.state_dir.join("calendars.json").exists());
+    // sharing reads the grants from the same store, and changes nothing without it
+    let err = xpanel_agent::mail_calendar::handle(
+        &store,
+        &ctx,
+        "webmail.calendars.share",
+        &json!({ "id": "calendar", "body": { "principal": "b@x.test" } }),
+    )
+    .await
+    .expect_err("no calendar server in a test");
+    assert_eq!(err.code, ErrorCode::EngineUnavailable);
+    assert_eq!(err.detail["stateChanged"], false);
+}
+
+#[tokio::test]
+async fn bandwidth_over_an_enforced_limit_marks_the_account_and_renders_the_limit_page() {
+    use std::sync::Arc;
+    use xpanel_agent::bandwidth::BandwidthMeterService;
+    use xpanel_agent::db_adapter::SqliteAgentDb;
+
+    let dir = TempStateDir::new("xpanel-state-bw-enforce");
+    seed_canonical_tree(dir.path());
+    let plan_rel = paths::plan(Scope::Server, "22222222-2222-4222-8222-222222222222");
+    let mut plan = read_json(dir.path(), &plan_rel);
+    plan["resources"]["bandwidthMbMonth"] = json!(1);
+    write_json(dir.path(), &plan_rel, &plan);
+
+    let now = time::OffsetDateTime::now_utc();
+    let month = format!("{:04}-{:02}", now.year(), now.month() as u8);
+    let logs = dir.path().join("logs");
+    fs::create_dir_all(logs.join("xpa1/nginx")).unwrap();
+    let stamp = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    fs::write(
+        logs.join("xpa1/nginx/xpanel-a1.example.net.access.log"),
+        format!("{{\"time\":\"{stamp}\",\"bytes\":2097152,\"request_bytes\":512}}\n"),
+    )
+    .unwrap();
+
+    let store = Arc::new(FileDesiredStateStore::new(dir.path()));
+    let meter = BandwidthMeterService::with_paths(
+        store.clone(),
+        dir.path().join("bandwidth.json"),
+        logs.clone(),
+    );
+    let db = SqliteAgentDb::from_db(xpanel_db::client::Db::open_test().unwrap(), None);
+
+    meter.collect_at(now).await.expect("collect");
+    let report = meter.report().await.unwrap();
+    let row = &report["accounts"][0];
+    assert_eq!(row["limitState"], "over");
+    assert_eq!(row["month"]["web"]["sentBytes"], 2097152);
+    assert!(row["month"]["mail"].is_null());
+    assert_eq!(report["sources"]["mail"]["state"], "unavailable");
+
+    let changes = meter.record_limits(&db, now).await.expect("record limits");
+    assert_eq!(changes.len(), 1);
+    let raw = read_json(dir.path(), "accounts/xpa1/account.json");
+    assert_eq!(raw["bandwidthLimitedMonth"], month.as_str());
+    // A second run on the same data changes nothing.
+    assert!(meter.record_limits(&db, now).await.unwrap().is_empty());
+
+    let os = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Debian,
+        id: xpanel_os::SupportedOsId::Ubuntu,
+        version_id: "24.04".to_string(),
+        major: 24,
+        codename: "noble".to_string(),
+    };
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &store.read_snapshot().unwrap(),
+        &os,
+        None,
+        None,
+        None,
+    )
+    .expect("compile");
+    let site = compiled
+        .files
+        .iter()
+        .find(|f| f.content.contains("server_name xpanel-a1.example.net"))
+        .expect("nginx site of the account");
+    assert!(site.content.contains("Bandwidth limit exceeded"));
+    assert!(site.content.contains("return 503"));
+
+    // Raising the limit lifts the mark, and the site serves again.
+    plan["resources"]["bandwidthMbMonth"] = json!(102400);
+    write_json(dir.path(), &plan_rel, &plan);
+    let lifted = meter.record_limits(&db, now).await.expect("lift");
+    assert_eq!(lifted[0].reason, Some("limit-raised"));
+    assert!(
+        read_json(dir.path(), "accounts/xpa1/account.json")
+            .get("bandwidthLimitedMonth")
+            .is_none()
+    );
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &store.read_snapshot().unwrap(),
+        &os,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !compiled
+            .files
+            .iter()
+            .any(|f| f.content.contains("Bandwidth limit exceeded"))
+    );
+}
+
+#[test]
+fn a_database_locked_over_its_size_limit_keeps_only_read_and_shrink_grants() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-dbq");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let os = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Debian,
+        id: xpanel_os::SupportedOsId::Ubuntu,
+        version_id: "24.04".to_string(),
+        major: 24,
+        codename: "noble".to_string(),
+    };
+    let grants_of = |root: &Path| -> Vec<String> {
+        let compiled = xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &os,
+            None,
+            Some(root),
+            None,
+        )
+        .expect("compile");
+        compiled
+            .post_actions
+            .iter()
+            .find_map(|a| match a {
+                HostAction::MariadbGrants { users } => users
+                    .iter()
+                    .find(|u| u.user == "xpa1_usr" && u.host == "localhost")
+                    .map(|u| u.grants.get("xpa1\\_app").cloned().unwrap_or_default()),
+                _ => None,
+            })
+            .expect("grants of xpa1_usr")
+    };
+    assert_eq!(grants_of(dir.path()), ["SELECT", "INSERT"]);
+    write_json(
+        dir.path(),
+        xpanel_agent::db_quota::DB_QUOTA_LOCKS,
+        &json!({ "locked": ["xpa1_app"] }),
+    );
+    assert_eq!(grants_of(dir.path()), ["SELECT"]);
+}
+
+fn ubuntu_noble() -> xpanel_os::SupportedOs {
+    xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Debian,
+        id: xpanel_os::SupportedOsId::Ubuntu,
+        version_id: "24.04".to_string(),
+        major: 24,
+        codename: "noble".to_string(),
+    }
+}
+
+#[test]
+fn saved_edge_cache_turns_the_account_cache_off_and_moves_its_key_epoch() {
+    let dir = TempStateDir::new("xpanel-state-edge-cache");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let site_of = |root: Option<&Path>| {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            None,
+            root,
+            None,
+        )
+        .map(|c| {
+            c.files
+                .into_iter()
+                .find(|f| f.content.contains("server_name xpanel-a1.example.net"))
+                .expect("nginx site of the account")
+                .content
+        })
+    };
+    let rel = &xpanel_state::paths::account_setting(
+        "xpa1",
+        xpanel_state::paths::AccountSetting::EdgeCache,
+    );
+    let before = site_of(Some(dir.path())).unwrap();
+    assert!(!before.contains("X-Cache-Status BYPASS"));
+    write_json(
+        dir.path(),
+        rel,
+        &json!({ "version": 1, "enabled": false, "epoch": "mabc12", "purgedAt": "2026-12-16T10:00:00.000Z", "updatedAt": "2026-12-16T10:00:00.000Z" }),
+    );
+    let after = site_of(Some(dir.path())).unwrap();
+    assert!(after.contains("set $xpanel_cache_epoch \"mabc12:\";"));
+    assert!(after.contains("add_header X-Cache-Status BYPASS always;"));
+    // A record the renderer cannot trust stops the generation instead of dropping the setting.
+    write_json(
+        dir.path(),
+        rel,
+        &json!({ "enabled": true, "epoch": "NOT valid" }),
+    );
+    assert!(site_of(Some(dir.path())).is_err());
+}
+
+#[test]
+fn web_template_pages_are_published_per_scope_with_the_owner_contact() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-web-templates");
+    seed_canonical_tree(dir.path());
+    let reseller = "33333333-3333-4333-8333-333333333333";
+    let mut account = read_json(dir.path(), "accounts/xpa1/account.json");
+    account["ownerId"] = json!(reseller);
+    write_json(dir.path(), "accounts/xpa1/account.json", &account);
+    let mut res = read_json(dir.path(), &paths::reseller_file("res1"));
+    res["contactEmail"] = json!("help@res1.example");
+    write_json(dir.path(), &paths::reseller_file("res1"), &res);
+    write_json(
+        dir.path(),
+        "server/accounts/web-templates/root.json",
+        &json!({ "default": { "html": "<p>Root page %contact%</p>", "updatedAt": "2026-12-16T10:00:00.000Z", "updatedBy": "root" } }),
+    );
+    write_json(
+        dir.path(),
+        &format!("server/accounts/web-templates/{reseller}.json"),
+        &json!({ "suspended": { "html": "<p>Paused <&> %contact%</p>", "updatedAt": "2026-12-16T10:00:00.000Z", "updatedBy": "res1" } }),
+    );
+    let store = FileDesiredStateStore::new(dir.path());
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &store.read_snapshot().unwrap(),
+        &ubuntu_noble(),
+        None,
+        Some(dir.path()),
+        None,
+    )
+    .expect("compile");
+    let page = |path: &str| {
+        compiled
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} is rendered"))
+            .content
+            .clone()
+    };
+    assert_eq!(
+        page("/usr/share/xpanel/default/index.html"),
+        "<p>Root page hostmaster@example.net</p>"
+    );
+    assert!(
+        page("/usr/share/xpanel/suspended/index.html").contains("This account has been suspended")
+    );
+    let scope = format!("r-{reseller}");
+    // The reseller's own page wins; root's page fills the kind it did not save.
+    assert_eq!(
+        page(&format!("/usr/share/xpanel/suspended/{scope}/index.html")),
+        "<p>Paused <&> help@res1.example</p>"
+    );
+    assert_eq!(
+        page(&format!("/usr/share/xpanel/default/{scope}/index.html")),
+        "<p>Root page help@res1.example</p>"
+    );
+    assert!(compiled.pre_actions.iter().any(|a| matches!(
+        a,
+        HostAction::EnsureDir { path, mode: 0o755, owner, .. }
+            if *path == format!("/usr/share/xpanel/suspended/{scope}") && owner == "root"
+    )));
+}
+
+#[test]
+fn applied_nfs_shares_render_one_managed_exports_file_and_a_reexport() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-nfs");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let compile = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            None,
+            Some(dir.path()),
+            None,
+        )
+    };
+    let none = compile().unwrap();
+    assert!(
+        !none
+            .files
+            .iter()
+            .any(|f| f.path.starts_with("/etc/exports.d/"))
+    );
+    let nfs_rules = |c: &xpanel_agent::reconciler::CompiledGeneration| -> Vec<String> {
+        c.files
+            .iter()
+            .flat_map(|f| f.content.lines())
+            .filter(|l| l.contains("dport 2049"))
+            .map(|l| l.trim().to_string())
+            .collect()
+    };
+    assert!(nfs_rules(&none).is_empty());
+    write_json(
+        dir.path(),
+        "server/file-sharing/applied.json",
+        &json!({ "shares": [{ "id": "shr_0123456789abcdef", "path": "/home/xpa1/shared", "clients": [{ "host": "10.0.0.0/24", "permission": "ro", "squashRoot": true, "subtreeCheck": false }] }] }),
+    );
+    let compiled = compile().unwrap();
+    let exports = compiled
+        .files
+        .iter()
+        .find(|f| f.path == "/etc/exports.d/xpanel.exports")
+        .expect("managed exports file");
+    assert_eq!(exports.mode, 0o644);
+    assert!(
+        exports
+            .content
+            .ends_with("\"/home/xpa1/shared\" 10.0.0.0/24(ro,no_subtree_check,root_squash,sync)\n")
+    );
+    assert!(compiled.post_actions.iter().any(|a| matches!(
+        a,
+        HostAction::Exec { argv, run_as_user: None } if argv == &["/usr/sbin/exportfs", "-ra"]
+    )));
+    // TCP/2049 opens to the export clients only.
+    assert_eq!(
+        nfs_rules(&compiled),
+        ["ip saddr { 10.0.0.0/24 } tcp dport 2049 accept comment \"xpanel: nfs clients\""]
+    );
+    assert!(compiled.post_actions.iter().any(|a| matches!(
+        a,
+        HostAction::Systemd { verb, unit } if verb == "enable" && unit == "nfs-server.service"
+    )));
+    // A tampered applied file stops the generation instead of exporting an unreviewed path.
+    write_json(
+        dir.path(),
+        "server/file-sharing/applied.json",
+        &json!({ "shares": [{ "id": "shr_0123456789abcdef", "path": "/etc", "clients": [{ "host": "*", "permission": "rw", "squashRoot": false, "subtreeCheck": false }] }] }),
+    );
+    assert!(compile().is_err());
+}
+
+#[test]
+fn an_addon_document_root_is_created_by_its_account() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-addon-root");
+    seed_canonical_tree(dir.path());
+    let rel = "accounts/xpa1/domains/xpanel-a1.example.net.json";
+    let mut domain = read_json(dir.path(), rel);
+    domain["docRoot"] = json!("/home/xpa1/sites/b1");
+    write_json(dir.path(), rel, &domain);
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &FileDesiredStateStore::new(dir.path())
+            .read_snapshot()
+            .unwrap(),
+        &ubuntu_noble(),
+        None,
+        Some(dir.path()),
+        None,
+    )
+    .unwrap();
+    assert!(compiled.pre_actions.iter().any(|a| matches!(
+        a,
+        HostAction::Exec { argv, run_as_user: Some(user) }
+            if user == "xpa1" && argv == &["/usr/bin/mkdir", "-p", "-m", "0750", "--", "/home/xpa1/sites/b1"]
+    )));
+}
+
+#[test]
+fn el_pure_ftpd_conf_daemonizes_for_its_forking_unit() {
+    let dir = TempStateDir::new("xpanel-state-ftp-el");
+    seed_canonical_tree(dir.path());
+    let rocky = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Rhel,
+        id: xpanel_os::SupportedOsId::Rocky,
+        version_id: "9.7".to_string(),
+        major: 9,
+        codename: String::new(),
+    };
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &FileDesiredStateStore::new(dir.path())
+            .read_snapshot()
+            .unwrap(),
+        &rocky,
+        None,
+        Some(dir.path()),
+        None,
+    )
+    .unwrap();
+    let conf = compiled
+        .files
+        .iter()
+        .find(|f| f.path == "/etc/pure-ftpd/pure-ftpd.conf")
+        .expect("EL pure-ftpd.conf");
+    assert!(
+        conf.content
+            .starts_with("# Managed by xPanel\nDaemonize yes\n")
+    );
+}
+
+#[test]
+fn anonymous_ftp_renders_the_sign_in_map_views_and_ext_auth_only_when_allowed() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-ftp-anon");
+    seed_canonical_tree(dir.path());
+    let settings = paths::server_record(ServerRecord::Settings);
+    let mut server = read_json(dir.path(), &settings);
+    server["settings"]["ftp"] = json!({
+        "enabled": true, "tls": "required", "tlsCipherSuite": "HIGH", "anonymous": true, "anonymousUploads": true,
+        "maxIdleMinutes": 15, "maxConnections": 150, "maxConnectionsPerIp": 8,
+        "passivePorts": { "min": 30000, "max": 35000 }, "brokenClients": false, "listingLimit": 10000
+    });
+    write_json(dir.path(), &settings, &server);
+    let store = FileDesiredStateStore::new(dir.path());
+    let compile = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            None,
+            Some(dir.path()),
+            None,
+        )
+        .unwrap()
+    };
+    let file = |c: &xpanel_agent::reconciler::CompiledGeneration, path: &str| {
+        c.files.iter().find(|f| f.path == path).cloned()
+    };
+    let off = compile();
+    assert!(file(&off, "/etc/pure-ftpd/xpanel-anonymous.map").is_none());
+    assert!(file(&off, "/etc/pure-ftpd/conf/ExtAuth").is_none());
+    assert!(off.post_actions.iter().any(|a| matches!(
+        a, HostAction::RemovePath { path } if path == "/etc/pure-ftpd/auth/60extauth"
+    )));
+
+    write_json(
+        dir.path(),
+        "server/panel/ftp-anonymous.json",
+        &json!({ "44444444-4444-4444-8444-444444444444": { "enabled": true, "uploads": true } }),
+    );
+    let on = compile();
+    let map = file(&on, "/etc/pure-ftpd/xpanel-anonymous.map").expect("sign-in map");
+    assert_eq!(
+        map.content,
+        "anonymous@xpanel-a1.example.net\t/run/xpanelftp/rw/home/xpa1/public_ftp/./\n"
+    );
+    assert_eq!(
+        file(&on, "/etc/pure-ftpd/conf/ExtAuth").unwrap().content,
+        "/run/xpanel-ftp-auth/auth.sock\n"
+    );
+    let auth = file(&on, "/etc/pure-ftpd/xpanel-anonymous-auth").unwrap();
+    assert_eq!(auth.mode, 0o755);
+    assert!(auth.content.contains("uid:65534"));
+    let view = file(&on, "/etc/systemd/system/run-xpanelftp-rw-home.mount").expect("bind view");
+    assert!(
+        view.content
+            .contains("What=/home\nWhere=/run/xpanelftp/rw/home\n")
+    );
+    assert!(
+        view.content
+            .contains("Options=bind,rw,nosymfollow,nosuid,nodev,noexec")
+    );
+    let unit = file(&on, "/etc/systemd/system/xpanel-ftp-anonymous-auth.service").unwrap();
+    assert!(
+        unit.content
+            .contains("/usr/sbin/pure-authd -s /run/xpanel-ftp-auth/auth.sock")
+    );
+    for (verb, unit) in [
+        ("start", "run-xpanelftp-rw-home.mount"),
+        ("start", "xpanel-ftp-anonymous-auth.service"),
+    ] {
+        assert!(on.post_actions.iter().any(|a| matches!(
+            a, HostAction::Systemd { verb: v, unit: u } if v == verb && u == unit
+        )));
+    }
+    assert!(on.post_actions.iter().any(|a| matches!(
+        a, HostAction::Exec { argv, .. } if argv.last().map(String::as_str) == Some("/etc/pure-ftpd/auth/60extauth")
+    )));
+
+    // The server turning anonymous FTP off closes every login whatever an account saved.
+    server["settings"]["ftp"]["anonymous"] = json!(false);
+    write_json(dir.path(), &settings, &server);
+    assert!(file(&compile(), "/etc/pure-ftpd/xpanel-anonymous.map").is_none());
+}
+
+#[test]
+fn domain_forwards_and_proxy_rules_reach_the_nginx_configuration() {
+    let dir = TempStateDir::new("xpanel-state-fwd");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let os = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Debian,
+        id: xpanel_os::SupportedOsId::Ubuntu,
+        version_id: "24.04".to_string(),
+        major: 24,
+        codename: "noble".to_string(),
+    };
+    let compile = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &os,
+            None,
+            Some(dir.path()),
+            None,
+        )
+    };
+    // panel.example.net has a certificate no account owns: its forward is also served on 443.
+    write_json(
+        dir.path(),
+        "server/ops-domain-forwards.json",
+        &json!({ "forwards": [
+            { "domain": "panel.example.net", "url": "https://www.example.org/landing", "ip": "203.0.113.40", "createdAt": "2026-12-16T00:00:00.000Z" },
+            { "domain": "old.example.org", "url": "http://new.example.org", "ip": "203.0.113.41", "createdAt": "2026-12-16T00:00:00.000Z" }
+        ] }),
+    );
+    write_json(
+        dir.path(),
+        &xpanel_state::paths::account_setting(
+            "xpa1",
+            xpanel_state::paths::AccountSetting::EdgeProxyRules,
+        ),
+        &json!({
+            "version": 1,
+            "rules": [{ "domain": "xpanel-a1.example.net", "path": "/api", "target": "http://203.0.113.50:9080", "options": { "websocket": true, "hostHeader": "client", "headers": [] } }],
+            "updatedAt": "2026-12-16T00:00:00.000Z"
+        }),
+    );
+    let compiled = compile().expect("compile");
+    let fwd = compiled
+        .files
+        .iter()
+        .find(|f| f.path.ends_with("/001-xpanel-domain-forwards.conf"))
+        .expect("domain forwards file");
+    assert_eq!(fwd.mode, 0o644);
+    assert!(fwd.content.contains("listen 203.0.113.40:80;"));
+    assert!(
+        fwd.content
+            .contains("return 301 \"https://www.example.org/landing\";")
+    );
+    assert!(fwd.content.contains("alias /var/lib/xpanel/acme/;"));
+    assert!(fwd.content.contains("listen 203.0.113.40:443 ssl;"));
+    assert!(fwd.content.contains(
+        "ssl_certificate /etc/xpanel/ssl/dddddddd-dddd-4ddd-8ddd-dddddddddddd/fullchain.pem;"
+    ));
+    // A forward without a certificate answers on port 80 only.
+    assert!(fwd.content.contains("listen 203.0.113.41:80;"));
+    assert!(!fwd.content.contains("203.0.113.41:443"));
+    let site = compiled
+        .files
+        .iter()
+        .find(|f| f.content.contains("server_name xpanel-a1.example.net"))
+        .expect("nginx site of the account");
+    assert!(
+        site.content.contains("location ^~ /api/"),
+        "{}",
+        site.content
+    );
+    assert!(site.content.contains("http://203.0.113.50:9080"));
+
+    // A saved forward that would escape the return directive refuses the whole generation.
+    write_json(
+        dir.path(),
+        "server/ops-domain-forwards.json",
+        &json!({ "forwards": [{ "domain": "old.example.org", "url": "https://x.example.org/$host", "ip": "203.0.113.41", "createdAt": "2026-12-16T00:00:00.000Z" }] }),
+    );
+    assert!(compile().is_err());
+}
+
+#[test]
+fn published_zones_carry_their_soa_and_the_catalog_names_their_files() {
+    use xpanel_agent::compiler::{ZONE_CATALOG, ZONE_DIR, compile_full_generation, zone_catalog};
+
+    let dir = TempStateDir::new("xpanel-state-zones");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let os = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Debian,
+        id: xpanel_os::SupportedOsId::Ubuntu,
+        version_id: "24.04".to_string(),
+        major: 24,
+        codename: "noble".to_string(),
+    };
+    let compiled = compile_full_generation(&store.read_snapshot().unwrap(), &os, None, None, None)
+        .expect("compile");
+    let file = |path: &str| {
+        compiled
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} is rendered"))
+            .content
+            .clone()
+    };
+    let zone = file(&format!("{ZONE_DIR}/xpanel-a1.example.net.zone"));
+    // The saved zone has no SOA: the published one adds it from the first server nameserver
+    // and the saved serial.
+    assert!(
+        zone.contains(
+            "ns1.example.net. hostmaster.xpanel-a1.example.net. 2026121401 3600 1800 1209600 3600"
+        ),
+        "{zone}"
+    );
+    assert!(zone.contains("192.0.2.10"), "{zone}");
+    assert_eq!(
+        file(ZONE_CATALOG),
+        zone_catalog(&["xpanel-a1.example.net".to_string()])
+    );
+}
+
+#[test]
+fn saved_proxy_projects_render_pinned_server_blocks_of_their_own_names() {
+    let dir = TempStateDir::new("xpanel-state-proxy-projects");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let site_of = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            None,
+            Some(dir.path()),
+            None,
+        )
+        .map(|c| {
+            c.files
+                .into_iter()
+                .find(|f| f.path == "/etc/xpanel/accounts/xpa1/nginx/site.conf")
+                .map(|f| f.content)
+        })
+    };
+    let rule = |id: &str, path: &str, target: &str, pinned: Option<&str>| {
+        let mut r = json!({ "id": id, "path": path, "target": target, "websocket": true, "hostHeader": "upstream", "headers": [] });
+        if let Some(p) = pinned {
+            r["pinnedAddress"] = json!(p);
+        }
+        r
+    };
+    let project = |id: &str, name: &str, domains: Value, rules: Value| {
+        json!({
+            "id": id, "accountId": "44444444-4444-4444-8444-444444444444", "name": name,
+            "domains": domains, "note": "", "ssl": { "enabled": false, "certificateId": null },
+            "cache": false, "gzip": true, "rules": rules,
+            "createdAt": "2026-12-16T10:00:00.000Z", "updatedAt": "2026-12-16T10:00:00.000Z"
+        })
+    };
+    let rel = &xpanel_state::paths::account_setting(
+        "xpa1",
+        xpanel_state::paths::AccountSetting::EdgeProxyProjects,
+    );
+    write_json(
+        dir.path(),
+        rel,
+        &json!({ "rulesVersion": 1, "updatedAt": "2026-12-16T10:00:00.000Z", "projects": [
+            project(
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+                "API",
+                json!(["api.example.com", "xpanel-a1.example.net", "www.xpanel-a1.example.net"]),
+                json!([
+                    rule("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", "/", "https://backend.example.net", Some("203.0.113.7")),
+                    rule("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", "/docs", "http://docs.example.net", None),
+                ]),
+            ),
+            project(
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+                "Static",
+                json!(["static.example.com"]),
+                json!([rule("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3", "/app", "http://198.51.100.9:8081", None)]),
+            ),
+        ] }),
+    );
+    let site = site_of()
+        .expect("compile")
+        .expect("nginx site of the account");
+    // The site keeps its names: the project serves only the names nobody else serves.
+    assert!(site.contains("server_name api.example.com;"), "{site}");
+    assert!(site.contains("# proxy project API (api.example.com)"));
+    assert!(
+        site.contains("proxy_pass https://203.0.113.7:443;"),
+        "{site}"
+    );
+    assert!(site.contains("proxy_set_header Host backend.example.net;"));
+    assert!(site.contains("proxy_ssl_name backend.example.net;"));
+    assert!(site.contains("# proxy rule skipped: /docs (unpinned_hostname)"));
+    assert!(
+        !site.contains("docs.example.net;"),
+        "an unpinned name is never proxied"
+    );
+    assert!(site.contains("server_name static.example.com;"));
+    assert!(site.contains("proxy_pass http://198.51.100.9:8081;"));
+    let static_block = &site[site.find("# proxy project Static").unwrap()..];
+    assert!(static_block.contains("location = /app {\n        return 308 /app/$is_args$args;"));
+    assert!(
+        static_block.contains("location / {\n        return 404;"),
+        "{static_block}"
+    );
+    assert!(
+        !site.contains("server_name api.example.com xpanel-a1"),
+        "a site's names stay with the site"
+    );
+
+    // An account without domains still gets its site file for its projects, which now take the
+    // names no site serves any more.
+    fs::remove_file(
+        dir.path()
+            .join("accounts/xpa1/domains/xpanel-a1.example.net.json"),
+    )
+    .unwrap();
+    let site = site_of()
+        .expect("compile")
+        .expect("site file without domains");
+    assert!(site.contains(
+        "server_name api.example.com xpanel-a1.example.net www.xpanel-a1.example.net;"
+    ));
+    assert!(!site.contains("# site "));
+
+    // A record the renderer cannot trust stops the generation instead of dropping the projects.
+    write_json(
+        dir.path(),
+        rel,
+        &json!({ "rulesVersion": 1, "projects": "x" }),
+    );
+    assert!(site_of().is_err());
+}
+
+#[test]
+fn a_saved_index_order_renders_the_domain_directory_index() {
+    let dir = TempStateDir::new("xpanel-state-index-order");
+    seed_canonical_tree(dir.path());
+    let rel = "accounts/xpa1/domains/xpanel-a1.example.net.json";
+    let store = FileDesiredStateStore::new(dir.path());
+    let vhost = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            None,
+            Some(dir.path()),
+            None,
+        )
+        .expect("compile")
+        .files
+        .into_iter()
+        .find(|f| {
+            f.content.contains("ServerName xpanel-a1.example.net")
+                && f.content.contains("DocumentRoot")
+        })
+        .expect("apache vhost of the domain")
+        .content
+    };
+    // Without a saved order the vhost keeps the server's DirectoryIndex.
+    assert!(!vhost().contains("DirectoryIndex home.html"));
+    let mut domain = read_json(dir.path(), rel);
+    domain["indexFiles"] = json!(["home.html", "index.php"]);
+    write_json(dir.path(), rel, &domain);
+    let saved = vhost();
+    assert!(saved.contains("DirectoryIndex disabled"), "{saved}");
+    assert!(
+        saved.contains("DirectoryIndex home.html index.php"),
+        "{saved}"
+    );
+    // A name that could leave the directive never reaches a rendered file.
+    domain["indexFiles"] = json!(["index.php ../x"]);
+    write_json(dir.path(), rel, &domain);
+    let leaked = store.read_snapshot().ok().and_then(|snap| {
+        xpanel_agent::compiler::compile_full_generation(
+            &snap,
+            &ubuntu_noble(),
+            None,
+            Some(dir.path()),
+            None,
+        )
+        .ok()
+    });
+    assert!(
+        leaked.is_none_or(|c| c.files.iter().all(|f| !f.content.contains("../x"))),
+        "an unsafe index name was rendered"
+    );
+}
+
+#[test]
+fn saved_proxy_projects_never_take_names_or_certificates_of_another_owner() {
+    let dir = TempStateDir::new("xpanel-state-proxy-project-owners");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let cert = |id: &str, account: Value, names: Value| {
+        json!({
+            "id": id, "accountId": account, "names": names, "source": "upload", "challenge": null,
+            "notBefore": "2026-12-01T00:00:00.000Z", "notAfter": "2027-12-01T00:00:00.000Z",
+            "autoRenew": false,
+            "certPath": format!("/etc/xpanel/ssl/{id}/fullchain.pem"),
+            "keyPath": format!("/etc/xpanel/ssl/{id}/privkey.pem"),
+            "chainPath": null, "fingerprintSha256": "c".repeat(64), "lastError": null,
+            "renewedAt": null
+        })
+    };
+    // A server certificate (a WHM forward's, say) covers the project names; so does one of the
+    // account's own.
+    let root_cert = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+    let own_cert = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+    write_json(
+        dir.path(),
+        &paths::certificate(Scope::Server, root_cert),
+        &cert(root_cert, Value::Null, json!(["*.example.com"])),
+    );
+    let project = |id: &str, name: &str, domains: Value, certificate: Value| {
+        json!({
+            "id": id, "accountId": "44444444-4444-4444-8444-444444444444", "name": name,
+            "domains": domains, "note": "", "ssl": { "enabled": true, "certificateId": certificate },
+            "cache": false, "gzip": true,
+            "rules": [{ "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", "path": "/", "target": "http://198.51.100.9:8081", "websocket": true, "hostHeader": "client", "headers": [] }],
+            "createdAt": "2026-12-16T10:00:00.000Z", "updatedAt": "2026-12-16T10:00:00.000Z"
+        })
+    };
+    write_json(
+        dir.path(),
+        &xpanel_state::paths::account_setting(
+            "xpa1",
+            xpanel_state::paths::AccountSetting::EdgeProxyProjects,
+        ),
+        &json!({ "rulesVersion": 1, "updatedAt": "2026-12-16T10:00:00.000Z", "projects": [
+            project("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", "Picked", json!(["api.example.com"]), Value::Null),
+            project("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", "Named", json!(["www.example.com"]), json!(root_cert)),
+            project("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", "Host", json!(["shop.example.org", "x.panel.example.net"]), Value::Null),
+        ] }),
+    );
+    let site_of = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &store.read_snapshot().unwrap(),
+            &ubuntu_noble(),
+            None,
+            Some(dir.path()),
+            None,
+        )
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|f| f.path == "/etc/xpanel/accounts/xpa1/nginx/site.conf")
+        .unwrap()
+        .content
+    };
+    let site = site_of();
+    // A server certificate never serves a project, picked by name or named by id.
+    assert!(site.contains("server_name api.example.com;"), "{site}");
+    assert!(site.contains("server_name www.example.com;"), "{site}");
+    assert!(!site.contains(root_cert), "{site}");
+    // A name under the server hostname leaves the whole project out, with the reason.
+    assert!(
+        site.contains("# proxy project skipped: x.panel.example.net (name_owned_elsewhere)"),
+        "{site}"
+    );
+    assert!(!site.contains("shop.example.org"), "{site}");
+
+    // The account's own certificate serves its project.
+    write_json(
+        dir.path(),
+        &paths::certificate(Scope::Account("xpa1"), own_cert),
+        &cert(
+            own_cert,
+            json!("44444444-4444-4444-8444-444444444444"),
+            json!(["api.example.com"]),
+        ),
+    );
+    let site = site_of();
+    assert!(
+        site.contains(&format!(
+            "ssl_certificate /etc/xpanel/ssl/{own_cert}/fullchain.pem;"
+        )),
+        "{site}"
+    );
+    assert!(!site.contains(root_cert), "{site}");
+}
+
+#[test]
+fn a_plan_template_publishes_its_text_pages_for_the_plans_accounts() {
+    let dir = TempStateDir::new("xpanel-state-account-templates");
+    seed_canonical_tree(dir.path());
+    let template = "abababab-abab-4bab-8bab-abababababab";
+    write_json(
+        dir.path(),
+        "server/account-templates.json",
+        &json!({ "templates": [{
+            "id": template, "name": "Shop", "records": [],
+            "defaultPage": { "title": "A & B", "body": "one\n<two>" },
+            "suspendedPage": { "title": "", "body": "" },
+            "planIds": ["22222222-2222-4222-8222-222222222222"],
+            "updatedAt": "2026-12-16T10:00:00.000Z", "updatedBy": "root",
+        }] }),
+    );
+    let store = FileDesiredStateStore::new(dir.path());
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &store.read_snapshot().unwrap(),
+        &ubuntu_noble(),
+        None,
+        Some(dir.path()),
+        None,
+    )
+    .expect("compile");
+    let page = |path: &str| {
+        compiled
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} is rendered"))
+            .content
+            .clone()
+    };
+    let scope = format!("t-{template}");
+    let default = page(&format!("/usr/share/xpanel/default/{scope}/index.html"));
+    assert!(default.contains("<title>A &amp; B</title>"), "{default}");
+    assert!(
+        default.contains("<p>one</p><p>&lt;two&gt;</p>"),
+        "{default}"
+    );
+    // An empty template page leaves the shipped one in place.
+    assert!(
+        page(&format!("/usr/share/xpanel/suspended/{scope}/index.html"))
+            .contains("This account has been suspended")
+    );
+    // The account's site serves its template scope.
+    assert!(
+        compiled.files.iter().any(|f| f
+            .content
+            .contains(&format!("/usr/share/xpanel/default/{scope}"))
+            && !f.path.starts_with("/usr/share/xpanel")),
+        "a vhost points at the template scope"
+    );
+}
+
+#[test]
+fn a_generation_writes_each_accounts_logs_in_its_own_log_folder() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-account-logs");
+    seed_canonical_tree(dir.path());
+    let store = FileDesiredStateStore::new(dir.path());
+    let compiled = xpanel_agent::compiler::compile_full_generation(
+        &store.read_snapshot().unwrap(),
+        &ubuntu_noble(),
+        None,
+        Some(dir.path()),
+        None,
+    )
+    .expect("compile");
+    let file = |path: &str| {
+        compiled
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} is rendered"))
+            .content
+            .clone()
+    };
+    let site = file("/etc/xpanel/accounts/xpa1/nginx/site.conf");
+    let logs = "/var/log/xpanel/accounts/xpa1/nginx/xpanel-a1.example.net";
+    assert!(
+        site.contains(&format!("access_log {logs}.access.log xpanel_metrics;")),
+        "{site}"
+    );
+    assert!(
+        site.contains(&format!("error_log {logs}.error.log warn;")),
+        "{site}"
+    );
+    assert!(!site.contains("/var/log/xpanel/nginx/xpanel-a1"), "{site}");
+    let ensured = |path: &str| {
+        compiled.pre_actions.iter().find_map(|a| match a {
+            HostAction::EnsureDir {
+                path: p,
+                mode,
+                owner,
+                group,
+            } if p == path => Some((*mode, owner.clone(), group.clone())),
+            _ => None,
+        })
+    };
+    let root = || Some((0o711, "root".to_string(), "root".to_string()));
+    assert_eq!(ensured("/var/log/xpanel/accounts"), root());
+    assert_eq!(ensured("/var/log/xpanel/accounts/xpa1"), root());
+    assert_eq!(
+        ensured("/var/log/xpanel/accounts/xpa1/nginx"),
+        Some((0o750, "root".to_string(), "nginx".to_string()))
+    );
+    let rotate = file("/etc/logrotate.d/xpanel");
+    assert!(
+        rotate.contains("/var/log/xpanel/accounts/*/nginx/*.error.log "),
+        "{rotate}"
+    );
 }

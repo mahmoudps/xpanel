@@ -1,5 +1,5 @@
 import { Copy, Plus, Save, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -9,6 +9,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -21,6 +22,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { FEATURE_GROUPS, XPANEL_FEATURE_CATALOG, type FeatureCatalogEntry } from './feature-catalog.ts'
 import {
   bi,
@@ -50,15 +52,33 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
 
   const isRoot = principal?.kind === 'root'
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [lists, setLists] = useState<readonly FeatureListRecord[]>([])
-  const [pluginFeatures, setPluginFeatures] = useState<readonly PluginFeatureEntry[]>([])
-  const [plans, setPlans] = useState<readonly PlanRecord[]>([])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const [flRes, plugRes, planRes] = await Promise.all([
+      apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists', { signal }),
+      apiGet<{ pluginFeatures: readonly PluginFeatureEntry[] }>('/api/server/plan-features/plugins', { signal }).catch(() => ({ pluginFeatures: [] as PluginFeatureEntry[] })),
+      apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }).catch(() => ({ plans: [] as PlanRecord[] })),
+    ])
+    return { lists: flRes.featureLists ?? [], pluginFeatures: plugRes.pluginFeatures ?? [], plans: planRes.plans ?? [] }
+  })
+  const lists: readonly FeatureListRecord[] = data?.lists ?? []
+  const pluginFeatures: readonly PluginFeatureEntry[] = data?.pluginFeatures ?? []
+  const plans: readonly PlanRecord[] = data?.plans ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
-  const [selectedListId, setSelectedListId] = useState<string>('')
-  const [draftName, setDraftName] = useState('')
-  const [draftDisabled, setDraftDisabled] = useState<ReadonlySet<string>>(new Set())
+  const [chosenListId, setSelectedListId] = useState<string>('')
+  const selectedList = useMemo(
+    () => lists.find(l => l.id === chosenListId) ?? lists[0] ?? null,
+    [lists, chosenListId],
+  )
+  const selectedListId = selectedList?.id ?? ''
+  const savedDraft = useMemo(
+    () => (selectedList ? { name: selectedList.name, disabled: [...selectedList.disabled] } : null),
+    [selectedList],
+  )
+  const draftForm = useLiveForm<{ name: string; disabled: readonly string[] }>(savedDraft, { name: '', disabled: [] })
+  const draftName = draftForm.values.name
+  const setDraftName = (value: string) => draftForm.set('name', value)
+  const draftDisabled = useMemo<ReadonlySet<string>>(() => new Set(draftForm.values.disabled), [draftForm.values.disabled])
   const [groupFilter, setGroupFilter] = useState<string>('all')
   const [saving, setSaving] = useState(false)
 
@@ -69,49 +89,12 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
 
   const [deleteTarget, setDeleteTarget] = useState<FeatureListRecord | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [flRes, plugRes, planRes] = await Promise.all([
-        apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists'),
-        apiGet<{ pluginFeatures: readonly PluginFeatureEntry[] }>('/api/server/plan-features/plugins').catch(() => ({ pluginFeatures: [] as PluginFeatureEntry[] })),
-        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans').catch(() => ({ plans: [] as PlanRecord[] })),
-      ])
-      const nextLists = flRes.featureLists ?? []
-      setLists(nextLists)
-      setPluginFeatures(plugRes.pluginFeatures ?? [])
-      setPlans(planRes.plans ?? [])
-      setSelectedListId((prev) => {
-        const current = nextLists.find(l => l.id === prev) ?? nextLists[0]
-        if (current) {
-          setDraftName(current.name)
-          setDraftDisabled(new Set(current.disabled))
-          return current.id
-        }
-        return ''
-      })
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const selectedList = useMemo(() => lists.find(l => l.id === selectedListId) ?? null, [lists, selectedListId])
   const canEditSelected = selectedList !== null && (isRoot || selectedList.ownerId === principal?.id)
 
   const handleSelectList = (id: string) => {
     setSelectedListId(id)
     const found = lists.find(l => l.id === id)
-    if (found) {
-      setDraftName(found.name)
-      setDraftDisabled(new Set(found.disabled))
-    }
+    if (found) draftForm.setValues({ name: found.name, disabled: [...found.disabled] })
   }
 
   const allFeatureRows = useMemo<FeatureMatrixRow[]>(() => {
@@ -140,13 +123,13 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
   }, [allFeatureRows, groupFilter])
 
   const toggleFeature = useCallback((key: string, enabled: boolean) => {
-    setDraftDisabled((prev) => {
-      const next = new Set(prev)
+    draftForm.setValues((current) => {
+      const next = new Set(current.disabled)
       if (enabled) next.delete(key)
       else next.add(key)
-      return next
+      return { ...current, disabled: [...next] }
     })
-  }, [])
+  }, [draftForm.setValues])
 
   const handleSaveSelected = async () => {
     if (!selectedList || !canEditSelected || saving) return
@@ -161,6 +144,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         description: draftName.trim() || selectedList.name,
         tone: 'ok',
       })
+      draftForm.markSaved()
       await load()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -302,6 +286,8 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
       />
 
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void load()} />}
+
+      <LiveFormNotice form={draftForm} />
 
       {loading ? (
         <TableSkeleton rows={6} columns={3} />

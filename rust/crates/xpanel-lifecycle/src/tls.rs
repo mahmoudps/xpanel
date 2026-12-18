@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
+
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use xpanel_core::validation::is_public_ip;
 
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
@@ -23,10 +25,9 @@ use crate::error::{LifecycleError, Result};
 use crate::trust::{Pin, verify_trusted_dir, verify_trusted_file, write_atomic_file};
 
 pub const ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
-pub const MANAGED_MARKER: &str = "# Managed by xPanel management TLS lifecycle v1.\n";
+pub const MANAGED_MARKER: &str = xpanel_os::web::MANAGEMENT_MANAGED_MARKER;
 pub const DEFAULT_PROGRAM_ROOT: &str = "/opt/xpanel/current";
 
-pub const PATH_GATE: &str = "/var/lib/xpanel/state/extended/server/sec-panel-gate.json";
 pub const PATH_CONFIG: &str = "/etc/xpanel/management-tls.json";
 pub const PATH_ACCESS: &str = "/etc/xpanel/management-access.json";
 pub const PATH_ACCESS_NEXT: &str = "/etc/xpanel/management-access.next.json";
@@ -42,7 +43,7 @@ pub const PATH_CHALLENGE_CONF: &str = "/etc/nginx/conf.d/xpanel-management-chall
 pub const PATH_INGRESS_CONF: &str = "/etc/nginx/conf.d/xpanel-management.conf";
 pub const PATH_INCLUDE_DIR: &str = "/etc/nginx/xpanel-management";
 pub const PATH_INCLUDE_CONF: &str = "/etc/nginx/xpanel-management/ingress-secret.conf";
-pub const PATH_TLS_POLICY_CONF: &str = "/etc/nginx/xpanel-management/tls-policy.conf";
+pub const PATH_TLS_POLICY_CONF: &str = xpanel_os::web::MANAGEMENT_TLS_POLICY_PATH;
 pub const PATH_CERTS: &str = "/etc/xpanel/management-certificates";
 pub const PATH_ACTIVATION: &str = "/var/lib/xpanel-management-tls/activation.json";
 pub const PATH_STATUS: &str = "/var/lib/xpanel-management-tls/status.json";
@@ -195,40 +196,6 @@ fn is_valid_hostname(host: &str) -> bool {
         return false;
     }
     host.split('.').all(is_valid_host_label)
-}
-
-fn is_public_ip(raw: &str) -> bool {
-    if raw.contains('%') {
-        return false;
-    }
-    let Ok(ip) = raw.parse::<IpAddr>() else {
-        return false;
-    };
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            if o[0] == 0
-                || o[0] == 10
-                || o[0] == 127
-                || (o[0] == 169 && o[1] == 254)
-                || (o[0] == 172 && (16..=31).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 168)
-                || (224..=255).contains(&o[0])
-            {
-                return false;
-            }
-            raw == v4.to_string()
-        }
-        IpAddr::V6(v6) => {
-            if v6.is_unspecified() || v6.is_loopback() || v6.to_ipv4_mapped().is_some() {
-                return false;
-            }
-            let seg = v6.segments();
-            !((seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80
-                || (seg[0] & 0xff00) == 0xff00)
-        }
-    }
 }
 
 fn is_valid_acme_email(email: &str) -> bool {
@@ -728,13 +695,15 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
 {proxy}
     }}
     # These paths carry a credential, so no access log may keep them.
-    location ~ ^/(?:share|login/temporary)/ {{
+    location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {{
         auth_request off;
         access_log off;
 {proxy}
     }}
+    # The signed link names a subscriber, so no access log may keep it.
     location = /mail/unsubscribe {{
         auth_request off;
+        access_log off;
 {proxy}
     }}
     location = /nic/update {{
@@ -754,7 +723,7 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
         } else {
             let proxy = proxy_directives(point.backend);
             format!(
-                "    location / {{\n{proxy}\n    }}\n    # These paths carry a credential, so no access log may keep them.\n    location ~ ^/(?:share|login/temporary)/ {{\n        access_log off;\n{proxy}\n    }}"
+                "    location / {{\n{proxy}\n    }}\n    # These paths carry a credential, so no access log may keep them.\n    location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {{\n        access_log off;\n{proxy}\n    }}"
             )
         };
 

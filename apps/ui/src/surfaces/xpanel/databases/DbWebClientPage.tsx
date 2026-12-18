@@ -1,5 +1,5 @@
 import { ExternalLink, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -12,17 +12,19 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { formatNumber } from '../../../lib/formatters.ts'
+import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { fetchDbWebClient, requestDbWebClientSignon } from './api.ts'
 import { useDbI18n } from './i18n.ts'
-import type { DbWebClientId, DbWebClientResponse, WorkspacePageProps } from './types.ts'
+import type { DbWebClientId, WorkspacePageProps } from './types.ts'
 
 interface CheckStep {
   readonly id: string
   readonly labelKey:
     | 'webclient.step.pkgPma'
     | 'webclient.step.pkgPg'
+    | 'webclient.step.public'
     | 'webclient.step.cfg'
     | 'webclient.step.bridge'
     | 'webclient.step.pmaCfg'
@@ -35,6 +37,7 @@ interface CheckStep {
 
 const PMA_STEPS: readonly CheckStep[] = [
   { id: 'pkg', labelKey: 'webclient.step.pkgPma', reasons: ['packages-unread', 'package-missing'] },
+  { id: 'public', labelKey: 'webclient.step.public', reasons: ['local-only'] },
   { id: 'cfg', labelKey: 'webclient.step.cfg', reasons: ['config-missing', 'config-invalid'] },
   { id: 'bridge', labelKey: 'webclient.step.bridge', reasons: ['bridge-missing', 'bridge-modified'] },
   { id: 'pma-cfg', labelKey: 'webclient.step.pmaCfg', reasons: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'] },
@@ -81,33 +84,23 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
   const manageRoute = client === 'phpmyadmin' ? '/databases/mariadb' : '/databases/postgresql'
   const openLabel = client === 'phpmyadmin' ? td('webclient.openPma') : td('webclient.openPgAdmin')
 
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
   const [launching, setLaunching] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [status, setStatus] = useState<DbWebClientResponse | null>(null)
+  const [launchError, setLaunchError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
-  const loadStatus = useCallback(async (isInitial = false) => {
-    if (isInitial) setLoading(true)
-    else setRefreshing(true)
-    setError(null)
-    try {
-      const data = await fetchDbWebClient(client)
-      setStatus(data)
-    } catch (err) {
-      setError({
-        message: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
-        unknownOutcome: err instanceof ApiError ? err.unknownOutcome : false,
-      })
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [client, t])
-
-  useEffect(() => {
-    void loadStatus(true)
-  }, [loadStatus])
+  const { data: status, loading, error: loadError, reload: loadStatus } = useLiveResource(
+    () => fetchDbWebClient(client),
+    { deps: [client] },
+  )
+  const error = useMemo(
+    () =>
+      launchError ?? (loadError
+        ? {
+            message: loadError instanceof ApiError ? loadError.message : t('states.errorDefaultBody'),
+            unknownOutcome: loadError instanceof ApiError ? loadError.unknownOutcome : false,
+          }
+        : null),
+    [launchError, loadError, t],
+  )
 
   const signonState = status?.signon?.state ?? (status?.available ? 'ready' : 'unavailable')
   const signonReason = status?.signon?.reason ?? null
@@ -140,14 +133,14 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
   const handleLaunch = async () => {
     if (!canLaunch) return
     setLaunching(true)
-    setError(null)
+    setLaunchError(null)
     try {
       const ticketRes = await requestDbWebClientSignon(client)
       const action = ticketRes.action ?? ticketRes.data?.action
       const ticket = ticketRes.ticket ?? ticketRes.data?.ticket
       if (!action || !ticket) {
         const msg = t('states.errorDefaultBody')
-        setError({ message: msg, unknownOutcome: false })
+        setLaunchError({ message: msg, unknownOutcome: false })
         pushToast({ title: pageTitle, description: msg, tone: 'bad' })
         return
       }
@@ -155,7 +148,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
       pushToast({ title: pageTitle, description: td('webclient.launched'), tone: 'ok' })
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
-      setError({
+      setLaunchError({
         message: msg,
         unknownOutcome: err instanceof ApiError ? err.unknownOutcome : false,
       })
@@ -184,8 +177,8 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
             id: 'refresh',
             label: t('common.refresh'),
             icon: <RefreshCw className="size-4" />,
-            disabled: refreshing,
-            onSelect: () => { void loadStatus(false) },
+            disabled: loading,
+            onSelect: () => { void loadStatus() },
           },
         ]}
       />
@@ -194,7 +187,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadStatus(true) }}
+          onRetry={() => { void loadStatus() }}
         />
       )}
 
@@ -217,17 +210,17 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
               }
             />
             <CardBody>
-              <dl className="m-0 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <dt className="text-[13px] leading-[20px] text-muted">{td('common.account')}</dt>
-                  <dd className="m-0 mt-1 font-mono text-[14px] leading-[22px] text-text">
+                  <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{accountName}</Bdi>
                   </dd>
                 </div>
 
                 <div>
                   <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.packageStatus')}</dt>
-                  <dd className="m-0 mt-1">
+                  <dd className="mt-1">
                     {(status?.installed ?? (status?.available ? true : null)) === true ? (
                       <StatusBadge tone="ok" label={t('common.yes')} />
                     ) : status?.installed === false ? (
@@ -240,7 +233,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
 
                 <div>
                   <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.includedDbs')}</dt>
-                  <dd className="m-0 mt-1 text-[14px] leading-[22px] font-semibold text-text tabular-nums">
+                  <dd className="mt-1 text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                     {status?.databases === null || status?.databases === undefined
                       ? '—'
                       : formatNumber(status.databases, locale)}
@@ -250,7 +243,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                 {client === 'phppgadmin' && (
                   <div>
                     <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.pgServer')}</dt>
-                    <dd className="m-0 mt-1">
+                    <dd className="mt-1">
                       {status?.postgresql === true ? (
                         <StatusBadge tone="ok" label={td('pg.serverRunning')} />
                       ) : status?.postgresql === false ? (
@@ -264,19 +257,15 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
 
                 <div>
                   <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.sessionDuration')}</dt>
-                  <dd className="m-0 mt-1 text-[14px] leading-[22px] text-text tabular-nums">
-                    {td('webclient.minutes', {
-                      count: formatNumber(Math.round((status?.sessionSeconds ?? 1800) / 60), locale),
-                    })}
+                  <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
+                    {formatDuration(status?.sessionSeconds ?? 1800, locale)}
                   </dd>
                 </div>
 
                 <div>
                   <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.ticketValidity')}</dt>
-                  <dd className="m-0 mt-1 text-[14px] leading-[22px] text-text tabular-nums">
-                    {td('webclient.seconds', {
-                      count: formatNumber(status?.ticketSeconds ?? 60, locale),
-                    })}
+                  <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
+                    {formatDuration(status?.ticketSeconds ?? 60, locale)}
                   </dd>
                 </div>
               </dl>
@@ -295,8 +284,8 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                 <Button
                   variant="secondary"
                   leadingIcon={<RefreshCw className="size-4" />}
-                  disabled={refreshing}
-                  onClick={() => { void loadStatus(false) }}
+                  disabled={loading}
+                  onClick={() => { void loadStatus() }}
                 >
                   {t('common.refresh')}
                 </Button>
@@ -319,7 +308,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
               subtitle={td('webclient.checksNote')}
             />
             <CardBody>
-              <ol className="m-0 list-none p-0 space-y-3">
+              <ol className="list-none p-0 space-y-3">
                 {steps.map((step, index) => {
                   const passed = failedIndex >= 0 && index < failedIndex
                   const failed = failedIndex >= 0 && index === failedIndex

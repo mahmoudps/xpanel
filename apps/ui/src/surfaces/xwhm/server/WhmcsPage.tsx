@@ -1,5 +1,5 @@
 import { Download, KeyRound, RefreshCw, Save, ShoppingBag } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -13,6 +13,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -25,6 +26,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -72,52 +74,52 @@ export default function WhmcsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<WhmcsResponse | null>(null)
-  const [activity, setActivity] = useState<readonly WhmcsActivityRow[]>([])
+  const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [whmcsRes, actRes] = await Promise.all([
+      apiGet<WhmcsResponse>('/api/server/panel/whmcs', { signal }),
+      apiGet<{ entries: readonly WhmcsActivityRow[] }>('/api/server/panel/whmcs/activity', { signal }).catch(() => ({ entries: [] })),
+    ])
+    return { whmcs: whmcsRes, activity: actRes.entries }
+  })
+  const data = loaded?.whmcs ?? null
+  const activity = loaded?.activity ?? []
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [enabled, setEnabled] = useState(false)
-  const [whmcsUrl, setWhmcsUrl] = useState('')
-  const [allowedIpsText, setAllowedIpsText] = useState('')
-  const [ssoTarget, setSsoTarget] = useState<'xpanel' | 'xwhm' | 'xmail'>('xpanel')
-  const [autoCreate, setAutoCreate] = useState(true)
-  const [planMapText, setPlanMapText] = useState('{}')
+  const savedSettings = useMemo(
+    () =>
+      data
+        ? {
+            enabled: data.settings.enabled,
+            whmcsUrl: data.settings.whmcsUrl,
+            allowedIpsText: data.settings.allowedAddresses.join('\n'),
+            ssoTarget: data.settings.ssoTarget,
+            autoCreate: data.settings.autoCreate,
+            planMapText: JSON.stringify(data.settings.planMap, null, 2),
+            revision: data.revision,
+          }
+        : null,
+    [data],
+  )
+  const settingsForm = useLiveForm(savedSettings, {
+    enabled: false,
+    whmcsUrl: '',
+    allowedIpsText: '',
+    ssoTarget: 'xpanel' as 'xpanel' | 'xwhm' | 'xmail',
+    autoCreate: true,
+    planMapText: '{}',
+    revision: '',
+  })
+  const { enabled, whmcsUrl, allowedIpsText, ssoTarget, autoCreate, planMapText } = settingsForm.values
+  const setEnabled = (value: boolean) => settingsForm.set('enabled', value)
+  const setWhmcsUrl = (value: string) => settingsForm.set('whmcsUrl', value)
+  const setAllowedIpsText = (value: string) => settingsForm.set('allowedIpsText', value)
+  const setSsoTarget = (value: 'xpanel' | 'xwhm' | 'xmail') => settingsForm.set('ssoTarget', value)
+  const setAutoCreate = (value: boolean) => settingsForm.set('autoCreate', value)
+  const setPlanMapText = (value: string) => settingsForm.set('planMapText', value)
 
   const [saving, setSaving] = useState(false)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
   const [revealedToken, setRevealedToken] = useState<string | null>(null)
-
-  const applyWhmcs = useCallback((res: WhmcsResponse) => {
-    setData(res)
-    setEnabled(res.settings.enabled)
-    setWhmcsUrl(res.settings.whmcsUrl)
-    setAllowedIpsText(res.settings.allowedAddresses.join('\n'))
-    setSsoTarget(res.settings.ssoTarget)
-    setAutoCreate(res.settings.autoCreate)
-    setPlanMapText(JSON.stringify(res.settings.planMap, null, 2))
-  }, [])
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [whmcsRes, actRes] = await Promise.all([
-        apiGet<WhmcsResponse>('/api/server/panel/whmcs'),
-        apiGet<{ entries: readonly WhmcsActivityRow[] }>('/api/server/panel/whmcs/activity').catch(() => ({ entries: [] })),
-      ])
-      applyWhmcs(whmcsRes)
-      setActivity(actRes.entries)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyWhmcs, locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleSave = async () => {
     if (!data) return
@@ -136,16 +138,17 @@ export default function WhmcsPage(props: WorkspacePageProps) {
 
     setSaving(true)
     try {
-      const res = await apiPut<WhmcsResponse>('/api/server/panel/whmcs', {
+      await apiPut<WhmcsResponse>('/api/server/panel/whmcs', {
         enabled,
         whmcsUrl: whmcsUrl.trim(),
         allowedAddresses: parseCommaOrLineList(allowedIpsText),
         ssoTarget,
         autoCreate,
         planMap: parsedPlanMap,
-        expectedRevision: data.revision,
+        expectedRevision: settingsForm.values.revision,
       })
-      applyWhmcs(res)
+      settingsForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'WHMCS provisioning settings saved', 'تم حفظ إعدادات ربط WHMCS'),
@@ -167,7 +170,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     const res = await apiPost<WhmcsResponse>('/api/server/panel/whmcs/token', {
       expectedRevision: data.revision,
     })
-    applyWhmcs(res)
+    await loadAll()
     if (res.secret) {
       setRevealedToken(res.secret)
     }
@@ -300,6 +303,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         actions={<ShoppingBag className="size-4 text-text-2" />}
                       />
                       <CardBody className="ds-form">
+                        <LiveFormNotice form={settingsForm} />
                         <Switch
                           checked={enabled}
                           onCheckedChange={setEnabled}

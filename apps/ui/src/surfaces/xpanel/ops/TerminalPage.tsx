@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
-import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useToast } from '../../../components/Toast.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -118,9 +119,15 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
   const { locale } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
 
-  const [info, setInfo] = useState<TerminalWorkspaceResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data: info, loading, error: workspaceError, reload: loadWorkspace } = useLiveResource((signal) =>
+    apiGet<TerminalWorkspaceResponse>('/api/account/terminal', { signal }),
+  )
+  const handedOff = workspaceError instanceof ApiError && workspaceError.reason === 'impersonated_session'
+  const loadError = handedOff
+    ? { message: tr(locale, 'The terminal opens only when the account owner signs in. A session opened from xWHM cannot use it.', 'تفتح الطرفية فقط عند دخول صاحب الحساب بنفسه، ولا يمكن استخدامها من جلسة مفتوحة من xWHM.') }
+    : workspaceError
+      ? formatApiError(workspaceError, tr(locale, 'Could not load terminal workspace', 'تعذر تحميل مساحة الطرفية'))
+      : null
 
   const [phase, setPhase] = useState<SessionPhase>('idle')
   const [sessionMeta, setSessionMeta] = useState<{
@@ -161,29 +168,13 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
     }
   }, [])
 
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<TerminalWorkspaceResponse>('/api/account/terminal')
-      if (!mountedRef.current) return
-      setInfo(data)
-    } catch (err) {
-      if (!mountedRef.current) return
-      setLoadError(formatApiError(err, tr(locale, 'Could not load terminal workspace', 'تعذر تحميل مساحة الطرفية')))
-    } finally {
-      if (mountedRef.current) setLoading(false)
-    }
-  }, [locale])
-
   useEffect(() => {
     mountedRef.current = true
-    void loadWorkspace()
     return () => {
       mountedRef.current = false
       cleanupTransport(true)
     }
-  }, [loadWorkspace, cleanupTransport])
+  }, [cleanupTransport])
 
   const startSession = useCallback(async () => {
     if (phase === 'connecting') return
@@ -424,7 +415,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
       capability={capability}
       loading={loading}
       error={loadError}
-      onRetry={() => void loadWorkspace()}
+      onRetry={handedOff ? undefined : () => void loadWorkspace()}
       primaryAction={
         phase === 'connected'
           ? {

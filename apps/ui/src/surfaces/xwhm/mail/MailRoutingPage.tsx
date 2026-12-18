@@ -1,5 +1,5 @@
 import { Check, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Button,
   DataTable,
@@ -16,6 +16,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveResource } from '../../../lib/live-resource.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
   bi,
@@ -65,47 +66,32 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [observed, setObserved] = useState<ObservedRoutingResponse | null>(null);
-  const [policyRes, setPolicyRes] = useState<MailxSectionResponse<RoutingPolicy> | null>(null);
-  const [policyReadOnly, setPolicyReadOnly] = useState(false);
+  const routing = useLiveResource(async (signal) => {
+    const obs = await apiGet<ObservedRoutingResponse>('/api/server/mail-server/routing', { signal });
+    try {
+      const pol = await apiGet<MailxSectionResponse<RoutingPolicy>>('/api/server/mailx/routing', { signal });
+      return { observed: obs, policyRes: pol, policyReadOnly: false };
+    } catch (polErr) {
+      const parsed = extractErrorMessage(polErr, locale);
+      if (parsed.code === '403' || parsed.message.toLowerCase().includes('forbidden')) {
+        return { observed: obs, policyRes: null, policyReadOnly: true };
+      }
+      throw polErr;
+    }
+  });
+  const { loading, reload: loadData } = routing;
+  const error = routing.error ? extractErrorMessage(routing.error, locale).message : null;
+  const observed = routing.data?.observed ?? null;
+  const policyRes = routing.data?.policyRes ?? null;
+  const policyReadOnly = routing.data?.policyReadOnly ?? false;
 
   const [editRow, setEditRow] = useState<MergedRoutingRow | null>(null);
   const [modeDraft, setModeDraft] = useState<RoutingMode>('local');
   const [autoDraft, setAutoDraft] = useState(false);
+  // The policy revision the edit dialog opened on: a concurrent change is refused, not overwritten.
+  const [editRevision, setEditRevision] = useState('');
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const obs = await apiGet<ObservedRoutingResponse>('/api/server/mail-server/routing');
-      setObserved(obs);
-      try {
-        const pol = await apiGet<MailxSectionResponse<RoutingPolicy>>('/api/server/mailx/routing');
-        setPolicyRes(pol);
-        setPolicyReadOnly(false);
-      } catch (polErr) {
-        const parsed = extractErrorMessage(polErr, locale);
-        if (parsed.code === '403' || parsed.message.toLowerCase().includes('forbidden')) {
-          setPolicyReadOnly(true);
-          setPolicyRes(null);
-        } else {
-          throw polErr;
-        }
-      }
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
 
   const policyMap = new Map<string, PolicyRoutingEntry>();
   for (const item of policyRes?.policy.domains ?? []) {
@@ -123,6 +109,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
 
   const handleOpenEdit = (row: MergedRoutingRow) => {
     setEditRow(row);
+    setEditRevision(policyRes?.revision ?? '');
     setModeDraft(row.policyMode);
     setAutoDraft(row.autoDetect);
   };
@@ -140,11 +127,10 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
       const updated = await apiPut<MailxSectionResponse<RoutingPolicy>>(
         '/api/server/mailx/routing',
         {
-          expectedRevision: policyRes.revision,
+          expectedRevision: editRevision,
           policy: { domains: nextDomains },
         },
       );
-      setPolicyRes(updated);
       setEditRow(null);
       pushToast(describeMailxApplication(updated.application, locale));
       void loadData();
@@ -193,9 +179,9 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
       header: bi(locale, 'Domain', 'النطاق'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="ds-stack-xs">
+        <div className="space-y-2">
           <Bdi>{r.domain}</Bdi>
-          <span className="ds-text-muted ds-text-xs">{r.account}</span>
+          <span className="text-muted text-[12px]">{r.account}</span>
         </div>
       ),
     },
@@ -204,7 +190,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
       header: bi(locale, 'Routing mode', 'وضع التوجيه'),
       sortValue: (r) => r.policyMode,
       cell: (r) => (
-        <div className="ds-cluster-xs">
+        <div className="flex flex-wrap items-center gap-2">
           {modeBadge(r.policyMode)}
           {r.autoDetect ? <StatusBadge tone="neutral" label={bi(locale, 'Auto', 'تلقائي')} /> : null}
         </div>
@@ -217,9 +203,9 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         r.mx.length === 0 ? (
           <StatusBadge tone="warn" label={r.state} />
         ) : (
-          <div className="ds-stack-xs">
+          <div className="space-y-2">
             {r.mx.slice(0, 2).map((m, idx) => (
-              <span key={`${m.host}-${idx}`} className="ds-text-xs">
+              <span key={`${m.host}-${idx}`} className="text-[12px]">
                 <Bdi>{`${m.priority} ${m.host}`}</Bdi>
               </span>
             ))}
@@ -236,7 +222,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
             {bi(locale, 'Configure', 'ضبط')}
           </Button>
         ) : (
-          <span className="ds-text-muted ds-text-xs">{bi(locale, 'Root only', 'للمشرف فقط')}</span>
+          <span className="text-muted text-[12px]">{bi(locale, 'Root only', 'للمشرف فقط')}</span>
         ),
     },
   ];
@@ -245,7 +231,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -326,7 +312,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         title={editRow ? editRow.domain : ''}
         description={bi(locale, 'Configure Postfix transport routing for this domain', 'ضبط توجيه النقل في Postfix لهذا النطاق')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setEditRow(null)}>
               {t('common.cancel')}
             </Button>
@@ -336,7 +322,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
           </div>
         }
       >
-        <div className="ds-stack-md">
+        <div className="space-y-4">
           <Field label={bi(locale, 'Mail exchanger mode', 'وضع خادم البريد')}>
             {({ id, describedBy }) => (
               <Select

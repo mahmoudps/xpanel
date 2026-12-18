@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -57,11 +58,12 @@ export function useOpsPageMeta(surface: Surface, section: RouteSectionDef, page:
   return { locale, t, pageTitle, sectionTitle, breadcrumbs }
 }
 
-export function formatApiError(err: unknown, fallback: string): { message: string; unknownOutcome: boolean } {
+export function formatApiError(err: unknown, fallback: string): { message: string; unknownOutcome: boolean; hostGated?: boolean } {
   if (err instanceof ApiError) {
     return {
       message: toAsciiDigits(err.message || fallback),
       unknownOutcome: err.unknownOutcome,
+      hostGated: err.hostGated,
     }
   }
   if (err instanceof Error && err.message) {
@@ -70,31 +72,24 @@ export function formatApiError(err: unknown, fallback: string): { message: strin
   return { message: toAsciiDigits(fallback), unknownOutcome: false }
 }
 
+const NO_DOMAINS: readonly OwnedDomainItem[] = []
+
 export function useOwnedDomains() {
-  const [domains, setDomains] = useState<readonly OwnedDomainItem[]>([])
-  const [revision, setRevision] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  const reload = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<DomainsWorkspaceResponse>('/api/domains')
-      setDomains(Array.isArray(res.domains) ? res.domains : [])
-      setRevision(typeof res.revision === 'string' ? res.revision : null)
-    } catch (err) {
-      setError(formatApiError(err, 'Could not load domains').message)
-    } finally {
-      setLoading(false)
+  const { data, loading, error, reload } = useLiveResource(async (signal) => {
+    const res = await apiGet<DomainsWorkspaceResponse>('/api/domains', { signal })
+    return {
+      domains: Array.isArray(res.domains) ? res.domains : NO_DOMAINS,
+      revision: typeof res.revision === 'string' ? res.revision : null,
     }
-  }, [])
+  })
 
-  useEffect(() => {
-    void reload()
-  }, [reload])
-
-  return { domains, revision, loading, error, reload }
+  return {
+    domains: data?.domains ?? NO_DOMAINS,
+    revision: data?.revision ?? null,
+    loading,
+    error: error ? formatApiError(error, 'Could not load domains').message : null,
+    reload,
+  }
 }
 
 export interface OpsPageShellProps {
@@ -112,7 +107,7 @@ export interface OpsPageShellProps {
   readonly secondaryActions?: readonly ActionMenuItem[]
   readonly loading?: boolean
   readonly skeletonMode?: 'table' | 'dashboard'
-  readonly error?: { readonly message: string; readonly unknownOutcome?: boolean } | null
+  readonly error?: { readonly message: string; readonly unknownOutcome?: boolean; readonly hostGated?: boolean } | null
   readonly onRetry?: () => void
   readonly children: ReactNode
 }
@@ -132,19 +127,22 @@ export function OpsPageShell({
   children,
 }: OpsPageShellProps) {
   const { pageTitle, breadcrumbs } = useOpsPageMeta(surface, section, page)
-  const resolvedState = capability ?? page.disposition ?? 'verified'
+  // A host-gated read is a state, not a failure: it names what is missing beside the status pill
+  // instead of a banner above the data (docs/STANDARDS.md, no static notice walls).
+  const hostGated = error?.hostGated ? error : null
+  const resolvedState = hostGated ? 'host-gated' : (capability ?? page.disposition ?? 'verified')
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={statusPill ?? <LiveReadState state={resolvedState} />}
+        statusPill={statusPill ?? <LiveReadState state={resolvedState} detail={hostGated?.message} />}
         primaryAction={primaryAction}
         secondaryActions={secondaryActions}
       />
 
-      {error && (
+      {error && !hostGated && (
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}

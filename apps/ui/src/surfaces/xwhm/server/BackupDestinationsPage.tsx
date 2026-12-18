@@ -1,5 +1,5 @@
 import { KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -23,6 +23,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -32,8 +33,9 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import type { LocaleCode } from '../../../lib/types.ts'
 
-type DestinationKind = 's3' | 'sftp' | 'rsync' | 'backblaze' | 'ftp' | 'local'
+type DestinationKind = 's3' | 'backblaze' | 'sftp' | 'rsync' | 'ftp' | 'local'
 
 interface CredentialProfile {
   readonly ref: string
@@ -85,7 +87,28 @@ interface RetentionPreviewResponse {
   readonly rows: readonly RetentionRow[]
 }
 
-const DEST_KINDS: readonly DestinationKind[] = ['s3', 'sftp', 'rsync', 'backblaze', 'ftp', 'local']
+const DEST_KINDS: readonly DestinationKind[] = ['s3', 'backblaze', 'sftp', 'rsync', 'ftp', 'local']
+
+/** The built-in profile of a local destination (a separate disk of this server). */
+const LOCAL_DISK_REF = 'local-disk'
+
+/** The endpoint a new destination of each kind starts from; a local disk has none. */
+const DEFAULT_ENDPOINT: Record<DestinationKind, string> = {
+  s3: 'https://s3.us-east-1.amazonaws.com',
+  backblaze: 'https://s3.us-west-004.backblazeb2.com',
+  sftp: 'sftp://backup.example.com:22',
+  rsync: 'ssh://backup.example.com:22',
+  ftp: 'ftps://ftp.example.com:990',
+  local: '',
+}
+
+function kindLabel(kind: DestinationKind, locale: LocaleCode): string {
+  if (kind === 'local') return bi(locale, 'Local disk', 'قرص محلي')
+  if (kind === 'backblaze') return 'Backblaze B2'
+  if (kind === 'rsync') return 'rsync (SSH)'
+  if (kind === 'ftp') return 'FTP (TLS)'
+  return kind.toUpperCase()
+}
 
 function stateTone(state: BackupDestinationRow['state']): 'ok' | 'warn' | 'info' | 'neutral' {
   if (state === 'active') return 'ok'
@@ -98,10 +121,20 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<DestinationLifecycleResponse | null>(null)
-  const [credentials, setCredentials] = useState<readonly CredentialProfile[]>([])
+  const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const lifecycle = await apiGet<DestinationLifecycleResponse>('/api/backups/workspace/destination-lifecycle', { signal })
+    let credentials: readonly CredentialProfile[]
+    try {
+      const creds = await apiGet<{ profiles: readonly CredentialProfile[] }>('/api/backups/workspace/credentials', { signal })
+      credentials = creds.profiles
+    } catch {
+      credentials = lifecycle.capabilities.profiles
+    }
+    return { lifecycle, credentials }
+  })
+  const data = loaded?.lifecycle ?? null
+  const credentials = loaded?.credentials ?? []
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editing, setEditing] = useState<BackupDestinationRow | null>(null)
@@ -115,41 +148,24 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const [retentionDays, setRetentionDays] = useState('30')
   const [credentialRef, setCredentialRef] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  // The revision the drawer's fields were read at: a concurrent change makes the save fail (409).
+  const [drawerRevision, setDrawerRevision] = useState('')
 
   const [keyDialogOpen, setKeyDialogOpen] = useState(false)
   const [keyRef, setKeyRef] = useState('')
   const [keyLabel, setKeyLabel] = useState('')
   const [createdKey, setCreatedKey] = useState<CredentialProfile | null>(null)
+  const [ftpRef, setFtpRef] = useState('')
+  const [ftpLabel, setFtpLabel] = useState('')
+  const [ftpPassword, setFtpPassword] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<BackupDestinationRow | null>(null)
   const [retentionDialog, setRetentionDialog] = useState<{
     dest: BackupDestinationRow
     preview: RetentionPreviewResponse | null
     space: { freeBytes: number; totalBytes: number } | null
+    revision: string
   } | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const lifecycle = await apiGet<DestinationLifecycleResponse>('/api/backups/workspace/destination-lifecycle')
-      setData(lifecycle)
-      try {
-        const creds = await apiGet<{ profiles: readonly CredentialProfile[] }>('/api/backups/workspace/credentials')
-        setCredentials(creds.profiles)
-      } catch {
-        setCredentials(lifecycle.capabilities.profiles)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const openCreate = () => {
     setEditing(null)
@@ -162,6 +178,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     setUsername('')
     setRetentionDays('30')
     setCredentialRef('')
+    setDrawerRevision(data?.revision ?? '')
     setDrawerOpen(true)
   }
 
@@ -176,6 +193,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     setUsername(row.username ?? '')
     setRetentionDays(String(row.retentionDays))
     setCredentialRef(row.credentialRef ?? '')
+    setDrawerRevision(data?.revision ?? '')
     setDrawerOpen(true)
   }
 
@@ -184,7 +202,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     setSubmitting(true)
     try {
       const payload = {
-        expectedRevision: data.revision,
+        expectedRevision: drawerRevision,
         name: name.trim(),
         kind,
         endpoint: endpoint.trim(),
@@ -236,12 +254,13 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   }
 
   const openRetention = async (row: BackupDestinationRow) => {
+    const revision = data?.revision ?? ''
     try {
       const [preview, spaceReply] = await Promise.all([
         apiGet<RetentionPreviewResponse>(`/api/backups/workspace/destinations/${row.id}/retention`),
         apiGet<{ space: { freeBytes: number; totalBytes: number } | null }>(`/api/backups/workspace/destinations/${row.id}/space`).catch(() => ({ space: null })),
       ])
-      setRetentionDialog({ dest: row, preview, space: spaceReply.space })
+      setRetentionDialog({ dest: row, preview, space: spaceReply.space, revision })
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: row.name, description: info.message, tone: 'bad' })
@@ -253,7 +272,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     const res = await apiPost<{ deleted: readonly string[]; outcome: string }>(
       `/api/backups/workspace/destinations/${retentionDialog.dest.id}/retention`,
       {
-        expectedRevision: data.revision,
+        expectedRevision: retentionDialog.revision,
         expectedPlanDigest: retentionDialog.preview.planDigest,
       },
     )
@@ -266,7 +285,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     await loadAll()
   }
 
-  const handleCreateSftpKey = async () => {
+  const handleCreateSshKey = async () => {
     setSubmitting(true)
     try {
       const res = await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
@@ -276,7 +295,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       setCreatedKey(res.profile)
       setKeyRef('')
       setKeyLabel('')
-      pushToast({ title: bi(locale, 'SFTP credential created', 'تم إنشاء بيانات اعتماد SFTP'), tone: 'ok' })
+      pushToast({ title: bi(locale, 'SSH key created', 'تم إنشاء مفتاح SSH'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -285,6 +304,30 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       setSubmitting(false)
     }
   }
+
+  const handleCreateFtpLogin = async () => {
+    setSubmitting(true)
+    try {
+      await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
+        ref: ftpRef.trim(),
+        label: ftpLabel.trim(),
+        kind: 'ftp',
+        password: ftpPassword,
+      })
+      setFtpRef('')
+      setFtpLabel('')
+      setFtpPassword('')
+      pushToast({ title: bi(locale, 'FTP login saved', 'تم حفظ بيانات دخول FTP'), tone: 'ok' })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const kindProfiles = credentials.filter(p => p.kinds.includes(kind))
 
   const columns = useMemo<DataTableColumn<BackupDestinationRow>[]>(() => [
     {
@@ -304,7 +347,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     {
       id: 'kind',
       header: bi(locale, 'Protocol', 'البروتوكول'),
-      cell: row => <StatusBadge tone="info" label={row.kind.toUpperCase()} />,
+      cell: row => <StatusBadge tone="info" label={kindLabel(row.kind, locale)} />,
       sortValue: row => row.kind,
       mobileRole: 'secondary',
     },
@@ -384,8 +427,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         }}
         secondaryActions={[
           {
-            id: 'sftp-key',
-            label: bi(locale, 'SFTP credentials', 'بيانات اعتماد SFTP'),
+            id: 'credential-profiles',
+            label: bi(locale, 'Credential profiles', 'ملفات الاعتماد'),
             icon: <KeyRound className="size-4" />,
             onSelect: () => setKeyDialogOpen(true),
           },
@@ -416,7 +459,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             || row.endpoint.toLowerCase().includes(q)
           }
           emptyTitle={bi(locale, 'No backup destinations', 'لا توجد وجهات نسخ احتياطي')}
-          emptyDescription={bi(locale, 'Add an S3, SFTP, rsync, Backblaze, FTP, or local destination.', 'أضف وجهة S3 أو SFTP أو rsync أو Backblaze أو FTP أو محلية.')}
+          emptyDescription={t('backupDestinations.emptyDescription')}
           emptyAction={
             <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={openCreate}>
               {bi(locale, 'Add destination', 'إضافة وجهة')}
@@ -453,21 +496,38 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                 onValueChange={(val) => {
                   const next = val as DestinationKind
                   setKind(next)
-                  if (next === 'local') setEndpoint('/var/backups/xpanel')
-                  else if (next === 'sftp') setEndpoint('sftp://backup.example.com:22')
-                  else if (next === 's3') setEndpoint('https://s3.us-east-1.amazonaws.com')
+                  setEndpoint(DEFAULT_ENDPOINT[next])
+                  if (next === 'local') {
+                    setPathPrefix('/mnt/backup')
+                    setUsername('')
+                  }
+                  setCredentialRef(next === 'local' ? LOCAL_DISK_REF : '')
                 }}
-                options={DEST_KINDS.map(k => ({ value: k, label: k.toUpperCase() }))}
+                options={DEST_KINDS.map(k => ({ value: k, label: kindLabel(k, locale) }))}
               />
             )}
           </Field>
 
-          <Field label={bi(locale, 'Endpoint or local path', 'نقطة النهاية أو المسار المحلي')} required>
-            {({ id }) => <Input id={id} technicalLtr value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />}
-          </Field>
+          {kind !== 'local' && (
+            <Field
+              label={t('backupDestinations.endpointLabel')}
+              hint={kind === 'ftp'
+                ? bi(locale, 'ftps:// uses implicit TLS; ftp:// must offer explicit TLS. Plain FTP is refused.', 'يستخدم ftps:// TLS الضمني، ويجب أن يدعم ftp:// TLS الصريح. يُرفض FTP غير المشفّر.')
+                : undefined}
+              required
+            >
+              {({ id, describedBy }) => <Input id={id} technicalLtr value={endpoint} aria-describedby={describedBy} onChange={(e) => setEndpoint(e.target.value)} />}
+            </Field>
+          )}
 
-          <Field label={bi(locale, 'Path prefix', 'بادئة المسار')} required>
-            {({ id }) => <Input id={id} technicalLtr value={pathPrefix} onChange={(e) => setPathPrefix(e.target.value)} />}
+          <Field
+            label={kind === 'local' ? bi(locale, 'Folder on a separate disk', 'مجلد على قرص منفصل') : bi(locale, 'Path prefix', 'بادئة المسار')}
+            hint={kind === 'local'
+              ? bi(locale, 'An existing absolute folder owned by root, writable by root only, on another disk than the local archives.', 'مجلد موجود بمسار مطلق يملكه root ولا يكتب فيه غيره، على قرص غير قرص الأرشيفات المحلية.')
+              : undefined}
+            required
+          >
+            {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
           </Field>
 
           {(kind === 's3' || kind === 'backblaze') && (
@@ -481,8 +541,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </div>
           )}
 
-          {kind !== 'local' && (
-            <Field label={bi(locale, 'Username', 'اسم المستخدم')}>
+          {kind !== 'local' && kind !== 's3' && kind !== 'backblaze' && (
+            <Field label={bi(locale, 'Username', 'اسم المستخدم')} required>
               {({ id }) => <Input id={id} technicalLtr value={username} onChange={(e) => setUsername(e.target.value)} />}
             </Field>
           )}
@@ -493,14 +553,22 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                 <Input id={id} type="number" min={1} max={3650} technicalLtr value={retentionDays} onChange={(e) => setRetentionDays(e.target.value)} />
               )}
             </Field>
-            <Field label={bi(locale, 'Credential reference', 'مرجع الاعتماد')}>
-              {({ id }) => (
-                <Input
+            <Field
+              label={bi(locale, 'Credential profile', 'ملف الاعتماد')}
+              hint={kindProfiles.length === 0
+                ? bi(locale, 'No profile fits this kind yet; add one under Credential profiles.', 'لا يوجد ملف اعتماد لهذا النوع بعد؛ أضفه من ملفات الاعتماد.')
+                : undefined}
+              required
+            >
+              {({ id, describedBy }) => (
+                <Select
                   id={id}
-                  technicalLtr
                   value={credentialRef}
-                  onChange={(e) => setCredentialRef(e.target.value)}
-                  placeholder={credentials[0]?.ref ?? 'cred-ref'}
+                  onValueChange={setCredentialRef}
+                  ariaDescribedBy={describedBy}
+                  disabled={kind === 'local'}
+                  placeholder={bi(locale, 'Choose a profile', 'اختر ملف اعتماد')}
+                  options={kindProfiles.map(p => ({ value: p.ref, label: `${p.label} (${p.ref})` }))}
                 />
               )}
             </Field>
@@ -511,30 +579,55 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       <Dialog
         open={keyDialogOpen}
         onOpenChange={setKeyDialogOpen}
-        title={bi(locale, 'Backup SFTP credential profiles', 'ملفات اعتماد SFTP للنسخ الاحتياطي')}
-        description={bi(locale, 'Private keys remain confined to the host agent; copy the Ed25519 public key to the remote target.', 'تبقى المفاتيح الخاصة على الخادم؛ انسخ المفتاح العام Ed25519 إلى الوجهة البعيدة.')}
+        title={bi(locale, 'Backup credential profiles', 'ملفات اعتماد النسخ الاحتياطي')}
+        description={bi(locale, 'Secrets stay on this server and are never shown again. An SSH key serves SFTP and rsync: copy its Ed25519 public key to the remote server.', 'تبقى الأسرار على هذا الخادم ولا تُعرض مرة أخرى. يخدم مفتاح SSH كلًا من SFTP وrsync: انسخ مفتاحه العام Ed25519 إلى الخادم البعيد.')}
       >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label={bi(locale, 'Profile reference', 'معرّف الملف')}>
-              {({ id }) => <Input id={id} technicalLtr value={keyRef} onChange={(e) => setKeyRef(e.target.value)} placeholder="sftp-primary" />}
-            </Field>
-            <Field label={bi(locale, 'Label', 'التسمية')}>
-              {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Primary offsite" />}
-            </Field>
-          </div>
-          <Button variant="primary" loading={submitting} disabled={!keyRef.trim() || !keyLabel.trim()} onClick={() => void handleCreateSftpKey()}>
-            {bi(locale, 'Generate SFTP keypair', 'إنشاء زوج مفاتيح SFTP')}
-          </Button>
-
-          {createdKey?.publicKey && (
-            <div className="rounded-control bg-subtle border border-line p-3 space-y-1">
-              <p className="m-0 text-[12px] font-semibold text-text">{createdKey.label}</p>
-              <code dir="ltr" className="block text-[12px] font-mono break-all text-text-2">
-                {createdKey.publicKey}
-              </code>
+        <div className="space-y-6">
+          <section className="space-y-4" aria-labelledby="backup-ssh-key-heading">
+            <h3 id="backup-ssh-key-heading" className="text-[14px] font-semibold text-text">
+              {bi(locale, 'SSH key (SFTP and rsync)', 'مفتاح SSH (SFTP وrsync)')}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label={bi(locale, 'Profile reference', 'معرّف الملف')}>
+                {({ id }) => <Input id={id} technicalLtr value={keyRef} onChange={(e) => setKeyRef(e.target.value)} placeholder="sftp-primary" />}
+              </Field>
+              <Field label={bi(locale, 'Label', 'التسمية')}>
+                {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Primary offsite" />}
+              </Field>
             </div>
-          )}
+            <Button variant="primary" loading={submitting} disabled={!keyRef.trim() || !keyLabel.trim()} onClick={() => void handleCreateSshKey()}>
+              {bi(locale, 'Generate SSH key pair', 'إنشاء زوج مفاتيح SSH')}
+            </Button>
+
+            {createdKey?.publicKey && (
+              <div className="rounded-control bg-subtle border border-line p-3 space-y-1">
+                <p className="text-[12px] font-semibold text-text">{createdKey.label}</p>
+                <code dir="ltr" className="block text-[12px] font-mono break-all text-text-2">
+                  {createdKey.publicKey}
+                </code>
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-4" aria-labelledby="backup-ftp-login-heading">
+            <h3 id="backup-ftp-login-heading" className="text-[14px] font-semibold text-text">
+              {bi(locale, 'FTP login (over TLS only)', 'بيانات دخول FTP (عبر TLS فقط)')}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <Field label={bi(locale, 'Profile reference', 'معرّف الملف')}>
+                {({ id }) => <Input id={id} technicalLtr value={ftpRef} onChange={(e) => setFtpRef(e.target.value)} placeholder="ftp-offsite" />}
+              </Field>
+              <Field label={bi(locale, 'Label', 'التسمية')}>
+                {({ id }) => <Input id={id} value={ftpLabel} onChange={(e) => setFtpLabel(e.target.value)} placeholder="Offsite FTP" />}
+              </Field>
+              <Field label={bi(locale, 'Password', 'كلمة المرور')}>
+                {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={ftpPassword} onChange={(e) => setFtpPassword(e.target.value)} />}
+              </Field>
+            </div>
+            <Button variant="primary" loading={submitting} disabled={!ftpRef.trim() || !ftpLabel.trim() || !ftpPassword} onClick={() => void handleCreateFtpLogin()}>
+              {bi(locale, 'Save FTP login', 'حفظ بيانات دخول FTP')}
+            </Button>
+          </section>
 
           {credentials.length > 0 && (
             <Card flush>
@@ -584,13 +677,13 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
               <div className="rounded-control bg-subtle border border-line p-3 flex items-center justify-between gap-2 text-[13px]">
                 <span className="text-text-2">{bi(locale, 'Remote free space', 'المساحة الحرة البعيدة')}</span>
                 <span className="font-semibold tabular-nums">
-                  {formatBytes(retentionDialog.space.freeBytes, locale)} / {formatBytes(retentionDialog.space.totalBytes, locale)}
+                  <Bdi>{`${formatBytes(retentionDialog.space.freeBytes, locale)} / ${formatBytes(retentionDialog.space.totalBytes, locale)}`}</Bdi>
                 </span>
               </div>
             )}
             <div className="max-h-72 overflow-y-auto space-y-2">
               {(retentionDialog.preview?.rows ?? []).length === 0 ? (
-                <p className="m-0 text-[13px] text-muted">{bi(locale, 'No remote archives listed.', 'لا توجد أرشيفات بعيدة.')}</p>
+                <p className="text-[13px] text-muted">{bi(locale, 'No remote archives listed.', 'لا توجد أرشيفات بعيدة.')}</p>
               ) : (
                 retentionDialog.preview?.rows.map(item => (
                   <div key={item.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-3">

@@ -1,10 +1,13 @@
 import * as RadixSelect from '@radix-ui/react-select'
 import { Check, ChevronDown } from 'lucide-react'
 import { useI18n } from '../lib/i18n.tsx'
+import { Bdi } from './Bdi.tsx'
 
 export interface SelectOption {
   readonly value: string
   readonly label: string
+  /** Isolates a technical label (domain, path, IP) left-to-right. */
+  readonly technical?: boolean
   readonly disabled?: boolean
 }
 
@@ -89,7 +92,7 @@ export function Select({
                   disabled={opt.disabled}
                   className="relative flex items-center justify-between gap-2 rounded-control px-3 py-2 text-[14px] leading-[22px] text-text cursor-pointer select-none outline-none data-[highlighted]:bg-subtle data-[state=checked]:font-semibold data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed"
                 >
-                  <RadixSelect.ItemText>{opt.label}</RadixSelect.ItemText>
+                  <RadixSelect.ItemText>{opt.technical ? <Bdi>{opt.label}</Bdi> : opt.label}</RadixSelect.ItemText>
                   <RadixSelect.ItemIndicator className="text-accent shrink-0">
                     <Check className="size-4" aria-hidden="true" />
                   </RadixSelect.ItemIndicator>

@@ -1,5 +1,5 @@
 import { CheckCircle2, Eye, Inbox, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -13,6 +13,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   EmailPageShell,
   getErrorDetail,
@@ -70,63 +71,46 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [mailboxes, setMailboxes] = useState<string[]>([])
-  const [selectedMailbox, setSelectedMailbox] = useState<string>('')
+  const [mailboxChoice, setMailboxChoice] = useState<string>('')
   const [beforeUid, setBeforeUid] = useState<number | null>(null)
-  const [quarantineState, setQuarantineState] = useState<'available' | 'unavailable'>('unavailable')
-  const [unavailableReason, setUnavailableReason] = useState<string>('')
-  const [revision, setRevision] = useState<string>('')
-  const [messages, setMessages] = useState<QuarantineMessage[]>([])
-  const [nextBeforeUid, setNextBeforeUid] = useState<number | null>(null)
   const [inspectMsg, setInspectMsg] = useState<QuarantineMessage | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<QuarantineMessage | null>(null)
   const [actionBusyUid, setActionBusyUid] = useState<number | null>(null)
 
-  const loadQuarantine = useCallback(async (mb?: string, cursor?: number | null) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const params = new URLSearchParams()
-      if (mb) params.set('mailbox', mb)
-      if (cursor) params.set('beforeUid', String(cursor))
-      const query = params.toString()
-      const res = await apiGet<QuarantineReadResponse>(`/api/mail/quarantine${query ? `?${query}` : ''}`)
-      setMailboxes([...res.context.mailboxes])
-      const activeMb = res.context.mailbox ?? ''
-      setSelectedMailbox(activeMb)
-      if (res.quarantine.state === 'available') {
-        setQuarantineState('available')
-        setRevision(res.quarantine.revision)
-        setMessages([...res.quarantine.messages])
-        setNextBeforeUid(res.quarantine.nextBeforeUid)
-        setUnavailableReason('')
-      } else {
-        setQuarantineState('unavailable')
-        setUnavailableReason(res.quarantine.reason)
-        setMessages([])
-        setNextBeforeUid(null)
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
+  const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
+    const params = new URLSearchParams()
+    if (mailboxChoice) params.set('mailbox', mailboxChoice)
+    if (beforeUid) params.set('beforeUid', String(beforeUid))
+    const query = params.toString()
+    return apiGet<QuarantineReadResponse>(`/api/mail/quarantine${query ? `?${query}` : ''}`, { signal })
+  }, { topics: ['state', 'job'], deps: [mailboxChoice, beforeUid] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const mailboxes = useMemo(() => (data ? [...data.context.mailboxes] : []), [data])
+  const selectedMailbox = data?.context.mailbox ?? ''
+  const available = data?.quarantine.state === 'available' ? data.quarantine : null
+  const quarantineState: 'available' | 'unavailable' = available ? 'available' : 'unavailable'
+  const unavailableReason = data && data.quarantine.state !== 'available' ? data.quarantine.reason : ''
+  const revision = available?.revision ?? ''
+  const messages = useMemo<QuarantineMessage[]>(() => (available ? [...available.messages] : []), [available])
+  const nextBeforeUid = available?.nextBeforeUid ?? null
 
-  useEffect(() => {
-    void loadQuarantine()
-  }, [loadQuarantine])
+  const loadQuarantine = useCallback(async (mb: string, cursor?: number | null) => {
+    if (mb !== selectedMailbox) setMailboxChoice(mb)
+    setBeforeUid(cursor ?? null)
+    await reload()
+  }, [reload, selectedMailbox])
 
   const handleRelease = useCallback(async (msg: QuarantineMessage) => {
-    if (!selectedMailbox || !revision) return
+    if (!selectedMailbox) return
     setActionBusyUid(msg.locator.uid)
     try {
       await apiPost('/api/mail/quarantine/release', {
         mailbox: selectedMailbox,
         locator: msg.locator,
-        expectedRevision: revision,
+        expectedRevision: msg.revision,
       })
       pushToast({
         title: tx('Message released to Inbox', 'تم تحرير الرسالة إلى الوارد'),
@@ -144,14 +128,14 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
     } finally {
       setActionBusyUid(null)
     }
-  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, revision, selectedMailbox, t, tx])
+  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, selectedMailbox, t, tx])
 
   const handleDelete = useCallback(async (msg: QuarantineMessage) => {
-    if (!selectedMailbox || !revision) return
+    if (!selectedMailbox) return
     await apiPost('/api/mail/quarantine/delete', {
       mailbox: selectedMailbox,
       locator: msg.locator,
-      expectedRevision: revision,
+      expectedRevision: msg.revision,
     })
     pushToast({
       title: tx('Quarantined message deleted', 'تم حذف الرسالة المحتجزة'),
@@ -160,7 +144,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
     })
     if (inspectMsg?.locator.uid === msg.locator.uid) setInspectMsg(null)
     await loadQuarantine(selectedMailbox, beforeUid)
-  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, revision, selectedMailbox, tx])
+  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, selectedMailbox, tx])
 
   const handleExpireWindow = async () => {
     if (!selectedMailbox || !revision) return
@@ -458,11 +442,11 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
               <div><span className="text-muted">{tx('Reason:', 'السبب:')}</span> {inspectMsg.reason}</div>
             </div>
             <div className="space-y-1.5">
-              <p className="m-0 text-[13px] font-semibold text-text">{tx('Raw headers', 'الترويسات الكاملة')}</p>
+              <p className="text-[13px] font-semibold text-text">{tx('Raw headers', 'الترويسات الكاملة')}</p>
               <pre
                 tabIndex={0}
                 dir="ltr"
-                className="m-0 rounded-control bg-code text-code-text p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-80"
+                className="rounded-control bg-code text-code-text p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-80"
               >
                 <LtrCode>{inspectMsg.headers}</LtrCode>
               </pre>

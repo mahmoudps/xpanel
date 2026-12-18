@@ -1,0 +1,2100 @@
+//! Distribution packages: the reviewed software catalog and PHP versions.
+//!
+//! Only names from the shipped catalog or the OS profile's PHP package set are ever installed
+//! or removed, with fixed apt-get/dnf argv and an explicit `--` before the names. A change is
+//! previewed by the package manager's own simulation, bound to the observed package revision,
+//! and applied as a background host job.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
+use xpanel_os::{XpanelOsProfile, profile_for_supported_os};
+
+use crate::crypto_util::sha256_hex;
+use crate::error::{host_gated, xpanel_err};
+use crate::executor::LinuxHostExecutor;
+use crate::host_jobs::{JobPlan, JobStep, PACKAGE_ENV};
+use crate::ports::now_iso_millis_utc;
+use crate::routes::AgentAppState;
+
+const CONF: [&str; 4] = [
+    "-o",
+    "Dpkg::Options::=--force-confdef",
+    "-o",
+    "Dpkg::Options::=--force-confold",
+];
+
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// Debian policy 5.6.1 names; RPM names also allow upper case and underscore.
+pub fn valid_package_name(family: OsFamily, name: &str) -> bool {
+    let len_ok = (2..=64).contains(&name.len());
+    let first_ok = name
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphanumeric());
+    let rest_ok = name.bytes().all(|b| match family {
+        OsFamily::Debian => {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
+        }
+        OsFamily::Rhel => b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b'-'),
+    });
+    len_ok && first_ok && rest_ok
+}
+
+fn with_names(prefix: &[&str], names: &[String]) -> Vec<String> {
+    let mut argv = owned(prefix);
+    argv.extend(names.iter().cloned());
+    argv
+}
+
+pub fn install_argv(family: OsFamily, names: &[String]) -> Vec<String> {
+    match family {
+        OsFamily::Debian => {
+            let mut prefix = vec![
+                "/usr/bin/apt-get",
+                "install",
+                "-y",
+                "-q",
+                "--no-install-recommends",
+            ];
+            prefix.extend(CONF);
+            prefix.push("--");
+            with_names(&prefix, names)
+        }
+        OsFamily::Rhel => with_names(&["/usr/bin/dnf", "-y", "-q", "install", "--"], names),
+    }
+}
+
+pub fn remove_argv(family: OsFamily, names: &[String]) -> Vec<String> {
+    match family {
+        OsFamily::Debian => with_names(&["/usr/bin/apt-get", "remove", "-y", "-q", "--"], names),
+        OsFamily::Rhel => with_names(&["/usr/bin/dnf", "-y", "-q", "remove", "--"], names),
+    }
+}
+
+/// Upgrades only the named, already installed packages.
+pub fn upgrade_argv(family: OsFamily, names: &[String]) -> Vec<String> {
+    match family {
+        OsFamily::Debian => {
+            let mut prefix = vec![
+                "/usr/bin/apt-get",
+                "install",
+                "-y",
+                "-q",
+                "--only-upgrade",
+                "--no-remove",
+            ];
+            prefix.extend(CONF);
+            prefix.push("--");
+            with_names(&prefix, names)
+        }
+        OsFamily::Rhel => with_names(&["/usr/bin/dnf", "-y", "-q", "upgrade", "--"], names),
+    }
+}
+
+/// Installed packages by name with their versions.
+pub async fn installed_packages(
+    executor: &LinuxHostExecutor,
+    family: OsFamily,
+) -> Result<BTreeMap<String, String>> {
+    let argv = match family {
+        OsFamily::Debian => owned(&[
+            "/usr/bin/dpkg-query",
+            "-W",
+            "-f=${Package}\t${Version}\t${db:Status-Status}\n",
+        ]),
+        OsFamily::Rhel => owned(&[
+            "/usr/bin/rpm",
+            "-qa",
+            "--qf",
+            "%{NAME}\t%{VERSION}-%{RELEASE}\tinstalled\n",
+        ]),
+    };
+    if !Path::new(&argv[0]).exists() {
+        return Err(host_gated(format!(
+            "{} is not installed on this host",
+            argv[0]
+        )));
+    }
+    let res = executor.run_command(&argv).await?;
+    if !res.ok {
+        return Err(host_gated("the package database could not be read"));
+    }
+    Ok(parse_installed(&res.stdout))
+}
+
+fn parse_installed(stdout: &str) -> BTreeMap<String, String> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let (name, version, status) = (cols.next()?, cols.next()?, cols.next()?);
+            (status.trim() == "installed").then(|| (name.to_owned(), version.to_owned()))
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Simulation {
+    pub install: Vec<(String, Option<String>)>,
+    pub upgrade: Vec<(String, Option<String>)>,
+    pub remove: Vec<String>,
+}
+
+/// Parses `apt-get -s` output: `Inst name [old] (new ...)` and `Remv name [old]`.
+fn parse_apt_simulation(stdout: &str) -> Simulation {
+    let mut sim = Simulation::default();
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("Inst ") {
+            let name = rest.split_whitespace().next().unwrap_or("").to_owned();
+            let to = rest
+                .split_once('(')
+                .and_then(|(_, v)| v.split_whitespace().next())
+                .map(str::to_owned);
+            if rest
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|w| w.starts_with('['))
+            {
+                sim.upgrade.push((name, to));
+            } else {
+                sim.install.push((name, to));
+            }
+        } else if let Some(rest) = line.strip_prefix("Remv ") {
+            sim.remove
+                .push(rest.split_whitespace().next().unwrap_or("").to_owned());
+        }
+    }
+    sim
+}
+
+/// The package manager's own view of the change. Debian simulates the exact transaction;
+/// RHEL removal is checked with `rpm -e --test`, which refuses when another package needs it.
+pub(crate) async fn simulate(
+    executor: &LinuxHostExecutor,
+    family: OsFamily,
+    install: bool,
+    names: &[String],
+) -> std::result::Result<Simulation, String> {
+    match family {
+        OsFamily::Debian => {
+            let prefix: &[&str] = if install {
+                &[
+                    "/usr/bin/apt-get",
+                    "-s",
+                    "-q",
+                    "install",
+                    "--no-install-recommends",
+                    "--",
+                ]
+            } else {
+                &["/usr/bin/apt-get", "-s", "-q", "remove", "--"]
+            };
+            let res = executor
+                .run_command(&with_names(prefix, names))
+                .await
+                .map_err(|e| e.message)?;
+            if !res.ok {
+                return Err(last_line(&res.stderr));
+            }
+            Ok(parse_apt_simulation(&res.stdout))
+        }
+        OsFamily::Rhel if install => Ok(Simulation {
+            install: names.iter().map(|n| (n.clone(), None)).collect(),
+            ..Simulation::default()
+        }),
+        OsFamily::Rhel => {
+            let res = executor
+                .run_command(&with_names(&["/usr/bin/rpm", "-e", "--test", "--"], names))
+                .await
+                .map_err(|e| e.message)?;
+            if !res.ok {
+                return Err(last_line(&res.stderr));
+            }
+            Ok(Simulation {
+                remove: names.to_vec(),
+                ..Simulation::default()
+            })
+        }
+    }
+}
+
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("the package manager refused the change")
+        .to_owned()
+}
+
+fn profile(state: &AgentAppState) -> Result<XpanelOsProfile> {
+    profile_for_supported_os(&state.os)
+}
+
+pub(crate) fn family_name(family: OsFamily) -> &'static str {
+    match family {
+        OsFamily::Debian => "debian",
+        OsFamily::Rhel => "rhel",
+    }
+}
+
+fn expected_revision(body: &Value) -> Result<&str> {
+    body.get("expectedRevision")
+        .and_then(Value::as_str)
+        .filter(|r| r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "the observed revision is required"))
+}
+
+fn stale(current: &str) -> xpanel_core::XpanelError {
+    crate::error::xpanel_err_detail(
+        ErrorCode::Conflict,
+        "the installed packages changed since they were reviewed",
+        &[("currentRevision", json!(current))],
+    )
+}
+
+fn sim_rows(list: &[(String, Option<String>)], installed: &BTreeMap<String, String>) -> Vec<Value> {
+    list.iter()
+        .map(|(n, to)| json!({ "name": n, "from": installed.get(n), "to": to }))
+        .collect()
+}
+
+// --- Catalog -----------------------------------------------------------------------------------
+
+struct Component {
+    id: &'static str,
+    page: &'static str,
+    category: &'static str,
+    name: &'static str,
+    description: &'static str,
+    debian: &'static [&'static str],
+    rhel: Option<&'static [&'static str]>,
+    memory_mb: u32,
+    disk_mb: u32,
+    services: &'static [&'static str],
+    requires: &'static [&'static str],
+}
+
+macro_rules! component {
+    ($id:expr, $page:expr, $cat:expr, $name:expr, $desc:expr, $deb:expr, $rhel:expr, $mem:expr, $disk:expr) => {
+        component!(
+            $id,
+            $page,
+            $cat,
+            $name,
+            $desc,
+            $deb,
+            $rhel,
+            $mem,
+            $disk,
+            &[],
+            &[]
+        )
+    };
+    ($id:expr, $page:expr, $cat:expr, $name:expr, $desc:expr, $deb:expr, $rhel:expr, $mem:expr, $disk:expr, $svc:expr, $req:expr) => {
+        Component {
+            id: $id,
+            page: $page,
+            category: $cat,
+            name: $name,
+            description: $desc,
+            debian: $deb,
+            rhel: $rhel,
+            memory_mb: $mem,
+            disk_mb: $disk,
+            services: $svc,
+            requires: $req,
+        }
+    };
+}
+
+/// The shipped reviewed catalog: distribution repository names only, never caller input.
+const CATALOG: &[Component] = &[
+    component!(
+        "memcached",
+        "catalog",
+        "cache",
+        "Memcached",
+        "In-memory key-value cache server for application sessions and objects.",
+        &["memcached"],
+        Some(&["memcached"]),
+        64,
+        1,
+        &["memcached.service"],
+        &[]
+    ),
+    component!(
+        "imagemagick",
+        "catalog",
+        "media",
+        "ImageMagick",
+        "Command-line image conversion and resizing tools.",
+        &["imagemagick"],
+        Some(&["ImageMagick"]),
+        0,
+        30
+    ),
+    component!(
+        "ffmpeg",
+        "catalog",
+        "media",
+        "FFmpeg",
+        "Audio and video conversion toolkit.",
+        &["ffmpeg"],
+        None,
+        0,
+        80
+    ),
+    component!(
+        "ghostscript",
+        "catalog",
+        "media",
+        "Ghostscript",
+        "PostScript and PDF interpreter used for document thumbnails.",
+        &["ghostscript"],
+        Some(&["ghostscript"]),
+        0,
+        40
+    ),
+    component!(
+        "fail2ban",
+        "catalog",
+        "security",
+        "Fail2ban",
+        "Log-driven ban service for repeated failed sign-ins.",
+        &["fail2ban"],
+        Some(&["fail2ban-server"]),
+        40,
+        10,
+        &["fail2ban.service"],
+        &[]
+    ),
+    component!(
+        "clamav",
+        "catalog",
+        "security",
+        "ClamAV",
+        "Antivirus scanner with signature updates. A scan can use about 1 GB of memory.",
+        &["clamav"],
+        Some(&["clamav", "clamav-update"]),
+        1000,
+        400,
+        &["clamav-freshclam.service"],
+        &[]
+    ),
+    component!(
+        "git",
+        "catalog",
+        "developer",
+        "Git",
+        "Distributed version control client.",
+        &["git"],
+        Some(&["git"]),
+        0,
+        40
+    ),
+    component!(
+        "composer",
+        "catalog",
+        "developer",
+        "Composer",
+        "PHP dependency manager from the distribution repository.",
+        &["composer"],
+        None,
+        0,
+        10
+    ),
+    component!(
+        "sqlite",
+        "catalog",
+        "developer",
+        "SQLite CLI",
+        "Command-line shell for SQLite databases.",
+        &["sqlite3"],
+        Some(&["sqlite"]),
+        0,
+        2
+    ),
+    component!(
+        "zip-tools",
+        "catalog",
+        "utilities",
+        "Zip and Unzip",
+        "Create and extract zip archives.",
+        &["zip", "unzip"],
+        Some(&["zip", "unzip"]),
+        0,
+        2
+    ),
+    component!(
+        "python-pillow",
+        "catalog",
+        "media",
+        "Python Pillow",
+        "Image library behind the account Images tool.",
+        &["python3-pil"],
+        Some(&["python3-pillow"]),
+        0,
+        15
+    ),
+    component!(
+        "cpanminus",
+        "catalog",
+        "developer",
+        "cpanminus",
+        "CPAN client behind the account Perl Modules tool.",
+        &["cpanminus"],
+        Some(&["perl-App-cpanminus"]),
+        0,
+        5
+    ),
+    component!(
+        "diagnostics",
+        "catalog",
+        "utilities",
+        "Diagnostic tools",
+        "htop, strace, lsof, tcpdump, mtr, iotop and ncdu.",
+        &[
+            "htop", "strace", "lsof", "tcpdump", "mtr-tiny", "iotop", "ncdu"
+        ],
+        Some(&["htop", "strace", "lsof", "tcpdump", "mtr", "iotop", "ncdu"]),
+        0,
+        11
+    ),
+    component!(
+        "phpmyadmin",
+        "catalog",
+        "developer",
+        "phpMyAdmin",
+        "Web client for MariaDB. Its access is set on the phpMyAdmin page.",
+        &["phpmyadmin"],
+        Some(&["phpMyAdmin"]),
+        30,
+        60
+    ),
+    component!(
+        "supervisor",
+        "catalog",
+        "utilities",
+        "Supervisor",
+        "Process control system for long-running application workers.",
+        &["supervisor"],
+        Some(&["supervisor"]),
+        30,
+        5,
+        &["supervisor.service"],
+        &[]
+    ),
+    component!(
+        "nfs-server",
+        "catalog",
+        "utilities",
+        "NFS server",
+        "Kernel NFS server for the shares on the file sharing page.",
+        &["nfs-kernel-server"],
+        Some(&["nfs-utils"]),
+        10,
+        10,
+        &["nfs-server.service"],
+        &[]
+    ),
+    component!(
+        "rabbitmq",
+        "catalog",
+        "utilities",
+        "RabbitMQ",
+        "Message broker for application queues. The distribution package includes its Erlang runtime.",
+        &["rabbitmq-server"],
+        None,
+        150,
+        60,
+        &["rabbitmq-server.service"],
+        &[]
+    ),
+    component!(
+        "podman",
+        "catalog",
+        "developer",
+        "Podman",
+        "Daemonless container engine that can also run rootless containers.",
+        // Rootless containers map ids through newuidmap and reach the network through
+        // slirp4netns, and `--init` runs catatonit as each container's PID 1; EL ships newuidmap
+        // in shadow-utils and podman requires its network helper and catatonit.
+        &["podman", "uidmap", "slirp4netns", "catatonit"],
+        Some(&["podman"]),
+        0,
+        120
+    ),
+    component!(
+        "nodejs",
+        "runtime",
+        "nodejs",
+        "Node.js",
+        "Distribution Node.js runtime. The version is the one your repositories provide.",
+        &["nodejs"],
+        Some(&["nodejs"]),
+        0,
+        60
+    ),
+    component!(
+        "npm",
+        "runtime",
+        "nodejs",
+        "npm",
+        "Node.js package manager from the distribution repository.",
+        &["npm"],
+        Some(&["npm"]),
+        0,
+        150,
+        &[],
+        &["nodejs"]
+    ),
+    component!(
+        "python311",
+        "runtime",
+        "python",
+        "Python 3.11",
+        "A second interpreter from the distribution repository, for named environments.",
+        &["python3.11", "python3.11-venv"],
+        Some(&["python3.11"]),
+        0,
+        60
+    ),
+    component!(
+        "python312",
+        "runtime",
+        "python",
+        "Python 3.12",
+        "A second interpreter from the distribution repository, for named environments.",
+        &["python3.12", "python3.12-venv"],
+        Some(&["python3.12"]),
+        0,
+        60
+    ),
+    component!(
+        "python313",
+        "runtime",
+        "python",
+        "Python 3.13",
+        "A second interpreter from the distribution repository, for named environments.",
+        &["python3.13", "python3.13-venv"],
+        Some(&["python3.13"]),
+        0,
+        60
+    ),
+    component!(
+        "python3-pip",
+        "runtime",
+        "python",
+        "pip for Python 3",
+        "Python package installer for the system Python 3.",
+        &["python3-pip"],
+        Some(&["python3-pip"]),
+        0,
+        20
+    ),
+    component!(
+        "python3-venv",
+        "runtime",
+        "python",
+        "Python 3 venv",
+        "Virtual environment support. RHEL-family Python 3 includes venv already.",
+        &["python3-venv"],
+        None,
+        0,
+        5
+    ),
+    component!(
+        "python3-dev",
+        "runtime",
+        "python",
+        "Python 3 headers",
+        "Headers for building native Python extensions.",
+        &["python3-dev"],
+        Some(&["python3-devel"]),
+        0,
+        30
+    ),
+    component!(
+        "golang",
+        "runtime",
+        "go",
+        "Go",
+        "Distribution Go toolchain.",
+        &["golang-go"],
+        Some(&["golang"]),
+        0,
+        400
+    ),
+    component!(
+        "openjdk-17",
+        "runtime",
+        "java",
+        "OpenJDK 17 runtime",
+        "Headless Java 17 runtime.",
+        &["openjdk-17-jre-headless"],
+        Some(&["java-17-openjdk-headless"]),
+        0,
+        200
+    ),
+    component!(
+        "openjdk-21",
+        "runtime",
+        "java",
+        "OpenJDK 21 runtime",
+        "Headless Java 21 runtime.",
+        &["openjdk-21-jre-headless"],
+        Some(&["java-21-openjdk-headless"]),
+        0,
+        210
+    ),
+    component!(
+        "perl-dbi",
+        "module",
+        "perl",
+        "Perl DBI",
+        "Perl database interface.",
+        &["libdbi-perl"],
+        Some(&["perl-DBI"]),
+        0,
+        3
+    ),
+    component!(
+        "perl-dbd-mariadb",
+        "module",
+        "perl",
+        "Perl DBD::MariaDB",
+        "MariaDB driver for Perl DBI.",
+        &["libdbd-mariadb-perl"],
+        None,
+        0,
+        2,
+        &[],
+        &["perl-dbi"]
+    ),
+    component!(
+        "perl-libwww",
+        "module",
+        "perl",
+        "Perl LWP",
+        "Perl web client library.",
+        &["libwww-perl"],
+        Some(&["perl-libwww-perl"]),
+        0,
+        3
+    ),
+    component!(
+        "perl-json",
+        "module",
+        "perl",
+        "Perl JSON",
+        "JSON encoder and decoder for Perl.",
+        &["libjson-perl"],
+        Some(&["perl-JSON"]),
+        0,
+        1
+    ),
+    component!(
+        "perl-net-ssleay",
+        "module",
+        "perl",
+        "Perl Net::SSLeay",
+        "OpenSSL bindings for Perl.",
+        &["libnet-ssleay-perl"],
+        Some(&["perl-Net-SSLeay"]),
+        0,
+        2
+    ),
+];
+
+/// PHP extension packages offered per installed version: (key, name, description, debian, rhel).
+const PHP_MODULES: &[(&str, &str, &str, &str, Option<&str>)] = &[
+    (
+        "redis",
+        "redis",
+        "PHP client extension for Redis.",
+        "redis",
+        None,
+    ),
+    (
+        "imagick",
+        "imagick",
+        "ImageMagick bindings for PHP.",
+        "imagick",
+        None,
+    ),
+    (
+        "memcached",
+        "memcached",
+        "PHP client extension for Memcached.",
+        "memcached",
+        Some("pecl-memcached"),
+    ),
+    (
+        "apcu",
+        "APCu",
+        "In-process user data cache for PHP.",
+        "apcu",
+        Some("pecl-apcu"),
+    ),
+    (
+        "igbinary",
+        "igbinary",
+        "Compact binary serializer for PHP.",
+        "igbinary",
+        Some("pecl-igbinary"),
+    ),
+    (
+        "ldap",
+        "LDAP",
+        "LDAP directory functions for PHP.",
+        "ldap",
+        Some("ldap"),
+    ),
+    (
+        "pgsql",
+        "PostgreSQL",
+        "PostgreSQL drivers for PHP.",
+        "pgsql",
+        Some("pgsql"),
+    ),
+    (
+        "gmp",
+        "GMP",
+        "Arbitrary-precision arithmetic for PHP.",
+        "gmp",
+        Some("gmp"),
+    ),
+];
+
+/// The base system that runs the panel; never removed from here.
+const SYSTEM_PROTECTED: &[&str] = &[
+    "apt",
+    "dpkg",
+    "libc6",
+    "systemd",
+    "systemd-sysv",
+    "init",
+    "bash",
+    "coreutils",
+    "util-linux",
+    "login",
+    "passwd",
+    "sudo",
+    "openssl",
+    "python3",
+    "nginx-common",
+    "nginx-core",
+    "apache2-bin",
+    "mariadb-server-core",
+    "mariadb-client",
+    "mariadb-common",
+    "postgresql-common",
+    "dnf",
+    "rpm",
+    "glibc",
+    "shadow-utils",
+    "pam",
+    "nginx-filesystem",
+    "httpd-core",
+    "httpd-filesystem",
+    "mariadb",
+    "postgresql",
+];
+
+/// Every package the panel's own stack is built from on this OS, plus the base system.
+fn protected(profile: &XpanelOsProfile) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = SYSTEM_PROTECTED.iter().map(|s| (*s).to_owned()).collect();
+    names.extend(profile.packages.values().flatten().cloned());
+    names.extend(profile.bootstrap_packages.iter().cloned());
+    for v in SUPPORTED_PHP_VERSIONS {
+        names.extend(profile.php_packages(v).unwrap_or_default());
+        names.extend(profile.lsphp_packages(v).unwrap_or_default());
+    }
+    names
+}
+
+struct Row {
+    id: String,
+    page: &'static str,
+    category: &'static str,
+    name: String,
+    description: &'static str,
+    php_version: Option<String>,
+    packages: Option<Vec<String>>,
+    memory_mb: u32,
+    disk_mb: u32,
+    services: &'static [&'static str],
+    requires: &'static [&'static str],
+}
+
+pub(crate) fn installed_php_versions(
+    installed: &BTreeMap<String, String>,
+    family: OsFamily,
+) -> Vec<String> {
+    SUPPORTED_PHP_VERSIONS
+        .iter()
+        .filter(|v| {
+            let fpm = match family {
+                OsFamily::Debian => format!("php{v}-fpm"),
+                OsFamily::Rhel => format!("php{}-php-fpm", v.replace('.', "")),
+            };
+            installed.contains_key(&fpm)
+        })
+        .map(|v| (*v).to_owned())
+        .collect()
+}
+
+fn catalog_rows(family: OsFamily, php_versions: &[String]) -> Vec<Row> {
+    let mut rows: Vec<Row> = CATALOG
+        .iter()
+        .map(|c| Row {
+            id: c.id.to_owned(),
+            page: c.page,
+            category: c.category,
+            name: c.name.to_owned(),
+            description: c.description,
+            php_version: None,
+            packages: match family {
+                OsFamily::Debian => Some(owned(c.debian)),
+                OsFamily::Rhel => c.rhel.map(owned),
+            },
+            memory_mb: c.memory_mb,
+            disk_mb: c.disk_mb,
+            services: c.services,
+            requires: c.requires,
+        })
+        .collect();
+    for v in php_versions {
+        let compact = v.replace('.', "");
+        for (key, name, description, debian, rhel) in PHP_MODULES {
+            rows.push(Row {
+                id: format!("php{compact}-{key}"),
+                page: "module",
+                category: "php",
+                name: format!("PHP {v} {name}"),
+                description,
+                php_version: Some(v.clone()),
+                packages: match family {
+                    OsFamily::Debian => Some(vec![format!("php{v}-{debian}")]),
+                    OsFamily::Rhel => rhel.map(|r| vec![format!("php{compact}-php-{r}")]),
+                },
+                memory_mb: 1,
+                disk_mb: 2,
+                services: &[],
+                requires: &[],
+            });
+        }
+    }
+    rows
+}
+
+fn row_view(row: &Row, installed: &BTreeMap<String, String>) -> Value {
+    let present: Vec<Value> = row
+        .packages
+        .iter()
+        .flatten()
+        .filter_map(|p| {
+            installed
+                .get(p)
+                .map(|v| json!({ "name": p, "versions": [v] }))
+        })
+        .collect();
+    let count = row.packages.as_ref().map_or(0, Vec::len);
+    let state = match (&row.packages, present.len()) {
+        (None, _) => "unavailable",
+        (_, 0) => "absent",
+        (_, n) if n == count => "installed",
+        _ => "partial",
+    };
+    json!({
+        "id": row.id, "page": row.page, "category": row.category, "name": row.name,
+        "description": row.description, "phpVersion": row.php_version,
+        "packages": row.packages.clone().unwrap_or_default(), "state": state,
+        "needsReview": state == "partial", "installed": present, "candidates": Value::Null,
+        "services": row.services, "requires": row.requires, "conflicts": [], "requiredBy": [],
+        "estimate": { "memoryMb": row.memory_mb, "diskMb": row.disk_mb },
+    })
+}
+
+pub(crate) fn packages_revision(family: OsFamily, installed: &BTreeMap<String, String>) -> String {
+    sha256_hex(format!("packages:{}:{}", family_name(family), json!(installed)).as_bytes())
+}
+
+/// `GET /host/software-center?page=` and `GET /host/software/distro-packages?page=`.
+pub async fn center_view(state: &AgentAppState, page: Option<&str>) -> Result<Value> {
+    let family = state.os.family;
+    let observed_at = now_iso_millis_utc();
+    let installed = match installed_packages(&state.executor, family).await {
+        Ok(i) => i,
+        Err(e) => {
+            return Ok(json!({
+                "state": "unavailable", "page": page.unwrap_or("catalog"), "observedAt": observed_at,
+                "reason": e.message, "family": family_name(family), "revision": Value::Null,
+                "phpVersions": [], "components": [], "actions": { "manage": false },
+            }));
+        }
+    };
+    let php = installed_php_versions(&installed, family);
+    let components: Vec<Value> = catalog_rows(family, &php)
+        .iter()
+        .filter(|r| page.is_none_or(|p| p.is_empty() || r.page == p))
+        .map(|r| row_view(r, &installed))
+        .collect();
+    Ok(json!({
+        "state": "read", "page": page.unwrap_or("catalog"), "observedAt": observed_at,
+        "reason": Value::Null, "family": family_name(family),
+        "revision": packages_revision(family, &installed), "phpVersions": php,
+        "components": components, "actions": { "manage": true },
+    }))
+}
+
+struct CenterChange {
+    action: &'static str,
+    ids: Vec<String>,
+    names: Vec<String>,
+    estimate: (u32, u32),
+}
+
+fn read_change(body: &Value, family: OsFamily, php: &[String]) -> Result<CenterChange> {
+    let action = match body.get("action").and_then(Value::as_str) {
+        Some("install") => "install",
+        Some("remove") => "remove",
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "action must be install or remove",
+            ));
+        }
+    };
+    let ids: Vec<String> = body
+        .get("componentIds")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() || ids.len() > 16 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "choose 1 to 16 different components",
+        ));
+    }
+    let rows = catalog_rows(family, php);
+    let mut names = Vec::new();
+    let mut estimate = (0, 0);
+    for id in &ids {
+        let row = rows
+            .iter()
+            .find(|r| &r.id == id)
+            .ok_or_else(|| xpanel_err(ErrorCode::Validation, format!("unknown component {id}")))?;
+        let pkgs = row.packages.clone().ok_or_else(|| {
+            host_gated(format!(
+                "{} has no reviewed package for this OS family",
+                row.name
+            ))
+        })?;
+        estimate = (estimate.0 + row.memory_mb, estimate.1 + row.disk_mb);
+        names.extend(pkgs);
+    }
+    names.sort();
+    names.dedup();
+    if names.iter().any(|n| !valid_package_name(family, n)) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "invalid package name in the catalog",
+        ));
+    }
+    Ok(CenterChange {
+        action,
+        ids,
+        names,
+        estimate,
+    })
+}
+
+struct CenterPreview {
+    view: Value,
+    names: Vec<String>,
+    action: &'static str,
+    extras_fingerprint: Option<String>,
+}
+
+async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<CenterPreview> {
+    let family = state.os.family;
+    let expected = expected_revision(body)?;
+    let installed = installed_packages(&state.executor, family).await?;
+    let revision = packages_revision(family, &installed);
+    if revision != expected {
+        return Err(stale(&revision));
+    }
+    let php = installed_php_versions(&installed, family);
+    let change = read_change(body, family, &php)?;
+    let protected = protected(&profile(state)?);
+    let mut blockers = Vec::new();
+    if change.action == "remove" {
+        for n in &change.names {
+            if protected.contains(n) {
+                blockers.push(format!("{n} is part of the panel's own stack"));
+            }
+        }
+    }
+    let (sim, reason) = if blockers.is_empty() {
+        match simulate(
+            &state.executor,
+            family,
+            change.action == "install",
+            &change.names,
+        )
+        .await
+        {
+            Ok(sim) => (sim, None),
+            Err(why) => (Simulation::default(), Some(why)),
+        }
+    } else {
+        (Simulation::default(), Some("protected-package".to_owned()))
+    };
+    let own: BTreeSet<&String> = change.names.iter().collect();
+    let extras: Vec<String> = sim
+        .remove
+        .iter()
+        .filter(|n| !own.contains(&n.split(':').next().unwrap_or(n).to_owned()))
+        .cloned()
+        .collect();
+    for n in &sim.remove {
+        if protected.contains(n.split(':').next().unwrap_or(n))
+            && !blockers.iter().any(|b| b.starts_with(n.as_str()))
+        {
+            blockers.push(format!("{n} is part of the panel's own stack"));
+        }
+    }
+    let extras_fingerprint = (!extras.is_empty())
+        .then(|| sha256_hex(format!("{revision}:{}", extras.join(",")).as_bytes()));
+    let state_s = if reason.is_some() || !blockers.is_empty() {
+        "refused"
+    } else {
+        "ready"
+    };
+    let removed: Vec<Value> = sim
+        .remove
+        .iter()
+        .map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null }))
+        .collect();
+    let view = json!({
+        "state": state_s,
+        "reason": reason.or_else(|| (!blockers.is_empty()).then(|| "protected-package".to_owned())),
+        "blockers": blockers, "action": change.action, "revision": revision,
+        "componentIds": change.ids,
+        "packages": { "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed), "remove": removed },
+        "extraRemovals": extras, "extraRemovalsFingerprint": extras_fingerprint,
+        "estimate": { "memoryMb": change.estimate.0, "diskMb": change.estimate.1 },
+    });
+    Ok(CenterPreview {
+        view,
+        names: change.names,
+        action: change.action,
+        extras_fingerprint,
+    })
+}
+
+pub async fn center_preview(state: &AgentAppState, body: &Value) -> Result<Value> {
+    Ok(json!({ "preview": center_preview_inner(state, body).await?.view }))
+}
+
+/// Queues the reviewed package change; extra removals the simulation found need their
+/// fingerprint acknowledged.
+pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
+    let preview = center_preview_inner(state, body).await?;
+    if preview.view["state"] != "ready" {
+        return Err(crate::error::xpanel_err_detail(
+            ErrorCode::PreconditionFailed,
+            "the reviewed package change can no longer be applied",
+            &[("reason", preview.view["reason"].clone())],
+        ));
+    }
+    if let Some(fp) = &preview.extras_fingerprint
+        && body.get("acceptExtraRemovals").and_then(Value::as_str) != Some(fp.as_str())
+    {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the change removes other packages; review and accept them first",
+        ));
+    }
+    let family = state.os.family;
+    let argv = if preview.action == "install" {
+        install_argv(family, &preview.names)
+    } else {
+        remove_argv(family, &preview.names)
+    };
+    let names = preview.names.clone();
+    let executor = state.executor.clone();
+    let want_installed = preview.action == "install";
+    let plan = JobPlan {
+        kind: format!("packages.{}", preview.action),
+        summary: format!(
+            "{} {}",
+            if want_installed { "Install" } else { "Remove" },
+            names.join(" ")
+        ),
+        account_id: None,
+        detail: json!({ "family": family_name(family), "packages": names, "componentIds": preview.view["componentIds"] }),
+        steps: vec![
+            JobStep::new(
+                if want_installed {
+                    "install-packages"
+                } else {
+                    "remove-packages"
+                },
+                format!(
+                    "{} the packages",
+                    if want_installed { "Install" } else { "Remove" }
+                ),
+                argv,
+                1800,
+            )
+            .with_env(PACKAGE_ENV),
+        ],
+        on_failure: vec![],
+        verify: Some(Box::new(move || {
+            Box::pin(
+                async move { verify_packages(&executor, family, &names, want_installed).await },
+            )
+        })),
+    };
+    let job = state.jobs.submit(plan, actor).await?;
+    Ok(json!({ "job": job, "preview": preview.view }))
+}
+
+pub(crate) async fn verify_packages(
+    executor: &Arc<LinuxHostExecutor>,
+    family: OsFamily,
+    names: &[String],
+    want_installed: bool,
+) -> std::result::Result<Value, String> {
+    let installed = installed_packages(executor, family)
+        .await
+        .map_err(|e| e.message)?;
+    let wrong: Vec<&String> = names
+        .iter()
+        .filter(|n| installed.contains_key(*n) != want_installed)
+        .collect();
+    if wrong.is_empty() {
+        Ok(json!({ "packages": names, "installed": want_installed }))
+    } else {
+        Err(format!(
+            "{} still {}",
+            wrong
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            if want_installed {
+                "missing"
+            } else {
+                "installed"
+            }
+        ))
+    }
+}
+
+// --- PHP versions ------------------------------------------------------------------------------
+
+fn php_own_packages(
+    installed: &BTreeMap<String, String>,
+    family: OsFamily,
+    version: &str,
+) -> Vec<String> {
+    let compact = version.replace('.', "");
+    installed
+        .keys()
+        .filter(|n| match family {
+            OsFamily::Debian => {
+                *n == &format!("php{version}") || n.starts_with(&format!("php{version}-"))
+            }
+            OsFamily::Rhel => n.starts_with(&format!("php{compact}-php")),
+        })
+        .cloned()
+        .collect()
+}
+
+// --- PHP extensions ----------------------------------------------------------------------------
+
+/// Extensions offered by package; installing the package enables the module on Debian.
+const CURATED_PHP_EXTENSIONS: [(&str, &str); 16] = [
+    ("opcache", "opcache"),
+    ("mysqli", "mysql"),
+    ("pdo_mysql", "mysql"),
+    ("pgsql", "pgsql"),
+    ("pdo_pgsql", "pgsql"),
+    ("curl", "curl"),
+    ("gd", "gd"),
+    ("imagick", "imagick"),
+    ("intl", "intl"),
+    ("mbstring", "mbstring"),
+    ("xml", "xml"),
+    ("zip", "zip"),
+    ("bcmath", "bcmath"),
+    ("soap", "soap"),
+    ("redis", "redis"),
+    ("xdebug", "xdebug"),
+];
+const PHPENMOD: &str = "/usr/sbin/phpenmod";
+const PHPDISMOD: &str = "/usr/sbin/phpdismod";
+const MV: &str = "/usr/bin/mv";
+
+fn is_module_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The distribution package of a curated extension; Remi names some PECL builds its own way.
+fn extension_package(family: OsFamily, version: &str, key: &str) -> String {
+    match family {
+        OsFamily::Debian => format!("php{version}-{key}"),
+        OsFamily::Rhel => {
+            let remi = match key {
+                "mysql" => "mysqlnd",
+                "zip" => "pecl-zip",
+                "redis" => "pecl-redis5",
+                "imagick" => "pecl-imagick-im7",
+                "xdebug" => "pecl-xdebug3",
+                other => other,
+            };
+            format!("php{}-php-{remi}", version.replace('.', ""))
+        }
+    }
+}
+
+/// Where PHP-FPM loads module ini files: the FPM SAPI's conf.d on Debian, php.d on Remi.
+fn php_conf_dir(family: OsFamily, ini_file: &str) -> String {
+    let dir = ini_file.rsplit_once('/').map_or("", |(d, _)| d);
+    match family {
+        OsFamily::Debian => format!("{dir}/conf.d"),
+        OsFamily::Rhel => format!("{dir}/php.d"),
+    }
+}
+
+/// `NN-name.ini` (on) or `NN-name.ini.disabled` (switched off here, Remi) to the module name.
+fn priority_module(file: &str) -> Option<(&str, bool)> {
+    let (prio, rest) = file.split_once('-')?;
+    if !(1..=3).contains(&prio.len()) || !prio.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (name, on) = match rest.strip_suffix(".ini.disabled") {
+        Some(n) => (n, false),
+        None => (rest.strip_suffix(".ini")?, true),
+    };
+    is_module_name(name).then_some((name, on))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PhpExtension {
+    module: String,
+    package: Option<&'static str>,
+    installed: bool,
+    enabled: bool,
+    /// Remi: the module's own file in php.d, as it is named now.
+    file: Option<String>,
+}
+
+impl PhpExtension {
+    fn view(&self) -> Value {
+        json!({ "module": self.module, "package": self.package, "installed": self.installed, "enabled": self.enabled })
+    }
+}
+
+/// The modules of one PHP version from its directory listings; curated modules that are not
+/// present are listed as installable when their package is known.
+pub(crate) fn extension_rows(
+    family: OsFamily,
+    version: &str,
+    conf_listing: &[String],
+    mods_listing: &[String],
+    packages: &[String],
+) -> Vec<PhpExtension> {
+    let curated = |m: &str| {
+        CURATED_PHP_EXTENSIONS
+            .iter()
+            .find(|(module, _)| *module == m)
+            .map(|(_, p)| *p)
+    };
+    let mut rows: BTreeMap<String, PhpExtension> = BTreeMap::new();
+    match family {
+        OsFamily::Debian => {
+            let enabled: BTreeSet<&str> = conf_listing
+                .iter()
+                .filter_map(|f| priority_module(f).filter(|(_, on)| *on).map(|(m, _)| m))
+                .collect();
+            for module in mods_listing
+                .iter()
+                .filter_map(|f| f.strip_suffix(".ini").filter(|m| is_module_name(m)))
+            {
+                rows.insert(
+                    module.to_owned(),
+                    PhpExtension {
+                        module: module.to_owned(),
+                        package: curated(module),
+                        installed: true,
+                        enabled: enabled.contains(module),
+                        file: None,
+                    },
+                );
+            }
+        }
+        OsFamily::Rhel => {
+            for file in conf_listing {
+                let Some((module, on)) = priority_module(file) else {
+                    continue;
+                };
+                // PHP loads the `.ini` file, so a module with one is on whatever else is there.
+                if rows.get(module).is_some_and(|r| r.enabled) {
+                    continue;
+                }
+                rows.insert(
+                    module.to_owned(),
+                    PhpExtension {
+                        module: module.to_owned(),
+                        package: curated(module),
+                        installed: true,
+                        enabled: on,
+                        file: Some(file.clone()),
+                    },
+                );
+            }
+        }
+    }
+    for (module, key) in CURATED_PHP_EXTENSIONS {
+        rows.entry(module.to_owned())
+            .or_insert_with(|| PhpExtension {
+                module: module.to_owned(),
+                package: Some(key),
+                installed: packages.contains(&extension_package(family, version, key)),
+                enabled: false,
+                file: None,
+            });
+    }
+    rows.into_values().collect()
+}
+
+fn list_dir(path: &str) -> Vec<String> {
+    std::fs::read_dir(path)
+        .map(|d| {
+            d.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_extensions(
+    family: OsFamily,
+    version: &str,
+    ini_file: &str,
+    packages: &[String],
+) -> Vec<PhpExtension> {
+    let mods = match family {
+        OsFamily::Debian => list_dir(&format!("/etc/php/{version}/mods-available")),
+        OsFamily::Rhel => Vec::new(),
+    };
+    extension_rows(
+        family,
+        version,
+        &list_dir(&php_conf_dir(family, ini_file)),
+        &mods,
+        packages,
+    )
+}
+
+/// The switch of one installed module: Debian links the FPM SAPI with phpenmod/phpdismod; Remi
+/// renames the module's own php.d file.
+pub(crate) fn extension_toggle_argv(
+    family: OsFamily,
+    version: &str,
+    conf_dir: &str,
+    row: &PhpExtension,
+    enable: bool,
+) -> Option<Vec<String>> {
+    match family {
+        OsFamily::Debian => Some(owned(&[
+            if enable { PHPENMOD } else { PHPDISMOD },
+            "-v",
+            version,
+            "-s",
+            "fpm",
+            &row.module,
+        ])),
+        OsFamily::Rhel => {
+            let file = row.file.as_deref()?;
+            let on = file.strip_suffix(".disabled").unwrap_or(file);
+            let off = format!("{on}.disabled");
+            let (from, to) = if enable {
+                (off.as_str(), on)
+            } else {
+                (on, off.as_str())
+            };
+            Some(owned(&[
+                MV,
+                "-T",
+                "--",
+                &format!("{conf_dir}/{from}"),
+                &format!("{conf_dir}/{to}"),
+            ]))
+        }
+    }
+}
+
+/// Every account pool on one PHP version, reloaded after a passing `php-fpm -t`.
+fn pool_reload_argv(version: &str) -> Vec<String> {
+    owned(&[
+        "/usr/bin/systemctl",
+        "try-reload-or-restart",
+        "--",
+        &format!("xpanel-php-fpm-*-{version}.service"),
+    ])
+}
+
+/// `GET /host/php/manage`: installed versions, their packages and what can be installed.
+pub async fn php_manage_view(state: &AgentAppState) -> Result<Value> {
+    let family = state.os.family;
+    let Ok(installed) = installed_packages(&state.executor, family).await else {
+        return Ok(json!({
+            "state": "unavailable", "revision": Value::Null, "family": family_name(family),
+            "versions": [], "installable": [],
+            "capabilities": { "install": false, "remove": false, "extensions": false },
+            "actions": { "manage": false },
+        }));
+    };
+    let profile = profile(state)?;
+    let fpm = installed_php_versions(&installed, family);
+    let versions: Vec<Value> = SUPPORTED_PHP_VERSIONS
+        .iter()
+        .filter_map(|v| {
+            let packages = php_own_packages(&installed, family, v);
+            (!packages.is_empty()).then(|| {
+                let extensions: Vec<Value> = profile
+                    .php_ini_file(v)
+                    .map(|ini| read_extensions(family, v, &ini, &packages))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(PhpExtension::view)
+                    .collect();
+                json!({
+                    "version": v, "packages": packages, "fpmInstalled": fpm.iter().any(|f| f == v),
+                    "fpmBinary": profile.php_fpm_binary(v).unwrap_or_default(),
+                    "extensions": extensions,
+                    "lifecycle": { "state": "active", "activeUntil": Value::Null, "securityUntil": Value::Null },
+                })
+            })
+        })
+        .collect();
+    let installable: Vec<&str> = SUPPORTED_PHP_VERSIONS
+        .iter()
+        .copied()
+        .filter(|v| !fpm.iter().any(|f| f == v))
+        .collect();
+    Ok(json!({
+        "state": "read", "family": family_name(family), "observedAt": now_iso_millis_utc(),
+        "revision": sha256_hex(format!("php-manage:{}", json!(versions)).as_bytes()),
+        "versions": versions, "installable": installable,
+        "capabilities": { "install": true, "remove": true, "extensions": true },
+        "actions": { "manage": true },
+    }))
+}
+
+struct PhpChange {
+    view: Value,
+    plan: Option<JobPlan>,
+}
+
+async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
+    let expected = expected_revision(body)?;
+    let current = php_manage_view(state).await?;
+    let revision = current["revision"].as_str().unwrap_or("");
+    if current["state"] != "read" {
+        return Err(host_gated("the PHP packages could not be observed"));
+    }
+    if revision != expected {
+        return Err(crate::error::xpanel_err_detail(
+            ErrorCode::Conflict,
+            "PHP on this host changed since it was reviewed",
+            &[("currentRevision", json!(revision))],
+        ));
+    }
+    let version = body
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|v| SUPPORTED_PHP_VERSIONS.contains(v))
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a supported PHP version is required"))?
+        .to_owned();
+    let operation = body.get("operation").and_then(Value::as_str).unwrap_or("");
+    let family = state.os.family;
+    let profile = profile(state)?;
+    let row = current["versions"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["version"] == version.as_str()))
+        .cloned();
+    let blocked = |reason: &str| PhpChange {
+        view: json!({ "state": "blocked", "reason": reason, "operation": operation, "version": version,
+                      "revision": revision, "steps": [], "packages": Value::Null, "reloads": Value::Null }),
+        plan: None,
+    };
+    let (names, install) = match operation {
+        "install-version" => {
+            if row.as_ref().is_some_and(|r| r["fpmInstalled"] == true) {
+                return Ok(blocked("already-installed"));
+            }
+            (profile.php_packages(&version)?, true)
+        }
+        "remove-version" => {
+            let Some(row) = row else {
+                return Ok(blocked("not-installed"));
+            };
+            let in_use = state
+                .store
+                .list_domains(None)?
+                .iter()
+                .any(|d| d.php.as_ref().is_some_and(|p| p.version == version));
+            let default = state
+                .store
+                .get_server_settings()?
+                .and_then(|s| s.default_php_version)
+                .is_some_and(|d| d == version);
+            if in_use {
+                return Ok(blocked("version-in-use"));
+            }
+            if default {
+                return Ok(blocked("default-version"));
+            }
+            let names: Vec<String> = row["packages"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            (names, false)
+        }
+        "set-extension" => {
+            let Some(row) = row.filter(|r| r["fpmInstalled"] == true) else {
+                return Ok(blocked("fpm-not-installed"));
+            };
+            let packages: Vec<String> = row["packages"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            return extension_change(state, body, &version, revision, &packages).await;
+        }
+        "set-ini" => {
+            return Err(host_gated(
+                "php.ini values are saved on the php.ini tab, which writes and tests them; this operation is not a second path to the same files",
+            ));
+        }
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "operation must be install-version, remove-version or set-extension",
+            ));
+        }
+    };
+    let sim = match simulate(&state.executor, family, install, &names).await {
+        Ok(sim) => sim,
+        Err(why) => return Ok(blocked(&why)),
+    };
+    if !install {
+        let own: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        if sim
+            .remove
+            .iter()
+            .any(|n| !own.contains(n.split(':').next().unwrap_or(n)))
+        {
+            return Ok(blocked("removes-other-packages"));
+        }
+    }
+    let installed = installed_packages(&state.executor, family).await?;
+    let fpm_binary = profile.php_fpm_binary(&version)?;
+    let mut steps = vec![if install {
+        JobStep::new(
+            "install-packages",
+            format!("Install the PHP {version} packages"),
+            install_argv(family, &names),
+            1800,
+        )
+        .with_env(PACKAGE_ENV)
+    } else {
+        JobStep::new(
+            "remove-packages",
+            format!("Remove the PHP {version} packages"),
+            remove_argv(family, &names),
+            1800,
+        )
+        .with_env(PACKAGE_ENV)
+    }];
+    if install {
+        steps.push(JobStep::new(
+            "test-config",
+            format!("Check the PHP {version} configuration with php-fpm -t"),
+            vec![fpm_binary.clone(), "-t".to_owned()],
+            60,
+        ));
+    }
+    let view = json!({
+        "state": "ready", "reason": Value::Null, "operation": operation, "version": version,
+        "revision": revision,
+        "steps": steps.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect::<Vec<_>>(),
+        "packages": {
+            "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
+            "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
+        },
+        "reloads": Value::Null,
+    });
+    let binary = fpm_binary.clone();
+    let plan = JobPlan {
+        kind: format!("php.{operation}"),
+        summary: format!(
+            "{} PHP {version}",
+            if install { "Install" } else { "Remove" }
+        ),
+        account_id: None,
+        detail: json!({ "family": family_name(family), "version": version, "packages": names }),
+        steps,
+        on_failure: vec![],
+        verify: Some(Box::new(move || {
+            Box::pin(async move {
+                let present = Path::new(&binary).exists();
+                if present == install {
+                    Ok(json!({ "fpmBinary": binary, "present": present }))
+                } else if install {
+                    Err(format!("{binary} is missing after the install"))
+                } else {
+                    Err(format!("{binary} is still present after the removal"))
+                }
+            })
+        })),
+    };
+    Ok(PhpChange {
+        view,
+        plan: Some(plan),
+    })
+}
+
+/// `set-extension`: switch one module of one version's FPM SAPI, then `php-fpm -t` and reload
+/// the account pools; a failed test or reload puts the previous switch back and tests again.
+async fn extension_change(
+    state: &AgentAppState,
+    body: &Value,
+    version: &str,
+    revision: &str,
+    packages: &[String],
+) -> Result<PhpChange> {
+    let module = body
+        .get("extension")
+        .and_then(Value::as_str)
+        .filter(|m| is_module_name(m))
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a PHP extension name is required"))?
+        .to_owned();
+    let enable = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "enabled must be true or false"))?;
+    let family = state.os.family;
+    let profile = profile(state)?;
+    let ini_file = profile.php_ini_file(version)?;
+    let conf_dir = php_conf_dir(family, &ini_file);
+    let blocked = |reason: &str| PhpChange {
+        view: json!({ "state": "blocked", "reason": reason, "operation": "set-extension", "version": version,
+                      "extension": module, "enabled": enable, "revision": revision, "steps": [],
+                      "packages": Value::Null, "reloads": Value::Null }),
+        plan: None,
+    };
+    let rows = read_extensions(family, version, &ini_file, packages);
+    let Some(row) = rows.into_iter().find(|r| r.module == module) else {
+        return Ok(blocked("unknown-extension"));
+    };
+    if row.installed && row.enabled == enable {
+        return Ok(blocked("nothing-to-do"));
+    }
+    let fpm_binary = profile.php_fpm_binary(version)?;
+    let test = JobStep::new(
+        "test-config",
+        format!("Check the PHP {version} configuration with php-fpm -t"),
+        vec![fpm_binary.clone(), "-t".to_owned()],
+        60,
+    );
+    let reload = JobStep::new(
+        "reload-pools",
+        format!("Reload the account pools on PHP {version}"),
+        pool_reload_argv(version),
+        300,
+    );
+    let mut package_rows = Value::Null;
+    let (first, undo) = if row.installed {
+        let (Some(switch), Some(back)) = (
+            extension_toggle_argv(family, version, &conf_dir, &row, enable),
+            extension_toggle_argv(family, version, &conf_dir, &row, !enable),
+        ) else {
+            return Ok(blocked("unknown-extension"));
+        };
+        let title = if enable { "Enable" } else { "Disable" };
+        (
+            JobStep::new(
+                "switch-extension",
+                format!("{title} {module} for PHP {version}"),
+                switch,
+                60,
+            ),
+            Some(back),
+        )
+    } else {
+        let Some(key) = row.package.filter(|_| enable) else {
+            return Ok(blocked("package-not-installed"));
+        };
+        let names = vec![extension_package(family, version, key)];
+        let sim = match simulate(&state.executor, family, true, &names).await {
+            Ok(sim) => sim,
+            Err(why) => return Ok(blocked(&why)),
+        };
+        let installed = installed_packages(&state.executor, family).await?;
+        package_rows = json!({
+            "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
+            "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
+        });
+        // Remi names the new module file only once it is installed, so its undo is left for review.
+        let undo = (family == OsFamily::Debian)
+            .then(|| owned(&[PHPDISMOD, "-v", version, "-s", "fpm", &module]));
+        (
+            JobStep::new(
+                "install-extension",
+                format!("Install {}", names[0]),
+                install_argv(family, &names),
+                1800,
+            )
+            .with_env(PACKAGE_ENV),
+            undo,
+        )
+    };
+    let on_failure = undo
+        .map(|argv| {
+            vec![
+                JobStep::new(
+                    "undo-extension",
+                    format!("Restore {module} for PHP {version}"),
+                    argv,
+                    60,
+                ),
+                JobStep::new(
+                    "retest-config",
+                    format!("Check the PHP {version} configuration with php-fpm -t"),
+                    vec![fpm_binary.clone(), "-t".to_owned()],
+                    60,
+                ),
+            ]
+        })
+        .unwrap_or_default();
+    let steps = vec![first, test, reload];
+    let reloads = format!("xpanel-php-fpm-*-{version}.service");
+    let view = json!({
+        "state": "ready", "reason": Value::Null, "operation": "set-extension", "version": version,
+        "extension": module, "enabled": enable, "revision": revision,
+        "steps": steps.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect::<Vec<_>>(),
+        "packages": package_rows, "reloads": reloads,
+    });
+    let (v, m, ini, own) = (
+        version.to_owned(),
+        module.clone(),
+        ini_file,
+        packages.to_vec(),
+    );
+    let plan = JobPlan {
+        kind: "php.set-extension".to_owned(),
+        summary: format!(
+            "Change PHP extension {version} {module} {}",
+            if enable { "on" } else { "off" }
+        ),
+        account_id: None,
+        detail: json!({ "family": family_name(family), "version": version, "extension": module, "enabled": enable, "reloads": reloads }),
+        steps,
+        on_failure,
+        verify: Some(Box::new(move || {
+            Box::pin(async move {
+                let now = read_extensions(family, &v, &ini, &own)
+                    .into_iter()
+                    .find(|r| r.module == m)
+                    .is_some_and(|r| r.enabled);
+                if now == enable {
+                    Ok(json!({ "extension": m, "version": v, "enabled": now }))
+                } else {
+                    Err(format!(
+                        "{m} is still {} for PHP {v}",
+                        if now { "on" } else { "off" }
+                    ))
+                }
+            })
+        })),
+    };
+    Ok(PhpChange {
+        view,
+        plan: Some(plan),
+    })
+}
+
+pub async fn php_preview(state: &AgentAppState, body: &Value) -> Result<Value> {
+    Ok(json!({ "preview": php_change(state, body).await?.view }))
+}
+
+pub async fn php_apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
+    let change = php_change(state, body).await?;
+    let Some(plan) = change.plan else {
+        return Err(crate::error::xpanel_err_detail(
+            ErrorCode::PreconditionFailed,
+            "the reviewed PHP change can no longer be applied",
+            &[("reason", change.view["reason"].clone())],
+        ));
+    };
+    let job = state.jobs.submit(plan, actor).await?;
+    Ok(json!({ "job": job, "preview": change.view }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn podman_brings_newuidmap_for_rootless_account_containers_on_debian() {
+        let podman = CATALOG.iter().find(|c| c.id == "podman").unwrap();
+        for pkg in ["uidmap", "slirp4netns", "catatonit"] {
+            assert!(podman.debian.contains(&pkg), "{pkg}");
+        }
+        assert_eq!(podman.rhel, Some(&["podman"][..]));
+    }
+
+    #[test]
+    fn package_argv_is_fixed_and_ends_options_before_names() {
+        let names = vec!["git".to_owned()];
+        assert_eq!(
+            install_argv(OsFamily::Debian, &names),
+            owned(&[
+                "/usr/bin/apt-get",
+                "install",
+                "-y",
+                "-q",
+                "--no-install-recommends",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "--",
+                "git",
+            ])
+        );
+        assert_eq!(
+            remove_argv(OsFamily::Rhel, &names),
+            owned(&["/usr/bin/dnf", "-y", "-q", "remove", "--", "git"])
+        );
+        assert_eq!(
+            upgrade_argv(OsFamily::Debian, &names)[..6],
+            owned(&[
+                "/usr/bin/apt-get",
+                "install",
+                "-y",
+                "-q",
+                "--only-upgrade",
+                "--no-remove"
+            ])[..]
+        );
+    }
+
+    #[test]
+    fn package_names_follow_the_family_grammar() {
+        assert!(valid_package_name(OsFamily::Debian, "php8.3-fpm"));
+        assert!(!valid_package_name(OsFamily::Debian, "-o"));
+        assert!(!valid_package_name(OsFamily::Debian, "ImageMagick"));
+        assert!(valid_package_name(OsFamily::Rhel, "ImageMagick"));
+        assert!(!valid_package_name(OsFamily::Rhel, "a b"));
+    }
+
+    #[test]
+    fn apt_simulation_separates_new_upgraded_and_removed_packages() {
+        let out = "Inst git (1:2.43.0-1 Ubuntu:24.04/noble [amd64])\n\
+                   Inst libc6 [2.39-0] (2.39-1 Ubuntu [amd64])\n\
+                   Remv phpmyadmin [4:5.2.1]\nConf git (1:2.43.0-1)\n";
+        let sim = parse_apt_simulation(out);
+        assert_eq!(
+            sim.install,
+            vec![("git".to_owned(), Some("1:2.43.0-1".to_owned()))]
+        );
+        assert_eq!(sim.upgrade[0].0, "libc6");
+        assert_eq!(sim.remove, vec!["phpmyadmin".to_owned()]);
+    }
+
+    #[test]
+    fn installed_packages_keep_only_installed_status() {
+        let map = parse_installed("git\t1:2.43\tinstalled\nold\t1.0\tconfig-files\n");
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["git"], "1:2.43");
+    }
+
+    #[test]
+    fn the_catalog_protects_the_panel_stack_and_has_valid_names() {
+        let os = xpanel_os::SupportedOs {
+            family: OsFamily::Debian,
+            id: xpanel_os::SupportedOsId::Ubuntu,
+            version_id: "24.04".to_owned(),
+            major: 24,
+            codename: "noble".to_owned(),
+        };
+        let p = profile_for_supported_os(&os).unwrap();
+        let set = protected(&p);
+        assert!(set.contains("php8.3-fpm"));
+        assert!(set.contains("systemd"));
+        for row in catalog_rows(OsFamily::Debian, &["8.3".to_owned()]) {
+            for n in row.packages.unwrap() {
+                assert!(valid_package_name(OsFamily::Debian, &n), "{n}");
+            }
+        }
+        let change = read_change(
+            &json!({ "action": "install", "componentIds": ["zip-tools", "php83-redis"] }),
+            OsFamily::Debian,
+            &["8.3".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(change.names, ["php8.3-redis", "unzip", "zip"]);
+        assert!(
+            read_change(
+                &json!({ "action": "install", "componentIds": ["evil"] }),
+                OsFamily::Debian,
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            read_change(
+                &json!({ "action": "purge", "componentIds": ["git"] }),
+                OsFamily::Debian,
+                &[]
+            )
+            .is_err()
+        );
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn debian_extensions_come_from_mods_available_and_the_fpm_conf_d() {
+        let rows = extension_rows(
+            OsFamily::Debian,
+            "8.3",
+            &names(&["10-opcache.ini", "20-intl.ini", "README"]),
+            &names(&["opcache.ini", "intl.ini", "calendar.ini", "../x.ini"]),
+            &names(&["php8.3-fpm", "php8.3-gd"]),
+        );
+        let row = |m: &str| rows.iter().find(|r| r.module == m).unwrap();
+        assert!(row("opcache").installed && row("opcache").enabled);
+        assert!(row("calendar").installed && !row("calendar").enabled);
+        assert_eq!(row("calendar").package, None);
+        // A curated module missing from mods-available is offered by its package.
+        assert!(!row("redis").installed && row("redis").package == Some("redis"));
+        assert!(row("gd").installed && !row("gd").enabled);
+        assert!(rows.iter().all(|r| is_module_name(&r.module)));
+        assert_eq!(
+            extension_toggle_argv(
+                OsFamily::Debian,
+                "8.3",
+                "/etc/php/8.3/fpm/conf.d",
+                row("intl"),
+                false
+            )
+            .unwrap(),
+            names(&["/usr/sbin/phpdismod", "-v", "8.3", "-s", "fpm", "intl"])
+        );
+        assert_eq!(
+            php_conf_dir(OsFamily::Debian, "/etc/php/8.3/fpm/php.ini"),
+            "/etc/php/8.3/fpm/conf.d"
+        );
+        assert_eq!(
+            extension_package(OsFamily::Debian, "8.3", "intl"),
+            "php8.3-intl"
+        );
+    }
+
+    #[test]
+    fn remi_extensions_rename_their_own_php_d_file() {
+        let conf = "/etc/opt/remi/php83/php.d";
+        let rows = extension_rows(
+            OsFamily::Rhel,
+            "8.3",
+            &names(&[
+                "10-opcache.ini",
+                "20-xdebug.ini.disabled",
+                "40-x.y.ini",
+                "20-gd.ini.disabled",
+                "20-gd.ini",
+            ]),
+            &[],
+            &names(&["php83-php-pecl-redis5"]),
+        );
+        let row = |m: &str| rows.iter().find(|r| r.module == m).unwrap();
+        assert!(
+            row("gd").enabled,
+            "the loaded .ini wins over a disabled copy"
+        );
+        assert!(row("xdebug").installed && !row("xdebug").enabled);
+        assert!(row("redis").installed && !row("redis").enabled && row("redis").file.is_none());
+        assert_eq!(
+            extension_toggle_argv(OsFamily::Rhel, "8.3", conf, row("xdebug"), true).unwrap(),
+            names(&[
+                "/usr/bin/mv",
+                "-T",
+                "--",
+                "/etc/opt/remi/php83/php.d/20-xdebug.ini.disabled",
+                "/etc/opt/remi/php83/php.d/20-xdebug.ini"
+            ])
+        );
+        assert_eq!(
+            extension_toggle_argv(OsFamily::Rhel, "8.3", conf, row("opcache"), false).unwrap(),
+            names(&[
+                "/usr/bin/mv",
+                "-T",
+                "--",
+                "/etc/opt/remi/php83/php.d/10-opcache.ini",
+                "/etc/opt/remi/php83/php.d/10-opcache.ini.disabled"
+            ])
+        );
+        // No file is known for a module that is not installed, so there is nothing to rename.
+        assert!(extension_toggle_argv(OsFamily::Rhel, "8.3", conf, row("redis"), true).is_none());
+        assert_eq!(
+            extension_package(OsFamily::Rhel, "8.3", "redis"),
+            "php83-php-pecl-redis5"
+        );
+        assert_eq!(
+            pool_reload_argv("8.3"),
+            names(&[
+                "/usr/bin/systemctl",
+                "try-reload-or-restart",
+                "--",
+                "xpanel-php-fpm-*-8.3.service"
+            ])
+        );
+    }
+}

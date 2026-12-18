@@ -1,5 +1,5 @@
 import { RefreshCw, Save, Shield } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Button,
   Card,
@@ -9,6 +9,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Skeleton,
@@ -18,6 +19,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -65,83 +67,101 @@ interface TweakSettingsResponse {
   readonly definitions?: readonly TweakSettingDef[] | Record<string, Omit<TweakSettingDef, 'key'>>
 }
 
+const TLS_DEFAULTS = { tls12: true, tls13: true, ciphers: 'HIGH:!aNULL:!MD5' }
+
 export default function PanelSettingsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [panelData, setPanelData] = useState<PanelSettingsResponse | null>(null)
-  const [tlsData, setTlsData] = useState<PanelTlsResponse | null>(null)
-  const [tweakData, setTweakData] = useState<TweakSettingsResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [panelRes, tlsRes, tweakRes] = await Promise.all([
+      apiGet<PanelSettingsResponse>('/api/server/panel/settings', { signal }),
+      apiGet<PanelTlsResponse>('/api/server/panel-tls', { signal }).catch(() => null),
+      apiGet<TweakSettingsResponse>('/api/server/tweak-settings', { signal }).catch(() => null),
+    ])
+    return { panelData: panelRes, tlsData: tlsRes, tweakData: tweakRes }
+  })
+  const panelData = data?.panelData ?? null
+  const tlsData = data?.tlsData ?? null
+  const tweakData = data?.tweakData ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [offlineMode, setOfflineMode] = useState(false)
-  const [offlineMessage, setOfflineMessage] = useState('')
-  const [developerMode, setDeveloperMode] = useState(false)
-  const [liveUpdates, setLiveUpdates] = useState(true)
-  const [proxyHostsText, setProxyHostsText] = useState('')
+  const savedPanel = useMemo(
+    () =>
+      panelData
+        ? {
+            offlineMode: panelData.settings.offlineMode,
+            offlineMessage: panelData.settings.offlineMessage,
+            developerMode: panelData.settings.developerMode,
+            liveUpdates: panelData.settings.liveUpdates,
+            proxyHostsText: panelData.settings.reverseProxyAllowedHosts.join('\n'),
+            revision: panelData.revision,
+          }
+        : null,
+    [panelData],
+  )
+  const panelForm = useLiveForm(savedPanel, {
+    offlineMode: false,
+    offlineMessage: '',
+    developerMode: false,
+    liveUpdates: true,
+    proxyHostsText: '',
+    revision: '',
+  })
+  const { offlineMode, offlineMessage, developerMode, liveUpdates, proxyHostsText } = panelForm.values
+  const setOfflineMode = (value: boolean) => panelForm.set('offlineMode', value)
+  const setOfflineMessage = (value: string) => panelForm.set('offlineMessage', value)
+  const setDeveloperMode = (value: boolean) => panelForm.set('developerMode', value)
+  const setLiveUpdates = (value: boolean) => panelForm.set('liveUpdates', value)
+  const setProxyHostsText = (value: string) => panelForm.set('proxyHostsText', value)
 
-  const [tls12, setTls12] = useState(true)
-  const [tls13, setTls13] = useState(true)
-  const [ciphers, setCiphers] = useState('HIGH:!aNULL:!MD5')
+  const savedTls = useMemo(
+    () =>
+      tlsData
+        ? tlsData.policy
+          ? {
+              tls12: tlsData.policy.protocols.includes('TLSv1.2'),
+              tls13: tlsData.policy.protocols.includes('TLSv1.3'),
+              ciphers: tlsData.policy.ciphers,
+              revision: tlsData.revision,
+            }
+          : { ...TLS_DEFAULTS, revision: tlsData.revision }
+        : null,
+    [tlsData],
+  )
+  const tlsForm = useLiveForm(savedTls, { ...TLS_DEFAULTS, revision: '' })
+  const { tls12, tls13, ciphers } = tlsForm.values
+  const setTls12 = (value: boolean) => tlsForm.set('tls12', value)
+  const setTls13 = (value: boolean) => tlsForm.set('tls13', value)
+  const setCiphers = (value: string) => tlsForm.set('ciphers', value)
 
-  const [tweakValues, setTweakValues] = useState<Record<string, unknown>>({})
+  const savedTweaks = useMemo(
+    () => (tweakData ? { tweakValues: { ...(tweakData.values ?? {}) }, revision: tweakData.revision } : null),
+    [tweakData],
+  )
+  const tweakForm = useLiveForm(savedTweaks, { tweakValues: {} as Record<string, unknown>, revision: '' })
+  const { tweakValues } = tweakForm.values
+  const setTweakValues = (update: (prev: Record<string, unknown>) => Record<string, unknown>) =>
+    tweakForm.setValues((current) => ({ ...current, tweakValues: update(current.tweakValues) }))
 
   const [savingPanel, setSavingPanel] = useState(false)
   const [savingTls, setSavingTls] = useState(false)
   const [savingTweaks, setSavingTweaks] = useState(false)
 
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [panelRes, tlsRes, tweakRes] = await Promise.all([
-        apiGet<PanelSettingsResponse>('/api/server/panel/settings'),
-        apiGet<PanelTlsResponse>('/api/server/panel-tls').catch(() => null),
-        apiGet<TweakSettingsResponse>('/api/server/tweak-settings').catch(() => null),
-      ])
-      setPanelData(panelRes)
-      setTlsData(tlsRes)
-      setTweakData(tweakRes)
-
-      setOfflineMode(panelRes.settings.offlineMode)
-      setOfflineMessage(panelRes.settings.offlineMessage)
-      setDeveloperMode(panelRes.settings.developerMode)
-      setLiveUpdates(panelRes.settings.liveUpdates)
-      setProxyHostsText(panelRes.settings.reverseProxyAllowedHosts.join('\n'))
-
-      if (tlsRes?.policy) {
-        setTls12(tlsRes.policy.protocols.includes('TLSv1.2'))
-        setTls13(tlsRes.policy.protocols.includes('TLSv1.3'))
-        setCiphers(tlsRes.policy.ciphers)
-      }
-      if (tweakRes?.values) {
-        setTweakValues({ ...tweakRes.values })
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
-
   const handleSavePanel = async () => {
     if (!panelData) return
     setSavingPanel(true)
     try {
-      const res = await apiPut<PanelSettingsResponse>('/api/server/panel/settings', {
+      await apiPut<PanelSettingsResponse>('/api/server/panel/settings', {
         offlineMode,
         offlineMessage: offlineMessage.trim(),
         developerMode,
         liveUpdates,
         reverseProxyAllowedHosts: parseCommaOrLineList(proxyHostsText),
-        expectedRevision: panelData.revision,
+        expectedRevision: panelForm.values.revision,
       })
-      setPanelData(res)
+      panelForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Panel settings saved', 'تم حفظ إعدادات اللوحة'),
@@ -172,12 +192,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
     }
     setSavingTls(true)
     try {
-      const res = await apiPut<PanelTlsResponse>('/api/server/panel-tls', {
+      await apiPut<PanelTlsResponse>('/api/server/panel-tls', {
         protocols,
         ciphers: ciphers.trim(),
-        expectedRevision: tlsData.revision,
+        expectedRevision: tlsForm.values.revision,
       })
-      setTlsData(res)
+      tlsForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Panel TLS policy saved', 'تم حفظ سياسة TLS للوحة'),
@@ -198,12 +219,12 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
     if (!tweakData) return
     setSavingTweaks(true)
     try {
-      const res = await apiPut<TweakSettingsResponse>('/api/server/tweak-settings', {
+      await apiPut<TweakSettingsResponse>('/api/server/tweak-settings', {
         values: tweakValues,
-        expectedRevision: tweakData.revision,
+        expectedRevision: tweakForm.values.revision,
       })
-      setTweakData(res)
-      setTweakValues({ ...res.values })
+      tweakForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'System tweak settings saved', 'تم حفظ إعدادات الضبط المتقدمة'),
@@ -276,6 +297,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     }
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={panelForm} />
                     <Switch
                       checked={offlineMode}
                       onCheckedChange={setOfflineMode}
@@ -352,6 +374,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     actions={<Shield className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={tlsForm} />
                     <Switch
                       checked={tls12}
                       onCheckedChange={setTls12}
@@ -404,6 +427,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={tweakForm} />
                     {tweakEntries.length === 0 ? (
                       <p className="text-[14px] text-text-2">
                         {bi(locale, 'No adjustable tweak entries returned.', 'لم يتم إرجاع معاملات ضبط قابلة للتعديل.')}

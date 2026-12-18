@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { KeyRound, RefreshCw, ShieldCheck } from 'lucide-react'
 import {
   Bdi,
@@ -11,6 +11,7 @@ import {
   Drawer,
   Field,
   Input,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -20,6 +21,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -74,59 +76,60 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'endpoints' | 'tls'>('endpoints')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [certsDetail, setCertsDetail] = useState<CertificatesServiceDetail | null>(null)
-  const [webdiskTls, setWebdiskTls] = useState<WebdiskTlsView | null>(null)
-  const [workspace, setWorkspace] = useState<CertificateWorkspaceResp | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+    const [detailRes, tlsRes, wsRes] = await Promise.allSettled([
+      apiGet<CertificatesServiceDetail>('/api/server/services/certificates', { signal }),
+      apiGet<WebdiskTlsView>('/api/server/sec/webdisk-tls', { signal }),
+      apiGet<CertificateWorkspaceResp>('/api/certificate-workspace', { signal }),
+    ])
+    if (tlsRes.status === 'rejected' && detailRes.status === 'rejected') throw tlsRes.reason
+    return {
+      certsDetail: detailRes.status === 'fulfilled' ? detailRes.value : null,
+      webdiskTls: tlsRes.status === 'fulfilled' ? tlsRes.value : null,
+      workspace: wsRes.status === 'fulfilled' ? wsRes.value : null,
+    }
+  })
+  const certsDetail = data?.certsDetail ?? null
+  const webdiskTls = data?.webdiskTls ?? null
+  const workspace = data?.workspace ?? null
 
-  const [tls12, setTls12] = useState(true)
-  const [tls13, setTls13] = useState(true)
-  const [ciphers, setCiphers] = useState('ECDHE+AESGCM:ECDHE+CHACHA20')
+  const savedTls = useMemo(
+    () =>
+      webdiskTls
+        ? {
+            tls12: webdiskTls.policy ? webdiskTls.policy.protocols.includes('TLSv1.2') : true,
+            tls13: webdiskTls.policy ? webdiskTls.policy.protocols.includes('TLSv1.3') : true,
+            ciphers: webdiskTls.policy?.ciphers ?? 'ECDHE+AESGCM:ECDHE+CHACHA20',
+            revision: webdiskTls.revision,
+          }
+        : null,
+    [webdiskTls],
+  )
+  const tlsForm = useLiveForm(savedTls, {
+    tls12: true,
+    tls13: true,
+    ciphers: 'ECDHE+AESGCM:ECDHE+CHACHA20',
+    revision: '',
+  })
+  const { tls12, tls13, ciphers } = tlsForm.values
+  const setTls12 = (value: boolean) => tlsForm.set('tls12', value)
+  const setTls13 = (value: boolean) => tlsForm.set('tls13', value)
+  const setCiphers = (value: string) => tlsForm.set('ciphers', value)
 
   // Install certificate drawer
-  const [installOpen, setInstallOpen] = useState(false)
-  const [selectedDomain, setSelectedDomain] = useState('')
+  // The revision the install drawer was opened on, so a concurrent change is refused (409)
+  const [installOpen, setInstallOpenState] = useState(false)
+  const [installRevision, setInstallRevision] = useState<number | null>(null)
+  const setInstallOpen = (open: boolean) => {
+    if (open) setInstallRevision(workspace?.revision ?? null)
+    setInstallOpenState(open)
+  }
+  const [chosenDomain, setSelectedDomain] = useState('')
+  const selectedDomain = chosenDomain || (workspace?.domains[0]?.name ?? '')
   const [fullchainPem, setFullchainPem] = useState('')
   const [privateKeyPem, setPrivateKeyPem] = useState('')
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [detailRes, tlsRes, wsRes] = await Promise.allSettled([
-      apiGet<CertificatesServiceDetail>('/api/server/services/certificates'),
-      apiGet<WebdiskTlsView>('/api/server/sec/webdisk-tls'),
-      apiGet<CertificateWorkspaceResp>('/api/certificate-workspace'),
-    ])
-    if (detailRes.status === 'fulfilled') {
-      setCertsDetail(detailRes.value)
-    } else {
-      setCertsDetail(null)
-    }
-    if (tlsRes.status === 'fulfilled') {
-      setWebdiskTls(tlsRes.value)
-      if (tlsRes.value.policy) {
-        setTls12(tlsRes.value.policy.protocols.includes('TLSv1.2'))
-        setTls13(tlsRes.value.policy.protocols.includes('TLSv1.3'))
-        setCiphers(tlsRes.value.policy.ciphers)
-      }
-    } else if (detailRes.status === 'rejected') {
-      setError(tlsRes.reason)
-    }
-    if (wsRes.status === 'fulfilled') {
-      setWorkspace(wsRes.value)
-      if (!selectedDomain && wsRes.value.domains.length > 0) {
-        setSelectedDomain(wsRes.value.domains[0]!.name)
-      }
-    }
-    setLoading(false)
-  }, [selectedDomain])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleSaveTls = async () => {
     if (!webdiskTls) return
@@ -140,9 +143,10 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       const res = await apiPut<{ reconcile?: string }>('/api/server/sec/webdisk-tls', {
-        expectedRevision: webdiskTls.revision,
+        expectedRevision: tlsForm.values.revision,
         policy: { protocols, ciphers: ciphers.trim() },
       })
+      tlsForm.markSaved()
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
@@ -174,7 +178,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       await apiPost('/api/certificate-workspace/install', {
         username: accountObj.username,
         domain: domainObj.name,
-        expectedRevision: workspace.revision,
+        expectedRevision: installRevision ?? workspace.revision,
         fullchainPem: fullchainPem.trim(),
         privateKeyPem: privateKeyPem.trim(),
       })
@@ -368,6 +372,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
+                    <LiveFormNotice form={tlsForm} />
                     <Switch checked={tls12} onCheckedChange={setTls12} label="TLSv1.2" />
                     <Switch checked={tls13} onCheckedChange={setTls13} label="TLSv1.3" />
                     <Field label={text('OpenSSL cipher list', 'قائمة تشفير OpenSSL')}>

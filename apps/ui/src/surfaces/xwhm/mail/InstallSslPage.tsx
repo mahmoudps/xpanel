@@ -5,6 +5,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -15,6 +16,7 @@ import { Wizard } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -44,6 +46,17 @@ interface CertWorkspaceData {
   readonly capabilities: { readonly install: boolean }
 }
 
+interface InstallDraft {
+  readonly certPem: string
+  readonly caBundlePem: string
+  readonly keyPem: string
+  readonly requiredNames: readonly string[]
+  readonly storeCertChoice: string
+  readonly revision: number
+}
+
+const EMPTY_DRAFT: InstallDraft = { certPem: '', caBundlePem: '', keyPem: '', requiredNames: [], storeCertChoice: '', revision: 0 }
+
 interface AccountSslStoreCert {
   readonly id: string
   readonly label: string | null
@@ -64,20 +77,51 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [workspace, setWorkspace] = useState<CertWorkspaceData | null>(null)
+  const workspaceResource = useLiveResource((signal) =>
+    apiGet<CertWorkspaceData>('/api/certificate-workspace', { signal }),
+  )
+  const { data: workspace, loading, reload: loadWorkspace } = workspaceResource
+  const error = workspaceResource.error ? extractErrorMessage(workspaceResource.error, locale) : null
 
-  const [selectedUsername, setSelectedUsername] = useState('')
+  const [selectedUsernameChoice, setSelectedUsername] = useState('')
+  const selectedUsername =
+    selectedUsernameChoice && workspace?.accounts.some(a => a.username === selectedUsernameChoice)
+      ? selectedUsernameChoice
+      : workspace?.accounts[0]?.username ?? ''
   const [selectedDomain, setSelectedDomain] = useState('')
-  const [requiredNames, setRequiredNames] = useState<string[]>([])
 
   const [sourceMode, setSourceMode] = useState<'paste' | 'store'>('paste')
-  const [certPem, setCertPem] = useState('')
-  const [caBundlePem, setCaBundlePem] = useState('')
-  const [keyPem, setKeyPem] = useState('')
-  const [storeCerts, setStoreCerts] = useState<readonly AccountSslStoreCert[]>([])
-  const [storeCertId, setStoreCertId] = useState('')
+  // The certificate material is the edit; it keeps the workspace revision it began from.
+  const savedDraft = useMemo(
+    () => (workspace ? { ...EMPTY_DRAFT, revision: workspace.revision } : null),
+    [workspace],
+  )
+  const draft = useLiveForm(savedDraft, EMPTY_DRAFT)
+  const { certPem, caBundlePem, keyPem, requiredNames, storeCertChoice } = draft.values
+  const setCertPem = (value: string) => draft.set('certPem', value)
+  const setCaBundlePem = (value: string) => draft.set('caBundlePem', value)
+  const setKeyPem = (value: string) => draft.set('keyPem', value)
+  const setStoreCertId = (value: string) => draft.set('storeCertChoice', value)
+  const setRequiredNames = (next: (current: readonly string[]) => readonly string[]) =>
+    draft.setValues(current => ({ ...current, requiredNames: next(current.requiredNames) }))
+  const storeResource = useLiveResource(
+    async (signal) => {
+      if (!selectedUsername || sourceMode !== 'store') return []
+      try {
+        const res = await apiGet<{ certificates: AccountSslStoreCert[] }>(
+          `/api/accounts/${encodeURIComponent(selectedUsername)}/ssl`,
+          { signal },
+        )
+        return (res.certificates ?? []).filter(c => c.valid)
+      } catch (err) {
+        if (signal.aborted) throw err
+        return []
+      }
+    },
+    { deps: [selectedUsername, sourceMode] },
+  )
+  const storeCerts: readonly AccountSslStoreCert[] = storeResource.data ?? []
+  const storeCertId = storeCerts.some(c => c.id === storeCertChoice) ? storeCertChoice : storeCerts[0]?.id ?? ''
 
   const [submitting, setSubmitting] = useState(false)
   const [installedResult, setInstalledResult] = useState<{
@@ -85,30 +129,6 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
     readonly notAfter: string
     readonly fingerprintSha256: string | null
   } | null>(null)
-
-  const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await apiGet<CertWorkspaceData>('/api/certificate-workspace', { signal })
-      setWorkspace(data)
-      setSelectedUsername((prev) => {
-        if (prev && data.accounts.some(a => a.username === prev)) return prev
-        return data.accounts[0]?.username ?? ''
-      })
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadWorkspace(controller.signal)
-    return () => controller.abort()
-  }, [loadWorkspace])
 
   const selectedAccount = useMemo(
     () => workspace?.accounts.find(a => a.username === selectedUsername) ?? null,
@@ -123,27 +143,9 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
   useEffect(() => {
     if (!accountDomains.some(d => d.name === selectedDomain)) {
       setSelectedDomain(accountDomains[0]?.name ?? '')
-      setRequiredNames([])
+      setRequiredNames(() => [])
     }
   }, [accountDomains, selectedDomain])
-
-  useEffect(() => {
-    if (!selectedUsername || sourceMode !== 'store') return
-    let active = true
-    void apiGet<{ certificates: AccountSslStoreCert[] }>(`/api/accounts/${encodeURIComponent(selectedUsername)}/ssl`)
-      .then((res) => {
-        if (!active) return
-        const validCerts = (res.certificates ?? []).filter(c => c.valid)
-        setStoreCerts(validCerts)
-        setStoreCertId(prev => (validCerts.some(c => c.id === prev) ? prev : validCerts[0]?.id ?? ''))
-      })
-      .catch(() => {
-        if (active) setStoreCerts([])
-      })
-    return () => {
-      active = false
-    }
-  }, [selectedUsername, sourceMode])
 
   const toggleRequiredName = (name: string) => {
     setRequiredNames(prev => (prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name].slice(0, 20)))
@@ -191,7 +193,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
         ? {
             username: selectedUsername,
             domain: selectedDomain,
-            expectedRevision: workspace.revision,
+            expectedRevision: draft.values.revision,
             storeCertificateId: storeCertId,
             ...(caBundlePem.trim() ? { caBundlePem: `${caBundlePem.trim()}\n` } : {}),
             ...(requiredNames.length > 0 ? { requiredNames } : {}),
@@ -199,7 +201,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
         : {
             username: selectedUsername,
             domain: selectedDomain,
-            expectedRevision: workspace.revision,
+            expectedRevision: draft.values.revision,
             fullchainPem,
             privateKeyPem: `${keyPem.trim()}\n`,
             ...(requiredNames.length > 0 ? { requiredNames } : {}),
@@ -211,6 +213,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
           readonly fingerprintSha256: string | null
         }
       }>('/api/certificate-workspace/install', body)
+      draft.markSaved()
       setInstalledResult(res.certificate)
       pushToast({
         title: bi(locale, 'Certificate installed', 'تم تثبيت الشهادة'),
@@ -262,22 +265,22 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <StatusBadge tone="ok" label={bi(locale, 'Installed & bound', 'مُثبّتة ومرتبطة')} />
-              <h2 className="m-0 text-[20px] leading-[26px] font-semibold text-text">
+              <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                 <Bdi>{selectedDomain}</Bdi>
               </h2>
             </div>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px]">
               <div>
                 <dt className="text-muted">{bi(locale, 'Covered names', 'الأسماء المغطاة')}</dt>
-                <dd className="m-0 font-mono text-text"><Bdi>{installedResult.names.join(', ')}</Bdi></dd>
+                <dd className="font-mono text-text"><Bdi>{installedResult.names.join(', ')}</Bdi></dd>
               </div>
               <div>
                 <dt className="text-muted">{bi(locale, 'Expires', 'تنتهي في')}</dt>
-                <dd className="m-0 font-mono text-text"><Bdi data-ds-ts="true">{formatTimestamp(installedResult.notAfter, locale)}</Bdi></dd>
+                <dd className="font-mono text-text"><Bdi data-ds-ts="true">{formatTimestamp(installedResult.notAfter, locale)}</Bdi></dd>
               </div>
               <div className="sm:col-span-2">
                 <dt className="text-muted">SHA-256</dt>
-                <dd className="m-0 font-mono text-[12px] break-all text-text-2"><Bdi>{installedResult.fingerprintSha256 ?? '—'}</Bdi></dd>
+                <dd className="font-mono text-[12px] break-all text-text-2"><Bdi>{installedResult.fingerprintSha256 ?? '—'}</Bdi></dd>
               </div>
             </dl>
             <div className="flex flex-wrap gap-3">
@@ -289,9 +292,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                 className="ds-btn ds-btn--secondary"
                 onClick={() => {
                   setInstalledResult(null)
-                  setCertPem('')
-                  setCaBundlePem('')
-                  setKeyPem('')
+                  draft.discard()
                 }}
               >
                 {bi(locale, 'Install another certificate', 'تثبيت شهادة أخرى')}
@@ -300,6 +301,8 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
           </div>
         </Card>
       ) : (
+        <>
+        <LiveFormNotice form={draft} />
         <Wizard
           preflightKey={preflightKey}
           onPreflight={runPreflight}
@@ -363,7 +366,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                           return (
                             <label
                               key={name}
-                              className={`inline-flex items-center gap-2 rounded-control border px-3 py-1.5 text-[13px] cursor-pointer ${
+                              className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-0 rounded-control border px-3 py-1.5 text-[13px] cursor-pointer ${
                                 checked ? 'border-accent-line bg-accent-soft text-accent font-medium' : 'border-line bg-subtle text-text-2'
                               }`}
                             >
@@ -491,7 +494,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
               title: bi(locale, 'Review & install', 'المراجعة والتثبيت'),
               description: bi(locale, 'Confirm the target domain and certificate material before installing.', 'راجع النطاق المستهدف وبيانات الشهادة قبل التثبيت.'),
               content: (
-                <p className="m-0 text-[14px] leading-[22px] text-text-2">
+                <p className="text-[14px] leading-[22px] text-text-2">
                   {bi(
                     locale,
                     'The server will parse and verify every PEM block, ensure key strength (RSA >= 2048 or EC P-256/P-384), bind the certificate, and reconcile TLS configuration.',
@@ -502,6 +505,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
             },
           ]}
         />
+        </>
       )}
     </div>
   )

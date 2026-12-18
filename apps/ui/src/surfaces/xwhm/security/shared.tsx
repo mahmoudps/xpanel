@@ -127,11 +127,11 @@ export function FactGrid({
         : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
 
   return (
-    <dl className={`m-0 grid ${colClass} gap-4 ${className}`.trim()}>
+    <dl className={`grid ${colClass} gap-4 ${className}`.trim()}>
       {items.map((item) => (
         <div key={item.id} className="flex flex-col gap-2 min-w-0 rounded-control border border-line bg-subtle px-4 py-3">
           <dt className="text-[12px] leading-[18px] font-semibold text-muted">{item.label}</dt>
-          <dd className="m-0 flex flex-wrap items-center gap-2 text-[14px] leading-[22px] font-medium text-text min-w-0 break-words">
+          <dd className="flex flex-wrap items-center gap-2 text-[14px] leading-[22px] font-medium text-text min-w-0 break-words">
             {item.technical && typeof item.value === 'string' ? (
               <span className="font-mono">
                 <Bdi>{item.value}</Bdi>
@@ -191,7 +191,7 @@ export function HostNoticeCard({
       <CardBody>
         <div className="flex items-start gap-3 text-[14px] leading-[22px] text-text-2">
           <AlertTriangle className="size-5 text-warn shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="m-0">{message}</p>
+          <p>{message}</p>
         </div>
       </CardBody>
     </Card>

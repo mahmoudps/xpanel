@@ -26,6 +26,27 @@ use crate::csrf::is_origin_permitted;
 use crate::session::{AuthCheckOptions, RequestMeta};
 
 pub const TERMINAL_WS_PATH: &str = "/api/terminal/ws";
+
+/// The next input for the agent: every keystroke already waiting, joined up to the agent's
+/// per-message limit, so typing faster than one agent round trip per key never fills the queue.
+/// An input that would pass the limit waits in `carry` for the next batch.
+async fn next_input_batch(
+    rx: &mut mpsc::Receiver<String>,
+    carry: &mut Option<String>,
+) -> Option<String> {
+    let mut data = match carry.take() {
+        Some(d) => d,
+        None => rx.recv().await?,
+    };
+    while let Ok(more) = rx.try_recv() {
+        if data.len() + more.len() > TERMINAL_MAX_INPUT_BYTES {
+            *carry = Some(more);
+            break;
+        }
+        data.push_str(&more);
+    }
+    Some(data)
+}
 pub const TERMINAL_TICKET_TTL_MS: u64 = 60_000;
 pub const TERMINAL_MAX_INPUT_BYTES: usize = 4096;
 pub const TERMINAL_MAX_FRAME_BYTES: usize = 8192;
@@ -822,7 +843,8 @@ async fn run_terminal_ws(
     let pid_for_input = grant.principal_id.clone();
     let aid_for_input = agent_id.clone();
     tokio::spawn(async move {
-        while let Some(data) = input_rx.recv().await {
+        let mut carry = None;
+        while let Some(data) = next_input_batch(&mut input_rx, &mut carry).await {
             let res = agent_for_input
                 .call_json(
                     Method::POST,
@@ -1109,4 +1131,31 @@ fn iso_from_ms(ms: u64) -> String {
                 .ok()
         })
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_keystrokes_reach_the_agent_as_one_input_within_the_limit() {
+        let (tx, mut rx) = mpsc::channel::<String>(TERMINAL_MAX_PENDING_INPUTS);
+        for c in "id; hostname\r".chars() {
+            tx.try_send(c.to_string()).unwrap();
+        }
+        let big = "x".repeat(TERMINAL_MAX_INPUT_BYTES - 2);
+        tx.try_send(big.clone()).unwrap();
+        tx.try_send("ab".into()).unwrap();
+        drop(tx);
+        let mut carry = None;
+        assert_eq!(
+            next_input_batch(&mut rx, &mut carry).await.as_deref(),
+            Some("id; hostname\r")
+        );
+        assert_eq!(
+            next_input_batch(&mut rx, &mut carry).await,
+            Some(format!("{big}ab"))
+        );
+        assert_eq!(next_input_batch(&mut rx, &mut carry).await, None);
+    }
 }

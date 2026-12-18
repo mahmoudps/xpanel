@@ -1,5 +1,5 @@
 import { Copy, Plus, RefreshCw, ShieldAlert } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -18,6 +19,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
@@ -137,35 +139,92 @@ export function PhpPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [jobReceipt, setJobReceipt] = useState<{ id: string; referenceCode?: string | null } | null>(null)
 
-  const [fpmSummary, setFpmSummary] = useState<PhpFpmSummaryPayload | null>(null)
-  const [inventory, setInventory] = useState<PhpInventoryPayload | null>(null)
-  const [manage, setManage] = useState<PhpManagePayload | null>(null)
-  const [iniData, setIniData] = useState<PhpIniPayload | null>(null)
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
+      const [fpmRes, invRes, mngRes, iniRes] = await Promise.all([
+        apiGet<PhpFpmSummaryPayload>('/api/server/php/fpm-summary', { signal }).catch(() => null),
+        apiGet<PhpInventoryPayload>('/api/server/php/inventory', { signal }).catch(() => null),
+        apiGet<PhpManagePayload>('/api/server/php/manage', { signal }).catch(() => null),
+        apiGet<PhpIniPayload>('/api/server/php/ini', { signal }).catch(() => null),
+      ])
+      return { fpmSummary: fpmRes, inventory: invRes, manage: mngRes, iniData: iniRes }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const fpmSummary = data?.fpmSummary ?? null
+  const inventory = data?.inventory ?? null
+  const manage = data?.manage ?? null
+  const iniData = data?.iniData ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = useCallback(async () => {
+    setError(null)
+    await reload()
+  }, [reload])
 
-  const [selectedVersion, setSelectedVersion] = useState('')
-  const [installCandidate, setInstallCandidate] = useState('')
+  const [chosenVersion, setSelectedVersion] = useState('')
+  const [chosenCandidate, setInstallCandidate] = useState('')
+  const selectedVersion =
+    !manage || manage.versions.some(v => v.version === chosenVersion)
+      ? chosenVersion
+      : (manage.defaultVersion || manage.versions[0]?.version || '')
+  const installCandidate =
+    !manage || manage.installable.includes(chosenCandidate) ? chosenCandidate : (manage.installable[0] ?? '')
 
   // INI form
-  const [iniValues, setIniValues] = useState<Record<string, string>>({})
-  const [iniPreviewText, setIniPreviewText] = useState('')
+  const savedIni = useMemo(() => (iniData ? { ini: iniData.ini ?? {}, revision: iniData.revision } : null), [iniData])
+  const iniForm = useLiveForm<{ ini: Record<string, string>; revision: string }>(savedIni, { ini: {}, revision: '' })
+  const iniValues = iniForm.values.ini
+  const setIniValues = (update: (prev: Record<string, string>) => Record<string, string>) =>
+    iniForm.setValues(current => ({ ...current, ini: update(current.ini) }))
+  const [iniPreviewOverride, setIniPreviewText] = useState<string | null>(null)
+  const iniPreviewText = iniPreviewOverride ?? iniData?.previewText ?? ''
 
   // FPM pool form
-  const [poolMode, setPoolMode] = useState<'ondemand' | 'dynamic' | 'static'>('ondemand')
-  const [poolMaxChildren, setPoolMaxChildren] = useState('5')
-  const [poolIdleTimeout, setPoolIdleTimeout] = useState('10')
-  const [poolStartServers, setPoolStartServers] = useState('2')
-  const [poolMinSpare, setPoolMinSpare] = useState('1')
-  const [poolMaxSpare, setPoolMaxSpare] = useState('3')
-  const [poolMaxRequests, setPoolMaxRequests] = useState('500')
+  const savedPool = useMemo(() => {
+    const pool = manage?.poolDefaults?.pool ?? fpmSummary?.fpmPoolDefaults
+    if (!pool) return null
+    return {
+      poolMode: pool.mode,
+      poolMaxChildren: String(pool.maxChildren),
+      poolIdleTimeout: String(pool.processIdleTimeoutSec),
+      poolStartServers: String(pool.startServers),
+      poolMinSpare: String(pool.minSpareServers),
+      poolMaxSpare: String(pool.maxSpareServers),
+      poolMaxRequests: String(pool.maxRequests),
+      revision: manage?.poolDefaults?.revision ?? '',
+    }
+  }, [fpmSummary, manage])
+  const poolForm = useLiveForm(savedPool, {
+    poolMode: 'ondemand' as 'ondemand' | 'dynamic' | 'static',
+    poolMaxChildren: '5',
+    poolIdleTimeout: '10',
+    poolStartServers: '2',
+    poolMinSpare: '1',
+    poolMaxSpare: '3',
+    poolMaxRequests: '500',
+    revision: '',
+  })
+  const { poolMode, poolMaxChildren, poolIdleTimeout, poolStartServers, poolMinSpare, poolMaxSpare, poolMaxRequests } =
+    poolForm.values
+  const setPoolMode = (value: 'ondemand' | 'dynamic' | 'static') => poolForm.set('poolMode', value)
+  const setPoolMaxChildren = (value: string) => poolForm.set('poolMaxChildren', value)
+  const setPoolIdleTimeout = (value: string) => poolForm.set('poolIdleTimeout', value)
+  const setPoolStartServers = (value: string) => poolForm.set('poolStartServers', value)
+  const setPoolMinSpare = (value: string) => poolForm.set('poolMinSpare', value)
+  const setPoolMaxSpare = (value: string) => poolForm.set('poolMaxSpare', value)
+  const setPoolMaxRequests = (value: string) => poolForm.set('poolMaxRequests', value)
 
   // Account bulk assign
   const [assignAccount, setAssignAccount] = useState('')
-  const [assignVersion, setAssignVersion] = useState('')
+  const [chosenAssignVersion, setAssignVersion] = useState('')
+  const assignVersion =
+    !manage || manage.versions.some(v => v.version === chosenAssignVersion && v.fpmInstalled)
+      ? chosenAssignVersion
+      : (manage.defaultVersion || '')
 
   // Exception grant
   const [excAccount, setExcAccount] = useState('')
@@ -179,69 +238,6 @@ export function PhpPage(props: WorkspacePageProps) {
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [fpmRes, invRes, mngRes, iniRes] = await Promise.all([
-        apiGet<PhpFpmSummaryPayload>('/api/server/php/fpm-summary').catch(() => null),
-        apiGet<PhpInventoryPayload>('/api/server/php/inventory').catch(() => null),
-        apiGet<PhpManagePayload>('/api/server/php/manage').catch(() => null),
-        apiGet<PhpIniPayload>('/api/server/php/ini').catch(() => null),
-      ])
-      if (fpmRes) setFpmSummary(fpmRes)
-      if (invRes) setInventory(invRes)
-      if (mngRes) {
-        setManage(mngRes)
-        setSelectedVersion(prev =>
-          mngRes.versions.some(v => v.version === prev)
-            ? prev
-            : (mngRes.defaultVersion || mngRes.versions[0]?.version || ''),
-        )
-        setInstallCandidate(prev =>
-          mngRes.installable.includes(prev) ? prev : (mngRes.installable[0] ?? ''),
-        )
-        setAssignVersion(prev =>
-          mngRes.versions.some(v => v.version === prev && v.fpmInstalled)
-            ? prev
-            : (mngRes.defaultVersion || ''),
-        )
-        const pool = mngRes.poolDefaults?.pool ?? fpmRes?.fpmPoolDefaults
-        if (pool) {
-          setPoolMode(pool.mode)
-          setPoolMaxChildren(String(pool.maxChildren))
-          setPoolIdleTimeout(String(pool.processIdleTimeoutSec))
-          setPoolStartServers(String(pool.startServers))
-          setPoolMinSpare(String(pool.minSpareServers))
-          setPoolMaxSpare(String(pool.maxSpareServers))
-          setPoolMaxRequests(String(pool.maxRequests))
-        }
-      } else if (fpmRes?.fpmPoolDefaults) {
-        const pool = fpmRes.fpmPoolDefaults
-        setPoolMode(pool.mode)
-        setPoolMaxChildren(String(pool.maxChildren))
-        setPoolIdleTimeout(String(pool.processIdleTimeoutSec))
-        setPoolStartServers(String(pool.startServers))
-        setPoolMinSpare(String(pool.minSpareServers))
-        setPoolMaxSpare(String(pool.maxSpareServers))
-        setPoolMaxRequests(String(pool.maxRequests))
-      }
-      if (iniRes) {
-        setIniData(iniRes)
-        setIniValues(iniRes.ini ?? {})
-        setIniPreviewText(iniRes.previewText ?? '')
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const capState: CapabilityState = useMemo(() => {
     if (!manage && !inventory && !fpmSummary) return error ? 'unavailable' : 'verified'
@@ -392,9 +388,8 @@ export function PhpPage(props: WorkspacePageProps) {
                 setBusy(true)
                 setError(null)
                 try {
-                  await apiPut('/api/server/php/default', {
-                    version: r.version,
-                    expectedRevision: manage.revision,
+                  await apiPut('/api/server/php/default-version', {
+                    defaultPhpVersion: r.version,
                   })
                   pushToast({
                     title: biTpl(locale, 'PHP {v} is now default.', 'أصبح PHP {v} الافتراضي.', { v: r.version }),
@@ -630,7 +625,6 @@ export function PhpPage(props: WorkspacePageProps) {
         <TableSkeleton rows={6} columns={5} />
       ) : (
         <div className="space-y-4">
-          <StatStrip items={stats} />
 
           <Tabs
             items={[
@@ -716,6 +710,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     <Card className="lg:col-span-7">
                       <CardHeader title={bi(locale, 'Managed PHP directives', 'توجيهات PHP المدارة')} />
                       <CardBody className="space-y-4">
+                        <LiveFormNotice form={iniForm} />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           {INI_KEYS.map(key => (
                             <Field key={key} label={key}>
@@ -768,13 +763,14 @@ export function PhpPage(props: WorkspacePageProps) {
                                 ),
                                 onConfirm: async () => {
                                   if (!iniData) return
-                                  const res = await apiPost<PhpIniPayload>('/api/server/php/ini/apply', {
+                                  await apiPost<PhpIniPayload>('/api/server/php/ini/apply', {
                                     version: selectedVersion || iniData.version || '8.3',
                                     ini: iniValues,
-                                    expectedRevision: iniData.revision,
+                                    expectedRevision: iniForm.values.revision,
                                   })
-                                  setIniData(res)
-                                  setIniPreviewText(res.previewText)
+                                  iniForm.markSaved()
+                                  setIniPreviewText(null)
+                                  await reload()
                                   pushToast({ title: bi(locale, 'Global php.ini saved.', 'تم حفظ php.ini العام.'), tone: 'ok' })
                                 },
                               })
@@ -809,7 +805,7 @@ export function PhpPage(props: WorkspacePageProps) {
                         }
                       />
                       <CardBody>
-                        <pre dir="ltr" className="m-0 rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
+                        <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
                           {iniPreviewText || '—'}
                         </pre>
                       </CardBody>
@@ -829,6 +825,7 @@ export function PhpPage(props: WorkspacePageProps) {
                       })}
                     />
                     <CardBody className="space-y-4">
+                      <LiveFormNotice form={poolForm} />
                       {fpmSummary?.fpmPoolDefaults && (
                         <FactGrid
                           columns={4}
@@ -897,8 +894,9 @@ export function PhpPage(props: WorkspacePageProps) {
                                 maxSpareServers: Number(poolMaxSpare),
                                 maxRequests: Number(poolMaxRequests),
                                 processIdleTimeoutSec: Number(poolIdleTimeout),
-                                expectedRevision: manage.poolDefaults.revision,
+                                expectedRevision: poolForm.values.revision,
                               })
+                              poolForm.markSaved()
                               pushToast({ title: bi(locale, 'FPM pool defaults saved.', 'تم حفظ إعدادات FPM الافتراضية.'), tone: 'ok' })
                               await load()
                             },
@@ -1066,6 +1064,7 @@ export function PhpPage(props: WorkspacePageProps) {
               },
             ]}
           />
+          <StatStrip items={stats} />
         </div>
       )}
 

@@ -603,9 +603,12 @@ fn assert_mpm_available(p: &XpanelOsProfile, mpm: ApacheMpm) -> Result<()> {
 
 fn assert_engine_available(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> Result<()> {
     if o.engine == Engine::Openlitespeed {
-        return Err(XpanelError::new(
+        // The distribution repositories ship no OpenLiteSpeed; the installer adds no vendor
+        // repository. A host with the LiteSpeed repository switches through the web stack.
+        return Err(XpanelError::with_detail(
             ErrorCode::EngineUnavailable,
-            "OpenLiteSpeed needs the LiteSpeed vendor repository, which the install planner cannot set up yet",
+            "OpenLiteSpeed is not in this OS's repositories: install with Apache, then build the OpenLiteSpeed stack once the LiteSpeed repository is configured",
+            BTreeMap::from([("reason".to_string(), serde_json::json!("host_gated"))]),
         ));
     }
     assert_mpm_available(p, o.apache_mpm)

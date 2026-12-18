@@ -1,5 +1,5 @@
 import { Check, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -13,6 +13,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import {
   bi,
@@ -46,9 +47,12 @@ export function IdentitiesPage(props: WorkspacePageProps) {
   const { mailbox } = useAuth()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [identities, setIdentities] = useState<readonly WebmailIdentityItem[]>([])
+  const { data, loading, error, reload: loadIdentities } = useLiveResource(async (signal) => {
+    const res = await apiGet<IdentitiesResponse>('/api/webmail/identities', { signal })
+    return res.identities
+  })
+  const identities = data ?? []
+  const loadError = error ? formatApiError(error, locale) : null
 
   const [editorOpen, setEditorOpen] = useState(false)
   const [editing, setEditing] = useState<WebmailIdentityItem | null>(null)
@@ -61,23 +65,6 @@ export function IdentitiesPage(props: WorkspacePageProps) {
   const [formError, setFormError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
   const [deleteTarget, setDeleteTarget] = useState<WebmailIdentityItem | null>(null)
-
-  const loadIdentities = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<IdentitiesResponse>('/api/webmail/identities')
-      setIdentities(res.identities)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadIdentities()
-  }, [loadIdentities])
 
   const mailboxAddress = identities[0]?.mailbox ?? mailbox ?? ''
 

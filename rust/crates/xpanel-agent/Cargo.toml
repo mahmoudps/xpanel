@@ -15,24 +15,40 @@ name = "xpanel-agent"
 path = "src/main.rs"
 
 [dependencies]
+ammonia.workspace = true
 axum.workspace = true
+base64.workspace = true
 bytes.workspace = true
+ed25519-dalek.workspace = true
 futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 libc.workspace = true
+mail-builder.workspace = true
+mail-parser.workspace = true
 nix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
 xpanel-core.workspace = true
 xpanel-db.workspace = true
+xpanel-lifecycle.workspace = true
 xpanel-os.workspace = true
 xpanel-peer-identity.workspace = true
 xpanel-state.workspace = true
+flate2.workspace = true
+regex.workspace = true
+tar.workspace = true
+
+[dev-dependencies]
+xpanel-os = { workspace = true, features = ["test-support"] }

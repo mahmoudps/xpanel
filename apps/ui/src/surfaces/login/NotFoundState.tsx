@@ -33,7 +33,7 @@ export function NotFoundState() {
         statusPill={<StatusBadge tone="neutral" label="404" />}
       />
       <Card>
-        <p className="m-0 text-[14px] leading-[22px] text-text-2">{t('auth.notFoundMessage')}</p>
+        <p className="text-[14px] leading-[22px] text-text-2">{t('auth.notFoundMessage')}</p>
         <div className="mt-4">
           <Link to={home} className="ds-btn ds-btn--primary">
             {t('auth.returnHome')}

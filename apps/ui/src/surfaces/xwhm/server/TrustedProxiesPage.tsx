@@ -1,5 +1,5 @@
 import { CheckCircle2, RefreshCw, Save, ShieldCheck } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -9,15 +9,16 @@ import {
   CardHeader,
   ErrorState,
   Field,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
-  Select,
   Skeleton,
   StatStrip,
   StatusBadge,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -51,57 +52,39 @@ interface TrustedProxiesResponse {
   readonly application: string
 }
 
-const FORWARDED_HEADER_OPTIONS = [
-  { value: 'X-Forwarded-For', label: 'X-Forwarded-For' },
-  { value: 'X-Real-IP', label: 'X-Real-IP' },
-  { value: 'CF-Connecting-IP', label: 'CF-Connecting-IP (Cloudflare)' },
-  { value: 'True-Client-IP', label: 'True-Client-IP' },
-]
+// The edge restores the client address from X-Forwarded-For only; the API accepts no other header.
+const FORWARDED_HEADER = 'X-Forwarded-For'
 
 export default function TrustedProxiesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<TrustedProxiesResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadData } = useLiveResource((signal) =>
+    apiGet<TrustedProxiesResponse>('/api/server/trusted-proxies', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [cidrsText, setCidrsText] = useState('')
-  const [header, setHeader] = useState('X-Forwarded-For')
+  const savedPolicy = useMemo(
+    () => (data ? { cidrsText: (data.policy?.cidrs ?? []).join('\n'), revision: data.revision } : null),
+    [data],
+  )
+  const policyForm = useLiveForm(savedPolicy, { cidrsText: '', revision: '' })
+  const { cidrsText } = policyForm.values
+  const setCidrsText = (value: string) => policyForm.set('cidrsText', value)
   const [saving, setSaving] = useState(false)
   const [applying, setApplying] = useState(false)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<TrustedProxiesResponse>('/api/server/trusted-proxies')
-      setData(res)
-      setCidrsText((res.policy?.cidrs ?? []).join('\n'))
-      setHeader(res.policy?.header || 'X-Forwarded-For')
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleSave = async () => {
     if (!data) return
     setSaving(true)
     try {
       const cidrs = parseCommaOrLineList(cidrsText)
-      const res = await apiPut<TrustedProxiesResponse>('/api/server/trusted-proxies', {
-        policy: { cidrs, header: header.trim() },
-        expectedRevision: data.revision,
+      await apiPut<TrustedProxiesResponse>('/api/server/trusted-proxies', {
+        policy: { cidrs, header: FORWARDED_HEADER },
+        expectedRevision: policyForm.values.revision,
       })
-      setData(res)
-      setCidrsText((res.policy?.cidrs ?? []).join('\n'))
-      setHeader(res.policy?.header || 'X-Forwarded-For')
+      policyForm.markSaved()
+      await loadData()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Trusted proxies policy saved', 'تم حفظ سياسة الوكلاء الموثوقين'),
@@ -205,7 +188,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 id: 'cidr-count',
                 label: bi(locale, 'Configured CIDRs', 'نطاقات CIDR المكونة'),
                 value: formatCount(savedCount, locale),
-                helper: data?.policy?.header ?? 'X-Forwarded-For',
+                helper: data?.policy?.header ?? FORWARDED_HEADER,
               },
               {
                 id: 'active-count',
@@ -237,30 +220,13 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 )}
               />
               <CardBody className="ds-form">
+                <LiveFormNotice form={policyForm} />
                 <Field
-                  label={bi(locale, 'Client IP forwarding header', 'ترويسة تمرير عنوان العميل')}
+                  label={bi(locale, 'Trusted proxy networks in CIDR form (one per line)', 'شبكات الوكلاء الموثوقة بصيغة CIDR (واحدة لكل سطر)')}
                   hint={bi(
                     locale,
-                    'Header inspected by the edge web server when extracting the client address.',
-                    'الترويسة التي يقرأها خادم الويب لاستخراج عنوان العميل.',
-                  )}
-                >
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      value={header}
-                      onValueChange={setHeader}
-                      options={FORWARDED_HEADER_OPTIONS}
-                    />
-                  )}
-                </Field>
-
-                <Field
-                  label={bi(locale, 'Trusted proxy CIDRs or IPs (one per line)', 'نطاقات CIDR أو عناوين IP الموثوقة (واحد لكل سطر)')}
-                  hint={bi(
-                    locale,
-                    'Supports IPv4 and IPv6 addresses or CIDR prefixes, such as 127.0.0.1 or 10.0.0.0/8.',
-                    'يدعم عناوين IPv4 وIPv6 أو بادئات CIDR مثل 127.0.0.1 أو 10.0.0.0/8.',
+                    'Public IPv4 or IPv6 networks such as 203.0.113.0/24 or 2001:db8::/48. Private and local networks, and networks wider than /16 (IPv4) or /32 (IPv6), are refused.',
+                    'شبكات IPv4 أو IPv6 عامة مثل 203.0.113.0/24 أو 2001:db8::/48. تُرفض الشبكات الخاصة والمحلية والشبكات الأوسع من /16 في IPv4 أو /32 في IPv6.',
                   )}
                 >
                   {({ id }) => (

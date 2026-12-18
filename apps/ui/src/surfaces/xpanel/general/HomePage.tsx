@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -33,6 +33,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { submitCrossPanelHandoff } from '../../login/HandoffLanding.tsx'
 import {
   bi,
@@ -65,19 +66,20 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   const { pushToast } = useToast()
   const navigate = useNavigate()
 
-  const [data, setData] = useState<AccountHomePayload | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: loadHome } = useLiveResource((signal) =>
+    apiGet<AccountHomePayload>('/api/account/home', { signal }),
+  )
+  const error = loadError ? extractErrorMessage(loadError, locale) : null
   const [dismissingId, setDismissingId] = useState<string | null>(null)
 
-  const [selectedMailbox, setSelectedMailbox] = useState('')
+  const [pickedMailbox, setSelectedMailbox] = useState('')
   const [handoffLanding, setHandoffLanding] = useState<'home' | 'calendar' | 'contacts'>('home')
   const [handoffPending, setHandoffPending] = useState(false)
 
   const [addDomainOpen, setAddDomainOpen] = useState(false)
   const [domainName, setDomainName] = useState('')
   const [domainKind, setDomainKind] = useState<'addon' | 'subdomain'>('addon')
-  const [parentDomainId, setParentDomainId] = useState('')
+  const [pickedParentDomainId, setParentDomainId] = useState('')
   const [siteType, setSiteType] = useState<'php' | 'static'>('php')
   const [domainSaving, setDomainSaving] = useState(false)
   const [domainError, setDomainError] = useState<string | null>(null)
@@ -89,37 +91,16 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const loadHome = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const payload = await apiGet<AccountHomePayload>('/api/account/home', { signal })
-      if (signal?.aborted) return
-      setData(payload)
-      const firstMailbox = payload.serviceUsers.find(u => u.services.email)?.login ?? ''
-      setSelectedMailbox(prev => (prev && payload.serviceUsers.some(u => u.services.email && u.login === prev) ? prev : firstMailbox))
-      const primary = payload.domains.find(d => d.kind === 'primary') ?? payload.domains[0]
-      if (primary) {
-        setParentDomainId(prev => prev || primary.id)
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadHome(controller.signal)
-    return () => controller.abort()
-  }, [loadHome])
-
   const mailboxes = useMemo(
     () => (data?.serviceUsers ?? []).filter(user => user.services.email),
     [data],
   )
+
+  const selectedMailbox = mailboxes.some(user => user.login === pickedMailbox)
+    ? pickedMailbox
+    : (mailboxes[0]?.login ?? '')
+  const primaryDomainId = (data?.domains.find(d => d.kind === 'primary') ?? data?.domains[0])?.id ?? ''
+  const parentDomainId = pickedParentDomainId || primaryDomainId
 
   const nonAliasDomains = useMemo(
     () => (data?.domains ?? []).filter(d => d.kind !== 'alias'),
@@ -241,7 +222,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               }
             />
           </div>
-          <p className="m-0 text-[12px] leading-[18px] font-mono text-muted truncate">
+          <p className="text-[12px] leading-[18px] font-mono text-muted truncate">
             <Bdi>{row.docRoot}</Bdi>
           </p>
         </div>
@@ -301,9 +282,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     setDismissingId(announcement.id)
     try {
       await apiPost(`/api/account/announcements/${encodeURIComponent(announcement.id)}/dismiss`)
-      setData(prev => prev
-        ? { ...prev, announcements: prev.announcements.filter(item => item.id !== announcement.id) }
-        : prev)
+      await loadHome()
       pushToast({
         title: bi(locale, 'Announcement dismissed', 'تم إخفاء الإعلان'),
         tone: 'ok',
@@ -469,11 +448,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                                 : bi(locale, 'Info', 'معلومة')
                           }
                         />
-                        <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                        <h2 className="text-[16px] leading-[24px] font-semibold text-text">
                           {locale === 'ar' ? item.title.ar : item.title.en}
                         </h2>
                       </div>
-                      <p className="m-0 text-[14px] leading-[22px] text-text-2 whitespace-pre-line">
+                      <p className="text-[14px] leading-[22px] text-text-2 whitespace-pre-line">
                         {locale === 'ar' ? item.body.ar : item.body.en}
                       </p>
                     </div>
@@ -533,14 +512,14 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                       description={bi(locale, 'Account changes and sign-in events will appear here.', 'ستظهر تغييرات الحساب وأحداث الدخول هنا.')}
                     />
                   ) : (
-                    <ul className="divide-y divide-line m-0 p-0 list-none">
+                    <ul className="divide-y divide-line p-0 list-none">
                       {data.recentAudit.map((entry, index) => (
                         <li key={`${entry.at}-${entry.action}-${index}`} className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0 space-y-0.5">
-                            <p className="m-0 text-[14px] leading-[22px] font-medium text-text">
+                            <p className="text-[14px] leading-[22px] font-medium text-text">
                               <Bdi>{entry.action}</Bdi>
                             </p>
-                            <p className="m-0 text-[12px] leading-[18px] text-muted">
+                            <p className="text-[12px] leading-[18px] text-muted">
                               <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
                             </p>
                           </div>
@@ -716,23 +695,23 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                   }
                 />
                 <CardBody>
-                  <dl className="grid grid-cols-2 gap-3 m-0">
+                  <dl className="grid grid-cols-2 gap-3 ">
                     <div>
                       <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Last run', 'آخر تشغيل')}</dt>
-                      <dd className="m-0 mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
+                      <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
                         {data.autoSsl?.lastRunAt ? <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi> : '—'}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Next scheduled run', 'التشغيل المجدول التالي')}</dt>
-                      <dd className="m-0 mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
+                      <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
                         {data.autoSsl?.nextRunAt ? <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi> : '—'}
                       </dd>
                     </div>
                     {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
                       <div className="col-span-2">
                         <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Renewal window', 'نافذة التجديد')}</dt>
-                        <dd className="m-0 mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
+                        <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
                           {formatNumber(data.autoSsl.renewDays, locale)} {bi(locale, 'days before expiry', 'يوم قبل الانتهاء')}
                         </dd>
                       </div>

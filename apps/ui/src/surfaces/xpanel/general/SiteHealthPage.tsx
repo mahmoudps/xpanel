@@ -1,5 +1,5 @@
 import { ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -15,6 +15,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
   bi,
@@ -161,11 +162,17 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [home, setHome] = useState<AccountHomePayload | null>(null)
-  const [health, setHealth] = useState<SiteHealthView | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
+    const [homeRes, healthRes] = await Promise.all([
+      apiGet<AccountHomePayload>('/api/account/home', { signal }),
+      apiGet<SiteHealthView>('/api/account/site-health', { signal }),
+    ])
+    return { home: homeRes, health: healthRes }
+  })
+  const home = data?.home ?? null
+  const health = data?.health ?? null
+  const error = loadError ? extractErrorMessage(loadError, locale) : null
   const [checking, setChecking] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [problemsOnly, setProblemsOnly] = useState(false)
 
   const pageTitle = tPage(surface, page.id, page.name)
@@ -175,47 +182,29 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const runHealthCheck = useCallback(async (isRecheck = false, signal?: AbortSignal) => {
-    if (isRecheck) setChecking(true)
-    else setLoading(true)
-    setError(null)
+  const runHealthCheck = async () => {
+    setChecking(true)
     try {
-      const [homeRes, healthRes] = await Promise.all([
-        apiGet<AccountHomePayload>('/api/account/home', { signal }),
-        apiGet<SiteHealthView>('/api/account/site-health', { signal }),
-      ])
-      if (signal?.aborted) return
-      setHome(homeRes)
-      setHealth(healthRes)
-      if (isRecheck) {
-        const problems = healthRes.domains.reduce(
-          (sum, d) => sum + d.checks.filter(c => c.state === 'problem').length,
-          0,
-        )
-        pushToast({
-          title: bi(locale, 'Health check completed', 'اكتمل فحص صحة المواقع'),
-          description: problems === 0
-            ? bi(locale, 'No issues found across checked domains.', 'لم يتم العثور على مشاكل في النطاقات المفحوصة.')
-            : bi(locale, `${formatNumber(problems, locale)} issue(s) need attention.`, `تم رصد ${formatNumber(problems, locale)} مشكلة تتطلب المراجعة.`),
-          tone: problems === 0 ? 'ok' : 'warn',
-        })
-      }
+      const healthRes = await apiGet<SiteHealthView>('/api/account/site-health')
+      await reload()
+      const problems = healthRes.domains.reduce(
+        (sum, d) => sum + d.checks.filter(c => c.state === 'problem').length,
+        0,
+      )
+      pushToast({
+        title: bi(locale, 'Health check completed', 'اكتمل فحص صحة المواقع'),
+        description: problems === 0
+          ? bi(locale, 'No issues found across checked domains.', 'لم يتم العثور على مشاكل في النطاقات المفحوصة.')
+          : bi(locale, `${formatNumber(problems, locale)} issue(s) need attention.`, `تم رصد ${formatNumber(problems, locale)} مشكلة تتطلب المراجعة.`),
+        tone: problems === 0 ? 'ok' : 'warn',
+      })
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
+      const parsed = extractErrorMessage(err, locale)
+      pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
-      if (!signal?.aborted) {
-        setLoading(false)
-        setChecking(false)
-      }
+      setChecking(false)
     }
-  }, [locale, pushToast])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void runHealthCheck(false, controller.signal)
-    return () => controller.abort()
-  }, [runHealthCheck])
+  }
 
   const allFindings = useMemo<HealthFindingRow[]>(() => {
     if (!health) return []
@@ -352,7 +341,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
           label: checking ? bi(locale, 'Checking...', 'جارٍ الفحص...') : bi(locale, 'Check again', 'إعادة الفحص'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           disabled: checking || loading,
-          onClick: () => { void runHealthCheck(true) },
+          onClick: () => { void runHealthCheck() },
         }}
       />
 
@@ -370,7 +359,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void runHealthCheck(false) }}
+          onRetry={() => { void reload() }}
         />
       ) : health ? (
         <>
@@ -425,28 +414,28 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
               actions={<ShieldCheck className="size-5 text-accent" aria-hidden="true" />}
             />
             <CardBody>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 m-0">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 ">
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">DNS</dt>
-                  <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2">
+                  <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
                     {bi(locale, 'Compares A and AAAA records seen by the system resolver with saved account IP addresses.', 'يقارن سجلات A وAAAA عبر محلل النظام بعناوين IP المحفوظة للحساب.')}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">HTTP</dt>
-                  <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2">
+                  <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
                     {bi(locale, 'Probes the local web backend without modifying content or configuration.', 'يفحص الخادم المحلي دون تعديل الملفات أو الإعدادات.')}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">SSL</dt>
-                  <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2">
+                  <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
                     {bi(locale, 'Checks saved certificate coverage and expiry warning threshold (14 days).', 'يتحقق من تغطية الشهادة المحفوظة وتاريخ انتهائها (تحذير قبل 14 يوماً).')}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">PHP</dt>
-                  <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2">
+                  <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
                     {bi(locale, 'Validates saved PHP version against supported runtime versions on this host.', 'يتحقق من توافق إصدار PHP المحفوظ مع الإصدارات المدعومة على الخادم.')}
                   </dd>
                 </div>

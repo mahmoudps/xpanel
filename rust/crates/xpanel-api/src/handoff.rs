@@ -215,7 +215,7 @@ pub async fn issue_xpanel_handoff(
     }
     let target_origin = state.target_origin().ok_or_else(|| {
         ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
+            ErrorCode::PreconditionFailed,
             "the xPanel address is not configured",
         )
     })?;
@@ -370,7 +370,7 @@ pub async fn issue_xmail_handoff(
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "mailbox not found"))?;
     let target_origin = state.target_origin().ok_or_else(|| {
         ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
+            ErrorCode::PreconditionFailed,
             "the xMail address is not configured",
         )
     })?;
@@ -904,7 +904,7 @@ pub async fn verify_live_impersonation_authority(
 pub async fn temporary_login_active(state: &AppState, login: &str) -> bool {
     let id = &login[TEMP_MARK.len()..];
     let Ok(Some(raw)) = state
-        .read_state_json("extended/server/sec-panel-temporary-logins.json")
+        .read_state_json("server/sec-panel-temporary-logins.json")
         .await
     else {
         return false;
@@ -945,7 +945,7 @@ pub async fn handle_temporary_login(
     }
 
     let raw = state
-        .read_state_json("extended/server/sec-panel-temporary-logins.json")
+        .read_state_json("server/sec-panel-temporary-logins.json")
         .await?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "temporary link not found"))?;
     let mut policy: TemporaryLoginsPolicy = serde_json::from_value(
@@ -1045,7 +1045,7 @@ pub async fn handle_temporary_login(
         serde_json::to_value(&policy).unwrap_or(Value::Null)
     };
     state
-        .write_state_json("extended/server/sec-panel-temporary-logins.json", &next_val)
+        .write_state_json("server/sec-panel-temporary-logins.json", &next_val)
         .await?;
 
     let raw_token = random_token_b64url(32);

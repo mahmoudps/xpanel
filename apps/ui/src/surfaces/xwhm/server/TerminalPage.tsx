@@ -17,6 +17,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatDuration } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -58,9 +59,10 @@ export default function TerminalPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [status, setStatus] = useState<TerminalStatusResponse | null>(null)
+  const { data: status, loading, error: loadError, reload: loadStatus } = useLiveResource((signal) =>
+    apiGet<TerminalStatusResponse>('/api/server/terminal', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
   const [password, setPassword] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const [phase, setPhase] = useState<ConnectionPhase>('idle')
@@ -69,23 +71,6 @@ export default function TerminalPage(props: WorkspacePageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const disposeTerminalRef = useRef<(() => void) | null>(null)
-
-  const loadStatus = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<TerminalStatusResponse>('/api/server/terminal')
-      setStatus(res)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadStatus()
-  }, [loadStatus])
 
   const cleanupConnection = useCallback(() => {
     if (socketRef.current) {

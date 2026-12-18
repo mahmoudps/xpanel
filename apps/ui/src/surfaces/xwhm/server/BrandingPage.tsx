@@ -1,5 +1,5 @@
 import { Palette, RefreshCw, RotateCcw, Save, Trash2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   Button,
   Card,
@@ -10,6 +10,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -19,6 +20,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import {
   bi,
@@ -27,6 +29,20 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { ThemePackagesCard } from './ThemePackagesCard.tsx'
+
+interface BrandingAsset {
+  readonly sha256: string
+  readonly contentType: string
+  readonly bytes: number
+  readonly width: number
+  readonly height: number
+  readonly uploadedAt: string
+}
+
+/** The public route serves the saved image; the digest in the query refreshes the browser cache. */
+const assetUrl = (kind: 'logo' | 'favicon', asset: BrandingAsset): string =>
+  `/branding/${kind}?v=${asset.sha256.slice(0, 16)}`
 
 interface BrandingPayload {
   readonly companyName: string
@@ -39,8 +55,8 @@ interface BrandingPayload {
   readonly supportEmail: string
   readonly defaultTheme: 'light' | 'dark'
   readonly defaultDensity: 'comfortable' | 'compact'
-  readonly logo: string | null
-  readonly favicon: string | null
+  readonly logo: BrandingAsset | null
+  readonly favicon: BrandingAsset | null
 }
 
 interface BrandingResponse {
@@ -55,20 +71,65 @@ export default function BrandingPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
   const { refreshContext } = useAuth()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<BrandingResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadBranding } = useLiveResource((signal) =>
+    apiGet<BrandingResponse>('/api/server/panel/branding', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [companyName, setCompanyName] = useState('')
-  const [productName, setProductName] = useState('')
-  const [footerText, setFooterText] = useState('')
-  const [hidePoweredBy, setHidePoweredBy] = useState(false)
-  const [primaryColor, setPrimaryColor] = useState('')
-  const [accentColor, setAccentColor] = useState('')
-  const [supportUrl, setSupportUrl] = useState('')
-  const [supportEmail, setSupportEmail] = useState('')
-  const [defaultTheme, setDefaultTheme] = useState<'light' | 'dark'>('light')
-  const [defaultDensity, setDefaultDensity] = useState<'comfortable' | 'compact'>('comfortable')
+  const savedForm = useMemo(
+    () =>
+      data
+        ? {
+            companyName: data.branding.companyName,
+            productName: data.branding.productName,
+            footerText: data.branding.footerText,
+            hidePoweredBy: data.branding.hidePoweredBy,
+            primaryColor: data.branding.primaryColor,
+            accentColor: data.branding.accentColor,
+            supportUrl: data.branding.supportUrl,
+            supportEmail: data.branding.supportEmail,
+            defaultTheme: data.branding.defaultTheme,
+            defaultDensity: data.branding.defaultDensity,
+            revision: data.revision,
+          }
+        : null,
+    [data],
+  )
+  const form = useLiveForm(savedForm, {
+    companyName: '',
+    productName: '',
+    footerText: '',
+    hidePoweredBy: false,
+    primaryColor: '',
+    accentColor: '',
+    supportUrl: '',
+    supportEmail: '',
+    defaultTheme: 'light' as 'light' | 'dark',
+    defaultDensity: 'comfortable' as 'comfortable' | 'compact',
+    revision: '',
+  })
+  const {
+    companyName,
+    productName,
+    footerText,
+    hidePoweredBy,
+    primaryColor,
+    accentColor,
+    supportUrl,
+    supportEmail,
+    defaultTheme,
+    defaultDensity,
+  } = form.values
+  const setCompanyName = (value: string) => form.set('companyName', value)
+  const setProductName = (value: string) => form.set('productName', value)
+  const setFooterText = (value: string) => form.set('footerText', value)
+  const setHidePoweredBy = (value: boolean) => form.set('hidePoweredBy', value)
+  const setPrimaryColor = (value: string) => form.set('primaryColor', value)
+  const setAccentColor = (value: string) => form.set('accentColor', value)
+  const setSupportUrl = (value: string) => form.set('supportUrl', value)
+  const setSupportEmail = (value: string) => form.set('supportEmail', value)
+  const setDefaultTheme = (value: 'light' | 'dark') => form.set('defaultTheme', value)
+  const setDefaultDensity = (value: 'comfortable' | 'compact') => form.set('defaultDensity', value)
 
   const [saving, setSaving] = useState(false)
   const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'favicon' | null>(null)
@@ -77,42 +138,11 @@ export default function BrandingPage(props: WorkspacePageProps) {
   const logoInputRef = useRef<HTMLInputElement | null>(null)
   const faviconInputRef = useRef<HTMLInputElement | null>(null)
 
-  const applyResponse = useCallback((res: BrandingResponse) => {
-    setData(res)
-    setCompanyName(res.branding.companyName)
-    setProductName(res.branding.productName)
-    setFooterText(res.branding.footerText)
-    setHidePoweredBy(res.branding.hidePoweredBy)
-    setPrimaryColor(res.branding.primaryColor)
-    setAccentColor(res.branding.accentColor)
-    setSupportUrl(res.branding.supportUrl)
-    setSupportEmail(res.branding.supportEmail)
-    setDefaultTheme(res.branding.defaultTheme)
-    setDefaultDensity(res.branding.defaultDensity)
-  }, [])
-
-  const loadBranding = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<BrandingResponse>('/api/server/panel/branding')
-      applyResponse(res)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyResponse, locale])
-
-  useEffect(() => {
-    void loadBranding()
-  }, [loadBranding])
-
   const handleSave = async () => {
     if (!data) return
     setSaving(true)
     try {
-      const res = await apiPut<BrandingResponse>('/api/server/panel/branding', {
+      await apiPut<BrandingResponse>('/api/server/panel/branding', {
         companyName: companyName.trim(),
         productName: productName.trim(),
         footerText: footerText.trim(),
@@ -123,9 +153,10 @@ export default function BrandingPage(props: WorkspacePageProps) {
         supportEmail: supportEmail.trim(),
         defaultTheme,
         defaultDensity,
-        expectedRevision: data.revision,
+        expectedRevision: form.values.revision,
       })
-      applyResponse(res)
+      form.markSaved()
+      await loadBranding()
       await refreshContext()
       pushToast({
         tone: 'ok',
@@ -147,12 +178,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
     if (!file || !data) return
     setUploadingAsset(kind)
     try {
-      const res = await apiPut<BrandingResponse>(
+      await apiPut<BrandingResponse>(
         `/api/server/panel/branding/${kind}?expectedRevision=${encodeURIComponent(data.revision)}`,
         file,
         { headers: { 'Content-Type': file.type || 'image/png' } },
       )
-      applyResponse(res)
+      await loadBranding()
       await refreshContext()
       pushToast({
         tone: 'ok',
@@ -175,10 +206,10 @@ export default function BrandingPage(props: WorkspacePageProps) {
   const handleRemoveAsset = async (kind: 'logo' | 'favicon') => {
     if (!data) return
     try {
-      const res = await apiDelete<BrandingResponse>(
+      await apiDelete<BrandingResponse>(
         `/api/server/panel/branding/${kind}?expectedRevision=${encodeURIComponent(data.revision)}`,
       )
-      applyResponse(res)
+      await loadBranding()
       await refreshContext()
       pushToast({
         tone: 'ok',
@@ -198,10 +229,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
 
   const handleResetBranding = async () => {
     if (!data) return
-    const res = await apiDelete<BrandingResponse>(
+    await apiDelete<BrandingResponse>(
       `/api/server/panel/branding?expectedRevision=${encodeURIComponent(data.revision)}`,
     )
-    applyResponse(res)
+    // The reset replaces the settings on purpose: let the form take the reset values.
+    form.markSaved()
+    await loadBranding()
     await refreshContext()
     pushToast({
       tone: 'ok',
@@ -259,6 +292,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
               actions={<Palette className="size-4 text-text-2" />}
             />
             <CardBody className="ds-form">
+              <LiveFormNotice form={form} />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label={bi(locale, 'Company name', 'اسم الشركة')}>
                   {({ id }) => <Input id={id} value={companyName} onChange={(e) => setCompanyName(e.target.value)} />}
@@ -387,7 +421,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
               <CardBody className="space-y-4">
                 {data?.branding.logo ? (
                   <img
-                    src={data.branding.logo}
+                    src={assetUrl('logo', data.branding.logo)}
                     alt={bi(locale, 'Uploaded company logo', 'شعار الشركة المرفوع')}
                     className="max-h-16 w-auto rounded border border-border-1 p-2"
                   />
@@ -439,7 +473,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
               <CardBody className="space-y-4">
                 {data?.branding.favicon ? (
                   <img
-                    src={data.branding.favicon}
+                    src={assetUrl('favicon', data.branding.favicon)}
                     alt={bi(locale, 'Uploaded favicon', 'أيقونة الموقع المرفوعة')}
                     className="size-10 rounded border border-border-1 p-1"
                   />
@@ -479,6 +513,8 @@ export default function BrandingPage(props: WorkspacePageProps) {
           </div>
         </div>
       )}
+
+      <ThemePackagesCard locale={locale} />
 
       <ConfirmDialog
         open={resetOpen}

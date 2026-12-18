@@ -250,7 +250,7 @@ export function LoginPage() {
 
         {context.externalProviders.length > 0 && surface !== 'xmail' && (
           <div className="pt-4 border-t border-line space-y-3">
-            <p className="m-0 text-center text-[12px] leading-[18px] text-muted">
+            <p className="text-center text-[12px] leading-[18px] text-muted">
               {t('auth.orContinueWith')}
             </p>
             <div className="space-y-2">

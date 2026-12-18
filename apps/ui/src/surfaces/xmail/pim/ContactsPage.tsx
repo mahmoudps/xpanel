@@ -3,11 +3,12 @@ import {
   FolderPlus,
   Plus,
   RefreshCw,
+  Share2,
   Trash2,
   Upload,
   Users,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -25,10 +26,12 @@ import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
 import { ContactDrawer } from './ContactDrawer.tsx'
+import { ContactShareDialog } from './ContactShareDialog.tsx'
 import {
   deleteContact,
   downloadTextFile,
@@ -51,11 +54,25 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
-  const [contacts, setContacts] = useState<readonly PimContact[]>([])
-  const [resolvedMailbox, setResolvedMailbox] = useState<string | null>(authMailbox)
-  const [groupsSnapshot, setGroupsSnapshot] = useState<PimContactGroupsSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
+  const { data, loading, error, reload: loadDirectory } = useLiveResource(async () => {
+    const [contactsRes, groupsRes] = await Promise.all([
+      fetchContacts(),
+      fetchContactGroups().catch(() => null),
+    ])
+    return { contactsRes, groupsSnapshot: groupsRes }
+  })
+  const contacts: readonly PimContact[] = data?.contactsRes.contacts ?? []
+  const resolvedMailbox = data?.contactsRes.mailbox || null
+  const groupsSnapshot: PimContactGroupsSnapshot | null = data?.groupsSnapshot ?? null
+  const loadError: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } | null = !error
+    ? null
+    : error instanceof ApiError
+      ? {
+          message: error.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : error.message,
+          unknownOutcome: error.unknownOutcome,
+          hostGated: error.hostGated,
+        }
+      : { message: t('states.errorDefaultBody'), unknownOutcome: false, hostGated: false }
 
   const [scopeFilter, setScopeFilter] = useState<string>('__all__')
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -67,36 +84,11 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const [importError, setImportError] = useState<string | null>(null)
 
   const [deleteTarget, setDeleteTarget] = useState<PimContact | null>(null)
+  const [shareContactId, setShareContactId] = useState<string | null>(null)
+  const shareContact = contacts.find(c => c.id === shareContactId) ?? null
   const [bulkDeleteRows, setBulkDeleteRows] = useState<readonly PimContact[] | null>(null)
 
   const activeMailbox = resolvedMailbox ?? authMailbox
-
-  const loadDirectory = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [contactsRes, groupsRes] = await Promise.all([
-        fetchContacts(),
-        fetchContactGroups().catch(() => null),
-      ])
-      setContacts(contactsRes.contacts)
-      if (contactsRes.mailbox) setResolvedMailbox(contactsRes.mailbox)
-      setGroupsSnapshot(groupsRes)
-    } catch (err) {
-      if (err instanceof ApiError) {
-        const message = err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message
-        setLoadError({ message, unknownOutcome: err.unknownOutcome })
-      } else {
-        setLoadError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
-      }
-    } finally {
-      setLoading(false)
-    }
-  }, [pt, t])
-
-  useEffect(() => {
-    void loadDirectory()
-  }, [loadDirectory])
 
   const groupNames = useMemo(() => {
     const set = new Set<string>()
@@ -309,6 +301,11 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
               },
               ...(isOwnedContact(row)
                 ? [{
+                    id: 'share',
+                    label: pt('contacts.shareAction'),
+                    icon: <Share2 className="size-4" />,
+                    onSelect: () => setShareContactId(row.id),
+                  }, {
                     id: 'delete',
                     label: t('common.delete'),
                     icon: <Trash2 className="size-4" />,
@@ -386,7 +383,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
   ], [t, pt, loadDirectory, contacts.length, navigate])
 
-  const capabilityState = loadError ? 'unavailable' : (page.disposition ?? 'verified')
+  const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
   return (
     <div className="space-y-4">
@@ -410,6 +407,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
           <ErrorState
             message={loadError.message}
             unknownOutcome={loadError.unknownOutcome}
+            hostGated={loadError.hostGated}
             onRetry={() => {
               void loadDirectory()
             }}
@@ -472,6 +470,13 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
           }
         />
       )}
+
+      <ContactShareDialog
+        open={shareContactId !== null}
+        onOpenChange={(next) => { if (!next) setShareContactId(null) }}
+        contact={shareContact}
+        onChanged={loadDirectory}
+      />
 
       <ContactDrawer
         open={drawerOpen}

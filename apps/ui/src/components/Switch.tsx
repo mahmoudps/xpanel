@@ -29,7 +29,7 @@ export function Switch({
         <label htmlFor={id} className="block text-[14px] leading-[22px] font-medium text-text cursor-pointer">
           {label}
         </label>
-        {description && <p className="mt-0.5 mb-0 text-[13px] leading-[20px] text-muted">{description}</p>}
+        {description && <p className="mt-0.5 text-[13px] leading-[20px] text-muted">{description}</p>}
       </div>
       <RadixSwitch.Root
         id={id}

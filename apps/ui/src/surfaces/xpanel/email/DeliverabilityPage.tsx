@@ -11,6 +11,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
   EmailPageShell,
@@ -68,12 +69,8 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [checking, setChecking] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [domains, setDomains] = useState<MailQualityDomainRow[]>([])
   const [resultsByDomain, setResultsByDomain] = useState<Record<string, MailQualityResult>>({})
-  const [zonesByName, setZonesByName] = useState<Record<string, DnsZoneItem>>({})
   const [provisionedByDomain, setProvisionedByDomain] = useState<Record<string, ProvisionedRecords>>({})
   const [checkedAt, setCheckedAt] = useState<string | null>(null)
   const [repairingDomain, setRepairingDomain] = useState<string | null>(null)
@@ -113,34 +110,31 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     }
   }, [pushToast, t, tx])
 
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [delivRes, zonesRes] = await Promise.all([
-        apiGet<{ domains?: MailQualityDomainRow[]; maxCheck?: number }>('/api/account/mailx/deliverability'),
-        apiGet<{ zones?: DnsZoneItem[] }>('/api/dns/zones').catch(() => ({ zones: [] })),
-      ])
-      const list = Array.isArray(delivRes.domains) ? delivRes.domains : []
-      setDomains(list)
-      const zMap: Record<string, DnsZoneItem> = {}
-      for (const z of zonesRes.zones ?? []) {
-        zMap[z.name.toLowerCase()] = z
-      }
-      setZonesByName(zMap)
-      setLoading(false)
-      if (list.length > 0) {
-        await runLiveInspection(list.map(d => d.domain))
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-      setLoading(false)
+  const { data, loading, error: loadError, reload: loadWorkspace } = useLiveResource(async (signal) => {
+    const [delivRes, zonesRes] = await Promise.all([
+      apiGet<{ domains?: MailQualityDomainRow[]; maxCheck?: number }>('/api/account/mailx/deliverability', { signal }),
+      apiGet<{ zones?: DnsZoneItem[] }>('/api/dns/zones', { signal }).catch(() => ({ zones: [] })),
+    ])
+    const list = Array.isArray(delivRes.domains) ? delivRes.domains : []
+    const zMap: Record<string, DnsZoneItem> = {}
+    for (const z of zonesRes.zones ?? []) {
+      zMap[z.name.toLowerCase()] = z
     }
-  }, [runLiveInspection, t])
+    return { domains: list, zonesByName: zMap }
+  }, { topics: ['state', 'job'] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const domains = useMemo(() => data?.domains ?? [], [data])
+  const zonesByName = data?.zonesByName ?? {}
 
+  // The DNS inspection probes the public resolvers, so it runs when the domain list changes,
+  // not on every refetch.
+  const domainsKey = domains.map(d => d.domain).join('\n')
   useEffect(() => {
-    void loadWorkspace()
-  }, [loadWorkspace])
+    if (domainsKey) void runLiveInspection(domainsKey.split('\n'))
+  }, [domainsKey, runLiveInspection])
 
   const handleRepairDomains = useCallback(async (targetDomains: readonly string[]) => {
     if (targetDomains.length === 0) return
@@ -309,7 +303,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Check again', 'إعادة الفحص'),
+        label: tx('Check again', 'إعادة الفحص'),
         icon: <RefreshCw className="size-4" />,
         disabled: checking || domains.length === 0,
         onClick: () => {
@@ -386,7 +380,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
           <div className="space-y-6">
             {inspectedRow.inspection ? (
               <div className="space-y-3">
-                <h3 className="m-0 text-[16px] font-semibold text-text">
+                <h3 className="text-[16px] font-semibold text-text">
                   {tx('Live inspection matrix', 'نتائج الفحص المباشر')}
                 </h3>
                 {(
@@ -403,22 +397,22 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                       <span className="font-semibold text-text">{label}</span>
                       {renderCheckCell(check)}
                     </div>
-                    <p className="m-0 text-[12px] text-muted font-mono"><LtrCode>{check.cause}</LtrCode></p>
+                    <p className="text-[12px] text-muted font-mono"><LtrCode>{check.cause}</LtrCode></p>
                   </Card>
                 ))}
               </div>
             ) : (
-              <p className="m-0 text-[13px] text-muted">
+              <p className="text-[13px] text-muted">
                 {tx('Run the deliverability check to inspect live DNS records.', 'شغّل الفحص لعرض حالة سجلات DNS الحية.')}
               </p>
             )}
 
             <div className="space-y-3 pt-4 border-t border-line">
-              <h3 className="m-0 text-[16px] font-semibold text-text">
+              <h3 className="text-[16px] font-semibold text-text">
                 {tx('Copyable DNS records', 'سجلات DNS للنسخ')}
               </h3>
               {dnsRecordsToCopy.length === 0 ? (
-                <p className="m-0 text-[13px] text-muted">
+                <p className="text-[13px] text-muted">
                   {tx(
                     'Click "1-Click repair DNS records" to provision and display SPF, DKIM, and DMARC records.',
                     'انقر على "إصلاح سجلات DNS بنقرة واحدة" لإنشاء وعرض سجلات SPF وDKIM وDMARC.',
@@ -441,7 +435,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                       <pre
                         tabIndex={0}
                         dir="ltr"
-                        className="m-0 rounded-control bg-subtle border border-line p-2.5 text-[12px] font-mono break-all whitespace-pre-wrap"
+                        className="rounded-control bg-subtle border border-line p-2.5 text-[12px] font-mono break-all whitespace-pre-wrap"
                       >
                         <LtrCode>{rec.value}</LtrCode>
                       </pre>

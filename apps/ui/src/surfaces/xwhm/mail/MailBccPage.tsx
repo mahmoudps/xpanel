@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -10,6 +10,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  LiveFormNotice,
   Input,
   PageHeader,
   Select,
@@ -20,6 +21,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
   bi,
@@ -52,48 +54,42 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<MailxSectionResponse<BccPolicy> | null>(null);
+  const bcc = useLiveResource((signal) =>
+    apiGet<MailxSectionResponse<BccPolicy>>('/api/server/mailx/bcc', { signal }),
+  );
+  const { data, loading, reload: loadData } = bcc;
+  const error = bcc.error ? extractErrorMessage(bcc.error, locale).message : null;
 
-  const [alwaysBccDraft, setAlwaysBccDraft] = useState('');
+  const savedAlwaysBcc = useMemo(
+    () => (data ? { alwaysBcc: data.policy.alwaysBcc ?? '', revision: data.revision } : null),
+    [data],
+  );
+  const alwaysBccForm = useLiveForm(savedAlwaysBcc, { alwaysBcc: '', revision: '' });
+  const alwaysBccDraft = alwaysBccForm.values.alwaysBcc;
+  const setAlwaysBccDraft = (value: string) => alwaysBccForm.set('alwaysBcc', value);
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
+  // The policy revision the add dialog opened on: a concurrent change is refused, not overwritten.
+  const [addRevision, setAddRevision] = useState('');
   const [newDirection, setNewDirection] = useState<'sender' | 'recipient'>('sender');
   const [newMatch, setNewMatch] = useState('');
   const [newCopyTo, setNewCopyTo] = useState('');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiGet<MailxSectionResponse<BccPolicy>>('/api/server/mailx/bcc');
-      setData(res);
-      setAlwaysBccDraft(res.policy.alwaysBcc ?? '');
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  const savePolicy = async (nextPolicy: BccPolicy) => {
+  // Each caller sends the revision its edits were based on (row delete: latest data; add dialog:
+  // the revision it opened on; always_bcc form: its form revision).
+  const savePolicy = async (nextPolicy: BccPolicy, expectedRevision: string, onSaved?: () => void) => {
     if (!data) return;
     setSaving(true);
     try {
       const updated = await apiPut<MailxSectionResponse<BccPolicy>>('/api/server/mailx/bcc', {
-        expectedRevision: data.revision,
+        expectedRevision,
         policy: nextPolicy,
       });
-      setData(updated);
-      setAlwaysBccDraft(updated.policy.alwaysBcc ?? '');
+      onSaved?.();
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -136,7 +132,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     setAddOpen(false);
     setNewMatch('');
     setNewCopyTo('');
-    void savePolicy(nextPolicy);
+    void savePolicy(nextPolicy, addRevision);
   };
 
   const handleApply = async () => {
@@ -215,7 +211,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
                   ? data.policy.recipient.filter((item) => item.match !== r.match)
                   : data.policy.recipient,
             };
-            void savePolicy(nextPolicy);
+            void savePolicy(nextPolicy, data.revision);
           }}
         >
           {t('common.delete')}
@@ -228,7 +224,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -248,7 +244,10 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
         primaryAction={{
           label: bi(locale, 'Add BCC rule', 'إضافة قاعدة BCC'),
           icon: <Plus className="size-4" />,
-          onClick: () => setAddOpen(true),
+          onClick: () => {
+            setAddRevision(data?.revision ?? '');
+            setAddOpen(true);
+          },
           disabled: !data,
         }}
         secondaryActions={[
@@ -276,7 +275,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
       ) : loading && !data ? (
         <TableSkeleton rows={5} columns={4} />
       ) : (
-        <div className="ds-stack-lg">
+        <div className="space-y-6">
           <DataTable
             rows={combinedRows}
             columns={columns}
@@ -304,6 +303,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
               )}
             />
             <CardBody>
+              <LiveFormNotice form={alwaysBccForm} className="mb-4" />
               <Field label={bi(locale, 'Archive email address (leave blank to disable)', 'عنوان بريد الأرشفة (اتركه فارغاً للتعطيل)')}>
                 {({ id, describedBy }) => (
                   <Input
@@ -323,10 +323,14 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
                 loading={saving}
                 onClick={() => {
                   if (!data) return;
-                  void savePolicy({
-                    ...data.policy,
-                    alwaysBcc: alwaysBccDraft.trim() ? alwaysBccDraft.trim().toLowerCase() : null,
-                  });
+                  void savePolicy(
+                    {
+                      ...data.policy,
+                      alwaysBcc: alwaysBccDraft.trim() ? alwaysBccDraft.trim().toLowerCase() : null,
+                    },
+                    alwaysBccForm.values.revision,
+                    alwaysBccForm.markSaved,
+                  );
                 }}
               >
                 {t('common.save')}
@@ -341,7 +345,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={setAddOpen}
         title={bi(locale, 'Add BCC archive rule', 'إضافة قاعدة أرشفة BCC')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setAddOpen(false)}>
               {t('common.cancel')}
             </Button>
@@ -351,7 +355,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
           </div>
         }
       >
-        <div className="ds-stack-md">
+        <div className="space-y-4">
           <Field label={bi(locale, 'Rule direction', 'اتجاه القاعدة')}>
             {({ id, describedBy }) => (
               <Select

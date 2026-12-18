@@ -1,5 +1,5 @@
 import { Code2, Download, Play, RefreshCw, Terminal } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -19,6 +19,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -53,42 +54,25 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [overview, setOverview] = useState<DeveloperOverviewResponse | null>(null)
-  const [functionsData, setFunctionsData] = useState<DeveloperFunctionsResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [ovRes, fnRes] = await Promise.all([
+      apiGet<DeveloperOverviewResponse>('/api/server/panel/developer', { signal }),
+      apiGet<DeveloperFunctionsResponse>('/api/server/panel/developer/functions', { signal }).catch(() => null),
+    ])
+    return { overview: ovRes, functionsData: fnRes }
+  })
+  const overview = data?.overview ?? null
+  const functionsData = data?.functionsData ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [selectedKey, setSelectedKey] = useState('')
+  const [selectedChoice, setSelectedKey] = useState('')
+  const firstFunction = functionsData?.functions[0]
+  const selectedKey = selectedChoice || (firstFunction ? `${firstFunction.module}.${firstFunction.fn}` : '')
   const [paramsJsonText, setParamsJsonText] = useState('{}')
   const [calling, setCalling] = useState(false)
   const [callResult, setCallResult] = useState<string | null>(null)
   const [diagResult, setDiagResult] = useState<string | null>(null)
   const [runningDiag, setRunningDiag] = useState<string | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [ovRes, fnRes] = await Promise.all([
-        apiGet<DeveloperOverviewResponse>('/api/server/panel/developer'),
-        apiGet<DeveloperFunctionsResponse>('/api/server/panel/developer/functions').catch(() => null),
-      ])
-      setOverview(ovRes)
-      setFunctionsData(fnRes)
-      const first = fnRes?.functions[0]
-      if (first) {
-        setSelectedKey(`${first.module}.${first.fn}`)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const selectedFunction = useMemo(
     () => functionsData?.functions.find((f) => `${f.module}.${f.fn}` === selectedKey) ?? null,

@@ -8,8 +8,16 @@ repository.workspace = true
 description = "Linux distribution profiles and service configuration renderers for xPanel."
 
 [dependencies]
+base64.workspace = true
+hmac.workspace = true
+rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 xpanel-core.workspace = true
+
+[features]
+# Builders of small fixture files (a GeoIP database) for other crates' tests.
+test-support = []

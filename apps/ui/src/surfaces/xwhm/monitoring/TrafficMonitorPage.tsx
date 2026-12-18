@@ -12,7 +12,8 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { MonitoringHistoryRingResponse, TrafficReport, WorkspacePageProps } from './types.ts'
 
@@ -21,14 +22,14 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const [autoRefresh, setAutoRefresh] = useState(false)
 
-  const trafficResource = useApiResource<TrafficReport>(
+  const trafficResource = useLiveResource<TrafficReport>(
     (signal) => apiGet<TrafficReport>('/api/server/monitoring/traffic', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics'] },
   )
 
-  const historyResource = useApiResource<MonitoringHistoryRingResponse>(
+  const historyResource = useLiveResource<MonitoringHistoryRingResponse>(
     (signal) => apiGet<MonitoringHistoryRingResponse>('/api/server/monitoring/history?kind=traffic', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics'] },
   )
 
   useEffect(() => {

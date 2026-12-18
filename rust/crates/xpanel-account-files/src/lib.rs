@@ -6,6 +6,7 @@ pub mod error;
 pub mod ops_archive;
 pub mod ops_basic;
 pub mod ops_trash;
+pub mod ops_tree;
 pub mod path;
 pub mod syscall;
 
@@ -31,6 +32,7 @@ use crate::ops_basic::{
     op_write_checked,
 };
 use crate::ops_trash::{op_empty_trash, op_list_trash, op_purge_trash, op_restore, op_trash};
+use crate::ops_tree::op_digest_tree;
 use crate::syscall::{
     close_extra_fds, current_worker_telemetry, drop_privileges_irreversibly,
     open_and_verify_home_root, verify_account_cgroup,
@@ -319,6 +321,7 @@ fn run_operation(
             archive_quota_bytes,
         ),
         "extract" => op_extract(home_dirfd, uid, req, max_list_entries, archive_quota_bytes),
+        "digest-tree" => op_digest_tree(home_dirfd, uid, req, max_file_mode),
         "trash" => op_trash(home_dirfd, uid, req),
         "list-trash" => op_list_trash(home_dirfd, uid, max_list_entries),
         "restore" => op_restore(home_dirfd, uid, req, max_file_mode, max_dir_mode),

@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LiveRefreshController, matchesLiveTopics, type LiveEventSource, type VisibilitySource } from '../lib/live-refresh.ts'
+import { formSyncDecision } from '../lib/live-resource.ts'
+import type { LiveEventMessage, WsConnectionStatus } from '../lib/ws-client.ts'
+
+class FakeSource implements LiveEventSource {
+  readonly events = new Set<(e: LiveEventMessage) => void>()
+  readonly statuses = new Set<(s: WsConnectionStatus) => void>()
+  status: WsConnectionStatus = 'connected'
+  connect(): void {}
+  subscribe(listener: (e: LiveEventMessage) => void) {
+    this.events.add(listener)
+    return () => this.events.delete(listener)
+  }
+  subscribeStatus(listener: (s: WsConnectionStatus) => void) {
+    this.statuses.add(listener)
+    listener(this.status)
+    return () => this.statuses.delete(listener)
+  }
+  emit(event: LiveEventMessage): void {
+    for (const l of this.events) l(event)
+  }
+  setStatus(status: WsConnectionStatus): void {
+    this.status = status
+    for (const l of this.statuses) l(status)
+  }
+}
+
+class FakeVisibility implements VisibilitySource {
+  visible = true
+  readonly listeners = new Set<() => void>()
+  isVisible(): boolean {
+    return this.visible
+  }
+  subscribe(listener: () => void) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  set(visible: boolean): void {
+    this.visible = visible
+    for (const l of this.listeners) l()
+  }
+}
+
+const stateChanged: LiveEventMessage = { type: 'state.changed', payload: { op: 'server.ssh.put' } }
+
+function setup(topics: readonly string[] = ['state', 'job']) {
+  const source = new FakeSource()
+  const visibility = new FakeVisibility()
+  const refresh = vi.fn(async () => {})
+  const stop = new LiveRefreshController({ refresh, topics, source, visibility, debounceMs: 400, offlineIntervalMs: 30_000 }).start()
+  return { source, visibility, refresh, stop }
+}
+
+describe('matchesLiveTopics', () => {
+  it('matches state, job, host facets and exact event types', () => {
+    expect(matchesLiveTopics(stateChanged, ['state'])).toBe(true)
+    expect(matchesLiveTopics({ type: 'reconcile.applied' }, ['state'])).toBe(true)
+    expect(matchesLiveTopics({ type: 'job.changed' }, ['state'])).toBe(false)
+    expect(matchesLiveTopics({ type: 'job.changed' }, ['job'])).toBe(true)
+    expect(matchesLiveTopics({ type: 'host.changed', payload: { facet: 'ssh' } }, ['host:ssh'])).toBe(true)
+    expect(matchesLiveTopics({ type: 'host.changed', payload: { facet: 'metrics' } }, ['host:ssh'])).toBe(false)
+    expect(matchesLiveTopics({ type: 'mail.received' }, ['mail.received'])).toBe(true)
+  })
+})
+
+describe('LiveRefreshController', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('refetches once per burst of matching events, after the debounce', async () => {
+    const { source, refresh, stop } = setup()
+    source.emit(stateChanged)
+    source.emit(stateChanged)
+    source.emit({ type: 'host.changed', payload: { facet: 'metrics' } })
+    await vi.advanceTimersByTimeAsync(399)
+    expect(refresh).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('ignores events outside its topics', async () => {
+    const { source, refresh, stop } = setup(['host:ssh'])
+    source.emit(stateChanged)
+    source.emit({ type: 'host.changed', payload: { facet: 'services' } })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(refresh).not.toHaveBeenCalled()
+    source.emit({ type: 'host.changed', payload: { facet: 'ssh' } })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('runs one more refetch when an event arrives during a refetch', async () => {
+    const source = new FakeSource()
+    const visibility = new FakeVisibility()
+    let release: () => void = () => {}
+    const refresh = vi.fn(() => new Promise<void>((resolve) => { release = resolve }))
+    const stop = new LiveRefreshController({ refresh, topics: ['state'], source, visibility, debounceMs: 400 }).start()
+    source.emit(stateChanged)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    source.emit(stateChanged)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    release()
+    stop()
+  })
+
+  it('defers events while hidden and refetches when the tab is visible again', async () => {
+    const { source, visibility, refresh, stop } = setup()
+    visibility.set(false)
+    source.emit(stateChanged)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(refresh).not.toHaveBeenCalled()
+    visibility.set(true)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('polls on a modest interval while offline and catches up on reconnect', async () => {
+    const { source, refresh, stop } = setup()
+    source.setStatus('reconnecting')
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(refresh).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    source.setStatus('connected')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    stop()
+  })
+
+  it('stops refetching once stopped', async () => {
+    const { source, refresh, stop } = setup()
+    stop()
+    source.emit(stateChanged)
+    source.setStatus('offline')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('formSyncDecision', () => {
+  const saved = { port: 22, revision: 'a' }
+  it('applies new saved values while the user has not edited', () => {
+    expect(formSyncDecision(null, saved, saved)).toBe('apply')
+    expect(formSyncDecision(saved, saved, { port: 2222, revision: 'b' })).toBe('apply')
+  })
+  it('never overwrites edits and flags a change underneath them', () => {
+    const edited = { port: 2200, revision: 'a' }
+    expect(formSyncDecision(saved, edited, saved)).toBe('keep')
+    expect(formSyncDecision(saved, edited, { port: 2222, revision: 'b' })).toBe('flag')
+  })
+  it('applies saved values that equal the edits', () => {
+    expect(formSyncDecision(saved, { port: 2222, revision: 'b' }, { port: 2222, revision: 'b' })).toBe('apply')
+  })
+})

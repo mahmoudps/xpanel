@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -11,6 +11,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -23,6 +24,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -130,55 +132,55 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
 
   const [preset, setPreset] = useState<WindowPreset>('24h');
   const [activeTab, setActiveTab] = useState('overview');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [monitor, setMonitor] = useState<MailMonitorResponse | null>(null);
-  const [relayers, setRelayers] = useState<RelayersResponse | null>(null);
-  const [sentSummary, setSentSummary] = useState<SentSummaryResponse | null>(null);
-  const [limits, setLimits] = useState<SendLimitsResponse>({
-    domainHourlyLimit: 0,
-    deferFailPercent: 0,
-    deferFailMinimum: 0,
-  });
-  const [hourlyDraft, setHourlyDraft] = useState('0');
-  const [deferPercentDraft, setDeferPercentDraft] = useState('0');
-  const [deferMinDraft, setDeferMinDraft] = useState('0');
-  const [savingLimits, setSavingLimits] = useState(false);
-
-  const loadData = useCallback(async (selectedPreset: WindowPreset) => {
-    setLoading(true);
-    setError(null);
-    const { since, until } = buildIsoWindow(selectedPreset);
-    try {
-      const [monData, relData, sentData, limitsData] = await Promise.all([
+  const report = useLiveResource(
+    async (signal) => {
+      const { since, until } = buildIsoWindow(preset);
+      const [monitor, relayers, sentSummary, limits] = await Promise.all([
         apiGet<MailMonitorResponse>(
           `/api/server/mail-log/monitor?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}`,
+          { signal },
         ),
         apiGet<RelayersResponse>(
           `/api/server/mail-reports/relayers?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}`,
+          { signal },
         ),
         apiGet<SentSummaryResponse>(
           `/api/server/mail-reports/sent-summary?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}`,
+          { signal },
         ),
-        apiGet<SendLimitsResponse>('/api/server/mail-reports/send-limits'),
+        apiGet<SendLimitsResponse>('/api/server/mail-reports/send-limits', { signal }),
       ]);
-      setMonitor(monData);
-      setRelayers(relData);
-      setSentSummary(sentData);
-      setLimits(limitsData);
-      setHourlyDraft(String(limitsData.domainHourlyLimit));
-      setDeferPercentDraft(String(limitsData.deferFailPercent));
-      setDeferMinDraft(String(limitsData.deferFailMinimum));
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadData(preset);
-  }, [loadData, preset]);
+      return { monitor, relayers, sentSummary, limits };
+    },
+    { deps: [preset] },
+  );
+  const { loading, reload: loadData } = report;
+  const error = report.error ? extractErrorMessage(report.error, locale).message : null;
+  const monitor = report.data?.monitor ?? null;
+  const relayers = report.data?.relayers ?? null;
+  const sentSummary = report.data?.sentSummary ?? null;
+  const limits: SendLimitsResponse = report.data?.limits ?? {
+    domainHourlyLimit: 0,
+    deferFailPercent: 0,
+    deferFailMinimum: 0,
+  };
+  const savedLimits = useMemo(
+    () =>
+      report.data
+        ? {
+            hourly: String(report.data.limits.domainHourlyLimit),
+            deferPercent: String(report.data.limits.deferFailPercent),
+            deferMin: String(report.data.limits.deferFailMinimum),
+          }
+        : null,
+    [report.data],
+  );
+  const limitsForm = useLiveForm(savedLimits, { hourly: '0', deferPercent: '0', deferMin: '0' });
+  const { hourly: hourlyDraft, deferPercent: deferPercentDraft, deferMin: deferMinDraft } = limitsForm.values;
+  const setHourlyDraft = (value: string) => limitsForm.set('hourly', value);
+  const setDeferPercentDraft = (value: string) => limitsForm.set('deferPercent', value);
+  const setDeferMinDraft = (value: string) => limitsForm.set('deferMin', value);
+  const [savingLimits, setSavingLimits] = useState(false);
 
   const handleSaveLimits = async () => {
     const domainHourlyLimit = Number.parseInt(hourlyDraft, 10);
@@ -207,17 +209,17 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
 
     setSavingLimits(true);
     try {
-      const updated = await apiPut<SendLimitsResponse>('/api/server/mail-reports/send-limits', {
+      await apiPut<SendLimitsResponse>('/api/server/mail-reports/send-limits', {
         domainHourlyLimit,
         deferFailPercent,
         deferFailMinimum,
       });
-      setLimits(updated);
+      limitsForm.markSaved();
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Send limits saved', 'تم حفظ حدود الإرسال'),
       });
-      void loadData(preset);
+      await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -235,9 +237,9 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
       header: bi(locale, 'Sender / User', 'المرسل / المستخدم'),
       sortValue: (r) => r.user,
       cell: (r) => (
-        <div className="ds-stack-xs">
+        <div className="space-y-2">
           <Bdi>{r.user}</Bdi>
-          <span className="ds-text-muted ds-text-xs">{r.account}</span>
+          <span className="text-muted text-[12px]">{r.account}</span>
         </div>
       ),
     },
@@ -300,9 +302,9 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
       header: bi(locale, 'Domain', 'النطاق'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="ds-stack-xs">
+        <div className="space-y-2">
           <Bdi>{r.domain}</Bdi>
-          <span className="ds-text-muted ds-text-xs">{r.account}</span>
+          <span className="text-muted text-[12px]">{r.account}</span>
         </div>
       ),
     },
@@ -412,7 +414,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     : [];
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -422,32 +424,41 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
         )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
-          monitor ? (
-            <LiveReadState
-              state={monitor.state === 'read' ? 'verified' : 'unavailable'}
-              detail={formatTimestamp(monitor.observedAt, locale)}
+          <>
+            {monitor && (
+              <LiveReadState
+                state={monitor.state === 'read' ? 'verified' : 'unavailable'}
+                detail={formatTimestamp(monitor.observedAt, locale)}
+              />
+            )}
+            {/* The window scopes every tab, so it sits on the header's status line. */}
+            <Select
+              ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
+              className="w-44"
+              value={preset}
+              onValueChange={(val) => setPreset(val as WindowPreset)}
+              options={[
+                { value: '1h', label: bi(locale, 'Last 1 hour', 'آخر ساعة') },
+                { value: '6h', label: bi(locale, 'Last 6 hours', 'آخر 6 ساعات') },
+                { value: '24h', label: bi(locale, 'Last 24 hours', 'آخر 24 ساعة') },
+                { value: '7d', label: bi(locale, 'Last 7 days', 'آخر 7 أيام') },
+              ]}
             />
-          ) : undefined
+          </>
         }
         primaryAction={{
           label: t('common.refresh'),
           icon: <RefreshCw className="size-4" />,
-          onClick: () => void loadData(preset),
+          onClick: () => void loadData(),
           disabled: loading,
         }}
-        secondaryActions={[
-          { id: 'win-1h', label: bi(locale, 'Window: Last 1 hour', 'النطاق: آخر ساعة'), onSelect: () => setPreset('1h') },
-          { id: 'win-6h', label: bi(locale, 'Window: Last 6 hours', 'النطاق: آخر 6 ساعات'), onSelect: () => setPreset('6h') },
-          { id: 'win-24h', label: bi(locale, 'Window: Last 24 hours', 'النطاق: آخر 24 ساعة'), onSelect: () => setPreset('24h') },
-          { id: 'win-7d', label: bi(locale, 'Window: Last 7 days', 'النطاق: آخر 7 أيام'), onSelect: () => setPreset('7d') },
-        ]}
       />
 
       {error ? (
         <ErrorState
           title={bi(locale, 'Unable to read mail telemetry', 'تعذر قراءة قياسات البريد')}
           message={error}
-          onRetry={() => void loadData(preset)}
+          onRetry={() => void loadData()}
         />
       ) : loading && !monitor ? (
         <Skeleton heightClass="h-48" />
@@ -477,24 +488,10 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
               value: 'overview',
               label: bi(locale, 'Overview', 'نظرة عامة'),
               content: monitor ? (
-                <div className="ds-stack-lg">
-                  <div className="flex flex-wrap items-center justify-end gap-3">
-                    <Select
-                      ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
-                      value={preset}
-                      onValueChange={(val) => setPreset(val as WindowPreset)}
-                      options={[
-                        { value: '1h', label: bi(locale, 'Last 1 hour', 'آخر ساعة') },
-                        { value: '6h', label: bi(locale, 'Last 6 hours', 'آخر 6 ساعات') },
-                        { value: '24h', label: bi(locale, 'Last 24 hours', 'آخر 24 ساعة') },
-                        { value: '7d', label: bi(locale, 'Last 7 days', 'آخر 7 أيام') },
-                      ]}
-                    />
-                  </div>
-
+                <div className="space-y-6">
                   <StatStrip items={statItems} />
 
-                  <div className="ds-grid-2">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <Card>
                       <CardHeader
                         title={bi(locale, 'Top senders', 'أكثر المرسلين')}
@@ -506,13 +503,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                       />
                       <CardBody>
                         {monitor.summary.topSenders.length === 0 ? (
-                          <p className="ds-text-muted">
+                          <p className="text-muted">
                             {bi(locale, 'No senders recorded in this window.', 'لا يوجد مرسلون في هذا النطاق.')}
                           </p>
                         ) : (
-                          <ul className="ds-stack-sm">
+                          <ul className="space-y-2">
                             {monitor.summary.topSenders.map((item) => (
-                              <li key={item.address} className="ds-split-row">
+                              <li key={item.address} className="flex items-center justify-between gap-2">
                                 <Bdi>{item.address}</Bdi>
                                 <StatusBadge
                                   tone="info"
@@ -532,13 +529,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                       />
                       <CardBody>
                         {monitor.summary.topRecipientDomains.length === 0 ? (
-                          <p className="ds-text-muted">
+                          <p className="text-muted">
                             {bi(locale, 'No recipient domains recorded.', 'لم تُسجّل نطاقات مستلمين.')}
                           </p>
                         ) : (
-                          <ul className="ds-stack-sm">
+                          <ul className="space-y-2">
                             {monitor.summary.topRecipientDomains.map((item) => (
-                              <li key={item.domain} className="ds-split-row">
+                              <li key={item.domain} className="flex items-center justify-between gap-2">
                                 <Bdi>{item.domain}</Bdi>
                                 <StatusBadge
                                   tone="neutral"
@@ -563,16 +560,16 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                     />
                     <CardBody>
                       {monitor.summary.deferralReasons.length === 0 ? (
-                        <p className="ds-text-muted">
+                        <p className="text-muted">
                           {bi(locale, 'No deferrals recorded in this window.', 'لا توجد رسائل مؤجلة في هذا النطاق.')}
                         </p>
                       ) : (
-                        <ul className="ds-stack-sm">
+                        <ul className="space-y-2">
                           {monitor.summary.deferralReasons.map((item, idx) => (
-                            <li key={`${item.dsn}-${idx}`} className="ds-split-row">
-                              <div className="ds-stack-xs">
+                            <li key={`${item.dsn}-${idx}`} className="flex items-center justify-between gap-2">
+                              <div className="space-y-2">
                                 <Bdi>{item.dsn || '-'}</Bdi>
-                                <span className="ds-text-muted ds-text-xs">{item.reason}</span>
+                                <span className="text-muted text-[12px]">{item.reason}</span>
                               </div>
                               <StatusBadge tone="warn" label={formatNumber(item.count, locale)} />
                             </li>
@@ -636,7 +633,8 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                     )}
                   />
                   <CardBody>
-                    <div className="ds-form-grid">
+                    <LiveFormNotice form={limitsForm} className="mb-4" />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <Field label={bi(locale, 'Domain hourly send threshold', 'حد الإرسال الساعي للنطاق')}>
                         {({ id, describedBy, invalid }) => (
                           <Input

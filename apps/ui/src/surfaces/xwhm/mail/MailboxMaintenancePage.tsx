@@ -1,5 +1,5 @@
 import { Wrench } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ActionMenu,
   Button,
@@ -17,6 +17,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
+import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -80,9 +81,11 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<MaintenanceResponse | null>(null);
+  const maintenance = useLiveResource((signal) =>
+    apiGet<MaintenanceResponse>('/api/server/mail-maintenance', { signal }),
+  );
+  const { data, loading, reload: loadList } = maintenance;
+  const error = maintenance.error ? extractErrorMessage(maintenance.error, locale).message : null;
 
   const [inspectingLogin, setInspectingLogin] = useState<string | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
@@ -93,23 +96,6 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
     mailboxes: string[];
   } | null>(null);
   const [confirmRepair, setConfirmRepair] = useState(false);
-
-  const loadList = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiGet<MaintenanceResponse>('/api/server/mail-maintenance');
-      setData(res);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadList();
-  }, [loadList]);
 
   const handleInspect = async (login: string) => {
     setInspectingLogin(login);
@@ -166,7 +152,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
 
   const handleRepairPermissions = async () => {
     try {
-      const res = await apiPost<{ accounts: string[]; jobs: Array<{ id: string }> }>(
+      const res = await apiPost<{ accounts: number; jobs: Array<{ id: string; kind: string; status: string }> }>(
         '/api/server/mail-reports/repair',
         { accounts: 'all' },
       );
@@ -175,8 +161,8 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
         title: bi(locale, 'Mailbox permission repair started', 'بدأ إصلاح أذونات صناديق البريد'),
         description: bi(
           locale,
-          `Queued repair across ${formatNumber(res.accounts.length, locale)} account(s).`,
-          `تمت جدولة الإصلاح عبر ${formatNumber(res.accounts.length, locale)} حساب.`,
+          `Queued ${formatNumber(res.jobs.length, locale)} job(s) across ${formatNumber(res.accounts, locale)} account(s) with mail.`,
+          `تمت جدولة ${formatNumber(res.jobs.length, locale)} مهمة عبر ${formatNumber(res.accounts, locale)} حساب لديه بريد.`,
         ),
       });
       setConfirmRepair(false);
@@ -224,7 +210,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button size="sm" variant="ghost" onClick={() => void handleInspect(r.login)}>
             {bi(locale, 'Inspect', 'معاينة')}
           </Button>
@@ -263,7 +249,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -387,21 +373,21 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
             action={<LiveReadState state="unavailable" />}
           />
         ) : (
-          <div className="ds-stack-md">
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Total messages', 'إجمالي الرسائل')}</span>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Total messages', 'إجمالي الرسائل')}</span>
               <span>{formatNumber(report.folders.totalMessages, locale)}</span>
             </div>
-            <div className="ds-split-row">
-              <span className="ds-text-muted">{bi(locale, 'Total mailbox size', 'الحجم الإجمالي')}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">{bi(locale, 'Total mailbox size', 'الحجم الإجمالي')}</span>
               <span>{formatBytes(report.folders.totalVsizeBytes, locale)}</span>
             </div>
 
             {report.quota.resources.length > 0 ? (
-              <div className="ds-stack-sm">
-                <h3 className="ds-section-title">{bi(locale, 'Live Dovecot quota', 'الحصة المباشرة في Dovecot')}</h3>
+              <div className="space-y-2">
+                <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Live Dovecot quota', 'الحصة المباشرة في Dovecot')}</h3>
                 {report.quota.resources.map((res, idx) => (
-                  <div key={`${res.root}-${res.type}-${idx}`} className="ds-split-row">
+                  <div key={`${res.root}-${res.type}-${idx}`} className="flex items-center justify-between gap-2">
                     <span>{`${res.root || 'User'} (${res.type})`}</span>
                     <StatusBadge
                       tone={res.percent !== null && res.percent >= 90 ? 'warn' : 'info'}
@@ -416,17 +402,17 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
               </div>
             ) : null}
 
-            <div className="ds-stack-sm">
-              <h3 className="ds-section-title">{bi(locale, 'IMAP folders', 'مجلدات IMAP')}</h3>
+            <div className="space-y-2">
+              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'IMAP folders', 'مجلدات IMAP')}</h3>
               {report.folders.folders.length === 0 ? (
-                <p className="ds-text-muted">
+                <p className="text-muted">
                   {report.folders.reason ?? bi(locale, 'No folders observed.', 'لم تُرصد مجلدات.')}
                 </p>
               ) : (
                 report.folders.folders.map((folder) => (
-                  <div key={folder.name} className="ds-split-row">
+                  <div key={folder.name} className="flex items-center justify-between gap-2">
                     <Bdi>{folder.name}</Bdi>
-                    <span className="ds-text-muted ds-text-xs">
+                    <span className="text-muted text-[12px]">
                       {`${formatNumber(folder.messages, locale)} • ${formatBytes(folder.vsizeBytes, locale)}`}
                     </span>
                   </div>

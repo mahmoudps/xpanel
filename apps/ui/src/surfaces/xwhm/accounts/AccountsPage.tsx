@@ -1,5 +1,5 @@
 import { ExternalLink, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   ActionMenu,
@@ -25,6 +25,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -74,12 +75,28 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const canChangePassword = canAccessRoles(['root', 'reseller:change-password'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [accounts, setAccounts] = useState<readonly AccountRecord[]>([])
-  const [usageById, setUsageById] = useState<Readonly<Record<string, AccountUsageEntry>>>({})
-  const [plans, setPlans] = useState<readonly PlanRecord[]>([])
-  const [resellers, setResellers] = useState<readonly ResellerRecord[]>([])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
+      const accountsPath = isRoot ? '/api/accounts?includeUsage=1' : '/api/accounts'
+      const [accRes, planRes, resellerRes] = await Promise.all([
+        apiGet<AccountsResponse>(accountsPath, { signal }),
+        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
+        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }).catch(() => ({ resellers: [] as ResellerRecord[] })),
+      ])
+      return {
+        accounts: accRes.accounts ?? [],
+        usageById: accRes.accountUsage ?? {},
+        plans: planRes.plans ?? [],
+        resellers: resellerRes.resellers ?? [],
+      }
+    },
+    { topics: ['state', 'job'], deps: [isRoot] },
+  )
+  const accounts: readonly AccountRecord[] = data?.accounts ?? []
+  const usageById: Readonly<Record<string, AccountUsageEntry>> = data?.usageById ?? {}
+  const plans: readonly PlanRecord[] = data?.plans ?? []
+  const resellers: readonly ResellerRecord[] = data?.resellers ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [planFilter, setPlanFilter] = useState<string>('all')
@@ -102,31 +119,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const [suspending, setSuspending] = useState(false)
   const [unsuspendTarget, setUnsuspendTarget] = useState<readonly AccountRecord[] | null>(null)
   const [terminateTarget, setTerminateTarget] = useState<AccountRecord | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const accountsPath = isRoot ? '/api/accounts?includeUsage=1' : '/api/accounts'
-      const [accRes, planRes, resellerRes] = await Promise.all([
-        apiGet<AccountsResponse>(accountsPath),
-        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans'),
-        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers').catch(() => ({ resellers: [] as ResellerRecord[] })),
-      ])
-      setAccounts(accRes.accounts ?? [])
-      setUsageById(accRes.accountUsage ?? {})
-      setPlans(planRes.plans ?? [])
-      setResellers(resellerRes.resellers ?? [])
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [isRoot, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const plansById = useMemo(() => new Map(plans.map(p => [p.id, p])), [plans])
   const resellersById = useMemo(() => new Map(resellers.map(r => [r.id, r])), [resellers])
@@ -734,7 +726,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
 
             {canChangePassword && (
               <div className="pt-4 border-t border-line space-y-3">
-                <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                <h2 className="text-[16px] leading-[24px] font-semibold text-text">
                   {bi(locale, 'Reset account password', 'إعادة تعيين كلمة مرور الحساب')}
                 </h2>
                 <Field label={t('auth.newPasswordLabel')}>

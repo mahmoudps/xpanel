@@ -569,6 +569,17 @@ pub mod protocol {
             path: String,
             destination: String,
         },
+        /// Bounded walk of a folder: every regular file with its size, mode and SHA-256, the
+        /// sub-folders, and a count of the symbolic links (never followed).
+        DigestTree {
+            path: String,
+            #[serde(rename = "maxFiles")]
+            max_files: u64,
+            #[serde(rename = "maxDirectories")]
+            max_directories: u64,
+            #[serde(rename = "maxBytes")]
+            max_bytes: u64,
+        },
         Compress {
             paths: Vec<String>,
             destination: String,

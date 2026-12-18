@@ -1,5 +1,5 @@
 import { Archive, Mail, Pencil, Plus, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -22,6 +22,7 @@ import {
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -92,13 +93,16 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<AnnouncementsView | null>(null)
+  const { data: view, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => apiGet<AnnouncementsView>('/api/server/announcements', { signal }),
+  )
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
   const [phaseFilter, setPhaseFilter] = useState<string>('all')
 
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  // The revision the open editor's values were based on, so a concurrent change is refused, not overwritten.
+  const [editorRevision, setEditorRevision] = useState('')
   const [titleEn, setTitleEn] = useState('')
   const [titleAr, setTitleAr] = useState('')
   const [bodyEn, setBodyEn] = useState('')
@@ -123,25 +127,9 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   const [emailReview, setEmailReview] = useState<EmailReviewResponse | null>(null)
   const [emailPending, setEmailPending] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await apiGet<AnnouncementsView>('/api/server/announcements')
-      setView(data)
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const openCreate = () => {
     setEditingId(null)
+    setEditorRevision(view?.revision ?? '')
     setTitleEn('')
     setTitleAr('')
     setBodyEn('')
@@ -158,6 +146,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
 
   const openEdit = useCallback((record: AnnouncementRecord) => {
     setEditingId(record.id)
+    setEditorRevision(view?.revision ?? '')
     setTitleEn(record.title.en)
     setTitleAr(record.title.ar)
     setBodyEn(record.body.en)
@@ -195,16 +184,15 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       audience,
       startsAt: fromDatetimeLocalValue(startsAtInput),
       endsAt: fromDatetimeLocalValue(endsAtInput),
-      expectedRevision: view.revision,
+      expectedRevision: editorRevision,
     }
 
     setSaving(true)
     try {
-      const next = editingId
-        ? await apiPut<AnnouncementsView>(`/api/server/announcements/${editingId}`, payload)
-        : await apiPost<AnnouncementsView>('/api/server/announcements', payload)
-      setView(next)
+      if (editingId) await apiPut<AnnouncementsView>(`/api/server/announcements/${editingId}`, payload)
+      else await apiPost<AnnouncementsView>('/api/server/announcements', payload)
       setEditorOpen(false)
+      await load()
       pushToast({
         title: editingId
           ? bi(locale, 'Announcement updated', 'تم تحديث الإعلان')
@@ -620,10 +608,10 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         confirmLabel={bi(locale, 'Archive', 'أرشفة')}
         onConfirm={async () => {
           if (!archiveTarget || !view) return
-          const next = await apiPost<AnnouncementsView>(`/api/server/announcements/${archiveTarget.id}/archive`, {
+          await apiPost<AnnouncementsView>(`/api/server/announcements/${archiveTarget.id}/archive`, {
             expectedRevision: view.revision,
           })
-          setView(next)
+          await load()
           pushToast({ title: bi(locale, 'Announcement archived', 'تمت أرشفة الإعلان'), tone: 'ok' })
         }}
       />

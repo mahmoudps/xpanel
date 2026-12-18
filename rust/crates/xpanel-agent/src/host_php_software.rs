@@ -1,5 +1,5 @@
-//! Host PHP, Software, Distro Updates Plan, and Root Scheduled Tasks handlers
-//! for `/host/php/*`, `/host/software/*`, `/host/updates/plan`, and `/host/tasks*`.
+//! Host PHP, Software, and Root Scheduled Tasks handlers
+//! for `/host/php/*`, `/host/software/*`, and `/host/tasks*`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 
 use crate::crypto_util::sha256_hex;
-use crate::error::xpanel_err;
-use crate::ports::now_iso_millis_utc;
+use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
+use crate::executor::HostAction;
+use crate::ports::{DurableJobRecord, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
-use crate::state_store::{atomic_write_json, read_json_if_exists};
+use crate::state_store::read_json_if_exists;
 
 fn first_bin(candidates: &[&str]) -> Option<String> {
     candidates
@@ -38,7 +39,8 @@ fn parse_query_map(query: Option<&str>) -> HashMap<String, String> {
     out
 }
 
-fn ext_path(state: &AgentAppState, area: &str, key: &str) -> Result<std::path::PathBuf> {
+/// `<area>/<key>.json` in the server scope.
+fn ext_rel(area: &str, key: &str) -> Result<String> {
     if key.is_empty()
         || !key
             .bytes()
@@ -46,20 +48,22 @@ fn ext_path(state: &AgentAppState, area: &str, key: &str) -> Result<std::path::P
     {
         return Err(xpanel_err(ErrorCode::Validation, "invalid state key"));
     }
-    Ok(state
-        .store
-        .root_dir()
-        .join("extended")
-        .join(area)
-        .join(format!("{key}.json")))
+    Ok(xpanel_state::paths::server_file(&format!(
+        "{area}/{key}.json"
+    )))
 }
 
 fn read_ext(state: &AgentAppState, area: &str, key: &str) -> Result<Option<Value>> {
-    read_json_if_exists(&ext_path(state, area, key)?)
+    read_json_if_exists(&state.store.root_dir().join(ext_rel(area, key)?))
 }
 
 fn write_ext(state: &AgentAppState, area: &str, key: &str, val: &Value) -> Result<()> {
-    atomic_write_json(&ext_path(state, area, key)?, val, 0o600)
+    crate::state_store::write_state_setting(
+        state.store.root_dir(),
+        &ext_rel(area, key)?,
+        val,
+        0o600,
+    )
 }
 
 fn rev_of(tag: &str, val: &Value) -> String {
@@ -112,92 +116,35 @@ async fn systemd_status(
 }
 
 fn detect_installed_php_versions() -> Vec<String> {
-    let mut versions = Vec::new();
-    for ver in ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"] {
-        let cli = format!("/usr/bin/php{ver}");
-        let fpm = format!("/usr/sbin/php-fpm{ver}");
-        if Path::new(&cli).exists() || Path::new(&fpm).exists() {
-            versions.push(ver.to_owned());
-        }
-    }
-    if versions.is_empty() && Path::new("/usr/bin/php").exists() {
-        versions.push("8.3".to_owned());
-    }
-    versions
+    xpanel_os::validate::SUPPORTED_PHP_VERSIONS
+        .iter()
+        .filter(|ver| Path::new(&format!("/usr/bin/php{ver}")).exists() || fpm_binary_present(ver))
+        .map(|ver| (*ver).to_owned())
+        .collect()
 }
 
+/// The PHP-FPM binary this host's packages install for the version (Debian or Remi layout).
+fn fpm_binary_present(version: &str) -> bool {
+    let compact = version.replace('.', "");
+    Path::new(&format!("/usr/sbin/php-fpm{version}")).exists()
+        || Path::new(&format!("/opt/remi/php{compact}/root/usr/sbin/php-fpm")).exists()
+}
+
+/// Host PHP observation. The default version, assignments, php.ini values, pool defaults and
+/// function exceptions are desired state the panel saves and the compiler renders into the pools.
 pub async fn dispatch_php(
     state: &AgentAppState,
+    actor: &str,
     method: &str,
     subpath: &str,
-    query: Option<&str>,
+    _query: Option<&str>,
     body: &Value,
 ) -> Result<Value> {
-    let q = parse_query_map(query);
-    if subpath == "exceptions" && method == "POST" {
-        let mut stored: Vec<Value> = read_ext(state, "php", "exceptions")?
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut entry = body.clone();
-        if let Some(obj) = entry.as_object_mut() {
-            obj.insert("id".to_owned(), Value::String(id));
-            obj.insert("createdAt".to_owned(), Value::String(now_iso_millis_utc()));
-        }
-        stored.push(entry);
-        write_ext(state, "php", "exceptions", &Value::Array(stored.clone()))?;
-        return handle_php_manage(state).await;
-    }
-    if let Some(exc_id) = subpath.strip_prefix("exceptions/")
-        && method == "DELETE"
-    {
-        let mut stored: Vec<Value> = read_ext(state, "php", "exceptions")?
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        stored.retain(|item| item.get("id").and_then(Value::as_str) != Some(exc_id));
-        write_ext(state, "php", "exceptions", &Value::Array(stored))?;
-        return handle_php_manage(state).await;
-    }
-
-    match subpath {
-        "inventory" => handle_php_inventory(state).await,
-        "manage" => handle_php_manage(state).await,
-        "manage/preview" if method == "POST" => Ok(
-            json!({ "operations": body.get("operations").cloned().unwrap_or_else(|| json!([])), "preview": "no-op dry plan" }),
-        ),
-        "manage/apply" if method == "POST" => Ok(
-            json!({ "job": { "id": format!("php-{}", now_iso_millis_utc()), "status": "succeeded" } }),
-        ),
-        "ini" => handle_php_ini(state, q.get("version").map(String::as_str)).await,
-        "ini/preview" | "ini/apply" if method == "POST" => {
-            handle_php_ini_mutate(state, subpath == "ini/apply", body).await
-        }
-        "default" if matches!(method, "PUT" | "POST") => {
-            let ver = body
-                .get("version")
-                .or_else(|| body.get("defaultVersion"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "version is required"))?;
-            write_ext(
-                state,
-                "php",
-                "default",
-                &json!({ "defaultVersion": ver, "updatedAt": now_iso_millis_utc() }),
-            )?;
-            handle_php_manage(state).await
-        }
-        "pool-defaults" if matches!(method, "PUT" | "POST") => {
-            write_ext(
-                state,
-                "php",
-                "pool-defaults",
-                &json!({ "pool": body.get("pool").unwrap_or(body), "updatedAt": now_iso_millis_utc() }),
-            )?;
-            handle_php_manage(state).await
-        }
-        "assign" if matches!(method, "PUT" | "POST") => handle_php_manage(state).await,
+    match (method, subpath) {
+        ("GET", "inventory") => handle_php_inventory(state).await,
+        ("GET", "manage") => crate::host_packages::php_manage_view(state).await,
+        ("POST", "manage/preview") => crate::host_packages::php_preview(state, body).await,
+        ("POST", "manage/apply") => crate::host_packages::php_apply(state, body, actor).await,
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
             format!("PHP route /host/php/{subpath} not found"),
@@ -245,179 +192,9 @@ async fn handle_php_inventory(state: &AgentAppState) -> Result<Value> {
     }))
 }
 
-async fn handle_php_manage(state: &AgentAppState) -> Result<Value> {
-    let default_ver = read_ext(state, "php", "default")?
-        .and_then(|v| {
-            v.get("defaultVersion")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| detect_installed_php_versions().into_iter().next())
-        .unwrap_or_else(|| "8.3".to_owned());
-
-    let detected = detect_installed_php_versions();
-    let domains = state.store.list_domains(None)?;
-    let accounts = state.store.list_account_records()?;
-    let exceptions: Vec<Value> = read_ext(state, "php", "exceptions")?
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    let pool_val = read_ext(state, "php", "pool-defaults")?
-        .and_then(|v| v.get("pool").cloned())
-        .unwrap_or_else(|| {
-            json!({
-                "mode": "ondemand",
-                "maxChildren": 5,
-                "startServers": 2,
-                "minSpareServers": 1,
-                "maxSpareServers": 3,
-                "maxRequests": 500,
-                "processIdleTimeoutSec": 10,
-            })
-        });
-
-    let mut versions = Vec::new();
-    for v in &detected {
-        let fpm = Path::new(&format!("/usr/sbin/php-fpm{v}")).exists();
-        versions.push(json!({
-            "version": v,
-            "fpmInstalled": fpm,
-            "ini": Value::Null,
-            "extensions": [],
-            "lifecycle": { "state": "active", "activeUntil": Value::Null, "securityUntil": Value::Null },
-            "domainCount": if *v == default_ver { domains.len() } else { 0 },
-            "accountCount": if *v == default_ver { accounts.len() } else { 0 },
-        }));
-    }
-
-    let domain_rows: Vec<Value> = domains
-        .into_iter()
-        .map(|d| {
-            json!({
-                "id": d.id,
-                "name": d.name,
-                "phpVersion": default_ver,
-            })
-        })
-        .collect();
-
-    let rev = rev_of(
-        "php-manage",
-        &json!({ "default": default_ver, "versions": detected }),
-    );
-    let exc_rev = rev_of("php-exceptions", &Value::Array(exceptions.clone()));
-    let pool_rev = rev_of("php-pool", &pool_val);
-
-    Ok(json!({
-        "state": "read",
-        "revision": rev,
-        "defaultVersion": default_ver,
-        "versions": versions,
-        "installable": ["8.1", "8.2", "8.3", "8.4"],
-        "domains": domain_rows,
-        "exceptions": exceptions,
-        "exceptionsRevision": exc_rev,
-        "capabilities": { "extensions": true },
-        "actions": { "manage": true },
-        "poolDefaults": {
-            "pool": pool_val,
-            "revision": pool_rev,
-            "updatedAt": Value::Null,
-            "poolCount": 0,
-        },
-    }))
-}
-
-async fn handle_php_ini(state: &AgentAppState, version: Option<&str>) -> Result<Value> {
-    let ver = version
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| detect_installed_php_versions().into_iter().next());
-    let default_ini = json!({
-        "memory_limit": "256M",
-        "upload_max_filesize": "64M",
-        "post_max_size": "64M",
-        "max_execution_time": "120",
-        "max_input_vars": "3000",
-        "display_errors": "Off",
-    });
-    let key = format!(
-        "ini-{}",
-        ver.as_deref().unwrap_or("default").replace('.', "_")
-    );
-    let stored = read_ext(state, "php", &key)?;
-    let ini = stored
-        .as_ref()
-        .and_then(|v| v.get("ini").cloned())
-        .unwrap_or(default_ini);
-    let preview = render_php_ini(&ini);
-    let rev = rev_of(&key, &ini);
-    Ok(json!({
-        "version": ver,
-        "ini": ini,
-        "previewText": preview,
-        "revision": rev,
-        "updatedAt": stored.as_ref().and_then(|v| v.get("updatedAt")).cloned().unwrap_or(Value::Null),
-    }))
-}
-
-fn render_php_ini(ini: &Value) -> String {
-    let mut lines = vec!["; xPanel managed PHP overrides".to_owned()];
-    if let Some(obj) = ini.as_object() {
-        for (k, v) in obj {
-            let val = match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            lines.push(format!("{k} = {val}"));
-        }
-    }
-    lines.join("\n")
-}
-
-async fn handle_php_ini_mutate(state: &AgentAppState, apply: bool, body: &Value) -> Result<Value> {
-    let ver = body
-        .get("version")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let cur = handle_php_ini(state, ver).await?;
-    let ini = body
-        .get("ini")
-        .cloned()
-        .unwrap_or_else(|| cur["ini"].clone());
-    let preview = render_php_ini(&ini);
-    let key = format!(
-        "ini-{}",
-        cur["version"]
-            .as_str()
-            .unwrap_or("default")
-            .replace('.', "_")
-    );
-    if apply {
-        check_cas(
-            body,
-            cur.get("revision").and_then(Value::as_str).unwrap_or(""),
-            "PHP INI changed; reload before saving",
-        )?;
-        write_ext(
-            state,
-            "php",
-            &key,
-            &json!({ "ini": ini, "updatedAt": now_iso_millis_utc() }),
-        )?;
-    }
-    Ok(json!({
-        "version": cur["version"],
-        "ini": ini,
-        "previewText": preview,
-        "revision": rev_of(&key, &ini),
-        "updatedAt": now_iso_millis_utc(),
-    }))
-}
-
 pub async fn dispatch_software(
     state: &AgentAppState,
+    actor: &str,
     method: &str,
     subpath: &str,
     query: Option<&str>,
@@ -426,42 +203,44 @@ pub async fn dispatch_software(
     let q = parse_query_map(query);
     match subpath {
         "addon-services" => handle_addon_services(state).await,
-        "addon-services/config" => handle_addon_config(state, method, body),
-        "addon-services/action" if method == "POST" => Ok(
-            json!({ "job": { "id": format!("addon-{}", now_iso_millis_utc()), "status": "succeeded" } }),
-        ),
-        "containers" => handle_containers_host(state).await,
-        "containers/engine" => handle_containers_engine(state).await,
-        "containers/accounts" => handle_containers_accounts(state).await,
+        "addon-services/config" if matches!(method, "POST" | "PUT") => {
+            apply_addon_config(state, body).await
+        }
+        "addon-services/config" => Ok(handle_addon_config()),
+        "addon-services/action" if method == "POST" => handle_addon_action(state, body).await,
+        "containers" => Ok(crate::ctr_workspace::host_view(state).await),
+        "containers/engine" => Ok(crate::ctr_workspace::engine_view(state).await),
+        "containers/accounts" => crate::ctr_workspace::accounts_view(state).await,
         "containers/scope" => {
-            handle_containers_scope(state, q.get("account").map(String::as_str)).await
+            crate::ctr_workspace::scope_view(state, q.get("account").map(String::as_str)).await
         }
-        "containers/detail" => Ok(
-            json!({ "state": "unavailable", "reason": "container detail requires active container runtime" }),
-        ),
-        "containers/stack-logs" => Ok(json!({ "state": "unavailable", "lines": [] })),
-        "containers/search" => Ok(json!({ "results": [], "source": "unavailable" })),
-        "containers/policy" => handle_containers_policy(state, method, body),
-        "containers/catalog" if method == "POST" => handle_containers_policy(state, "GET", body),
-        "containers/action" | "containers/op" if method == "POST" => Err(xpanel_err(
-            ErrorCode::EngineUnavailable,
-            "No container runtime (Docker/Podman) available on host",
-        )),
+        "containers/detail" => crate::ctr_workspace::detail_view(state, &q).await,
+        "containers/stack-logs" => crate::ctr_workspace::stack_logs(state, &q).await,
+        "containers/search" => crate::ctr_workspace::search_view(state, &q).await,
+        "containers/policy" if method == "POST" => {
+            crate::ctr_workspace::policy_save(state, actor, body).await
+        }
+        "containers/policy" => crate::ctr_workspace::policy_view(state),
+        "containers/catalog" if method == "POST" => {
+            crate::ctr_workspace::catalog_import(state, body).await
+        }
+        "containers/action" if method == "POST" => {
+            crate::ctr_workspace::host_action(state, actor, body).await
+        }
+        "containers/op" if method == "POST" => crate::ctr_workspace::op(state, actor, body).await,
         "deployments" => handle_deployments(state, q.get("account").map(String::as_str)),
-        "deployments/inspect" | "deployments/pull" if method == "POST" => {
-            handle_deployments(state, body.get("account").and_then(Value::as_str))
+        "deployments/inspect" if method == "POST" => handle_deployment_inspect(state, body).await,
+        "deployments/pull" if method == "POST" => handle_deployment_pull(state, body).await,
+        "distro-packages" => {
+            crate::host_packages::center_view(state, q.get("page").map(String::as_str)).await
         }
-        "distro-packages" => handle_distro_packages(state).await,
         "distro-packages/preview" if method == "POST" => {
-            Ok(json!({ "operations": [], "preview": "verified" }))
+            crate::host_packages::center_preview(state, body).await
         }
         "distro-packages/apply" if method == "POST" => {
-            Ok(json!({ "job": { "id": format!("pkg-{}", now_iso_millis_utc()) } }))
+            crate::host_packages::center_apply(state, body, actor).await
         }
-        "one-click" => handle_one_click(state),
-        "one-click/deploy" if method == "POST" => Ok(
-            json!({ "job": { "id": format!("app-{}", now_iso_millis_utc()), "status": "queued" } }),
-        ),
+        "one-click" => handle_one_click(state, &q).await,
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
             format!("software route /host/software/{subpath} not found"),
@@ -469,17 +248,119 @@ pub async fn dispatch_software(
     }
 }
 
+/// The add-on services xPanel observes and controls, by id and systemd unit.
+const ADDON_SERVICES: [(&str, &str); 4] = [
+    ("memcached", "memcached.service"),
+    ("rabbitmq", "rabbitmq-server.service"),
+    ("elasticsearch", "elasticsearch.service"),
+    ("opensearch", "opensearch.service"),
+];
+
+fn addon_revision(unit: &str, status: &(String, String, String, String)) -> String {
+    rev_of(
+        "addon-service",
+        &json!([unit, status.0, status.1, status.2, status.3]),
+    )
+}
+
+/// `systemctl <action> <unit>` for one of [`ADDON_SERVICES`], bound to the observed state.
+fn addon_action_argv(ctl: &str, action: &str, unit: &str) -> Option<Vec<String>> {
+    matches!(action, "start" | "stop" | "restart" | "enable" | "disable").then(|| {
+        vec![
+            ctl.to_owned(),
+            action.to_owned(),
+            "--".to_owned(),
+            unit.to_owned(),
+        ]
+    })
+}
+
+async fn handle_addon_action(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let id = body.get("serviceId").and_then(Value::as_str).unwrap_or("");
+    let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+    let Some((_, unit)) = ADDON_SERVICES.iter().find(|(sid, _)| *sid == id) else {
+        return Err(xpanel_err(ErrorCode::NotFound, "add-on service not found"));
+    };
+    let ctl = first_bin(&["/usr/bin/systemctl", "/bin/systemctl"])
+        .ok_or_else(|| host_gated("systemctl is not installed on this host"))?;
+    let argv = addon_action_argv(&ctl, action, unit).ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::Validation,
+            "action must be start, stop, restart, enable or disable",
+        )
+    })?;
+    let status = systemd_status(state, unit)
+        .await
+        .ok_or_else(|| host_gated("systemd did not report the service state"))?;
+    if status.0 == "not-found" {
+        return Err(host_gated(format!("{unit} is not installed on this host")));
+    }
+    if body.get("expectedRevision").and_then(Value::as_str)
+        != Some(addon_revision(unit, &status).as_str())
+    {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "the service changed since it was loaded; reload and try again",
+        ));
+    }
+    let mut job = DurableJobRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: format!("software.addon.{action}"),
+        reference_code: None,
+        status: "running".to_owned(),
+        actor: "root".to_owned(),
+        account_id: None,
+        attempt: 1,
+        max_attempts: 1,
+        idempotency_key: None,
+        request_fingerprint: None,
+        summary: Some(format!("{action} {unit}")),
+        detail: json!({ "serviceId": id, "unit": unit, "action": action }),
+        checkpoint: None,
+        fencing_token: None,
+        lease_owner: Some("xpanel-agent".to_owned()),
+        lease_expires_at: None,
+        needs_attention: false,
+        cancel_requested: false,
+        error: None,
+        failure_class: None,
+        created_at: now_iso_utc(),
+        updated_at: now_iso_utc(),
+    };
+    (job, _) = state.db.enqueue_durable_job(job).await?;
+    let ran = state.executor.run_command(&argv).await;
+    match &ran {
+        Ok(r) if r.ok => job.status = "succeeded".to_owned(),
+        Ok(r) => {
+            job.status = "failed".to_owned();
+            job.error = Some(r.stderr.trim().to_owned());
+        }
+        Err(e) => {
+            job.status = "failed".to_owned();
+            job.error = Some(e.message.clone());
+        }
+    }
+    job.updated_at = now_iso_utc();
+    let _ = state.db.update_durable_job(job.clone()).await;
+    if job.status != "succeeded" {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!(
+                "systemctl {action} {unit} failed: {}",
+                job.error.clone().unwrap_or_default()
+            ),
+        ));
+    }
+    Ok(json!({ "job": { "id": job.id, "state": job.status } }))
+}
+
 async fn handle_addon_services(state: &AgentAppState) -> Result<Value> {
     let observed_at = now_iso_millis_utc();
-    let specs = [
-        ("memcached", "memcached.service"),
-        ("rabbitmq", "rabbitmq-server.service"),
-        ("elasticsearch", "elasticsearch.service"),
-        ("opensearch", "opensearch.service"),
-    ];
     let mut services = Vec::new();
-    for (id, unit) in specs {
-        if let Some((load, active, sub, boot)) = systemd_status(state, unit).await {
+    for (id, unit) in ADDON_SERVICES {
+        if let Some(status) = systemd_status(state, unit).await {
+            let revision = addon_revision(unit, &status);
+            let (load, active, sub, boot) = status;
             let is_present = load != "not-found";
             services.push(json!({
                 "id": id,
@@ -490,7 +371,7 @@ async fn handle_addon_services(state: &AgentAppState) -> Result<Value> {
                 "active": active,
                 "sub": sub,
                 "boot": boot,
-                "revision": Value::Null,
+                "revision": if is_present { json!(revision) } else { Value::Null },
             }));
         } else {
             services.push(json!({
@@ -511,197 +392,562 @@ async fn handle_addon_services(state: &AgentAppState) -> Result<Value> {
         "reason": Value::Null,
         "observedAt": observed_at,
         "services": services,
-        "actions": { "control": first_bin(&["/usr/bin/systemctl", "/bin/systemctl"]).is_some() },
+        "actions": { "control": true },
     }))
 }
 
-fn handle_addon_config(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_items = vec![
-        json!({
-            "serviceId": "memcached",
-            "name": "Memcached",
-            "unit": "memcached.service",
-            "memoryLimitMb": 256,
-            "bindAddress": "127.0.0.1",
-            "maxConnections": 1024,
-            "updatedAt": Value::Null,
-            "dropInPath": "/etc/systemd/system/memcached.service.d/90-xpanel.conf",
-            "previewText": "[Service]\nMemoryMax=256M\n",
-        }),
-        json!({
-            "serviceId": "rabbitmq",
-            "name": "RabbitMQ",
-            "unit": "rabbitmq-server.service",
-            "memoryLimitMb": 512,
-            "bindAddress": "127.0.0.1",
-            "maxConnections": Value::Null,
-            "updatedAt": Value::Null,
-            "dropInPath": "/etc/systemd/system/rabbitmq-server.service.d/90-xpanel.conf",
-            "previewText": "[Service]\nMemoryMax=512M\n",
-        }),
-    ];
-    let mut services: Vec<Value> = read_ext(state, "software", "addon-config")?
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or(default_items);
-    let rev = rev_of("addon-config", &Value::Array(services.clone()));
-    if matches!(method, "POST" | "PUT") {
-        check_cas(body, &rev, "addon service config changed")?;
-        if let Some(id) = body.get("serviceId").and_then(Value::as_str) {
-            for item in &mut services {
-                if item.get("serviceId").and_then(Value::as_str) == Some(id)
-                    && let Some(obj) = item.as_object_mut()
-                {
-                    if let Some(mem) = body.get("memoryLimitMb") {
-                        obj.insert("memoryLimitMb".to_owned(), mem.clone());
+/// `MemoryMax=` of the panel's drop-in, in MiB; `None` when no drop-in sets one.
+fn drop_in_memory_mb(text: &str) -> Option<u64> {
+    let raw = text
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("MemoryMax="))?
+        .trim();
+    let (num, unit) = raw.split_at(raw.find(|c: char| !c.is_ascii_digit()).unwrap_or(raw.len()));
+    let n: u64 = num.parse().ok()?;
+    match unit {
+        "K" => Some(n / 1024),
+        "M" => Some(n),
+        "G" => Some(n * 1024),
+        "" => Some(n / (1024 * 1024)),
+        _ => None,
+    }
+}
+
+fn addon_drop_in_path(unit: &str) -> String {
+    format!("/etc/systemd/system/{unit}.d/90-xpanel.conf")
+}
+
+/// The listen address and connection limit the panel's drop-in sets.
+fn addon_drop_in_listen(text: &str) -> (Option<String>, Option<u64>) {
+    let (mut bind, mut conns) = (None, None);
+    for line in text.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("Environment=\"RABBITMQ_NODE_IP_ADDRESS=") {
+            bind = Some(v.trim_end_matches('"').to_owned());
+        } else if let Some(v) = line.strip_prefix("IPAddressAllow=") {
+            bind = bind.or_else(|| {
+                Some(
+                    if v.starts_with("::1") {
+                        "::1"
+                    } else {
+                        "127.0.0.1"
                     }
-                    if let Some(bind) = body.get("bindAddress") {
-                        obj.insert("bindAddress".to_owned(), bind.clone());
-                    }
-                    if let Some(mc) = body.get("maxConnections") {
-                        obj.insert("maxConnections".to_owned(), mc.clone());
-                    }
-                    obj.insert("updatedAt".to_owned(), Value::String(now_iso_millis_utc()));
+                    .to_owned(),
+                )
+            });
+        } else if let Some(cmd) = line.strip_prefix("ExecStart=") {
+            let mut words = cmd.split_whitespace();
+            while let Some(w) = words.next() {
+                match w {
+                    "-l" => bind = words.next().map(str::to_owned),
+                    "-c" => conns = words.next().and_then(|c| c.parse().ok()),
+                    _ => {}
                 }
-            }
-            if body.get("mode").and_then(Value::as_str) == Some("apply") {
-                write_ext(
-                    state,
-                    "software",
-                    "addon-config",
-                    &Value::Array(services.clone()),
-                )?;
             }
         }
     }
-    Ok(json!({
-        "revision": rev_of("addon-config", &Value::Array(services.clone())),
-        "services": services,
-    }))
+    (bind, conns)
 }
 
-async fn handle_containers_host(state: &AgentAppState) -> Result<Value> {
-    let podman = first_bin(&["/usr/bin/podman", "/bin/podman"]);
-    let docker = first_bin(&["/usr/bin/docker", "/bin/docker"]);
-    let mut engines = Vec::new();
-    for (name, bin_opt) in [("docker", docker), ("podman", podman)] {
-        let running = bin_opt.is_some();
-        let ver = if let Some(b) = bin_opt {
-            state
-                .executor
-                .run_command(&[b, "--version".to_owned()])
-                .await
-                .ok()
-                .filter(|r| r.ok)
-                .map(|r| r.stdout.trim().to_owned())
-        } else {
-            None
-        };
-        engines.push(json!({
-            "engine": name,
-            "state": if running { "read" } else { "unavailable" },
-            "version": ver,
-            "containers": [],
+/// The panel's drop-in for one add-on service: a memory cap, a loopback-only address filter
+/// when it listens on loopback, and the listen address where the service reads it from systemd.
+fn render_addon_drop_in(
+    id: &str,
+    memory_mb: u64,
+    bind: &str,
+    max_connections: Option<u64>,
+    memcached_user: &str,
+) -> std::result::Result<String, &'static str> {
+    if !(64..=65536).contains(&memory_mb) {
+        return Err("memoryLimitMb must be an integer from 64 to 65536");
+    }
+    if !matches!(bind, "127.0.0.1" | "::1" | "0.0.0.0") {
+        return Err("bindAddress must be 127.0.0.1, ::1 or 0.0.0.0");
+    }
+    if max_connections.is_some_and(|c| id != "memcached" || !(16..=65535).contains(&c)) {
+        return Err("maxConnections is a memcached setting from 16 to 65535");
+    }
+    if matches!(id, "elasticsearch" | "opensearch") && bind == "0.0.0.0" {
+        return Err(
+            "search services keep a loopback bind address here; set network.host in their own file",
+        );
+    }
+    let mut lines = vec![
+        "# Generated by xPanel. Manual edits are overwritten.".to_owned(),
+        "[Service]".to_owned(),
+        format!("MemoryMax={memory_mb}M"),
+    ];
+    if bind != "0.0.0.0" {
+        lines.push("IPAddressDeny=any".to_owned());
+        lines.push(format!(
+            "IPAddressAllow={}",
+            if bind == "::1" {
+                "::1/128"
+            } else {
+                "127.0.0.1/32"
+            }
+        ));
+    }
+    match id {
+        "memcached" => {
+            lines.push("ExecStart=".to_owned());
+            lines.push(format!(
+                "ExecStart=/usr/bin/memcached -p 11211 -u {memcached_user} -m {memory_mb} -l {bind} -c {}",
+                max_connections.unwrap_or(1024)
+            ));
+        }
+        "rabbitmq" => lines.push(format!("Environment=\"RABBITMQ_NODE_IP_ADDRESS={bind}\"")),
+        _ => {}
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
+/// The config test: systemd must report the cap and address filter the drop-in sets.
+fn addon_show_matches(stdout: &str, memory_mb: u64, bind: &str, active: bool) -> bool {
+    let prop = |k: &str| {
+        stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let memory_ok = prop("MemoryMax") == (memory_mb * 1024 * 1024).to_string();
+    let deny = prop("IPAddressDeny");
+    let filter_ok =
+        bind == "0.0.0.0" || deny == "any" || (deny.contains("0.0.0.0/0") && deny.contains("::/0"));
+    memory_ok && filter_ok && (!active || prop("ActiveState") == "active")
+}
+
+/// `{mode: preview|apply, serviceId, memoryLimitMb, bindAddress, maxConnections,
+/// expectedRevision}`: renders the drop-in, and on apply writes it, reloads systemd, restarts an
+/// active service and checks what systemd reports, restoring the previous file on any failure.
+async fn apply_addon_config(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let invalid =
+        |m: &str| xpanel_err_detail(ErrorCode::Validation, m, &[("stateChanged", json!(false))]);
+    let id = body.get("serviceId").and_then(Value::as_str).unwrap_or("");
+    let Some((_, unit)) = ADDON_SERVICES.iter().find(|(sid, _)| *sid == id) else {
+        return Err(invalid("serviceId must be a listed add-on service"));
+    };
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or("");
+    if !matches!(mode, "preview" | "apply") {
+        return Err(invalid("mode must be preview or apply"));
+    }
+    let memory_mb = body
+        .get("memoryLimitMb")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("memoryLimitMb must be an integer from 64 to 65536"))?;
+    let bind = body
+        .get("bindAddress")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let max_connections = match body.get("maxConnections") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| invalid("maxConnections must be a number"))?,
+        ),
+    };
+    let memcached_user = if Path::new("/etc/redhat-release").exists() {
+        "memcached"
+    } else {
+        "memcache"
+    };
+    let text = render_addon_drop_in(id, memory_mb, bind, max_connections, memcached_user)
+        .map_err(invalid)?;
+    let path = addon_drop_in_path(unit);
+    if mode == "preview" {
+        return Ok(json!({
+            "mode": "preview", "serviceId": id, "unit": unit, "dropInPath": path,
+            "previewText": text, "stateChanged": false,
         }));
     }
+    let current = handle_addon_config();
+    if body.get("expectedRevision") != current.get("revision") {
+        return Err(xpanel_err_detail(
+            ErrorCode::Conflict,
+            "the configuration changed; reload before saving",
+            &[("stateChanged", json!(false))],
+        ));
+    }
+    let ctl = first_bin(&["/usr/bin/systemctl", "/bin/systemctl"])
+        .ok_or_else(|| host_gated("systemctl is not installed on this host"))?;
+    let active = systemd_status(state, unit)
+        .await
+        .is_some_and(|s| s.1 == "active");
+    let previous = fs::read_to_string(&path).ok();
+    let write = |content: String| HostAction::WriteFile {
+        path: path.clone(),
+        content,
+        mode: 0o644,
+        owner: "root".to_owned(),
+        group: "root".to_owned(),
+    };
+    let ex = &state.executor;
+    let dir = Path::new(&path)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    ex.run_action(&HostAction::EnsureDir {
+        path: dir,
+        mode: 0o755,
+        owner: "root".to_owned(),
+        group: "root".to_owned(),
+    })
+    .await?;
+    ex.run_action(&write(text.clone())).await?;
+    let restart = [
+        ctl.clone(),
+        "restart".to_owned(),
+        "--".to_owned(),
+        (*unit).to_owned(),
+    ];
+    let show = [
+        ctl.clone(),
+        "show".to_owned(),
+        "--no-pager".to_owned(),
+        "--property=ActiveState,MemoryMax,IPAddressDeny".to_owned(),
+        "--".to_owned(),
+        (*unit).to_owned(),
+    ];
+    let mut passed = ex
+        .run_action(&HostAction::SystemdDaemonReload)
+        .await
+        .is_ok();
+    if passed && active {
+        passed = ex.run_command(&restart).await.is_ok_and(|r| r.ok);
+    }
+    if passed {
+        passed = ex
+            .run_command(&show)
+            .await
+            .is_ok_and(|r| r.ok && addon_show_matches(&r.stdout, memory_mb, bind, active));
+    }
+    if !passed {
+        let restored = async {
+            match &previous {
+                Some(old) => ex.run_action(&write(old.clone())).await?,
+                None => {
+                    ex.run_action(&HostAction::RemovePath { path: path.clone() })
+                        .await?
+                }
+            }
+            ex.run_action(&HostAction::SystemdDaemonReload).await?;
+            if active && !ex.run_command(&restart).await?.ok {
+                return Err(host_gated("restart failed"));
+            }
+            Ok(())
+        }
+        .await
+        .is_ok();
+        let mut detail = vec![
+            ("stateChanged", json!(!restored)),
+            ("restored", json!(restored)),
+        ];
+        if !restored {
+            detail.push(("verificationRequired", json!(true)));
+        }
+        return Err(xpanel_err_detail(
+            ErrorCode::ConfigTestFailed,
+            format!(
+                "{unit} did not take the new limits; {}",
+                if restored {
+                    "the previous drop-in is back"
+                } else {
+                    "restoring the previous drop-in failed"
+                }
+            ),
+            &detail,
+        ));
+    }
     Ok(json!({
-        "observedAt": now_iso_millis_utc(),
-        "engines": engines,
+        "mode": "apply", "serviceId": id, "unit": unit, "dropInPath": path,
+        "previewText": text, "stateChanged": true, "restarted": active,
     }))
 }
 
-async fn handle_containers_engine(_state: &AgentAppState) -> Result<Value> {
-    let podman = first_bin(&["/usr/bin/podman"]).is_some();
-    let docker = first_bin(&["/usr/bin/docker"]).is_some();
-    Ok(json!({
-        "scope": "host-engines",
-        "state": if podman || docker { "read" } else { "unavailable" },
-        "reason": if podman || docker { Value::Null } else { Value::String("Neither Docker nor Podman is installed".to_owned()) },
-        "observedAt": now_iso_millis_utc(),
-        "engines": [
-            { "engine": "docker", "installed": docker, "running": false, "version": Value::Null },
-            { "engine": "podman", "installed": podman, "running": false, "version": Value::Null },
-        ],
-    }))
+/// Memcached's own options: `-m` cache MiB, `-l` listen address, `-c` connection limit, from
+/// Debian's /etc/memcached.conf lines or the RHEL /etc/sysconfig/memcached variables.
+fn memcached_options(text: &str) -> (Option<u64>, Option<String>, Option<u64>) {
+    let (mut mem, mut bind, mut conns) = (None, None, None);
+    for line in text.lines().map(str::trim) {
+        let unquoted = |v: &str| v.trim().trim_matches('"').to_owned();
+        if let Some(v) = line.strip_prefix("CACHESIZE=") {
+            mem = unquoted(v).parse().ok();
+        } else if let Some(v) = line.strip_prefix("MAXCONN=") {
+            conns = unquoted(v).parse().ok();
+        } else if let Some(v) = line.strip_prefix("OPTIONS=") {
+            let v = unquoted(v);
+            let mut words = v.split_whitespace();
+            while let Some(w) = words.next() {
+                if w == "-l" {
+                    bind = words
+                        .next()
+                        .map(|a| a.split(',').next().unwrap_or(a).to_owned());
+                }
+            }
+        } else if let Some((flag, value)) = line.split_once(char::is_whitespace) {
+            let value = value.trim();
+            match flag {
+                "-m" => mem = value.parse().ok(),
+                "-l" => bind = Some(value.split(',').next().unwrap_or(value).to_owned()),
+                "-c" => conns = value.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+    (mem, bind, conns)
 }
 
-async fn handle_containers_accounts(state: &AgentAppState) -> Result<Value> {
-    let podman = first_bin(&["/usr/bin/podman"]).is_some();
-    let accounts: Vec<Value> = state
-        .store
-        .list_account_records()?
-        .into_iter()
-        .map(|a| {
+/// The add-on services' current limits, read from their files on this host. A value the
+/// files do not set is null, never a default.
+fn handle_addon_config() -> Value {
+    let services: Vec<Value> = ADDON_SERVICES
+        .iter()
+        .filter(|(_, unit)| {
+            [
+                "/lib/systemd/system",
+                "/usr/lib/systemd/system",
+                "/etc/systemd/system",
+            ]
+            .iter()
+            .any(|d| Path::new(&format!("{d}/{unit}")).exists())
+        })
+        .map(|(id, unit)| {
+            let drop_in = addon_drop_in_path(unit);
+            let drop_text = fs::read_to_string(&drop_in).ok();
+            let mut memory = drop_text.as_deref().and_then(drop_in_memory_mb);
+            let (mut bind, mut conns) = drop_text
+                .as_deref()
+                .map(addon_drop_in_listen)
+                .unwrap_or_default();
+            if *id == "memcached" && bind.is_none() {
+                let conf = ["/etc/memcached.conf", "/etc/sysconfig/memcached"]
+                    .iter()
+                    .find_map(|p| fs::read_to_string(p).ok());
+                if let Some(conf) = conf {
+                    let (m, b, c) = memcached_options(&conf);
+                    memory = memory.or(m);
+                    bind = b;
+                    conns = c;
+                }
+            }
             json!({
-                "username": a.account.username,
-                "available": podman,
-                "reason": if podman { Value::Null } else { Value::String("podman runtime unavailable".to_owned()) },
-                "stacks": 0,
-                "services": 0,
-                "running": 0,
+                "serviceId": id,
+                "name": match *id {
+                    "memcached" => "Memcached",
+                    "rabbitmq" => "RabbitMQ",
+                    "elasticsearch" => "Elasticsearch",
+                    _ => "OpenSearch",
+                },
+                "unit": unit,
+                "memoryLimitMb": memory,
+                "bindAddress": bind,
+                "maxConnections": conns,
+                "updatedAt": Value::Null,
+                "dropInPath": drop_in,
+                "previewText": drop_text.unwrap_or_default(),
             })
         })
         .collect();
-    Ok(json!({
-        "state": if podman { "read" } else { "unavailable" },
-        "reason": if podman { Value::Null } else { Value::String("rootless podman is not installed".to_owned()) },
-        "observedAt": now_iso_millis_utc(),
-        "version": Value::Null,
-        "accounts": accounts,
-    }))
+    json!({
+        "state": "read",
+        "revision": rev_of("addon-config", &Value::Array(services.clone())),
+        "services": services,
+    })
 }
 
-async fn handle_containers_scope(_state: &AgentAppState, account: Option<&str>) -> Result<Value> {
-    let scope = if account.is_some_and(|s| !s.is_empty()) {
-        "account"
-    } else {
-        "host"
-    };
-    let podman = first_bin(&["/usr/bin/podman", "/usr/bin/docker"]).is_some();
-    let rev = rev_of("ctr-scope", &json!({ "scope": scope, "account": account }));
-    Ok(json!({
-        "scope": scope,
-        "account": account,
-        "state": if podman { "read" } else { "unavailable" },
-        "reason": if podman { Value::Null } else { Value::String("no container runtime detected".to_owned()) },
-        "observedAt": now_iso_millis_utc(),
-        "revision": rev,
-        "version": Value::Null,
-        "stats": [],
-        "images": [],
-        "networks": [],
-        "volumes": [],
-        "stacks": [],
-        "logins": [],
-        "actions": { "write": podman, "jobs": podman },
-    }))
-}
-
-fn handle_containers_policy(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let mut cfg = read_ext(state, "software", "containers-policy")?
-        .unwrap_or_else(|| json!({ "registries": [], "templates": [], "apps": [] }));
-    let rev = rev_of("ctr-policy", &cfg);
-    if matches!(method, "POST" | "PUT") {
-        check_cas(body, &rev, "container policy changed")?;
-        if let Some(obj) = body.as_object() {
-            cfg = Value::Object(obj.clone());
-            write_ext(state, "software", "containers-policy", &cfg)?;
+/// Git working trees the account owns: its home and the folders directly under it.
+fn account_repositories(home: &str) -> Vec<String> {
+    let mut repos = Vec::new();
+    let home_path = Path::new(home);
+    if home_path.join(".git").exists() {
+        repos.push(home.to_owned());
+    }
+    if let Ok(entries) = fs::read_dir(home_path) {
+        for entry in entries.flatten().take(32) {
+            let p = entry.path();
+            let real_dir = fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
+            if real_dir && p.join(".git").exists() {
+                repos.push(p.to_string_lossy().into_owned());
+            }
         }
     }
-    Ok(json!({
-        "revision": rev_of("ctr-policy", &cfg),
-        "registries": cfg.get("registries").cloned().unwrap_or_else(|| json!([])),
-        "templates": cfg.get("templates").cloned().unwrap_or_else(|| json!([])),
-        "apps": cfg.get("apps").cloned().unwrap_or_else(|| json!([])),
-        "catalog": {
-            "source": "bundled",
-            "sequence": 1,
-            "expiresAt": Value::Null,
-            "reason": Value::Null,
-        },
-        "feedUrl": Value::Null,
-        "configPath": "/etc/xpanel/containers.json",
-        "stackPath": "/srv/xpanel/containers",
-    }))
+    repos
+}
+
+fn git_argv(git: &str, path: &str, args: &[&str]) -> Vec<String> {
+    let mut argv = vec![git.to_owned(), "-C".to_owned(), path.to_owned()];
+    argv.extend(args.iter().map(|a| (*a).to_owned()));
+    argv
+}
+
+/// Fast-forwards one of the account's working trees, as the account user only.
+async fn handle_deployment_pull(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let username = body.get("account").and_then(Value::as_str).unwrap_or("");
+    let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+    let acc = state
+        .store
+        .list_account_records()?
+        .into_iter()
+        .find(|a| a.account.username == username)
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "account not found"))?;
+    let repos = account_repositories(&acc.account.home);
+    if body.get("expectedRevision").and_then(Value::as_str)
+        != Some(rev_of("deploy", &json!(repos)).as_str())
+    {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "the repositories changed since they were loaded; reload and try again",
+        ));
+    }
+    if !repos.iter().any(|r| r == path) {
+        return Err(xpanel_err(
+            ErrorCode::NotFound,
+            "repository not found in this account",
+        ));
+    }
+    let git = first_bin(&["/usr/bin/git", "/bin/git"])
+        .ok_or_else(|| host_gated("git is not installed on this host"))?;
+    let user = Some(acc.account.username.as_str());
+    let head = state
+        .executor
+        .run_command_as(&git_argv(&git, path, &["rev-parse", "HEAD"]), user)
+        .await?;
+    if !head.ok {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the repository HEAD could not be read",
+        ));
+    }
+    let before = head.stdout.trim().to_owned();
+    if body.get("expectedHead").and_then(Value::as_str) != Some(before.as_str()) {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "the repository moved since it was loaded; reload and try again",
+        ));
+    }
+    let pulled = state
+        .executor
+        .run_command_as(
+            &git_argv(&git, path, &["pull", "--ff-only", "--quiet"]),
+            user,
+        )
+        .await?;
+    if !pulled.ok {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("git pull failed: {}", pulled.stderr.trim()),
+        ));
+    }
+    let after = state
+        .executor
+        .run_command_as(&git_argv(&git, path, &["rev-parse", "HEAD"]), user)
+        .await?
+        .stdout
+        .trim()
+        .to_owned();
+    let mut view = handle_deployments(state, Some(username))?;
+    view["pull"] = json!({ "path": path, "before": before, "after": after });
+    Ok(view)
+}
+
+/// A remote URL without the user information, so a token kept in it never leaves the host.
+fn public_remote(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            format!("{scheme}://{host}{path}")
+        }
+        None => url.to_owned(),
+    }
+}
+
+/// `git log --format=%H%x09%cI%x09%s` lines as `{ hash, at, subject }`.
+fn parse_commits(out: &str) -> Vec<Value> {
+    out.lines()
+        .filter_map(|line| {
+            let mut cols = line.splitn(3, '\t');
+            let (hash, at) = (cols.next()?, cols.next()?);
+            Some(json!({ "hash": hash, "at": at, "subject": cols.next().unwrap_or_default() }))
+        })
+        .collect()
+}
+
+/// One of the account's working trees, read as the account user: branch, HEAD, changed files,
+/// remote and the latest commits.
+async fn handle_deployment_inspect(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let username = body.get("account").and_then(Value::as_str).unwrap_or("");
+    let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+    let acc = state
+        .store
+        .list_account_records()?
+        .into_iter()
+        .find(|a| a.account.username == username)
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "account not found"))?;
+    if !account_repositories(&acc.account.home)
+        .iter()
+        .any(|r| r == path)
+    {
+        return Err(xpanel_err(
+            ErrorCode::NotFound,
+            "repository not found in this account",
+        ));
+    }
+    let git = first_bin(&["/usr/bin/git", "/bin/git"])
+        .ok_or_else(|| host_gated("git is not installed on this host"))?;
+    let user = Some(acc.account.username.as_str());
+    let run = |args: &'static [&'static str]| {
+        let argv = git_argv(&git, path, args);
+        async move {
+            state
+                .executor
+                .run_command_as(&argv, user)
+                .await
+                .ok()
+                .filter(|r| r.ok)
+                .map(|r| r.stdout)
+        }
+    };
+    let branch = run(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
+        .map(|s| s.trim().to_owned())
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the repository could not be read",
+            )
+        })?;
+    let head = run(&["rev-parse", "--verify", "--quiet", "HEAD"])
+        .await
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let changed = run(&["status", "--porcelain"])
+        .await
+        .map_or(0, |s| s.lines().filter(|l| !l.trim().is_empty()).count());
+    let remote = run(&["remote", "get-url", "origin"])
+        .await
+        .map(|s| public_remote(s.trim()))
+        .filter(|s| !s.is_empty());
+    let commits = if head.is_some() {
+        run(&["log", "-n", "10", "--format=%H%x09%cI%x09%s"])
+            .await
+            .map(|s| parse_commits(&s))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut view = handle_deployments(state, Some(username))?;
+    view["selected"]["selected"] = json!({
+        "path": path,
+        "branch": branch,
+        "head": head,
+        "dirty": changed > 0,
+        "changedFiles": changed,
+        "remote": remote,
+        "commits": commits,
+    });
+    Ok(view)
 }
 
 fn handle_deployments(state: &AgentAppState, account_opt: Option<&str>) -> Result<Value> {
@@ -715,19 +961,7 @@ fn handle_deployments(state: &AgentAppState, account_opt: Option<&str>) -> Resul
             .iter()
             .find(|a| a.account.username == uname)
             .map(|acc| {
-                let mut repos = Vec::new();
-                let home_path = Path::new(&acc.account.home);
-                if home_path.join(".git").exists() {
-                    repos.push(acc.account.home.clone());
-                }
-                if let Ok(entries) = fs::read_dir(home_path) {
-                    for entry in entries.flatten().take(32) {
-                        let p = entry.path();
-                        if p.is_dir() && p.join(".git").exists() {
-                            repos.push(p.to_string_lossy().into_owned());
-                        }
-                    }
-                }
+                let repos = account_repositories(&acc.account.home);
                 json!({
                     "context": { "username": acc.account.username },
                     "revision": rev_of("deploy", &json!(repos)),
@@ -745,50 +979,20 @@ fn handle_deployments(state: &AgentAppState, account_opt: Option<&str>) -> Resul
     }))
 }
 
-async fn handle_distro_packages(state: &AgentAppState) -> Result<Value> {
-    let mut components = Vec::new();
-    if let Some(dpkg) = first_bin(&["/usr/bin/dpkg-query", "/bin/dpkg-query"])
-        && let Ok(res) = state
-            .executor
-            .run_command(&[
-                dpkg,
-                "-W".to_owned(),
-                "-f=${Package}\t${Version}\t${Status}\n".to_owned(),
-            ])
-            .await
-        && res.ok
-    {
-        for line in res.stdout.lines().take(200) {
-            let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() >= 3 && cols[2].contains("installed") {
-                components.push(json!({
-                    "id": cols[0],
-                    "name": cols[0],
-                    "version": cols[1],
-                    "installed": true,
-                    "category": "system",
-                }));
-            }
-        }
-    }
-    Ok(json!({
-        "state": "read",
-        "observedAt": now_iso_millis_utc(),
-        "components": components,
-        "packages": [],
-    }))
-}
-
-fn handle_one_click(state: &AgentAppState) -> Result<Value> {
+/// The one-click install targets (every site), whether installs can run, and, for a selected
+/// `domainId` and optional `path`, that site's application target. The install itself is
+/// `POST /host/site-software/jobs`, which the API reaches after it prepared any database.
+async fn handle_one_click(state: &AgentAppState, q: &HashMap<String, String>) -> Result<Value> {
+    use crate::site_applications as apps;
     let accounts = state.store.list_account_records()?;
     let mut acc_map = HashMap::new();
     for a in &accounts {
         acc_map.insert(a.account.id.clone(), a.account.username.clone());
     }
-    let targets: Vec<Value> = state
-        .store
-        .list_domains(None)?
-        .into_iter()
+    let domains = state.store.list_domains(None)?;
+    let targets: Vec<Value> = domains
+        .iter()
+        .filter(|d| !d.suspended)
         .map(|d| {
             let uname = acc_map.get(&d.account_id).cloned().unwrap_or_default();
             json!({
@@ -800,112 +1004,38 @@ fn handle_one_click(state: &AgentAppState) -> Result<Value> {
             })
         })
         .collect();
-    Ok(json!({ "state": "read", "targets": targets }))
-}
-
-pub async fn host_updates_plan(state: &AgentAppState, query: Option<&str>) -> Result<Value> {
-    let q = parse_query_map(query);
-    let exclude_kernel = q.get("excludeKernel").map(String::as_str) == Some("true");
-    let observed_at = now_iso_millis_utc();
-    let reboot_required = Path::new("/var/run/reboot-required").exists();
-
-    let Some(apt) = first_bin(&["/usr/bin/apt-get", "/bin/apt-get"]) else {
-        return Ok(json!({
-            "plan": {
-                "state": "unavailable",
-                "source": Value::Null,
-                "observedAt": observed_at,
-                "revision": Value::Null,
-                "packages": [],
-                "holds": Value::Null,
-                "excludeKernel": exclude_kernel,
-                "rebootRequired": reboot_required,
-                "counts": { "total": 0, "security": 0, "kernel": 0, "held": 0 },
-                "reason": "apt-get not present",
-            },
-            "safety": {
-                "state": "read",
-                "writers": [],
-                "database": "clean",
-            },
-            "actions": { "refresh": false, "apply": false },
-        }));
+    let paths = crate::site_software::CatalogPaths::default();
+    let catalog_read = {
+        let paths = paths.clone();
+        tokio::task::spawn_blocking(move || crate::site_software::stored_catalog(&paths).is_ok())
+            .await
+            .unwrap_or(false)
     };
-
-    let mut packages = Vec::new();
-    let mut security_count = 0usize;
-    let mut kernel_count = 0usize;
-    if let Ok(sim) = state
-        .executor
-        .run_command(&[
-            apt,
-            "-s".to_owned(),
-            "-o".to_owned(),
-            "Debug::NoLocking=true".to_owned(),
-            "upgrade".to_owned(),
-        ])
-        .await
-        && sim.ok
-    {
-        for line in sim.stdout.lines() {
-            if let Some(rest) = line.strip_prefix("Inst ") {
-                let mut parts = rest.split_whitespace();
-                let name = parts.next().unwrap_or("").to_owned();
-                if name.is_empty() {
-                    continue;
-                }
-                let is_kernel =
-                    name.starts_with("linux-image") || name.starts_with("linux-headers");
-                let is_security = rest.contains("-security");
-                if exclude_kernel && is_kernel {
-                    continue;
-                }
-                if is_security {
-                    security_count += 1;
-                }
-                if is_kernel {
-                    kernel_count += 1;
-                }
-                packages.push(json!({
-                    "name": name,
-                    "current": Value::Null,
-                    "candidate": "available",
-                    "origin": if is_security { "security" } else { "archive" },
-                    "security": is_security,
-                    "kernel": is_kernel,
-                    "held": false,
-                    "newInstall": false,
-                }));
-            }
-        }
+    let mut out = json!({
+        "state": "read",
+        "targets": targets,
+        "actions": { "deploy": catalog_read && apps::worker_available() },
+    });
+    if let Some(id) = q.get("domainId") {
+        let path = apps::read_path(q.get("path").map(String::as_str))?;
+        let domain = domains
+            .iter()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "the domain is not an account site"))?;
+        let acc = accounts
+            .iter()
+            .find(|a| a.account.id == domain.account_id)
+            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "the domain is not an account site"))?;
+        out["target"] = apps::target_view(
+            &apps::Runner::Account(Box::new(acc.clone())),
+            &paths,
+            acc,
+            domain,
+            &path,
+        )
+        .await;
     }
-
-    let rev = rev_of("updates-plan", &json!(packages));
-    let total = packages.len();
-    Ok(json!({
-        "plan": {
-            "state": "read",
-            "source": "apt",
-            "observedAt": observed_at,
-            "revision": rev,
-            "packages": packages,
-            "holds": [],
-            "excludeKernel": exclude_kernel,
-            "rebootRequired": reboot_required,
-            "counts": {
-                "total": total,
-                "security": security_count,
-                "kernel": kernel_count,
-                "held": 0,
-            },
-        },
-        "safety": {
-            "state": "read",
-            "writers": [],
-            "database": "clean",
-        },
-        "actions": { "refresh": true, "apply": true },
-    }))
+    Ok(out)
 }
 
 pub async fn dispatch_host_tasks(
@@ -1014,370 +1144,137 @@ pub async fn dispatch_host_tasks(
     Ok(json!({ "revision": rev_of("host-tasks", &rows), "rows": rows, "runs": runs }))
 }
 
-fn detect_python_versions() -> Vec<Value> {
-    let mut versions = Vec::new();
-    for ver in ["3.11", "3.12", "3.13"] {
-        let bin = format!("/usr/bin/python{ver}");
-        let installed = Path::new(&bin).exists();
-        versions.push(json!({
-            "version": ver,
-            "installed": installed,
-            "full": if installed { Value::String(ver.to_owned()) } else { Value::Null },
-        }));
-    }
-    if versions
-        .iter()
-        .all(|v| v.get("installed").and_then(Value::as_bool) != Some(true))
-        && Path::new("/usr/bin/python3").exists()
-    {
-        versions.insert(
-            0,
-            json!({
-                "version": "3",
-                "installed": true,
-                "full": "3",
-            }),
+#[cfg(test)]
+mod software_tests {
+    use super::{addon_action_argv, git_argv};
+
+    #[test]
+    fn git_pull_runs_inside_the_chosen_tree() {
+        assert_eq!(
+            git_argv(
+                "/usr/bin/git",
+                "/home/alice/site",
+                &["pull", "--ff-only", "--quiet"]
+            ),
+            [
+                "/usr/bin/git",
+                "-C",
+                "/home/alice/site",
+                "pull",
+                "--ff-only",
+                "--quiet"
+            ]
         );
     }
-    versions
-}
 
-pub async fn dispatch_host_application_projects(
-    state: &AgentAppState,
-    method: &str,
-    body: &Value,
-) -> Result<Value> {
-    let snap = state.store.read_snapshot()?;
-    let mut registry = read_ext(state, "application-projects", "registry")?
-        .unwrap_or_else(|| json!({ "accounts": {}, "logs": {} }));
-
-    if method == "POST" {
-        let account_name = body
-            .get("account")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "account is required"))?;
-        let acc = snap
-            .accounts
-            .iter()
-            .find(|a| a.account.username == account_name)
-            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "account not found"))?;
-        let acc_domains: Vec<&crate::ports::DomainRecord> = snap
-            .domains
-            .iter()
-            .filter(|d| d.account_id == acc.account.id)
-            .collect();
-
-        let op_obj = body
-            .get("op")
-            .and_then(Value::as_object)
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "op object is required"))?;
-        let op_kind = op_obj
-            .get("op")
-            .and_then(Value::as_str)
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "op.op is required"))?;
-
-        let mut entry = registry
-            .get("accounts")
-            .and_then(|m| m.get(account_name))
-            .cloned()
-            .unwrap_or_else(|| json!({ "projects": [], "environments": [] }));
-        let cur_rev = rev_of("app-projects", &entry);
-        check_cas(
-            &Value::Object(op_obj.clone()),
-            &cur_rev,
-            "application projects changed; reload",
-        )?;
-
-        let mut projects = entry
-            .get("projects")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut environments = entry
-            .get("environments")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        match op_kind {
-            "project.save" => {
-                let app = op_obj
-                    .get("app")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| xpanel_err(ErrorCode::Validation, "app payload is required"))?;
-                let name = app
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| {
-                        !s.is_empty()
-                            && s.len() <= 64
-                            && s.bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                    })
-                    .ok_or_else(|| {
-                        xpanel_err(ErrorCode::Validation, "valid project name is required")
-                    })?;
-                let runtime = match app.get("runtime").and_then(Value::as_str) {
-                    Some("go") => "go",
-                    Some("java") => "java",
-                    _ => {
-                        return Err(xpanel_err(
-                            ErrorCode::Validation,
-                            "runtime must be go or java",
-                        ));
-                    }
-                };
-                let root = app
-                    .get("root")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.contains(".."))
-                    .ok_or_else(|| xpanel_err(ErrorCode::Validation, "root is required"))?;
-                let startup = app
-                    .get("startup")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.contains(".."))
-                    .ok_or_else(|| {
-                        xpanel_err(ErrorCode::Validation, "startup binary is required")
-                    })?;
-                let domain_id = app.get("domainId").and_then(Value::as_str).unwrap_or("");
-                let domain_name = if domain_id.is_empty() {
-                    Value::Null
-                } else {
-                    let dom = acc_domains
-                        .iter()
-                        .find(|d| d.id == domain_id)
-                        .ok_or_else(|| {
-                            xpanel_err(ErrorCode::NotFound, "domain not found for account")
-                        })?;
-                    Value::String(dom.name.clone())
-                };
-                let path = app
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| s.starts_with('/'))
-                    .unwrap_or("/");
-                let port = app
-                    .get("port")
-                    .and_then(Value::as_u64)
-                    .filter(|&p| (1024..=65535).contains(&p))
-                    .unwrap_or(3000);
-                let jdk = app.get("jdk").and_then(Value::as_str).map(str::to_owned);
-                let existing_state = projects
-                    .iter()
-                    .find(|p| p.get("name").and_then(Value::as_str) == Some(name))
-                    .and_then(|p| p.get("state").and_then(Value::as_str))
-                    .unwrap_or("stopped")
-                    .to_owned();
-                projects.retain(|p| p.get("name").and_then(Value::as_str) != Some(name));
-                projects.push(json!({
-                    "name": name,
-                    "runtime": runtime,
-                    "jdk": jdk,
-                    "root": root,
-                    "startup": startup,
-                    "domainId": if domain_id.is_empty() { Value::Null } else { Value::String(domain_id.to_owned()) },
-                    "domain": domain_name,
-                    "path": path,
-                    "port": port,
-                    "openPort": app.get("openPort").and_then(Value::as_bool).unwrap_or(false),
-                    "command": app.get("command").cloned().unwrap_or(Value::Null),
-                    "env": app.get("env").cloned().unwrap_or_else(|| json!({})),
-                    "state": existing_state,
-                    "updatedAt": now_iso_millis_utc(),
-                }));
-            }
-            "app.start" | "app.stop" | "app.restart" | "app.remove" => {
-                let name = op_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| xpanel_err(ErrorCode::Validation, "project name is required"))?;
-                if op_kind == "app.remove" {
-                    let before = projects.len();
-                    projects.retain(|p| p.get("name").and_then(Value::as_str) != Some(name));
-                    if projects.len() == before {
-                        return Err(xpanel_err(
-                            ErrorCode::NotFound,
-                            "application project not found",
-                        ));
-                    }
-                } else {
-                    let target = projects
-                        .iter_mut()
-                        .find(|p| p.get("name").and_then(Value::as_str) == Some(name))
-                        .ok_or_else(|| {
-                            xpanel_err(ErrorCode::NotFound, "application project not found")
-                        })?;
-                    let next_state = if op_kind == "app.stop" {
-                        "stopped"
-                    } else {
-                        "running"
-                    };
-                    if let Some(obj) = target.as_object_mut() {
-                        obj.insert("state".to_owned(), Value::String(next_state.to_owned()));
-                        obj.insert("updatedAt".to_owned(), Value::String(now_iso_millis_utc()));
-                    }
-                    let log_key = format!("{account_name}:app:{name}");
-                    if let Some(logs) = registry.get_mut("logs").and_then(Value::as_object_mut) {
-                        let arr = logs
-                            .entry(log_key)
-                            .or_insert_with(|| Value::Array(Vec::new()));
-                        if let Some(lines) = arr.as_array_mut() {
-                            lines.push(Value::String(format!(
-                                "{} {} -> {}",
-                                now_iso_millis_utc(),
-                                op_kind,
-                                next_state
-                            )));
-                            if lines.len() > 200 {
-                                let excess = lines.len() - 200;
-                                lines.drain(..excess);
-                            }
-                        }
-                    }
-                }
-            }
-            "pyenv.create" => {
-                let name = op_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| {
-                        !s.is_empty()
-                            && s.len() <= 64
-                            && s.bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                    })
-                    .ok_or_else(|| {
-                        xpanel_err(ErrorCode::Validation, "valid environment name is required")
-                    })?;
-                let version = op_obj
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        xpanel_err(ErrorCode::Validation, "python version is required")
-                    })?;
-                if environments
-                    .iter()
-                    .any(|e| e.get("name").and_then(Value::as_str) == Some(name))
-                {
-                    return Err(xpanel_err(
-                        ErrorCode::Conflict,
-                        "python environment already exists",
-                    ));
-                }
-                environments.push(json!({
-                    "name": name,
-                    "version": version,
-                    "state": "ready",
-                    "createdAt": now_iso_millis_utc(),
-                }));
-            }
-            "pyenv.remove" => {
-                let name = op_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        xpanel_err(ErrorCode::Validation, "environment name is required")
-                    })?;
-                let before = environments.len();
-                environments.retain(|e| e.get("name").and_then(Value::as_str) != Some(name));
-                if environments.len() == before {
-                    return Err(xpanel_err(
-                        ErrorCode::NotFound,
-                        "python environment not found",
-                    ));
-                }
-            }
-            _ => {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    "unsupported application project operation",
-                ));
-            }
-        }
-
-        if let Some(obj) = entry.as_object_mut() {
-            obj.insert("projects".to_owned(), Value::Array(projects));
-            obj.insert("environments".to_owned(), Value::Array(environments));
-        }
-        if registry
-            .get("accounts")
-            .and_then(Value::as_object)
-            .is_none()
-            && let Some(obj) = registry.as_object_mut()
-        {
-            obj.insert("accounts".to_owned(), json!({}));
-        }
-        if let Some(accounts_map) = registry.get_mut("accounts").and_then(Value::as_object_mut) {
-            accounts_map.insert(account_name.to_owned(), entry);
-        }
-        write_ext(state, "application-projects", "registry", &registry)?;
+    #[test]
+    fn addon_config_reads_real_memcached_and_drop_in_values() {
+        assert_eq!(
+            super::memcached_options("# comment\n-m 128\n-l 127.0.0.1,::1\n-c 2048\n"),
+            (Some(128), Some("127.0.0.1".to_owned()), Some(2048))
+        );
+        assert_eq!(
+            super::memcached_options(
+                "CACHESIZE=\"64\"\nMAXCONN=\"1024\"\nOPTIONS=\"-l 127.0.0.1,::1\"\n"
+            ),
+            (Some(64), Some("127.0.0.1".to_owned()), Some(1024))
+        );
+        assert_eq!(
+            super::drop_in_memory_mb("[Service]\nMemoryMax=512M\n"),
+            Some(512)
+        );
+        assert_eq!(
+            super::drop_in_memory_mb("[Service]\nMemoryMax=1G\n"),
+            Some(1024)
+        );
+        assert_eq!(super::drop_in_memory_mb("[Service]\n"), None);
     }
 
-    let accounts_out: Vec<Value> = snap
-        .accounts
-        .iter()
-        .map(|acc| {
-            let entry = registry
-                .get("accounts")
-                .and_then(|m| m.get(&acc.account.username))
-                .cloned()
-                .unwrap_or_else(|| json!({ "projects": [], "environments": [] }));
-            let projects = entry.get("projects").cloned().unwrap_or_else(|| json!([]));
-            let environments = entry
-                .get("environments")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let revision = rev_of("app-projects", &entry);
-            let domains: Vec<Value> = snap
-                .domains
-                .iter()
-                .filter(|d| d.account_id == acc.account.id)
-                .map(|d| json!({ "id": d.id, "name": d.name }))
-                .collect();
-            json!({
-                "account": acc.account.username,
-                "revision": revision,
-                "domains": domains,
-                "projects": projects,
-                "environments": environments,
-            })
-        })
-        .collect();
-
-    Ok(json!({
-        "available": true,
-        "python": detect_python_versions(),
-        "accounts": accounts_out,
-    }))
+    #[test]
+    fn addon_control_accepts_only_the_unit_verbs() {
+        assert_eq!(
+            addon_action_argv("/usr/bin/systemctl", "restart", "memcached.service").unwrap(),
+            ["/usr/bin/systemctl", "restart", "--", "memcached.service"]
+        );
+        for bad in ["mask", "kill", "", "restart;id"] {
+            assert!(addon_action_argv("/usr/bin/systemctl", bad, "memcached.service").is_none());
+        }
+    }
 }
 
-pub fn dispatch_host_application_projects_log(
-    state: &AgentAppState,
-    query: Option<&str>,
-) -> Result<Value> {
-    let q = parse_query_map(query);
-    let account = q.get("account").map(String::as_str).unwrap_or("");
-    let target = q.get("target").map(String::as_str).unwrap_or("");
-    let registry = read_ext(state, "application-projects", "registry")?
-        .unwrap_or_else(|| json!({ "accounts": {}, "logs": {} }));
-    let key = format!("{account}:{target}");
-    let lines = registry
-        .get("logs")
-        .and_then(|l| l.get(&key))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    Ok(json!({ "lines": lines }))
+#[cfg(test)]
+mod addon_config_tests {
+    use super::{
+        addon_drop_in_listen, addon_show_matches, drop_in_memory_mb, render_addon_drop_in,
+    };
+
+    #[test]
+    fn memcached_drop_in_caps_memory_and_keeps_loopback() {
+        let text =
+            render_addon_drop_in("memcached", 256, "127.0.0.1", Some(2048), "memcache").unwrap();
+        assert!(text.contains("\nMemoryMax=256M\nIPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nExecStart=\nExecStart=/usr/bin/memcached -p 11211 -u memcache -m 256 -l 127.0.0.1 -c 2048\n"));
+        // What is written reads back as the saved values.
+        assert_eq!(drop_in_memory_mb(&text), Some(256));
+        assert_eq!(
+            addon_drop_in_listen(&text),
+            (Some("127.0.0.1".into()), Some(2048))
+        );
+        let rabbit = render_addon_drop_in("rabbitmq", 512, "::1", None, "x").unwrap();
+        assert!(
+            rabbit.contains("IPAddressAllow=::1/128")
+                && rabbit.contains("RABBITMQ_NODE_IP_ADDRESS=::1")
+        );
+        assert_eq!(addon_drop_in_listen(&rabbit).0.as_deref(), Some("::1"));
+        for bad in [
+            render_addon_drop_in("opensearch", 512, "0.0.0.0", None, "x"),
+            render_addon_drop_in("rabbitmq", 512, "127.0.0.1", Some(100), "x"),
+            render_addon_drop_in("memcached", 8, "127.0.0.1", None, "x"),
+            render_addon_drop_in("memcached", 256, "10.0.0.1 -X", None, "x"),
+        ] {
+            assert!(bad.is_err());
+        }
+    }
+
+    #[test]
+    fn the_config_test_reads_what_systemd_applied() {
+        let show = "ActiveState=active\nMemoryMax=268435456\nIPAddressDeny=0.0.0.0/0 ::/0\n";
+        assert!(addon_show_matches(show, 256, "127.0.0.1", true));
+        assert!(!addon_show_matches(show, 512, "127.0.0.1", true));
+        assert!(!addon_show_matches(
+            "ActiveState=failed\nMemoryMax=268435456\nIPAddressDeny=any\n",
+            256,
+            "127.0.0.1",
+            true
+        ));
+    }
+}
+
+#[cfg(test)]
+mod deployment_tests {
+    use super::{parse_commits, public_remote};
+    use serde_json::json;
+
+    #[test]
+    fn a_remote_never_carries_its_user_information() {
+        assert_eq!(
+            public_remote("https://deploy:secret@git.example.com/team/site.git"),
+            "https://git.example.com/team/site.git"
+        );
+        assert_eq!(
+            public_remote("git@github.com:team/site.git"),
+            "git@github.com:team/site.git"
+        );
+        assert_eq!(public_remote("https://host"), "https://host");
+    }
+
+    #[test]
+    fn log_lines_become_commit_rows() {
+        let rows = parse_commits("abc\t2026-12-16T10:00:00+00:00\tFix: a\tb\nbad\n");
+        assert_eq!(
+            rows,
+            vec![
+                json!({ "hash": "abc", "at": "2026-12-16T10:00:00+00:00", "subject": "Fix: a\tb" })
+            ]
+        );
+    }
 }

@@ -1,0 +1,3330 @@
+//! WHM containers: the host engines and every account's rootless Podman store.
+//!
+//! The host engines (Docker and Podman as root) are read, and one observed container can be
+//! started, stopped or restarted. An account's store is reached only as that account: each Podman
+//! command runs through `systemd-run` with the account's uid, gid and slice, the runtime
+//! directory its container units use, and its home as the only visible home, so nothing here can
+//! reach another account's store. Engine changes run as host jobs that verify by reading the
+//! engine again; stacks are saved state that the compiler turns into units. Every request is
+//! root's (the agent's `/host/software/*` gate) and is checked against the revision it observed.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{Map, Value, json};
+use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
+
+use crate::account_runtime::{
+    CONTAINERS_FEATURE, PODMAN, RegistryLogin, RuntimeRegistry, WRITES, container_image_host,
+    container_runtime_dir, container_unit, feature_disabled, is_login_name, is_name,
+    is_registry_host, parse_unit_states, read_podman_facts, read_registry, read_unit_states,
+    state_name, used_ports, write_registry,
+};
+use crate::crypto_util::sha256_hex;
+use crate::ctr_compose::{
+    MAX_NETWORKS, MAX_NOTES, MAX_STACKS, MAX_YAML, Restart, StackLimits, StackRecord,
+    parse_compose_services, parse_stack_env, service_container, stack_folder, stack_images,
+    stack_ports, stack_units, stack_volumes,
+};
+use crate::ctr_policy::{
+    CtrPolicy, REGISTRIES_CONF, assert_trusted_image, check_feed_url, import_catalog,
+    is_trusted_image, parse_policy, policy_revision, read_catalog, read_policy, write_policy,
+};
+use crate::error::{xpanel_err, xpanel_err_detail};
+use crate::host_jobs::{JobPlan, JobStep, Verify};
+use crate::ports::{AccountRecord, LiveEventScope, StateSnapshot, now_iso_millis_utc, now_iso_utc};
+use crate::routes::AgentAppState;
+use crate::site_software::{CatalogPaths, now_ms, read_trust};
+
+pub const DOCKER: &str = "/usr/bin/docker";
+const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const JOURNALCTL: &str = "/usr/bin/journalctl";
+const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const STOP_SECONDS: &str = "30";
+const JOURNAL_TAIL: [&str; 5] = [
+    "--lines=400",
+    "--no-pager",
+    "--output=short-iso",
+    "--utc",
+    "--quiet",
+];
+
+static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}$").unwrap());
+static NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$").unwrap());
+static IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$").unwrap());
+static STATUS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9 ():.,+-]{1,80}$").unwrap());
+static PORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[0-9A-Fa-f.:\[\]]{0,45}:)?(?:[0-9]{1,5}(?:-[0-9]{1,5})?->)?[0-9]{1,5}(?:-[0-9]{1,5})?/(?:tcp|udp|sctp)$").unwrap()
+});
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$").unwrap());
+static VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+~][A-Za-z0-9.+~-]{1,40})?$").unwrap()
+});
+static STAT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9 .,/%:+()-]{1,64}$").unwrap());
+static COMMIT_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^localhost/[a-z0-9]+(?:[._-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+        .unwrap()
+});
+static HOME_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}(?:/[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}){0,7}$")
+        .unwrap()
+});
+static VOLUME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9_.-]{0,127}$").unwrap());
+static LABEL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9._-]{0,62}=[A-Za-z0-9 ._:/-]{0,128}$").unwrap());
+/// tmpfs volumes only: a `device=` option would bind a host path into the store.
+static VOLUME_OPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:type=tmpfs|o=(?:size=[0-9]{1,6}[kmg]?|mode=[0-7]{3,4}|uid=[0-9]{1,7}|gid=[0-9]{1,7})(?:,(?:size=[0-9]{1,6}[kmg]?|mode=[0-7]{3,4}|uid=[0-9]{1,7}|gid=[0-9]{1,7})){0,3})$").unwrap()
+});
+static SEARCH_TERM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9._/-]{0,127}$").unwrap());
+
+fn unchanged(code: ErrorCode, message: impl Into<String>, reason: Option<&str>) -> XpanelError {
+    let mut pairs = vec![("stateChanged", json!(false))];
+    if let Some(r) = reason {
+        pairs.push(("reason", json!(r)));
+    }
+    xpanel_err_detail(code, message, &pairs)
+}
+
+fn sha(v: &Value) -> String {
+    sha256_hex(v.to_string().as_bytes())
+}
+
+/// Log text as lines: the last 400, each at most 2000 chars, control characters blanked.
+fn log_lines(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.split('\n').filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(400)..]
+        .iter()
+        .map(|l| {
+            l.chars()
+                .take(2000)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect()
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- engine grammar and output
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Podman,
+    Docker,
+}
+
+impl Engine {
+    const ALL: [Engine; 2] = [Engine::Podman, Engine::Docker];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Podman => "podman",
+            Self::Docker => "docker",
+        }
+    }
+
+    fn binary(self) -> &'static str {
+        match self {
+            Self::Podman => PODMAN,
+            Self::Docker => DOCKER,
+        }
+    }
+
+    fn parse(v: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.name() == v)
+    }
+}
+
+/// podman(1) documents `--format json`; docker(1) one `{{json .}}` value per line.
+fn read_args(engine: Engine, read: &str) -> &'static [&'static str] {
+    const J: &str = "{{json .}}";
+    match (engine, read) {
+        (Engine::Podman, "version") => &["version", "--format", "json"],
+        (Engine::Podman, "containers") => &["ps", "--all", "--format", "json"],
+        (Engine::Podman, "images") => &["images", "--format", "json"],
+        (Engine::Podman, "networks") => &["network", "ls", "--format", "json"],
+        (Engine::Podman, "volumes") => &["volume", "ls", "--format", "json"],
+        (Engine::Podman, "info") => &["info", "--format", "json"],
+        (Engine::Podman, "stats") => &["stats", "--all", "--no-stream", "--format", "json"],
+        (Engine::Podman, "dangling") => &[
+            "volume",
+            "ls",
+            "--filter",
+            "dangling=true",
+            "--format",
+            "json",
+        ],
+        (Engine::Docker, "version") => &["version", "--format", J],
+        (Engine::Docker, "containers") => &["ps", "--all", "--no-trunc", "--format", J],
+        (Engine::Docker, "images") => &["images", "--no-trunc", "--format", J],
+        (Engine::Docker, "networks") => &["network", "ls", "--no-trunc", "--format", J],
+        (Engine::Docker, "volumes") => &["volume", "ls", "--format", J],
+        (Engine::Docker, "info") => &["info", "--format", J],
+        (Engine::Docker, "stats") => &["stats", "--all", "--no-stream", "--format", J],
+        _ => &[],
+    }
+}
+
+fn strings(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// A root read of a host engine.
+pub fn engine_read_argv(engine: Engine, read: &str) -> Vec<String> {
+    let mut argv = vec![engine.binary().to_owned()];
+    argv.extend(strings(read_args(engine, read)));
+    argv
+}
+
+/// `start`, `stop` or `restart` of one observed full container id; a stop waits 30 s.
+pub fn engine_action_argv(engine: Engine, action: &str, id: &str) -> Option<Vec<String>> {
+    if !matches!(action, "start" | "stop" | "restart") || !ID.is_match(id) {
+        return None;
+    }
+    let mut argv = vec![engine.binary().to_owned(), action.to_owned()];
+    if action != "start" {
+        argv.extend(["--time".to_owned(), STOP_SECONDS.to_owned()]);
+    }
+    argv.extend(["--".to_owned(), id.to_owned()]);
+    Some(argv)
+}
+
+fn documents(engine: Engine, stdout: &str, limit: usize) -> Option<Vec<Map<String, Value>>> {
+    if stdout.len() > MAX_OUTPUT || stdout.contains('\0') {
+        return None;
+    }
+    let rows: Vec<Value> = match engine {
+        Engine::Podman if stdout.trim().is_empty() => Vec::new(),
+        Engine::Podman => serde_json::from_str(stdout).ok()?,
+        Engine::Docker => stdout
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<std::result::Result<_, _>>()
+            .ok()?,
+    };
+    if rows.len() > limit {
+        return None;
+    }
+    rows.into_iter()
+        .map(|r| match r {
+            Value::Object(o) => Some(o),
+            _ => None,
+        })
+        .collect()
+}
+
+fn single(engine: Engine, stdout: &str) -> Option<Map<String, Value>> {
+    match engine {
+        Engine::Podman => serde_json::from_str::<Value>(stdout)
+            .ok()
+            .filter(|_| stdout.len() <= MAX_OUTPUT)?
+            .as_object()
+            .cloned(),
+        Engine::Docker => documents(engine, stdout, 1)?.into_iter().next(),
+    }
+}
+
+fn word(v: &Value, max: usize) -> Option<String> {
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= max && WORD.is_match(s))
+        .map(str::to_owned)
+}
+
+pub fn parse_version(engine: Engine, stdout: &str) -> Option<String> {
+    let v = single(engine, stdout)?;
+    // docker-version(1): no Server section means the daemon is unreachable; podman is daemonless.
+    let source = if engine == Engine::Docker {
+        v.get("Server")?
+    } else {
+        v.get("Client")?
+    };
+    source["Version"]
+        .as_str()
+        .filter(|s| VERSION.is_match(s))
+        .map(str::to_owned)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerRow {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub ports: Vec<String>,
+}
+
+impl ContainerRow {
+    fn view(&self) -> Value {
+        json!({ "id": self.id, "name": self.name, "image": self.image, "state": self.state, "status": self.status, "ports": self.ports })
+    }
+}
+
+fn podman_ports(raw: Option<&Value>) -> Option<Vec<String>> {
+    let list = match raw {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::Array(a)) if a.len() <= 64 => a,
+        _ => return None,
+    };
+    list.iter()
+        .map(|p| {
+            let host = match p.get("host_ip").and_then(Value::as_str) {
+                None | Some("") => "0.0.0.0",
+                Some(h) => h,
+            };
+            let int = |k: &str| p.get(k).and_then(Value::as_u64).filter(|n| *n <= 65535);
+            let range = match p.get("range") {
+                None => 1,
+                Some(r) => r.as_u64().filter(|r| (1..=65535).contains(r))?,
+            };
+            let protocol = p.get("protocol").and_then(Value::as_str)?;
+            if !matches!(protocol, "tcp" | "udp" | "sctp")
+                || host.len() > 45
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':'))
+            {
+                return None;
+            }
+            let span = |start: u64| {
+                if range == 1 {
+                    start.to_string()
+                } else {
+                    format!("{start}-{}", start + range - 1)
+                }
+            };
+            let host_port = int("host_port")?;
+            let container_port = int("container_port")?;
+            let host_text = if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.to_owned()
+            };
+            let text = if host_port > 0 {
+                format!(
+                    "{host_text}:{}->{}/{protocol}",
+                    span(host_port),
+                    span(container_port)
+                )
+            } else {
+                format!("{}/{protocol}", span(container_port))
+            };
+            PORT.is_match(&text).then_some(text)
+        })
+        .collect()
+}
+
+fn docker_ports(raw: Option<&Value>) -> Option<Vec<String>> {
+    match raw {
+        None => Some(Vec::new()),
+        Some(Value::String(s)) if s.is_empty() => Some(Vec::new()),
+        Some(Value::String(s)) if s.len() <= 4096 => {
+            let list: Vec<String> = s.split(", ").map(str::to_owned).collect();
+            (list.len() <= 64 && list.iter().all(|p| PORT.is_match(p))).then_some(list)
+        }
+        _ => None,
+    }
+}
+
+pub fn parse_containers(engine: Engine, stdout: &str) -> Option<Vec<ContainerRow>> {
+    const STATES: [&str; 12] = [
+        "created",
+        "configured",
+        "initialized",
+        "running",
+        "paused",
+        "restarting",
+        "stopping",
+        "stopped",
+        "exited",
+        "removing",
+        "dead",
+        "unknown",
+    ];
+    let mut ids = BTreeSet::new();
+    let mut rows = documents(engine, stdout, 500)?
+        .into_iter()
+        .map(|r| {
+            let id = r
+                .get(if engine == Engine::Podman { "Id" } else { "ID" })?
+                .as_str()?;
+            let name = match engine {
+                Engine::Podman => r.get("Names")?.as_array()?.first()?.as_str()?.to_owned(),
+                Engine::Docker => r.get("Names")?.as_str()?.split(',').next()?.to_owned(),
+            };
+            let state = r.get("State")?.as_str()?.to_ascii_lowercase();
+            let image = r.get("Image")?.as_str()?;
+            let status = r.get("Status")?.as_str()?;
+            if !ID.is_match(id)
+                || !ids.insert(id.to_owned())
+                || !NAME.is_match(&name)
+                || !IMAGE.is_match(image)
+                || !STATES.contains(&state.as_str())
+                || !STATUS.is_match(status)
+            {
+                return None;
+            }
+            let ports = match engine {
+                Engine::Podman => podman_ports(r.get("Ports"))?,
+                Engine::Docker => docker_ports(r.get("Ports"))?,
+            };
+            Some(ContainerRow {
+                id: id.to_owned(),
+                name,
+                image: image.to_owned(),
+                state,
+                status: status.to_owned(),
+                ports,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    Some(rows)
+}
+
+/// `{id, tags, size}` per image, tagged images first.
+pub fn parse_images(engine: Engine, stdout: &str) -> Option<Vec<Value>> {
+    let mut out: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
+    for r in documents(engine, stdout, 1000)? {
+        let raw = r
+            .get(if engine == Engine::Podman { "Id" } else { "ID" })?
+            .as_str()?;
+        let id = raw.strip_prefix("sha256:").unwrap_or(raw).to_owned();
+        if !ID.is_match(&id) {
+            return None;
+        }
+        let (tags, size) = match engine {
+            Engine::Podman => {
+                if out.iter().any(|x| x.0 == id) {
+                    return None;
+                }
+                let tags = match r.get("RepoTags") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(a)) => {
+                        a.iter().map(|t| word(t, 255)).collect::<Option<Vec<_>>>()?
+                    }
+                    _ => return None,
+                };
+                let size = r
+                    .get("Size")
+                    .and_then(Value::as_u64)
+                    .map(|b| format!("{:.1} MB", b as f64 / 1e6));
+                (tags, size)
+            }
+            Engine::Docker => {
+                let repo = r.get("Repository").and_then(Value::as_str).unwrap_or("");
+                let tag = r.get("Tag").and_then(Value::as_str).unwrap_or("");
+                // docker-images(1): an untagged image reports <none>.
+                let tags = if repo == "<none>" || tag == "<none>" {
+                    Vec::new()
+                } else {
+                    vec![word(&json!(format!("{repo}:{tag}")), 255)?]
+                };
+                let size = r
+                    .get("Size")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.len() <= 32 && STAT.is_match(s))
+                    .map(str::to_owned);
+                (tags, size)
+            }
+        };
+        match out.iter_mut().find(|x| x.0 == id) {
+            Some(row) => {
+                for t in tags {
+                    if !row.1.contains(&t) {
+                        row.1.push(t);
+                    }
+                }
+                if row.1.len() > 32 {
+                    return None;
+                }
+            }
+            None => out.push((id, tags, size)),
+        }
+    }
+    out.sort_by(|a, b| {
+        a.1.is_empty()
+            .cmp(&b.1.is_empty())
+            .then(a.1.first().cmp(&b.1.first()))
+            .then(a.0.cmp(&b.0))
+    });
+    Some(
+        out.into_iter()
+            .map(|(id, tags, size)| json!({ "id": id, "tags": tags, "size": size }))
+            .collect(),
+    )
+}
+
+/// The host engines' `{id, name, driver}` networks.
+pub fn parse_host_networks(engine: Engine, stdout: &str) -> Option<Vec<Value>> {
+    let mut ids = BTreeSet::new();
+    let mut rows = documents(engine, stdout, 200)?
+        .into_iter()
+        .map(|r| {
+            let (id, name, driver) = match engine {
+                Engine::Podman => (r.get("id")?, r.get("name")?, r.get("driver")?),
+                Engine::Docker => (r.get("ID")?, r.get("Name")?, r.get("Driver")?),
+            };
+            let id = id.as_str()?;
+            let ok = (12..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+            if !ok || !ids.insert(id.to_owned()) {
+                return None;
+            }
+            Some((
+                word(name, 128)?,
+                json!({ "id": id, "name": word(name, 128)?, "driver": word(driver, 64)? }),
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(rows.into_iter().map(|r| r.1).collect())
+}
+
+/// An account store's `{name, driver, subnets}` networks; CNI and netavark share only these.
+pub fn parse_scope_networks(stdout: &str) -> Option<Vec<Value>> {
+    let mut rows = documents(Engine::Podman, stdout, 200)?
+        .into_iter()
+        .map(|r| {
+            let name = r
+                .get("name")
+                .or_else(|| r.get("Name"))?
+                .as_str()
+                .filter(|n| !n.is_empty() && n.len() <= 128)?
+                .to_owned();
+            let subnets: Vec<String> = r
+                .get("subnets")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.get("subnet").and_then(Value::as_str))
+                        .take(8)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let driver = r
+                .get("driver")
+                .and_then(Value::as_str)
+                .map(|d| d.chars().take(64).collect::<String>());
+            Some(json!({ "name": name, "driver": driver, "subnets": subnets }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Some(rows)
+}
+
+pub fn parse_volumes(engine: Engine, stdout: &str) -> Option<Vec<Value>> {
+    let mut names = BTreeSet::new();
+    let mut rows = documents(engine, stdout, 1000)?
+        .into_iter()
+        .map(|r| {
+            let name = word(r.get("Name")?, 255)?;
+            let driver = word(r.get("Driver")?, 64)?;
+            names
+                .insert(name.clone())
+                .then(|| json!({ "name": name, "driver": driver }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Some(rows)
+}
+
+pub fn parse_info(engine: Engine, stdout: &str) -> Option<Value> {
+    let v = single(engine, stdout)?;
+    let optional = |x: Option<&Value>| match x {
+        None | Some(Value::Null) => Some(Value::Null),
+        Some(Value::String(s)) if s.is_empty() => Some(Value::Null),
+        Some(x) => word(x, 64).map(Value::String),
+    };
+    let words = |a: &[Value]| -> Option<Vec<String>> {
+        (a.len() <= 32)
+            .then(|| a.iter().map(|x| word(x, 253)).collect())
+            .flatten()
+    };
+    match engine {
+        Engine::Podman => {
+            let host = v.get("host")?.as_object()?;
+            let store = v.get("store")?.as_object()?;
+            let cgroup = match host.get("cgroupVersion").and_then(Value::as_str) {
+                Some("v2") => json!("2"),
+                Some("v1") => json!("1"),
+                _ => Value::Null,
+            };
+            let search = v
+                .get("registries")
+                .and_then(|r| r.get("search"))
+                .and_then(Value::as_array)
+                .map(|a| words(a))
+                .unwrap_or(Some(Vec::new()))?;
+            Some(json!({
+                "runtime": optional(host.get("ociRuntime").and_then(|r| r.get("name")))?,
+                "storageDriver": optional(store.get("graphDriverName"))?,
+                "cgroupVersion": cgroup,
+                "rootless": host.get("security").and_then(|s| s.get("rootless")).and_then(Value::as_bool),
+                "registries": search,
+            }))
+        }
+        Engine::Docker => {
+            let security = v
+                .get("SecurityOptions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let indexes: Vec<Value> = v
+                .get("RegistryConfig")
+                .and_then(|r| r.get("IndexConfigs"))
+                .and_then(Value::as_object)
+                .map(|o| o.keys().map(|k| json!(k)).collect())
+                .unwrap_or_default();
+            if security.len() > 32 {
+                return None;
+            }
+            let cgroup = match v.get("CgroupVersion").and_then(Value::as_str) {
+                Some("2") => json!("2"),
+                Some("1") => json!("1"),
+                _ => Value::Null,
+            };
+            Some(json!({
+                "runtime": optional(v.get("DefaultRuntime"))?,
+                "storageDriver": optional(v.get("Driver"))?,
+                "cgroupVersion": cgroup,
+                "rootless": security.iter().any(|s| s == "name=rootless"),
+                "registries": words(&indexes)?,
+            }))
+        }
+    }
+}
+
+/// podman-stats(1) / docker-stats(1); a stopped container reports zero use, never its last sample.
+pub fn parse_stats(
+    engine: Engine,
+    stdout: &str,
+    containers: &[ContainerRow],
+) -> Option<Vec<Value>> {
+    let rows = documents(engine, stdout, 1000)?;
+    let text = |r: Option<&Map<String, Value>>, keys: [&str; 2], zero: &str| -> String {
+        r.and_then(|r| keys.iter().find_map(|k| r.get(*k)?.as_str()))
+            .filter(|s| STAT.is_match(s) && !s.trim().trim_matches(['-', ' ', '/']).is_empty())
+            .unwrap_or(zero)
+            .to_owned()
+    };
+    Some(
+        containers
+            .iter()
+            .map(|c| {
+                let row = (c.state == "running")
+                    .then(|| {
+                        rows.iter().find(|r| {
+                            ["name", "Name"]
+                                .iter()
+                                .any(|k| r.get(*k).and_then(Value::as_str) == Some(c.name.as_str()))
+                        })
+                    })
+                    .flatten();
+                json!({ "name": c.name, "engine": engine.name(), "state": c.state, "id": c.id,
+                    "cpu": text(row, ["cpu_percent", "CPUPerc"], "0.00%"),
+                    "memory": text(row, ["mem_usage", "MemUsage"], "0B"),
+                    "network": text(row, ["net_io", "NetIO"], "0B / 0B") })
+            })
+            .collect(),
+    )
+}
+
+fn idle_stats(engine: Engine, containers: &[ContainerRow]) -> Vec<Value> {
+    containers
+        .iter()
+        .map(|c| {
+            let running = c.state == "running";
+            let or = |idle: &str| if running { "Not read" } else { idle }.to_owned();
+            json!({ "name": c.name, "engine": engine.name(), "state": c.state, "id": c.id,
+                "cpu": or("0.00%"), "memory": or("0B"), "network": or("0B / 0B") })
+        })
+        .collect()
+}
+
+/// The facts of one `inspect` object; the environment is never read, it can hold secrets.
+pub fn parse_inspect(stdout: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(stdout).ok()?;
+    let c = v
+        .as_array()
+        .filter(|a| a.len() == 1)?
+        .first()?
+        .as_object()?;
+    let state = c.get("State")?.as_object()?;
+    let id = c.get("Id")?.as_str().filter(|i| ID.is_match(i))?;
+    let empty = Map::new();
+    let net = c
+        .get("NetworkSettings")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let networks = net.get("Networks").and_then(Value::as_object);
+    let mut ports = Vec::new();
+    if let Some(map) = net.get("Ports").and_then(Value::as_object) {
+        for (inner, bindings) in map {
+            match bindings.as_array().filter(|b| !b.is_empty()) {
+                Some(list) => ports.extend(list.iter().filter_map(Value::as_object).map(|b| {
+                    let ip = b
+                        .get("HostIp")
+                        .or_else(|| b.get("HostIP"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("0.0.0.0");
+                    let port = b.get("HostPort").and_then(Value::as_str).unwrap_or("");
+                    format!("{ip}:{port}->{inner}")
+                })),
+                None => ports.push(inner.clone()),
+            }
+        }
+    }
+    let mut ips: Vec<String> = Vec::new();
+    for ip in std::iter::once(net.get("IPAddress"))
+        .chain(
+            networks
+                .into_iter()
+                .flat_map(|n| n.values().map(|x| x.get("IPAddress"))),
+        )
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if !ips.iter().any(|x| x == ip) {
+            ips.push(ip.to_owned());
+        }
+    }
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    let mounts: Vec<Value> = c
+        .get("Mounts")
+        .and_then(Value::as_array)
+        .map(|m| {
+            m.iter()
+                .filter_map(Value::as_object)
+                .take(64)
+                .map(|m| {
+                    let s = |k: &str| m.get(k).and_then(Value::as_str);
+                    json!({ "type": cut(s("Type").unwrap_or("bind"), 32),
+                        "source": cut(s("Name").or_else(|| s("Source")).unwrap_or(""), 1024),
+                        "target": cut(s("Destination").unwrap_or(""), 1024),
+                        "readOnly": m.get("RW") == Some(&json!(false)) })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let image = c
+        .get("ImageName")
+        .or_else(|| c.get("Config").and_then(|x| x.get("Image")))
+        .or_else(|| c.get("Image"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let restart = c
+        .get("HostConfig")
+        .and_then(|h| h.get("RestartPolicy"))
+        .and_then(|r| r.get("Name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    Some(json!({
+        "id": id,
+        "name": cut(c.get("Name").and_then(Value::as_str).unwrap_or("").trim_start_matches('/'), 128),
+        "image": cut(image, 255),
+        "state": cut(state.get("Status").and_then(Value::as_str).unwrap_or("unknown"), 32),
+        "startedAt": state.get("StartedAt").and_then(Value::as_str).filter(|s| !s.starts_with("0001-")).map(|s| cut(s, 64)),
+        "exitCode": state.get("ExitCode").and_then(Value::as_i64),
+        "ips": ips.into_iter().take(16).collect::<Vec<_>>(),
+        "ports": ports.into_iter().take(64).map(|p| cut(&p, 64)).collect::<Vec<_>>(),
+        "networks": networks.map(|n| n.keys().take(16).map(|k| cut(k, 128)).collect::<Vec<_>>()).unwrap_or_default(),
+        "restart": restart.map(|r| cut(r, 32)),
+        "mounts": mounts,
+    }))
+}
+
+/// podman-search(1); only names the trust policy admits reach the operator.
+pub fn parse_search(stdout: &str, trusted: impl Fn(&str) -> bool) -> Option<Vec<Value>> {
+    Some(
+        documents(Engine::Podman, stdout, 100)?
+            .into_iter()
+            .filter_map(|r| {
+                let name: String = r.get("Name")?.as_str()?.chars().take(255).collect();
+                (!name.is_empty() && trusted(&name)).then(|| {
+                    let description: String = r
+                        .get("Description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(512)
+                        .collect();
+                    json!({ "name": name, "description": description,
+                        "stars": r.get("Stars").and_then(Value::as_u64).unwrap_or(0),
+                        "official": r.get("Official").and_then(Value::as_str) == Some("[OK]") })
+                })
+            })
+            .take(25)
+            .collect(),
+    )
+}
+
+/// Ports held on any address, from a `/proc/net` table; the fourth field is the socket state.
+pub fn listening_ports(text: &str, listen_state: &str) -> BTreeSet<u16> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let local = f.get(1)?.rsplit(':').next()?;
+            (f.get(3) == Some(&listen_state))
+                .then(|| u16::from_str_radix(local, 16).ok())
+                .flatten()
+        })
+        .collect()
+}
+
+fn ip_value(ip: &str) -> Option<(bool, u128)> {
+    match ip.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(a) => Some((false, u32::from(a) as u128)),
+        std::net::IpAddr::V6(a) => Some((true, u128::from(a))),
+    }
+}
+
+/// `address/bits` with 8 to 30 bits (IPv4) or 8 to 126 (IPv6).
+pub fn is_cidr(v: &str, v6: bool) -> bool {
+    let Some((ip, bits)) = v.split_once('/') else {
+        return false;
+    };
+    let max = if v6 { 126 } else { 30 };
+    ip_value(ip).is_some_and(|(six, _)| six == v6)
+        && bits.len() <= 3
+        && bits.parse::<u32>().is_ok_and(|b| (8..=max).contains(&b))
+}
+
+/// Two networks overlap when one prefix contains the other.
+pub fn subnets_overlap(a: &str, b: &str) -> bool {
+    let parse = |s: &str| {
+        let (ip, bits) = s.split_once('/')?;
+        let (six, value) = ip_value(ip)?;
+        Some((six, value, bits.parse::<u32>().ok()?))
+    };
+    let (Some((sa, va, ba)), Some((sb, vb, bb))) = (parse(a), parse(b)) else {
+        return false;
+    };
+    if sa != sb {
+        return false;
+    }
+    let width = if sa { 128 } else { 32 };
+    let shift = width - ba.min(bb).min(width);
+    shift >= 128 || va >> shift == vb >> shift
+}
+
+// ---------------------------------------------------------------- account sandbox
+
+/// One reviewed Podman command as the account: its uid, gid and slice, the runtime directory of
+/// its container units and its home as the only visible home. Output returns through `--pipe`.
+pub fn podman_argv(acc: &AccountRecord, tail: &[String]) -> Result<Vec<String>> {
+    let a = &acc.account;
+    let user = xpanel_core::validation::validate_username(&a.username)?;
+    let home = xpanel_core::validation::validate_home(&a.home, Some(&user))?;
+    if a.uid < 1000 || a.gid < 1000 {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "invalid container command",
+            None,
+        ));
+    }
+    let runtime = container_runtime_dir(&user);
+    let mut argv = strings(&[SYSTEMD_RUN, "--pipe", "--wait", "--collect", "--quiet"]);
+    argv.push(format!("--working-directory={home}"));
+    for p in [
+        "RuntimeMaxSec=3600s".to_owned(),
+        format!("User={}", a.uid),
+        format!("Group={}", a.gid),
+        format!("Slice=xpanel-{}.slice", a.uid),
+        format!("RuntimeDirectory={runtime}"),
+        "RuntimeDirectoryMode=0700".to_owned(),
+        "RuntimeDirectoryPreserve=yes".to_owned(),
+        "PrivateTmp=yes".to_owned(),
+        "ProtectHome=tmpfs".to_owned(),
+        format!("BindPaths={home}"),
+    ] {
+        argv.push("--property".to_owned());
+        argv.push(p);
+    }
+    argv.extend([
+        format!("--setenv=HOME={home}"),
+        format!("--setenv=XDG_RUNTIME_DIR=/run/{runtime}"),
+        "--".to_owned(),
+        PODMAN.to_owned(),
+        "--cgroup-manager=cgroupfs".to_owned(),
+    ]);
+    argv.extend(tail.iter().cloned());
+    Ok(argv)
+}
+
+fn podman(acc: &AccountRecord, tail: &[&str]) -> Result<Vec<String>> {
+    podman_argv(acc, &strings(tail))
+}
+
+fn read_tail(read: &str) -> Vec<String> {
+    strings(read_args(Engine::Podman, read))
+}
+
+fn journal_argv(units: &[String]) -> Vec<String> {
+    let mut argv = vec![JOURNALCTL.to_owned()];
+    argv.extend(units.iter().map(|u| format!("--unit={u}")));
+    argv.extend(strings(&JOURNAL_TAIL));
+    argv
+}
+
+fn auth_file(acc: &AccountRecord) -> String {
+    format!("{}/.config/containers/auth.json", acc.account.home)
+}
+
+/// Podman, a Go program, aborts with this when the account's cgroup refuses it a thread.
+fn hit_task_limit(stderr: &str) -> bool {
+    stderr.contains("pthread_create failed") || stderr.contains("Resource temporarily unavailable")
+}
+
+async fn run_ok(state: &AgentAppState, argv: &[String]) -> Option<String> {
+    match state.executor.run_command(argv).await {
+        Ok(r) if r.ok => Some(r.stdout),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- host engines
+
+struct EngineRead {
+    engine: Engine,
+    state: &'static str,
+    reason: Option<&'static str>,
+    version: Option<String>,
+    revision: Option<String>,
+    containers: Vec<ContainerRow>,
+}
+
+fn engine_revision(engine: Engine, rows: &[ContainerRow]) -> String {
+    sha(&json!([
+        engine.name(),
+        rows.iter()
+            .map(|r| json!([r.id, r.name, r.image, r.state]))
+            .collect::<Vec<_>>()
+    ]))
+}
+
+async fn read_engine(state: &AgentAppState, engine: Engine) -> EngineRead {
+    let mut out = EngineRead {
+        engine,
+        state: "absent",
+        reason: Some("engine-absent"),
+        version: None,
+        revision: None,
+        containers: Vec::new(),
+    };
+    if !Path::new(engine.binary()).exists() {
+        return out;
+    }
+    let version = run_ok(state, &engine_read_argv(engine, "version")).await;
+    let list = run_ok(state, &engine_read_argv(engine, "containers")).await;
+    (out.state, out.reason) = ("unavailable", Some("engine-unreachable"));
+    let (Some(version), Some(list)) = (version, list) else {
+        return out;
+    };
+    match (
+        parse_version(engine, &version),
+        parse_containers(engine, &list),
+    ) {
+        (Some(v), Some(rows)) => {
+            out.revision = Some(engine_revision(engine, &rows));
+            (out.state, out.reason, out.version, out.containers) = ("read", None, Some(v), rows);
+        }
+        _ => out.reason = Some("invalid-engine-output"),
+    }
+    out
+}
+
+fn overall(
+    engines: &[(&'static str, Option<&'static str>)],
+) -> (&'static str, Option<&'static str>) {
+    if engines.iter().any(|e| e.0 == "read") {
+        ("read", None)
+    } else if engines.iter().all(|e| e.0 == "absent") {
+        ("unavailable", Some("no-engine"))
+    } else {
+        ("unavailable", Some("engine-unavailable"))
+    }
+}
+
+/// `GET /host/software/containers`: the containers of each host engine with its revision.
+pub async fn host_view(state: &AgentAppState) -> Value {
+    let mut engines = Vec::new();
+    for e in Engine::ALL {
+        engines.push(read_engine(state, e).await);
+    }
+    let (st, reason) = overall(
+        &engines
+            .iter()
+            .map(|e| (e.state, e.reason))
+            .collect::<Vec<_>>(),
+    );
+    json!({
+        "scope": "host-engines",
+        "state": st,
+        "reason": reason,
+        "observedAt": now_iso_millis_utc(),
+        "engines": engines.iter().map(|e| json!({ "engine": e.engine.name(), "state": e.state, "reason": e.reason,
+            "version": e.version, "revision": e.revision,
+            "containers": e.containers.iter().map(ContainerRow::view).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        "actions": { "lifecycle": st == "read" },
+    })
+}
+
+/// `GET /host/software/containers/engine`: each host engine's facts, images, networks, volumes.
+pub async fn engine_view(state: &AgentAppState) -> Value {
+    let mut rows = Vec::new();
+    let mut states = Vec::new();
+    for engine in Engine::ALL {
+        let empty = |st: &'static str, reason: &'static str| {
+            json!({ "engine": engine.name(), "state": st, "reason": reason, "version": null,
+                "facts": null, "images": [], "networks": [], "volumes": [] })
+        };
+        if !Path::new(engine.binary()).exists() {
+            states.push(("absent", Some("engine-absent")));
+            rows.push(empty("absent", "engine-absent"));
+            continue;
+        }
+        let mut outputs = Vec::new();
+        for read in ["version", "info", "images", "networks", "volumes"] {
+            outputs.push(run_ok(state, &engine_read_argv(engine, read)).await);
+        }
+        let [Some(v), Some(i), Some(im), Some(n), Some(vo)] =
+            <[Option<String>; 5]>::try_from(outputs).unwrap_or([None, None, None, None, None])
+        else {
+            states.push(("unavailable", Some("engine-unreachable")));
+            rows.push(empty("unavailable", "engine-unreachable"));
+            continue;
+        };
+        let parsed = (|| {
+            Some(
+                json!({ "engine": engine.name(), "state": "read", "reason": null,
+                "version": parse_version(engine, &v)?, "facts": parse_info(engine, &i)?,
+                "images": parse_images(engine, &im)?, "networks": parse_host_networks(engine, &n)?,
+                "volumes": parse_volumes(engine, &vo)? }),
+            )
+        })();
+        match parsed {
+            Some(row) => {
+                states.push(("read", None));
+                rows.push(row);
+            }
+            None => {
+                states.push(("unavailable", Some("invalid-engine-output")));
+                rows.push(empty("unavailable", "invalid-engine-output"));
+            }
+        }
+    }
+    let (st, reason) = overall(&states);
+    json!({
+        "scope": "host-engines",
+        "state": st,
+        "reason": reason,
+        "observedAt": now_iso_millis_utc(),
+        "engines": rows,
+        "actions": { "pull": false, "registryWrite": false, "daemonWrite": false, "networkWrite": false, "volumeWrite": false },
+    })
+}
+
+fn exact(o: &Map<String, Value>, keys: &[&str]) -> bool {
+    o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k))
+}
+
+/// `POST /host/software/containers/action`: start, stop or restart one observed host container
+/// as a job that checks the container again before the step and verifies the state after it.
+pub async fn host_action(state: &AgentAppState, actor: &str, body: &Value) -> Result<Value> {
+    let o = body
+        .as_object()
+        .filter(|o| exact(o, &["action", "containerId", "engine", "expectedRevision"]))
+        .ok_or_else(|| unchanged(ErrorCode::Validation, "an engine, one observed full container id, start/stop/restart and the observed revision are required", None))?;
+    let s = |k: &str| o[k].as_str().unwrap_or("");
+    let (engine, id, action) = (
+        Engine::parse(s("engine")),
+        s("containerId").to_owned(),
+        s("action").to_owned(),
+    );
+    let (Some(engine), Some(argv)) = (
+        engine,
+        engine.and_then(|e| engine_action_argv(e, &action, &id)),
+    ) else {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "an engine, one observed full container id, start/stop/restart and the observed revision are required",
+            None,
+        ));
+    };
+    let read = read_engine(state, engine).await;
+    if read.state != "read" {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            format!("the {} engine could not be observed", engine.name()),
+            read.reason,
+        ));
+    }
+    if read.revision.as_deref() != Some(s("expectedRevision")) {
+        return Err(xpanel_err_detail(
+            ErrorCode::Conflict,
+            "containers changed since they were read",
+            &[
+                ("stateChanged", json!(false)),
+                ("currentRevision", json!(read.revision)),
+            ],
+        ));
+    }
+    let container = read
+        .containers
+        .iter()
+        .find(|c| c.id == id)
+        .cloned()
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::NotFound,
+                "the container is not in the observed list",
+                None,
+            )
+        })?;
+    if (action == "start" && container.state == "running")
+        || (action == "stop" && container.state != "running")
+    {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "the container is already in the requested state",
+            None,
+        ));
+    }
+    let exec = state.executor.clone();
+    let list = engine_read_argv(engine, "containers");
+    let (want_id, want_action) = (container.id.clone(), action.clone());
+    let verify: Verify = Box::new(move || {
+        Box::pin(async move {
+            let out = exec
+                .run_command(&list)
+                .await
+                .ok()
+                .filter(|r| r.ok)
+                .ok_or("the engine could not be read after the change")?;
+            let after = parse_containers(engine, &out.stdout)
+                .ok_or("the engine output could not be read")?
+                .into_iter()
+                .find(|c| c.id == want_id);
+            let observed = after.as_ref().map_or("missing", |c| c.state.as_str());
+            let ok = match want_action.as_str() {
+                "stop" => matches!(observed, "exited" | "stopped" | "created" | "configured"),
+                _ => observed == "running",
+            };
+            if ok {
+                Ok(json!({ "observedState": observed }))
+            } else {
+                Err(format!("the container is {observed} after the change"))
+            }
+        })
+    });
+    let summary = format!("{action} {} container {}", engine.name(), container.name);
+    let plan = JobPlan {
+        kind: format!("software.container.{action}"),
+        summary: summary.clone(),
+        account_id: None,
+        detail: json!({ "engine": engine.name(), "container": container.name, "image": container.image,
+            "containerId": container.id, "action": action, "expectedRevision": s("expectedRevision"),
+            "stopSeconds": if action == "start" { Value::Null } else { json!(30) } }),
+        steps: vec![JobStep::new(
+            &format!("container-{action}"),
+            format!("{} container {}", capitalized(&action), container.name),
+            argv,
+            90,
+        )],
+        on_failure: Vec::new(),
+        verify: Some(verify),
+    };
+    let job = state.jobs.submit(plan, actor).await?;
+    Ok(json!({ "job": job }))
+}
+
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- account scope
+
+fn account_of<'a>(snapshot: &'a StateSnapshot, username: &str) -> Result<&'a AccountRecord> {
+    let acc = snapshot
+        .accounts
+        .iter()
+        .find(|a| a.account.username == username)
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "account not found", None))?;
+    if acc.account.status != AccountStatus::Active {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "containers run only under an active account",
+            Some("account_not_active"),
+        ));
+    }
+    Ok(acc)
+}
+
+struct Scope {
+    view: Value,
+    readable: bool,
+    revision: String,
+    containers: Vec<ContainerRow>,
+    used_image_ids: BTreeSet<String>,
+    images: Vec<Value>,
+    networks: Vec<Value>,
+    volumes: Vec<Value>,
+    dangling: Vec<String>,
+    registry: RuntimeRegistry,
+}
+
+fn stack_rows(
+    acc: &AccountRecord,
+    reg: &RuntimeRegistry,
+    states: &std::collections::BTreeMap<String, crate::account_runtime::UnitState>,
+) -> Vec<Value> {
+    let user = &acc.account.username;
+    reg.stacks
+        .iter()
+        .map(|st| {
+            let svcs = parse_compose_services(&st.name, &st.yaml, &st.env).unwrap_or_default();
+            let ports: Vec<String> = svcs
+                .iter()
+                .flat_map(|s| &s.ports)
+                .map(|p| format!("{}:{}->{}/{}", p.bind, p.host, p.container, p.protocol))
+                .collect();
+            let services: Vec<Value> = svcs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let unit = container_unit(user, &service_container(&st.name, &s.name));
+                    json!({ "name": s.name, "image": s.image, "state": state_name(states.get(&unit)), "unit": unit,
+                        "ports": if i == 0 { ports.clone() } else { Vec::new() },
+                        "restart": st.restart.get(&s.name).copied().unwrap_or(s.restart).as_str() })
+                })
+                .collect();
+            json!({ "name": st.name, "app": st.app, "enabled": st.enabled, "yaml": st.yaml,
+                "envKeys": parse_stack_env(&st.env).map(|e| e.into_keys().collect::<Vec<_>>()).unwrap_or_default(),
+                "notes": st.notes, "folder": stack_folder(&acc.account.home, &st.name), "networks": st.networks,
+                "updatedAt": st.updated_at, "services": services })
+        })
+        .collect()
+}
+
+async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope> {
+    let registry = read_registry(state.store.root_dir(), &acc.account.username)?;
+    let runtime_revision = crate::account_runtime::revision(&registry);
+    let user = &acc.account.username;
+    let units: Vec<String> = registry
+        .stacks
+        .iter()
+        .flat_map(|s| stack_units(user, s))
+        .collect();
+    let states = read_unit_states(state, &units).await;
+    let (available, version, reason) = read_podman_facts(state).await.account(acc);
+    let mut scope = Scope {
+        view: json!({ "scope": "account", "account": user, "observedAt": now_iso_millis_utc(),
+            "stacks": stack_rows(acc, &registry, &states), "version": version,
+            "logins": registry.logins.iter().map(|l| json!({ "host": l.host, "username": l.username })).collect::<Vec<_>>(),
+            "stats": [], "images": [], "networks": [], "volumes": [],
+            "state": "unavailable", "reason": reason,
+            "revision": sha(&json!([runtime_revision])), "actions": { "write": false, "jobs": false } }),
+        readable: false,
+        revision: sha(&json!([runtime_revision])),
+        containers: Vec::new(),
+        used_image_ids: BTreeSet::new(),
+        images: Vec::new(),
+        networks: Vec::new(),
+        volumes: Vec::new(),
+        dangling: Vec::new(),
+        registry,
+    };
+    if !available {
+        return Ok(scope);
+    }
+    // One at a time: each read starts a Podman process on a 1 vCPU host.
+    let mut out = Vec::new();
+    let mut task_limit = false;
+    for read in [
+        "containers",
+        "images",
+        "networks",
+        "volumes",
+        "stats",
+        "dangling",
+    ] {
+        let res = state
+            .executor
+            .run_command(&podman_argv(acc, &read_tail(read))?)
+            .await;
+        out.push(match res {
+            Ok(r) if r.ok => Some(r.stdout),
+            Ok(r) => {
+                task_limit |= hit_task_limit(&r.stderr);
+                None
+            }
+            Err(_) => None,
+        });
+    }
+    let [list, images, networks, volumes, stats, dangling] =
+        <[Option<String>; 6]>::try_from(out).unwrap_or_default();
+    let (Some(list), Some(images), Some(networks), Some(volumes), Some(dangling)) =
+        (list, images, networks, volumes, dangling)
+    else {
+        // The account's own processes fill its task limit, so Podman cannot start its threads.
+        scope.view["reason"] = json!(if task_limit {
+            "account-task-limit"
+        } else {
+            "engine-unreachable"
+        });
+        return Ok(scope);
+    };
+    let parsed = (|| {
+        let containers = parse_containers(Engine::Podman, &list)?;
+        let used: BTreeSet<String> = documents(Engine::Podman, &list, 500)?
+            .iter()
+            .filter_map(|r| r.get("ImageID").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        Some((
+            containers,
+            used,
+            parse_images(Engine::Podman, &images)?,
+            parse_scope_networks(&networks)?,
+            parse_volumes(Engine::Podman, &volumes)?,
+            parse_volumes(Engine::Podman, &dangling)?,
+        ))
+    })();
+    let Some((containers, used, images, networks, volumes, dangling)) = parsed else {
+        scope.view["reason"] = json!("invalid-engine-output");
+        return Ok(scope);
+    };
+    let stats = stats
+        .and_then(|s| parse_stats(Engine::Podman, &s, &containers))
+        .unwrap_or_else(|| idle_stats(Engine::Podman, &containers));
+    scope.revision = sha(&json!([
+        runtime_revision,
+        containers
+            .iter()
+            .map(|c| json!([c.id, c.name, c.image]))
+            .collect::<Vec<_>>(),
+        images
+            .iter()
+            .map(|i| json!([i["id"], i["tags"]]))
+            .collect::<Vec<_>>(),
+        networks,
+        volumes,
+    ]));
+    for (k, v) in [
+        ("state", json!("read")),
+        ("reason", Value::Null),
+        ("revision", json!(scope.revision)),
+        ("stats", json!(stats)),
+        ("images", json!(images)),
+        ("networks", json!(networks)),
+        ("volumes", json!(volumes)),
+        ("actions", json!({ "write": true, "jobs": true })),
+    ] {
+        scope.view[k] = v;
+    }
+    scope.readable = true;
+    scope.containers = containers;
+    scope.used_image_ids = used;
+    scope.images = images;
+    scope.networks = networks;
+    scope.volumes = volumes;
+    scope.dangling = dangling
+        .iter()
+        .filter_map(|v| v["name"].as_str().map(str::to_owned))
+        .collect();
+    Ok(scope)
+}
+
+/// `GET /host/software/containers/accounts`: each active account's stacks and running services.
+pub async fn accounts_view(state: &AgentAppState) -> Result<Value> {
+    let snapshot = state.store.read_snapshot()?;
+    let mut accounts: Vec<&AccountRecord> = snapshot
+        .accounts
+        .iter()
+        .filter(|a| a.account.status == AccountStatus::Active)
+        .collect();
+    accounts.sort_by(|a, b| a.account.username.cmp(&b.account.username));
+    let mut registries = Vec::new();
+    for a in &accounts {
+        registries.push(read_registry(state.store.root_dir(), &a.account.username)?);
+    }
+    let units: Vec<String> = accounts
+        .iter()
+        .zip(&registries)
+        .flat_map(|(a, r)| {
+            r.stacks
+                .iter()
+                .flat_map(|s| stack_units(&a.account.username, s))
+        })
+        .collect();
+    let states = read_unit_states(state, &units).await;
+    let facts = read_podman_facts(state).await;
+    let rows: Vec<Value> = accounts
+        .iter()
+        .zip(&registries)
+        .map(|(a, r)| {
+            let (available, _, reason) = facts.account(a);
+            let mine: Vec<String> = r
+                .stacks
+                .iter()
+                .flat_map(|s| stack_units(&a.account.username, s))
+                .collect();
+            let running = mine
+                .iter()
+                .filter(|u| state_name(states.get(*u)) == "running")
+                .count();
+            json!({ "username": a.account.username, "available": available, "reason": reason,
+                "stacks": r.stacks.len(), "services": mine.len(), "running": running })
+        })
+        .collect();
+    Ok(
+        json!({ "state": "read", "reason": null, "observedAt": now_iso_millis_utc(),
+        "version": facts.version, "accounts": rows }),
+    )
+}
+
+/// `GET /host/software/containers/scope[?account=]`: one account's store, or the host engines'
+/// resource use without an account.
+pub async fn scope_view(state: &AgentAppState, account: Option<&str>) -> Result<Value> {
+    if let Some(user) = account.filter(|a| !a.is_empty()) {
+        let snapshot = state.store.read_snapshot()?;
+        let acc = account_of(&snapshot, user)?;
+        return Ok(read_scope(state, acc).await?.view);
+    }
+    let mut engines = Vec::new();
+    let mut stats = Vec::new();
+    for e in Engine::ALL {
+        let read = read_engine(state, e).await;
+        if read.state == "read" {
+            let rows = match run_ok(state, &engine_read_argv(e, "stats")).await {
+                Some(out) => parse_stats(e, &out, &read.containers),
+                None => None,
+            };
+            stats.extend(rows.unwrap_or_else(|| idle_stats(e, &read.containers)));
+        }
+        engines.push(read);
+    }
+    let (st, reason) = overall(
+        &engines
+            .iter()
+            .map(|e| (e.state, e.reason))
+            .collect::<Vec<_>>(),
+    );
+    Ok(
+        json!({ "scope": "host", "account": null, "state": st, "reason": reason, "observedAt": now_iso_millis_utc(),
+        "revision": sha(&json!(engines.iter().map(|e| e.revision.clone()).collect::<Vec<_>>())),
+        "version": engines.iter().find_map(|e| e.version.clone()),
+        "stats": stats, "images": [], "networks": [], "volumes": [], "stacks": [], "logins": [],
+        "actions": { "write": false, "jobs": false } }),
+    )
+}
+
+fn query_id(q: &std::collections::HashMap<String, String>) -> Result<String> {
+    q.get("id")
+        .filter(|i| ID.is_match(i))
+        .cloned()
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::Validation,
+                "one observed full container id is required",
+                None,
+            )
+        })
+}
+
+/// `GET /host/software/containers/detail?account=|engine=&id=`: one container's facts and its
+/// last log lines; a stack service logs to its unit's journal.
+pub async fn detail_view(
+    state: &AgentAppState,
+    q: &std::collections::HashMap<String, String>,
+) -> Result<Value> {
+    let id = query_id(q)?;
+    let engine = q.get("engine").map(String::as_str);
+    let account = q
+        .get("account")
+        .map(String::as_str)
+        .filter(|a| !a.is_empty());
+    let not_found = || {
+        unchanged(
+            ErrorCode::NotFound,
+            "the container could not be inspected",
+            None,
+        )
+    };
+    let Some(user) = account else {
+        let engine = engine.and_then(Engine::parse).ok_or_else(|| {
+            unchanged(
+                ErrorCode::Validation,
+                "one observed container and one scope are required",
+                None,
+            )
+        })?;
+        if !Path::new(engine.binary()).exists() {
+            return Err(crate::error::host_gated(format!(
+                "{} is not installed on this server",
+                engine.name()
+            )));
+        }
+        let mut inspect = strings(&[engine.binary(), "inspect", "--type", "container"]);
+        if engine == Engine::Podman {
+            inspect.extend(strings(&["--format", "json"]));
+        }
+        inspect.push(id.clone());
+        let facts = run_ok(state, &inspect)
+            .await
+            .and_then(|o| parse_inspect(&o))
+            .ok_or_else(not_found)?;
+        let logs = state
+            .executor
+            .run_command(&strings(&[
+                engine.binary(),
+                "logs",
+                "--tail",
+                "200",
+                "--timestamps",
+                &id,
+            ]))
+            .await
+            .map(|r| log_lines(&format!("{}{}", r.stdout, r.stderr)))
+            .unwrap_or_default();
+        let mut v = facts;
+        for (k, x) in [
+            ("scope", json!("host")),
+            ("account", Value::Null),
+            ("managed", Value::Null),
+            ("logs", json!(logs)),
+        ] {
+            v[k] = x;
+        }
+        return Ok(v);
+    };
+    if engine.is_some_and(|e| e != "podman") {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "an account's containers run under rootless Podman",
+            None,
+        ));
+    }
+    let snapshot = state.store.read_snapshot()?;
+    let acc = account_of(&snapshot, user)?;
+    let inspect = podman(
+        acc,
+        &["inspect", "--type", "container", "--format", "json", &id],
+    )?;
+    let mut v = run_ok(state, &inspect)
+        .await
+        .and_then(|o| parse_inspect(&o))
+        .ok_or_else(not_found)?;
+    let reg = read_registry(state.store.root_dir(), &acc.account.username)?;
+    let name = v["name"].as_str().unwrap_or("").to_owned();
+    let managed = reg.stacks.iter().find_map(|st| {
+        let svcs = parse_compose_services(&st.name, &st.yaml, &st.env).ok()?;
+        svcs.iter().enumerate().find_map(|(i, s)| {
+            (service_container(&st.name, &s.name) == name).then(|| {
+                let restart = st.restart.get(&s.name).copied().unwrap_or(s.restart);
+                json!({ "stack": st.name, "service": s.name, "primary": i == 0, "restart": restart.as_str() })
+            })
+        })
+    });
+    let logs_argv = if managed.is_some() {
+        journal_argv(&[container_unit(&acc.account.username, &name)])
+    } else {
+        podman(acc, &["logs", "--tail", "200", "--timestamps", &id])?
+    };
+    let logs = state
+        .executor
+        .run_command(&logs_argv)
+        .await
+        .map(|r| log_lines(&format!("{}{}", r.stdout, r.stderr)))
+        .unwrap_or_default();
+    if let Some(m) = &managed {
+        v["restart"] = m["restart"].clone();
+    }
+    for (k, x) in [
+        ("scope", json!("account")),
+        ("account", json!(user)),
+        ("managed", managed.unwrap_or(Value::Null)),
+        ("logs", json!(logs)),
+    ] {
+        v[k] = x;
+    }
+    Ok(v)
+}
+
+/// `GET /host/software/containers/stack-logs?account=&stack=`: the journal of a stack's units.
+pub async fn stack_logs(
+    state: &AgentAppState,
+    q: &std::collections::HashMap<String, String>,
+) -> Result<Value> {
+    let snapshot = state.store.read_snapshot()?;
+    let acc = account_of(&snapshot, q.get("account").map_or("", String::as_str))?;
+    let reg = read_registry(state.store.root_dir(), &acc.account.username)?;
+    let stack = stack_of(&reg, q.get("stack").map_or("", String::as_str))?;
+    let r = state
+        .executor
+        .run_command(&journal_argv(&stack_units(&acc.account.username, stack)))
+        .await?;
+    if !r.ok {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "the stack log could not be read",
+            None,
+        ));
+    }
+    Ok(
+        json!({ "account": acc.account.username, "stack": stack.name, "lines": log_lines(&r.stdout) }),
+    )
+}
+
+/// `GET /host/software/containers/search?account=&registry=&term=`: a trusted registry's search,
+/// run as the account; only trusted names come back.
+pub async fn search_view(
+    state: &AgentAppState,
+    q: &std::collections::HashMap<String, String>,
+) -> Result<Value> {
+    let snapshot = state.store.read_snapshot()?;
+    let acc = account_of(&snapshot, q.get("account").map_or("", String::as_str))?;
+    let policy = read_policy(state.store.root_dir())?;
+    let registry = q.get("registry").map_or("", String::as_str);
+    let term = q.get("term").map_or("", String::as_str);
+    if !SEARCH_TERM.is_match(term) || !policy.registries.iter().any(|r| r.host == registry) {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "choose a trusted registry and a search term",
+            None,
+        ));
+    }
+    let target = format!("{registry}/{term}");
+    let argv = podman(
+        acc,
+        &["search", "--limit", "25", "--format", "json", &target],
+    )?;
+    let results = run_ok(state, &argv)
+        .await
+        .and_then(|o| parse_search(&o, |n| is_trusted_image(&policy, &format!("{n}:latest"))))
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::ServiceUnavailable,
+                "this registry did not answer the search",
+                Some("registry_search_unavailable"),
+            )
+        })?;
+    Ok(json!({ "registry": registry, "results": results }))
+}
+
+// ---------------------------------------------------------------- policy and catalog
+
+/// `GET /host/software/containers/policy`.
+pub fn policy_view(state: &AgentAppState) -> Result<Value> {
+    let policy = read_policy(state.store.root_dir())?;
+    let paths = CatalogPaths::default();
+    let catalog = read_catalog(&paths, now_ms());
+    Ok(json!({
+        "revision": policy_revision(&policy),
+        "registries": policy.registries,
+        "templates": policy.templates,
+        "apps": catalog.apps.iter().map(|a| json!({ "id": a.id, "name": a.name, "description": a.description, "version": a.version, "port": a.port })).collect::<Vec<_>>(),
+        "catalog": catalog.facts(),
+        "feedUrl": policy.feed_url,
+        "publicPorts": policy.public_ports,
+        "configPath": REGISTRIES_CONF,
+        "stackPath": "~/containers/<stack>",
+        "actions": { "save": true, "importCatalog": read_trust(&paths.keys).state == "configured" },
+    }))
+}
+
+async fn reconcile_ok(state: &AgentAppState, actor: &str, account_id: Option<&str>) -> bool {
+    let scope = LiveEventScope {
+        account_id: account_id.map(str::to_owned),
+        reseller_id: None,
+    };
+    matches!(state.reconciler.reconcile_async(false, actor, scope).await, Ok(o) if o.status != "failed")
+}
+
+fn undone(clean: bool) -> XpanelError {
+    let mut pairs = vec![("stateChanged", json!(!clean))];
+    if !clean {
+        pairs.push(("verificationRequired", json!(true)));
+    }
+    xpanel_err_detail(
+        ErrorCode::ConfigTestFailed,
+        "the change did not pass the server configuration tests and was undone",
+        &pairs,
+    )
+}
+
+/// `POST /host/software/containers/policy` `{expectedRevision, policy}`: save, apply, and put
+/// the previous policy back when the apply is rolled back.
+pub async fn policy_save(state: &AgentAppState, actor: &str, body: &Value) -> Result<Value> {
+    let o = body
+        .as_object()
+        .filter(|o| exact(o, &["expectedRevision", "policy"]))
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::Validation,
+                "the observed revision and a policy are required",
+                None,
+            )
+        })?;
+    let root = state.store.root_dir().to_path_buf();
+    let _guard = WRITES.lock().await;
+    let current = read_policy(&root)?;
+    if o["expectedRevision"].as_str() != Some(policy_revision(&current).as_str()) {
+        return Err(xpanel_err_detail(
+            ErrorCode::Conflict,
+            "the container policy changed since it was read",
+            &[
+                ("stateChanged", json!(false)),
+                ("currentRevision", json!(policy_revision(&current))),
+            ],
+        ));
+    }
+    let next = parse_policy(&o["policy"], current.public_ports)?;
+    if next != current {
+        write_policy(&root, &next)?;
+        if !reconcile_ok(state, actor, None).await {
+            write_policy(&root, &current)?;
+            return Err(undone(reconcile_ok(state, actor, None).await));
+        }
+    }
+    policy_view(state)
+}
+
+/// `POST /host/software/containers/catalog` `{envelope, url}`: import one signed feed, pasted
+/// or fetched over https; the signature is checked before anything is stored.
+pub async fn catalog_import(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let o = body
+        .as_object()
+        .filter(|o| exact(o, &["envelope", "url"]))
+        .filter(|o| o["envelope"].is_string() != o["url"].is_string())
+        .filter(|o| {
+            (o["envelope"].is_null() || o["envelope"].is_string())
+                && (o["url"].is_null() || o["url"].is_string())
+        })
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::Validation,
+                "one signed envelope or one feed URL is required",
+                None,
+            )
+        })?;
+    let text = match o["url"].as_str() {
+        None => o["envelope"].as_str().unwrap_or_default().to_owned(),
+        Some(url) => {
+            check_feed_url(url)?;
+            let unreachable = || {
+                unchanged(
+                    ErrorCode::ServiceUnavailable,
+                    "the catalog feed could not be read",
+                    Some("catalog_unreachable"),
+                )
+            };
+            match crate::alerts::https_get_bounded(&state.executor, url, 25, 1024 * 1024).await {
+                Ok((200, body)) => body,
+                _ => return Err(unreachable()),
+            }
+        }
+    };
+    import_catalog(&CatalogPaths::default(), &text, now_ms())?;
+    if let Some(url) = o["url"].as_str() {
+        let root = state.store.root_dir().to_path_buf();
+        let _guard = WRITES.lock().await;
+        let mut policy = read_policy(&root)?;
+        policy.feed_url = Some(url.to_owned());
+        write_policy(&root, &policy)?;
+    }
+    policy_view(state)
+}
+
+// ---------------------------------------------------------------- operations
+
+fn text(v: &Value, max: usize) -> Option<&str> {
+    v.as_str().filter(|s| {
+        s.len() <= max
+            && !s
+                .chars()
+                .any(|c| (c.is_control() && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{7f}')
+    })
+}
+
+fn texts(v: &Value) -> Option<Vec<String>> {
+    v.as_array()
+        .filter(|a| a.len() <= 16)?
+        .iter()
+        .map(|x| text(x, 256).map(str::to_owned))
+        .collect()
+}
+
+/// The strict shape of `{account, expectedRevision, action}`; meaning is checked per operation.
+fn op_request(body: &Value) -> Result<(String, String, Map<String, Value>)> {
+    let bad = || {
+        unchanged(
+            ErrorCode::Validation,
+            "the container operation is invalid",
+            None,
+        )
+    };
+    let o = body
+        .as_object()
+        .filter(|o| exact(o, &["account", "expectedRevision", "action"]))
+        .ok_or_else(bad)?;
+    let account = o["account"]
+        .as_str()
+        .filter(|a| xpanel_core::validation::validate_username(a).is_ok())
+        .ok_or_else(bad)?;
+    let expected = o["expectedRevision"]
+        .as_str()
+        .filter(|r| ID.is_match(r))
+        .ok_or_else(bad)?;
+    let a = o["action"].as_object().ok_or_else(bad)?;
+    let shape = |keys: &[&str], ok: bool| {
+        ok && a.len() == keys.len() + 1 && keys.iter().all(|k| a.contains_key(*k))
+    };
+    let id = a
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|i| ID.is_match(i));
+    let name = |k: &str| a.get(k).and_then(Value::as_str).is_some_and(is_name);
+    let t = |k: &str, max: usize| a.get(k).and_then(|v| text(v, max)).is_some();
+    let nullable = |k: &str, max: usize| {
+        a.get(k)
+            .is_some_and(|v| v.is_null() || text(v, max).is_some())
+    };
+    let limit = |k: &str, max: u64| {
+        a.get(k)
+            .is_some_and(|v| v.is_null() || v.as_u64().is_some_and(|n| (1..=max).contains(&n)))
+    };
+    let ok = match a.get("op").and_then(Value::as_str).unwrap_or("") {
+        "image.pull" => shape(&["image"], t("image", 255)),
+        "image.remove" => shape(&["id"], id),
+        "image.prune" | "network.prune" | "volume.prune" | "engine.repair" => shape(&[], true),
+        "image.push" => shape(&["id", "destination"], id && t("destination", 255)),
+        "image.export" => shape(&["id", "path"], id && t("path", 512)),
+        "image.import" => shape(&["path"], t("path", 512)),
+        "image.build" => shape(
+            &["tag", "context", "containerfile"],
+            t("tag", 255) && t("context", 512) && nullable("containerfile", 70_000),
+        ),
+        "network.create" => shape(
+            &["name", "subnet", "gateway", "range", "ipv6Subnet", "labels"],
+            name("name")
+                && ["subnet", "gateway", "range", "ipv6Subnet"]
+                    .iter()
+                    .all(|k| nullable(k, 64))
+                && a.get("labels").and_then(texts).is_some(),
+        ),
+        "network.remove" => shape(&["name"], name("name")),
+        "volume.create" => shape(
+            &["name", "options", "labels"],
+            t("name", 128)
+                && a.get("options").and_then(texts).is_some()
+                && a.get("labels").and_then(texts).is_some(),
+        ),
+        "volume.remove" => shape(&["name"], t("name", 128)),
+        "registry.login" => shape(
+            &["host", "username", "password"],
+            t("host", 255)
+                && t("username", 128)
+                && a.get("password")
+                    .and_then(|p| text(p, 4096))
+                    .is_some_and(|p| !p.is_empty()),
+        ),
+        "registry.logout" => shape(&["host"], t("host", 255)),
+        "stack.save" => shape(
+            &["name", "yaml", "env", "notes", "template"],
+            name("name")
+                && t("yaml", 70_000)
+                && nullable("env", 17_000)
+                && t("notes", 512)
+                && nullable("template", 512),
+        ),
+        "stack.start" | "stack.stop" | "stack.restart" | "stack.update" | "stack.remove" => {
+            shape(&["name"], name("name"))
+        }
+        "stack.restart-policy" => shape(
+            &["name", "service", "restart"],
+            name("name")
+                && name("service")
+                && a.get("restart")
+                    .and_then(Value::as_str)
+                    .and_then(Restart::parse)
+                    .is_some(),
+        ),
+        "stack.network" => shape(
+            &["name", "network", "connected"],
+            name("name") && name("network") && a.get("connected").is_some_and(Value::is_boolean),
+        ),
+        "app.install" => shape(
+            &[
+                "app",
+                "name",
+                "version",
+                "bind",
+                "port",
+                "memoryMb",
+                "cpuPercent",
+            ],
+            name("app")
+                && name("name")
+                && t("version", 128)
+                && a.get("bind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|b| b == "127.0.0.1" || b == "0.0.0.0")
+                && a.get("port")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|p| (1024..=65535).contains(&p))
+                && limit("memoryMb", 1_048_576)
+                && limit("cpuPercent", 100_000),
+        ),
+        "container.commit" => shape(&["id", "tag"], id && t("tag", 255)),
+        _ => false,
+    };
+    if !ok {
+        return Err(bad());
+    }
+    Ok((account.to_owned(), expected.to_owned(), a.clone()))
+}
+
+fn stack_of<'a>(reg: &'a RuntimeRegistry, name: &str) -> Result<&'a StackRecord> {
+    reg.stacks
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "stack not found", None))
+}
+
+fn in_use(message: &str) -> XpanelError {
+    unchanged(ErrorCode::Conflict, message, Some("IN_USE"))
+}
+
+/// Saves the account's registry, applies it, and restores the previous file when the apply is
+/// rolled back, so one bad stack never blocks every later apply. The caller holds [`WRITES`].
+async fn save_runtime(
+    state: &AgentAppState,
+    actor: &str,
+    acc: &AccountRecord,
+    change: impl FnOnce(&RuntimeRegistry) -> Result<RuntimeRegistry>,
+) -> Result<RuntimeRegistry> {
+    let root = state.store.root_dir();
+    let id = &acc.account.id;
+    let username = &acc.account.username;
+    let before = read_registry(root, username)?;
+    let next = change(&before)?;
+    if next == before {
+        return Ok(next);
+    }
+    write_registry(root, username, &next)?;
+    if !reconcile_ok(state, actor, Some(id)).await {
+        write_registry(root, username, &before)?;
+        return Err(undone(reconcile_ok(state, actor, Some(id)).await));
+    }
+    Ok(next)
+}
+
+async fn systemctl_restart(state: &AgentAppState, unit: &str) -> Result<()> {
+    let r = state
+        .executor
+        .run_command(&strings(&[SYSTEMCTL, "restart", "--", unit]))
+        .await?;
+    if r.ok {
+        return Ok(());
+    }
+    Err(xpanel_err_detail(
+        ErrorCode::ServiceUnavailable,
+        format!("the saved change is applied but systemctl restart {unit} failed; read its log"),
+        &[
+            ("stateChanged", json!(true)),
+            ("verificationRequired", json!(true)),
+        ],
+    ))
+}
+
+/// Refuses a host port another stack, runtime or live socket holds; a port this stack already
+/// publishes stays its own.
+fn assert_ports_free(
+    root: &Path,
+    snapshot: &StateSnapshot,
+    acc: &AccountRecord,
+    reg: &RuntimeRegistry,
+    stack: &str,
+    ports: &[crate::ctr_compose::StackPort],
+) -> Result<()> {
+    if ports.is_empty() {
+        return Ok(());
+    }
+    let mut saved = used_ports(root, snapshot, &acc.account.id)?;
+    saved.extend(
+        reg.apps
+            .iter()
+            .filter_map(|a| a.project.as_ref().map(|p| p.port)),
+    );
+    saved.extend(
+        reg.containers
+            .iter()
+            .filter_map(|c| c.publish.as_ref().map(|p| p.port)),
+    );
+    saved.extend(
+        reg.stacks
+            .iter()
+            .filter(|s| s.name != stack)
+            .flat_map(stack_ports)
+            .map(|p| p.host),
+    );
+    let own: BTreeSet<(u16, &str)> = reg
+        .stacks
+        .iter()
+        .filter(|s| s.name == stack)
+        .flat_map(stack_ports)
+        .map(|p| (p.host, p.protocol))
+        .collect();
+    let table = |files: [&str; 2], listen: &str| {
+        files
+            .iter()
+            .flat_map(|f| listening_ports(&std::fs::read_to_string(f).unwrap_or_default(), listen))
+            .collect::<BTreeSet<u16>>()
+    };
+    let tcp = table(["/proc/net/tcp", "/proc/net/tcp6"], "0A");
+    let udp = table(["/proc/net/udp", "/proc/net/udp6"], "07");
+    for p in ports {
+        let live = if p.protocol == "tcp" { &tcp } else { &udp };
+        if saved.contains(&p.host)
+            || (!own.contains(&(p.host, p.protocol)) && live.contains(&p.host))
+        {
+            return Err(xpanel_err_detail(
+                ErrorCode::Conflict,
+                format!("host port {} is already in use", p.host),
+                &[
+                    ("stateChanged", json!(false)),
+                    ("reason", json!("PORT_IN_USE")),
+                    ("port", json!(p.host)),
+                ],
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct StackInput {
+    name: String,
+    yaml: String,
+    env: Option<String>,
+    notes: String,
+    app: Option<String>,
+    limits: Option<StackLimits>,
+}
+
+/// Validates a stack against the trust policy, the published-port rule and the ports in use,
+/// then saves and applies it. Returns whether it existed before.
+async fn save_stack(
+    state: &AgentAppState,
+    actor: &str,
+    snapshot: &StateSnapshot,
+    acc: &AccountRecord,
+    policy: &CtrPolicy,
+    input: StackInput,
+) -> Result<bool> {
+    let root = state.store.root_dir();
+    let reg = read_registry(root, &acc.account.username)?;
+    let current = reg.stacks.iter().find(|s| s.name == input.name).cloned();
+    if input.yaml.len() > MAX_YAML || input.notes.len() > MAX_NOTES {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "the stack is too large",
+            None,
+        ));
+    }
+    let env = input
+        .env
+        .or_else(|| current.as_ref().map(|c| c.env.clone()))
+        .unwrap_or_default();
+    let services = parse_compose_services(&input.name, &input.yaml, &env)?;
+    for s in &services {
+        assert_trusted_image(policy, &s.image)?;
+        let unit_name = service_container(&input.name, &s.name);
+        if reg.containers.iter().any(|c| c.name == unit_name) {
+            return Err(unchanged(
+                ErrorCode::Conflict,
+                format!("the account already runs a container named {unit_name}"),
+                Some("name_in_use"),
+            ));
+        }
+    }
+    let ports: Vec<_> = services.iter().flat_map(|s| s.ports.clone()).collect();
+    if !policy.public_ports && ports.iter().any(|p| p.bind != "127.0.0.1") {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "the container policy publishes stack ports on 127.0.0.1 only",
+            Some("public_ports_disabled"),
+        ));
+    }
+    assert_ports_free(root, snapshot, acc, &reg, &input.name, &ports)?;
+    if current.is_none() && reg.stacks.len() >= MAX_STACKS {
+        return Err(unchanged(
+            ErrorCode::LimitExceeded,
+            "the stack limit is reached",
+            None,
+        ));
+    }
+    let record = StackRecord {
+        name: input.name.clone(),
+        yaml: input.yaml,
+        env,
+        notes: input.notes,
+        app: input
+            .app
+            .or_else(|| current.as_ref().and_then(|c| c.app.clone())),
+        enabled: current.as_ref().is_none_or(|c| c.enabled),
+        updated_at: now_iso_utc(),
+        restart: current
+            .as_ref()
+            .map(|c| {
+                c.restart
+                    .iter()
+                    .filter(|(k, _)| services.iter().any(|s| &s.name == *k))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        networks: current
+            .as_ref()
+            .map(|c| c.networks.clone())
+            .unwrap_or_default(),
+        limits: input
+            .limits
+            .or_else(|| current.as_ref().map(|c| c.limits))
+            .unwrap_or_default(),
+    };
+    save_runtime(state, actor, acc, |r| {
+        let mut next = r.clone();
+        match next.stacks.iter_mut().find(|s| s.name == record.name) {
+            Some(s) => *s = record,
+            None => next.stacks.push(record),
+        }
+        Ok(next)
+    })
+    .await?;
+    Ok(current.is_some())
+}
+
+fn random_hex(bytes: usize) -> Result<String> {
+    use std::io::Read;
+    let mut buf = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "no random source is available",
+            )
+        })?;
+    Ok(hex::encode(buf))
+}
+
+/// A job's check: the read after the steps must show the change.
+fn verify_read(
+    state: &AgentAppState,
+    argv: Vec<String>,
+    check: impl FnOnce(&str) -> bool + Send + 'static,
+) -> Verify {
+    let exec = state.executor.clone();
+    Box::new(move || {
+        Box::pin(async move {
+            match exec.run_command(&argv).await {
+                Ok(r) if r.ok && check(&r.stdout) => Ok(json!({ "verified": true })),
+                Ok(r) if r.ok => Err("the engine does not show the change".to_owned()),
+                _ => Err("the engine could not be read after the change".to_owned()),
+            }
+        })
+    })
+}
+
+struct OpJob {
+    kind: &'static str,
+    summary: String,
+    steps: Vec<JobStep>,
+    verify: Option<Verify>,
+}
+
+async fn submit(
+    state: &AgentAppState,
+    actor: &str,
+    acc: &AccountRecord,
+    op: &str,
+    job: OpJob,
+) -> Result<Value> {
+    if job.steps.is_empty() {
+        return Ok(json!({ "op": op, "changed": false }));
+    }
+    let plan = JobPlan {
+        kind: format!("software.container.{}", job.kind),
+        summary: job.summary.clone(),
+        account_id: None,
+        detail: json!({ "account": acc.account.username, "summary": job.summary }),
+        steps: job.steps,
+        on_failure: Vec::new(),
+        verify: job.verify,
+    };
+    let record = state.jobs.submit(plan, actor).await?;
+    Ok(json!({ "job": record }))
+}
+
+fn tags_contain(stdout: &str, tag: &str) -> bool {
+    parse_images(Engine::Podman, stdout).is_some_and(|rows| {
+        rows.iter().any(|r| {
+            r["tags"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|x| x == tag))
+        })
+    })
+}
+
+/// `POST /host/software/containers/op` `{account, expectedRevision, action}`: one change in an
+/// account's store or stacks, refused when the store changed since the operator read it.
+pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Value> {
+    let (account, expected, a) = op_request(body)?;
+    let op = a["op"].as_str().unwrap_or("").to_owned();
+    let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    let snapshot = state.store.read_snapshot()?;
+    let acc = account_of(&snapshot, &account)?;
+    if feature_disabled(&snapshot, acc, CONTAINERS_FEATURE) {
+        return Err(unchanged(
+            ErrorCode::Forbidden,
+            "the account plan does not allow containers",
+            None,
+        ));
+    }
+    let root = state.store.root_dir().to_path_buf();
+    let _guard = WRITES.lock().await;
+    let scope = read_scope(state, acc).await?;
+    if scope.revision != expected {
+        return Err(xpanel_err_detail(
+            ErrorCode::Conflict,
+            "containers changed since they were read",
+            &[
+                ("stateChanged", json!(false)),
+                ("currentRevision", json!(scope.revision)),
+            ],
+        ));
+    }
+    if !scope.readable
+        && !matches!(
+            op.as_str(),
+            "stack.stop" | "stack.remove" | "registry.logout"
+        )
+    {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "rootless containers are not available for this account on this server",
+            scope.view["reason"].as_str(),
+        ));
+    }
+    let policy = read_policy(&root)?;
+    let user = acc.account.username.clone();
+    let home = acc.account.home.clone();
+    let reg = &scope.registry;
+    let images_read = || podman(acc, &["images", "--format", "json"]);
+    let info_check = |state: &AgentAppState| -> Result<Verify> {
+        Ok(verify_read(
+            state,
+            podman(acc, &["info", "--format", "json"])?,
+            |_| true,
+        ))
+    };
+    let step =
+        |id: &str, title: String, argv: Vec<String>, secs: u64| JobStep::new(id, title, argv, secs);
+    let observed_image = |id: &str| {
+        scope
+            .images
+            .iter()
+            .find(|i| i["id"] == id)
+            .cloned()
+            .ok_or_else(|| {
+                unchanged(
+                    ErrorCode::NotFound,
+                    "the image is not in the observed store",
+                    None,
+                )
+            })
+    };
+    let job = match op.as_str() {
+        "image.pull" => {
+            let image = s("image");
+            if container_image_host(&image).is_none() {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "an image needs a registry, a name and a tag or digest",
+                    None,
+                ));
+            }
+            assert_trusted_image(&policy, &image)?;
+            let want = image.clone();
+            OpJob {
+                kind: "image.pull",
+                summary: format!("pull {image} for {user}"),
+                steps: vec![step(
+                    "pull",
+                    format!("Pull image {image}"),
+                    podman(acc, &["image", "pull", &image])?,
+                    900,
+                )],
+                verify: Some(verify_read(state, images_read()?, move |out| {
+                    tags_contain(out, &want)
+                })),
+            }
+        }
+        "image.remove" => {
+            let image = observed_image(&s("id"))?;
+            let id = s("id");
+            let wanted: BTreeSet<String> = reg
+                .stacks
+                .iter()
+                .flat_map(stack_images)
+                .chain(reg.containers.iter().map(|c| c.image.clone()))
+                .chain(scope.containers.iter().map(|c| c.image.clone()))
+                .collect();
+            let tags: Vec<String> = image["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect();
+            if scope.used_image_ids.contains(&id) || tags.iter().any(|t| wanted.contains(t)) {
+                return Err(in_use("a container uses this image"));
+            }
+            let gone = id.clone();
+            OpJob {
+                kind: "image.remove",
+                summary: format!("remove image {} of {user}", &id[..12]),
+                steps: vec![step(
+                    "remove",
+                    format!(
+                        "Remove image {}",
+                        tags.first().cloned().unwrap_or_else(|| id[..12].to_owned())
+                    ),
+                    podman(acc, &["image", "rm", &id])?,
+                    120,
+                )],
+                verify: Some(verify_read(state, images_read()?, move |out| {
+                    parse_images(Engine::Podman, out)
+                        .is_some_and(|rows| !rows.iter().any(|r| r["id"] == gone.as_str()))
+                })),
+            }
+        }
+        "image.prune" => OpJob {
+            kind: "image.prune",
+            summary: format!("remove unused images of {user}"),
+            steps: vec![step(
+                "prune",
+                "Remove unused images".to_owned(),
+                podman(acc, &["image", "prune", "--all", "--force"])?,
+                600,
+            )],
+            verify: Some(info_check(state)?),
+        },
+        "image.push" => {
+            let id = s("id");
+            observed_image(&id)?;
+            let destination = s("destination");
+            if container_image_host(&destination).is_none() {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "a destination needs a registry, a name and a tag or digest",
+                    None,
+                ));
+            }
+            assert_trusted_image(&policy, &destination)?;
+            OpJob {
+                kind: "image.push",
+                summary: format!("push {} of {user} to {destination}", &id[..12]),
+                steps: vec![step(
+                    "push",
+                    format!("Push image to {destination}"),
+                    podman(acc, &["image", "push", &id, &destination])?,
+                    900,
+                )],
+                verify: Some(info_check(state)?),
+            }
+        }
+        "image.export" | "image.import" => {
+            let path = s("path");
+            if !HOME_PATH.is_match(&path) || !path.ends_with(".tar") {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "the archive must be a .tar path inside the account home",
+                    None,
+                ));
+            }
+            let file = format!("{home}/{path}");
+            if op == "image.export" {
+                let id = s("id");
+                observed_image(&id)?;
+                OpJob {
+                    kind: "image.export",
+                    summary: format!("export {} of {user}", &id[..12]),
+                    steps: vec![step(
+                        "export",
+                        format!("Export image to {path}"),
+                        podman(acc, &["image", "save", "--output", &file, &id])?,
+                        900,
+                    )],
+                    verify: Some(info_check(state)?),
+                }
+            } else {
+                OpJob {
+                    kind: "image.import",
+                    summary: format!("import images for {user}"),
+                    steps: vec![step(
+                        "import",
+                        format!("Import images from {path}"),
+                        podman(acc, &["image", "load", "--input", &file])?,
+                        900,
+                    )],
+                    verify: Some(info_check(state)?),
+                }
+            }
+        }
+        "image.build" => {
+            let (tag, context) = (s("tag"), s("context"));
+            if !COMMIT_TAG.is_match(&tag) || !HOME_PATH.is_match(&context) {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "a build needs localhost/<name>:<tag> and a folder inside the account home",
+                    None,
+                ));
+            }
+            let pasted = a["containerfile"]
+                .as_str()
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_owned);
+            if pasted.as_ref().is_some_and(|c| c.len() > MAX_YAML) {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "the build file is too large",
+                    None,
+                ));
+            }
+            let dir = format!("{home}/{context}");
+            // --pull=never: base images reach the store only through a pull the trust policy admitted.
+            let mut tail = vec!["build", "--pull=never", "--tag", &tag];
+            if pasted.is_some() {
+                tail.extend(["--file", "-"]);
+            }
+            tail.push(&dir);
+            let mut build = step(
+                "build",
+                format!("Build image {tag}"),
+                podman(acc, &tail)?,
+                1800,
+            );
+            if let Some(file) = pasted {
+                build = build.with_stdin(file.into_bytes());
+            }
+            let want = tag.clone();
+            OpJob {
+                kind: "image.build",
+                summary: format!("build {tag} for {user}"),
+                steps: vec![build],
+                verify: Some(verify_read(state, images_read()?, move |out| {
+                    tags_contain(out, &want)
+                })),
+            }
+        }
+        "container.commit" => {
+            let (id, tag) = (s("id"), s("tag"));
+            let c = scope
+                .containers
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| {
+                    unchanged(
+                        ErrorCode::NotFound,
+                        "the container is not in the observed list",
+                        None,
+                    )
+                })?;
+            if !COMMIT_TAG.is_match(&tag) {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "the image name must be localhost/<name>:<tag>",
+                    None,
+                ));
+            }
+            let want = tag.clone();
+            OpJob {
+                kind: "container.commit",
+                summary: format!("save {} as {tag}", c.name),
+                steps: vec![step(
+                    "commit",
+                    format!("Save container {} as an image", c.name),
+                    podman(acc, &["commit", &id, &tag])?,
+                    600,
+                )],
+                verify: Some(verify_read(state, images_read()?, move |out| {
+                    tags_contain(out, &want)
+                })),
+            }
+        }
+        "network.create" => {
+            let name = s("name");
+            let opt = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_owned);
+            let (subnet, gateway, range, v6) = (
+                opt("subnet"),
+                opt("gateway"),
+                opt("range"),
+                opt("ipv6Subnet"),
+            );
+            let labels = a.get("labels").and_then(texts).unwrap_or_default();
+            let valid = name.len() <= 32
+                && subnet.as_deref().is_none_or(|x| is_cidr(x, false))
+                && range.as_deref().is_none_or(|x| is_cidr(x, false))
+                && v6.as_deref().is_none_or(|x| is_cidr(x, true))
+                && gateway
+                    .as_deref()
+                    .is_none_or(|g| g.parse::<std::net::Ipv4Addr>().is_ok())
+                && labels.iter().all(|l| LABEL.is_match(l));
+            if !valid {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "the network name, subnets or labels are invalid",
+                    None,
+                ));
+            }
+            if scope.networks.iter().any(|n| n["name"] == name.as_str()) {
+                return Err(unchanged(
+                    ErrorCode::Conflict,
+                    "a network with this name exists",
+                    None,
+                ));
+            }
+            for sn in [&subnet, &v6].into_iter().flatten() {
+                if scope
+                    .networks
+                    .iter()
+                    .flat_map(|n| n["subnets"].as_array().cloned().unwrap_or_default())
+                    .any(|x| x.as_str().is_some_and(|x| subnets_overlap(x, sn)))
+                {
+                    return Err(unchanged(
+                        ErrorCode::Conflict,
+                        "this subnet overlaps an existing network",
+                        Some("subnet_overlap"),
+                    ));
+                }
+            }
+            let mut tail: Vec<String> = strings(&["network", "create", "--driver", "bridge"]);
+            for (flag, v) in [
+                ("--subnet", &subnet),
+                ("--gateway", &gateway),
+                ("--ip-range", &range),
+            ] {
+                if let Some(v) = v {
+                    tail.extend([flag.to_owned(), v.clone()]);
+                }
+            }
+            if let Some(v) = &v6 {
+                tail.extend(["--ipv6".to_owned(), "--subnet".to_owned(), v.clone()]);
+            }
+            for l in &labels {
+                tail.extend(["--label".to_owned(), l.clone()]);
+            }
+            tail.push(name.clone());
+            let want = name.clone();
+            OpJob {
+                kind: "network.create",
+                summary: format!("create network {name} of {user}"),
+                steps: vec![step(
+                    "create",
+                    format!("Create network {name}"),
+                    podman_argv(acc, &tail)?,
+                    120,
+                )],
+                verify: Some(verify_read(
+                    state,
+                    podman(acc, &["network", "ls", "--format", "json"])?,
+                    move |out| {
+                        parse_scope_networks(out)
+                            .is_some_and(|rows| rows.iter().any(|r| r["name"] == want.as_str()))
+                    },
+                )),
+            }
+        }
+        "network.remove" => {
+            let name = s("name");
+            if name == "podman" || !scope.networks.iter().any(|n| n["name"] == name.as_str()) {
+                return Err(unchanged(
+                    ErrorCode::NotFound,
+                    "the network is not in the observed store",
+                    None,
+                ));
+            }
+            if reg.stacks.iter().any(|st| st.networks.contains(&name)) {
+                return Err(in_use("a stack uses this network"));
+            }
+            let gone = name.clone();
+            OpJob {
+                kind: "network.remove",
+                summary: format!("remove network {name} of {user}"),
+                steps: vec![step(
+                    "remove",
+                    format!("Remove network {name}"),
+                    podman(acc, &["network", "rm", &name])?,
+                    120,
+                )],
+                verify: Some(verify_read(
+                    state,
+                    podman(acc, &["network", "ls", "--format", "json"])?,
+                    move |out| {
+                        parse_scope_networks(out)
+                            .is_some_and(|rows| !rows.iter().any(|r| r["name"] == gone.as_str()))
+                    },
+                )),
+            }
+        }
+        "network.prune" => {
+            // A stopped stack has no container holding its network, so the engine would count it unused.
+            if reg
+                .stacks
+                .iter()
+                .any(|st| !st.enabled && !st.networks.is_empty())
+            {
+                return Err(in_use("a stopped stack still uses a network"));
+            }
+            OpJob {
+                kind: "network.prune",
+                summary: format!("remove unused networks of {user}"),
+                steps: vec![step(
+                    "prune",
+                    "Remove unused networks".to_owned(),
+                    podman(acc, &["network", "prune", "--force"])?,
+                    120,
+                )],
+                verify: Some(info_check(state)?),
+            }
+        }
+        "volume.create" => {
+            let name = s("name");
+            let options = a.get("options").and_then(texts).unwrap_or_default();
+            let labels = a.get("labels").and_then(texts).unwrap_or_default();
+            if !VOLUME.is_match(&name)
+                || !options.iter().all(|o| VOLUME_OPTION.is_match(o))
+                || !labels.iter().all(|l| LABEL.is_match(l))
+            {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "the volume name, options or labels are invalid",
+                    None,
+                ));
+            }
+            if scope.volumes.iter().any(|v| v["name"] == name.as_str()) {
+                return Err(unchanged(
+                    ErrorCode::Conflict,
+                    "a volume with this name exists",
+                    None,
+                ));
+            }
+            let mut tail = strings(&["volume", "create"]);
+            for o in &options {
+                tail.extend(["--opt".to_owned(), o.clone()]);
+            }
+            for l in &labels {
+                tail.extend(["--label".to_owned(), l.clone()]);
+            }
+            tail.push(name.clone());
+            let want = name.clone();
+            OpJob {
+                kind: "volume.create",
+                summary: format!("create volume {name} of {user}"),
+                steps: vec![step(
+                    "create",
+                    format!("Create volume {name}"),
+                    podman_argv(acc, &tail)?,
+                    120,
+                )],
+                verify: Some(verify_read(
+                    state,
+                    podman(acc, &["volume", "ls", "--format", "json"])?,
+                    move |out| {
+                        parse_volumes(Engine::Podman, out)
+                            .is_some_and(|rows| rows.iter().any(|r| r["name"] == want.as_str()))
+                    },
+                )),
+            }
+        }
+        "volume.remove" => {
+            let name = s("name");
+            if !VOLUME.is_match(&name) || !scope.volumes.iter().any(|v| v["name"] == name.as_str())
+            {
+                return Err(unchanged(
+                    ErrorCode::NotFound,
+                    "the volume is not in the observed store",
+                    None,
+                ));
+            }
+            if reg.stacks.iter().flat_map(stack_volumes).any(|v| v == name) {
+                return Err(in_use("a stack uses this volume"));
+            }
+            let gone = name.clone();
+            OpJob {
+                kind: "volume.remove",
+                summary: format!("remove volume {name} of {user}"),
+                steps: vec![step(
+                    "remove",
+                    format!("Remove volume {name}"),
+                    podman(acc, &["volume", "rm", &name])?,
+                    120,
+                )],
+                verify: Some(verify_read(
+                    state,
+                    podman(acc, &["volume", "ls", "--format", "json"])?,
+                    move |out| {
+                        parse_volumes(Engine::Podman, out)
+                            .is_some_and(|rows| !rows.iter().any(|r| r["name"] == gone.as_str()))
+                    },
+                )),
+            }
+        }
+        "volume.prune" => {
+            // Stack volumes outlive their stopped containers; podman would count them unused and destroy the data.
+            let saved: BTreeSet<String> = reg.stacks.iter().flat_map(stack_volumes).collect();
+            let targets: Vec<String> = scope
+                .dangling
+                .iter()
+                .filter(|v| !saved.contains(*v))
+                .take(32)
+                .cloned()
+                .collect();
+            let mut steps = Vec::new();
+            for (i, v) in targets.iter().enumerate() {
+                steps.push(step(
+                    &format!("remove-{i}"),
+                    format!("Remove volume {v}"),
+                    podman(acc, &["volume", "rm", v])?,
+                    120,
+                ));
+            }
+            OpJob {
+                kind: "volume.prune",
+                summary: format!("remove unused volumes of {user}"),
+                steps,
+                verify: Some(verify_read(
+                    state,
+                    podman(acc, &["volume", "ls", "--format", "json"])?,
+                    move |out| {
+                        parse_volumes(Engine::Podman, out).is_some_and(|rows| {
+                            !rows
+                                .iter()
+                                .any(|r| targets.iter().any(|t| r["name"] == t.as_str()))
+                        })
+                    },
+                )),
+            }
+        }
+        "engine.repair" => OpJob {
+            kind: "engine.repair",
+            summary: format!("repair container storage of {user}"),
+            steps: vec![step(
+                "repair",
+                "Repair container storage".to_owned(),
+                podman(acc, &["system", "migrate"])?,
+                300,
+            )],
+            verify: Some(info_check(state)?),
+        },
+        "stack.update" => {
+            let st = stack_of(reg, &s("name"))?;
+            let images: Vec<String> = stack_images(st)
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .take(16)
+                .collect();
+            for i in &images {
+                assert_trusted_image(&policy, i)?;
+            }
+            let units = stack_units(&user, st);
+            let mut steps = Vec::new();
+            for (i, image) in images.iter().enumerate() {
+                steps.push(step(
+                    &format!("pull-{i}"),
+                    format!("Pull image {image}"),
+                    podman(acc, &["image", "pull", image])?,
+                    900,
+                ));
+            }
+            if st.enabled {
+                steps.push(step(
+                    "restart",
+                    format!("Restart stack {}", st.name),
+                    strings(&[SYSTEMCTL, "restart", "--", &units[0]]),
+                    300,
+                ));
+            }
+            let (exec, enabled) = (state.executor.clone(), st.enabled);
+            let verify: Verify = Box::new(move || {
+                Box::pin(async move {
+                    if !enabled {
+                        return Ok(json!({ "verified": true }));
+                    }
+                    let mut argv = strings(&[
+                        SYSTEMCTL,
+                        "show",
+                        "-p",
+                        "Id",
+                        "-p",
+                        "LoadState",
+                        "-p",
+                        "ActiveState",
+                        "--",
+                    ]);
+                    argv.extend(units.iter().cloned());
+                    let out = exec
+                        .run_command(&argv)
+                        .await
+                        .ok()
+                        .filter(|r| r.ok)
+                        .ok_or("systemd did not report the stack units")?;
+                    let states = parse_unit_states(&out.stdout, &units);
+                    let down: Vec<&String> = units
+                        .iter()
+                        .filter(|u| !matches!(state_name(states.get(*u)), "running" | "starting"))
+                        .collect();
+                    if down.is_empty() {
+                        Ok(json!({ "verified": true }))
+                    } else {
+                        Err(format!(
+                            "not running after the update: {}",
+                            down.iter()
+                                .map(|u| u.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                    }
+                })
+            });
+            OpJob {
+                kind: "stack.update",
+                summary: format!("update images of {} for {user}", st.name),
+                steps,
+                verify: Some(verify),
+            }
+        }
+        _ => return direct_op(state, actor, &snapshot, acc, &scope, &policy, &op, &a).await,
+    };
+    submit(state, actor, acc, &op, job).await
+}
+
+/// The operations that change saved state or sign in to a registry, answered in the request.
+#[allow(clippy::too_many_arguments)]
+async fn direct_op(
+    state: &AgentAppState,
+    actor: &str,
+    snapshot: &StateSnapshot,
+    acc: &AccountRecord,
+    scope: &Scope,
+    policy: &CtrPolicy,
+    op: &str,
+    a: &Map<String, Value>,
+) -> Result<Value> {
+    let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    let user = acc.account.username.clone();
+    let reg = &scope.registry;
+    let done = json!({ "op": op, "changed": true });
+    match op {
+        "registry.login" => {
+            let (host, username) = (s("host"), s("username"));
+            if !is_registry_host(&host) || !is_login_name(&username) {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "a registry host and a user name are required",
+                    None,
+                ));
+            }
+            if !policy.registries.iter().any(|r| r.host == host) {
+                return Err(unchanged(
+                    ErrorCode::PreconditionFailed,
+                    "add this registry to the trust policy first",
+                    Some("untrusted_registry"),
+                ));
+            }
+            let auth = auth_file(acc);
+            let argv = podman(
+                acc,
+                &[
+                    "login",
+                    "--username",
+                    &username,
+                    "--password-stdin",
+                    "--authfile",
+                    &auth,
+                    &host,
+                ],
+            )?;
+            // The password reaches podman on stdin only: never in argv, a file or a log.
+            let password = s("password");
+            let r = state
+                .executor
+                .run_command_input(&argv, None, Some(password.as_bytes()))
+                .await?;
+            if !r.ok {
+                let said = format!("{}{}", r.stdout, r.stderr).to_ascii_lowercase();
+                if [
+                    "unauthorized",
+                    "denied",
+                    "incorrect",
+                    "invalid username",
+                    "401",
+                    "403",
+                ]
+                .iter()
+                .any(|w| said.contains(w))
+                {
+                    return Err(unchanged(
+                        ErrorCode::PreconditionFailed,
+                        "the registry refused these credentials",
+                        Some("AUTH_FAILED"),
+                    ));
+                }
+                return Err(unchanged(
+                    ErrorCode::ServiceUnavailable,
+                    "the registry could not be reached",
+                    Some("registry_unreachable"),
+                ));
+            }
+            let login = RegistryLogin {
+                host: host.clone(),
+                username,
+            };
+            save_runtime(state, actor, acc, |r| {
+                let mut next = r.clone();
+                next.logins.retain(|l| l.host != host);
+                next.logins.push(login);
+                Ok(next)
+            })
+            .await?;
+            Ok(done)
+        }
+        "registry.logout" => {
+            let host = s("host");
+            if !is_registry_host(&host) {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "a registry host is required",
+                    None,
+                ));
+            }
+            if !reg.logins.iter().any(|l| l.host == host) {
+                return Err(unchanged(
+                    ErrorCode::NotFound,
+                    "no login is saved for this registry",
+                    None,
+                ));
+            }
+            // Without the engine the auth file stays; it is the account's own file and no saved pull uses it.
+            let _ = state
+                .executor
+                .run_command(&podman(
+                    acc,
+                    &["logout", "--authfile", &auth_file(acc), &host],
+                )?)
+                .await;
+            save_runtime(state, actor, acc, |r| {
+                let mut next = r.clone();
+                next.logins.retain(|l| l.host != host);
+                Ok(next)
+            })
+            .await?;
+            Ok(done)
+        }
+        "stack.save" => {
+            let name = s("name");
+            if let Some(t) = a["template"].as_str()
+                && !policy.templates.iter().any(|x| x.name == t)
+            {
+                return Err(unchanged(
+                    ErrorCode::NotFound,
+                    "this template is not in the container policy",
+                    None,
+                ));
+            }
+            let input = StackInput {
+                name: name.clone(),
+                yaml: s("yaml"),
+                env: a["env"].as_str().map(str::to_owned),
+                notes: s("notes"),
+                app: None,
+                limits: None,
+            };
+            let existed = save_stack(state, actor, snapshot, acc, policy, input).await?;
+            let saved = read_registry(state.store.root_dir(), &acc.account.username)?;
+            let st = stack_of(&saved, &name)?;
+            if existed && st.enabled {
+                systemctl_restart(state, &stack_units(&user, st)[0]).await?;
+            }
+            Ok(done)
+        }
+        "app.install" => {
+            let catalog = read_catalog(&CatalogPaths::default(), now_ms());
+            let app = catalog
+                .apps
+                .iter()
+                .find(|x| x.id == s("app"))
+                .ok_or_else(|| {
+                    unchanged(ErrorCode::NotFound, "this app is not in the catalog", None)
+                })?;
+            let name = s("name");
+            if reg.stacks.iter().any(|x| x.name == name) {
+                return Err(unchanged(
+                    ErrorCode::Conflict,
+                    "a stack with this name exists",
+                    None,
+                ));
+            }
+            let version = s("version");
+            if !version
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "the version must be a plain image tag",
+                    None,
+                ));
+            }
+            let mut secrets = Vec::new();
+            for k in &app.secrets {
+                secrets.push((k.clone(), random_hex(18)?));
+            }
+            let port = a["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(0);
+            let input = StackInput {
+                name,
+                yaml: app.yaml.clone(),
+                env: Some(crate::ctr_policy::install_env(
+                    &version,
+                    &s("bind"),
+                    port,
+                    &secrets,
+                )),
+                notes: String::new(),
+                app: Some(app.id.clone()),
+                limits: Some(StackLimits {
+                    memory_mb: a["memoryMb"].as_u64(),
+                    cpu_percent: a["cpuPercent"].as_u64(),
+                }),
+            };
+            save_stack(state, actor, snapshot, acc, policy, input).await?;
+            Ok(done)
+        }
+        "stack.start" | "stack.stop" => {
+            let name = s("name");
+            stack_of(reg, &name)?;
+            let enabled = op == "stack.start";
+            save_runtime(state, actor, acc, |r| {
+                let mut next = r.clone();
+                if let Some(st) = next.stacks.iter_mut().find(|x| x.name == name)
+                    && st.enabled != enabled
+                {
+                    st.enabled = enabled;
+                    st.updated_at = now_iso_utc();
+                }
+                Ok(next)
+            })
+            .await?;
+            Ok(done)
+        }
+        "stack.remove" => {
+            let name = s("name");
+            stack_of(reg, &name)?;
+            save_runtime(state, actor, acc, |r| {
+                let mut next = r.clone();
+                next.stacks.retain(|x| x.name != name);
+                Ok(next)
+            })
+            .await?;
+            Ok(done)
+        }
+        "stack.restart" => {
+            let st = stack_of(reg, &s("name"))?;
+            if !st.enabled {
+                return Err(unchanged(
+                    ErrorCode::PreconditionFailed,
+                    "start the stack first",
+                    None,
+                ));
+            }
+            // A service joined to the first one restarts with it through BindsTo=.
+            systemctl_restart(state, &stack_units(&user, st)[0]).await?;
+            Ok(done)
+        }
+        "stack.restart-policy" => {
+            let (name, service) = (s("name"), s("service"));
+            let st = stack_of(reg, &name)?;
+            let restart = Restart::parse(&s("restart")).unwrap_or(Restart::OnFailure);
+            if !parse_compose_services(&st.name, &st.yaml, &st.env)?
+                .iter()
+                .any(|x| x.name == service)
+            {
+                return Err(unchanged(ErrorCode::NotFound, "service not found", None));
+            }
+            save_runtime(state, actor, acc, |r| {
+                let mut next = r.clone();
+                if let Some(st) = next.stacks.iter_mut().find(|x| x.name == name) {
+                    st.restart.insert(service, restart);
+                    st.updated_at = now_iso_utc();
+                }
+                Ok(next)
+            })
+            .await?;
+            Ok(done)
+        }
+        "stack.network" => {
+            let (name, network) = (s("name"), s("network"));
+            let connected = a["connected"].as_bool().unwrap_or(false);
+            let st = stack_of(reg, &name)?;
+            if connected && !scope.networks.iter().any(|n| n["name"] == network.as_str()) {
+                return Err(unchanged(
+                    ErrorCode::NotFound,
+                    "the network is not in the observed store",
+                    None,
+                ));
+            }
+            let mut networks: Vec<String> = st
+                .networks
+                .iter()
+                .filter(|n| **n != network)
+                .cloned()
+                .collect();
+            if connected {
+                networks.push(network);
+            }
+            if networks.len() > MAX_NETWORKS {
+                return Err(unchanged(
+                    ErrorCode::LimitExceeded,
+                    "a stack joins at most 4 networks",
+                    None,
+                ));
+            }
+            let next = save_runtime(state, actor, acc, |r| {
+                let mut next = r.clone();
+                if let Some(st) = next.stacks.iter_mut().find(|x| x.name == name) {
+                    st.networks = networks;
+                    st.updated_at = now_iso_utc();
+                }
+                Ok(next)
+            })
+            .await?;
+            let st = stack_of(&next, &name)?;
+            if st.enabled {
+                systemctl_restart(state, &stack_units(&user, st)[0]).await?;
+            }
+            Ok(done)
+        }
+        _ => Err(unchanged(
+            ErrorCode::Validation,
+            "the container operation is invalid",
+            None,
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_refused_a_thread_names_the_account_task_limit() {
+        assert!(hit_task_limit(
+            "runtime/cgo: pthread_create failed: Resource temporarily unavailable\nSIGABRT: abort"
+        ));
+        assert!(!hit_task_limit("Error: cannot connect to Podman socket"));
+    }
+    use crate::account_runtime::tests::account;
+
+    #[test]
+    fn account_podman_runs_as_the_account_in_its_sandbox() {
+        let argv = podman(
+            &account(),
+            &["image", "pull", "docker.io/library/nginx:1.27"],
+        )
+        .unwrap();
+        assert_eq!(
+            argv,
+            [
+                "/usr/bin/systemd-run",
+                "--pipe",
+                "--wait",
+                "--collect",
+                "--quiet",
+                "--working-directory=/home/alice",
+                "--property",
+                "RuntimeMaxSec=3600s",
+                "--property",
+                "User=1001",
+                "--property",
+                "Group=1001",
+                "--property",
+                "Slice=xpanel-1001.slice",
+                "--property",
+                "RuntimeDirectory=xpanel-ctr/alice",
+                "--property",
+                "RuntimeDirectoryMode=0700",
+                "--property",
+                "RuntimeDirectoryPreserve=yes",
+                "--property",
+                "PrivateTmp=yes",
+                "--property",
+                "ProtectHome=tmpfs",
+                "--property",
+                "BindPaths=/home/alice",
+                "--setenv=HOME=/home/alice",
+                "--setenv=XDG_RUNTIME_DIR=/run/xpanel-ctr/alice",
+                "--",
+                "/usr/bin/podman",
+                "--cgroup-manager=cgroupfs",
+                "image",
+                "pull",
+                "docker.io/library/nginx:1.27",
+            ]
+        );
+        let mut system = account();
+        system.account.uid = 0;
+        assert!(
+            podman(&system, &["ps"]).is_err(),
+            "a system uid never reaches a store"
+        );
+    }
+
+    #[test]
+    fn host_actions_take_one_full_id_and_stop_waits() {
+        let id = "a".repeat(64);
+        assert_eq!(
+            engine_action_argv(Engine::Docker, "stop", &id).unwrap(),
+            ["/usr/bin/docker", "stop", "--time", "30", "--", id.as_str()]
+        );
+        assert_eq!(
+            engine_action_argv(Engine::Podman, "start", &id).unwrap(),
+            ["/usr/bin/podman", "start", "--", id.as_str()]
+        );
+        assert!(engine_action_argv(Engine::Podman, "rm", &id).is_none());
+        assert!(engine_action_argv(Engine::Podman, "stop", "abc").is_none());
+        assert!(
+            engine_action_argv(Engine::Podman, "stop", &format!("--all{}", "a".repeat(59)))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn engine_output_is_parsed_strictly() {
+        let id = "b".repeat(64);
+        let ps = json!([{ "Id": id, "Names": ["web"], "Image": "docker.io/library/nginx:1", "State": "running",
+            "Status": "Up 2 hours", "ImageID": "c".repeat(64),
+            "Ports": [{ "host_ip": "127.0.0.1", "container_port": 80, "host_port": 8080, "range": 1, "protocol": "tcp" }] }])
+        .to_string();
+        let rows = parse_containers(Engine::Podman, &ps).unwrap();
+        assert_eq!(rows[0].ports, ["127.0.0.1:8080->80/tcp"]);
+        let docker = format!(
+            "{{\"ID\":\"{id}\",\"Names\":\"db,alias\",\"Image\":\"mariadb:11\",\"State\":\"exited\",\"Status\":\"Exited (0) 3 minutes ago\",\"Ports\":\"\"}}\n"
+        );
+        assert_eq!(
+            parse_containers(Engine::Docker, &docker).unwrap()[0].name,
+            "db"
+        );
+        assert!(parse_containers(Engine::Podman, &ps.replace("web", "../x")).is_none());
+        let stats = json!([{ "name": "web", "cpu_percent": "1.50%", "mem_usage": "12MB / 1GB", "net_io": "1kB / 2kB" }]).to_string();
+        assert_eq!(
+            parse_stats(Engine::Podman, &stats, &rows).unwrap()[0]["cpu"],
+            "1.50%"
+        );
+        let images = json!([{ "Id": "c".repeat(64), "RepoTags": ["docker.io/library/nginx:1"], "Size": 2_500_000 }]).to_string();
+        assert_eq!(
+            parse_images(Engine::Podman, &images).unwrap()[0]["size"],
+            "2.5 MB"
+        );
+        let search = json!([{ "Name": "docker.io/library/nginx", "Description": "web  server", "Stars": 5, "Official": "[OK]" },
+            { "Name": "evil.example.com/x", "Description": "", "Stars": 1, "Official": "" }]).to_string();
+        let found = parse_search(&search, |n| n.starts_with("docker.io/")).unwrap();
+        assert_eq!(
+            found,
+            [
+                json!({ "name": "docker.io/library/nginx", "description": "web server", "stars": 5, "official": true })
+            ]
+        );
+        let inspect = json!([{ "Id": id, "Name": "/web", "State": { "Status": "running", "StartedAt": "2026-12-01T00:00:00Z", "ExitCode": 0 },
+            "Config": { "Image": "nginx:1", "Env": ["SECRET=x"] }, "NetworkSettings": { "Ports": { "80/tcp": [{ "HostIp": "127.0.0.1", "HostPort": "8080" }] } },
+            "Mounts": [{ "Type": "volume", "Name": "shop_data", "Destination": "/data", "RW": false }] }]).to_string();
+        let facts = parse_inspect(&inspect).unwrap();
+        assert_eq!(facts["ports"], json!(["127.0.0.1:8080->80/tcp"]));
+        assert_eq!(facts["mounts"][0]["readOnly"], true);
+        assert!(
+            !facts.to_string().contains("SECRET"),
+            "the environment is never read"
+        );
+    }
+
+    #[test]
+    fn op_requests_have_one_exact_shape_per_operation() {
+        let rev = "d".repeat(64);
+        let req = |action: Value| json!({ "account": "alice", "expectedRevision": rev, "action": action });
+        assert!(
+            op_request(&req(
+                json!({ "op": "image.pull", "image": "docker.io/library/nginx:1" })
+            ))
+            .is_ok()
+        );
+        assert!(
+            op_request(&req(
+                json!({ "op": "image.pull", "image": "x", "extra": 1 })
+            ))
+            .is_err()
+        );
+        assert!(op_request(&req(json!({ "op": "registry.login", "host": "ghcr.io", "username": "u", "password": "" }))).is_err());
+        assert!(op_request(&req(json!({ "op": "app.install", "app": "gitea", "name": "git", "version": "1.22", "bind": "10.0.0.1", "port": 3000, "memoryMb": null, "cpuPercent": null }))).is_err());
+        assert!(op_request(&req(json!({ "op": "container.run", "image": "x" }))).is_err());
+        assert!(op_request(&json!({ "account": "alice", "expectedRevision": "x", "action": { "op": "image.prune" } })).is_err());
+        for (opt, ok) in [
+            ("type=tmpfs", true),
+            ("o=size=64m,mode=700", true),
+            ("device=/etc", false),
+            ("o=bind", false),
+        ] {
+            assert_eq!(VOLUME_OPTION.is_match(opt), ok, "{opt}");
+        }
+    }
+
+    #[test]
+    fn network_helpers_find_overlaps_and_listening_ports() {
+        assert!(subnets_overlap("10.88.0.0/16", "10.88.4.0/24"));
+        assert!(!subnets_overlap("10.88.0.0/16", "10.89.0.0/16"));
+        assert!(subnets_overlap("fd00::/64", "fd00::/48"));
+        assert!(
+            is_cidr("10.1.0.0/24", false)
+                && !is_cidr("10.1.0.0/31", false)
+                && !is_cidr("fd00::/64", false)
+        );
+        let tcp = "  sl  local_address rem_address   st\n   0: 00000000:1F90 00000000:0000 0A 0\n   1: 0100007F:0050 00000000:0000 01 0\n";
+        assert_eq!(listening_ports(tcp, "0A"), BTreeSet::from([8080]));
+    }
+}

@@ -18,6 +18,5 @@ Any future catalog update to `rust/crates/xpanel-core/src/catalog_manifest.json`
 
 1. A built and signed Pure-Rust + static-SPA release artifact (`rust/bin/*` + `apps/ui/dist/`) plus a reviewed `VerificationTarget` for the exact candidate source.
 2. Real per-profile acceptance on all five declared profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`), with the actual installed artifact and real browser and external observations. Synthetic Chromium fixtures (`scripts/test-browser.mjs`, `tests/ui/playwright-spa-smoke.mjs --rust`) use disposable test directories without systemd/TLS/real host daemons and cannot be relabeled as host/external qualification.
-3. Independent Stage `0.1.82 -> 0.1.83` cutover and post-cutover verification (`xpanel-ctl cutover-from-0.1.82` and rollback verification).
 
 What is not verified by this document: no `0.1.83` Stage deployment, host, browser, external, per-profile qualification, upgrade, or recovery proof is established here, and no production readiness claim follows.

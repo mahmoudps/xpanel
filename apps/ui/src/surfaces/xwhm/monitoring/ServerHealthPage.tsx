@@ -12,7 +12,8 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { healthCheckLabel, healthStateBadge, pick } from './i18n.ts'
 import type { ServerHealthCheck, ServerHealthReport, WorkspacePageProps } from './types.ts'
 
@@ -22,9 +23,9 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
 
   const [selectedCheck, setSelectedCheck] = useState<ServerHealthCheck | null>(null)
 
-  const healthResource = useApiResource<ServerHealthReport>(
+  const healthResource = useLiveResource<ServerHealthReport>(
     (signal) => apiGet<ServerHealthReport>('/api/server/server-health', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
   const report = healthResource.data
@@ -189,7 +190,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
         {selectedCheck && (
           <div className="space-y-3">
             {selectedCheck.omitted !== undefined && selectedCheck.omitted > 0 && (
-              <p className="m-0 text-[13px] leading-[20px] text-muted">
+              <p className="text-[13px] leading-[20px] text-muted">
                 {pick(locale, '{count} additional items omitted beyond the 25-item cap.', 'تم إخفاء {count} عنصر إضافي بعد حد 25 عنصرًا.').replace('{count}', formatNumber(selectedCheck.omitted, locale))}
               </p>
             )}

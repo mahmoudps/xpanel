@@ -1,5 +1,5 @@
 import { Play, RefreshCw, Save } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -13,6 +13,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -26,6 +27,7 @@ import {
   type StatItem,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -46,7 +48,8 @@ interface BackupDestinationItem {
 interface BackupSchedule {
   readonly enabled: boolean
   readonly frequency: 'daily' | 'weekly' | 'monthly'
-  readonly cron: string
+  /** Five UTC cron fields; null when the frequency alone decides when the schedule runs. */
+  readonly cron: string | null
   readonly retentionCount: number
   readonly retentionWeekly: number
   readonly retentionMonthly: number
@@ -106,7 +109,7 @@ interface BackupRunsResponse {
 const DEFAULT_SCHEDULE: BackupSchedule = {
   enabled: false,
   frequency: 'daily',
-  cron: '0 2 * * *',
+  cron: null,
   retentionCount: 7,
   retentionWeekly: 4,
   retentionMonthly: 0,
@@ -132,49 +135,36 @@ export default function BackupsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [workspace, setWorkspace] = useState<BackupWorkspaceResponse | null>(null)
-  const [runsData, setRunsData] = useState<BackupRunsResponse | null>(null)
-  const [runsUnavailableReason, setRunsUnavailableReason] = useState<string | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const ws = await apiGet<BackupWorkspaceResponse>('/api/backups/workspace', { signal })
+    try {
+      const runs = await apiGet<BackupRunsResponse>('/api/backups/workspace/runs', { signal })
+      return { ws, runs, runsError: null }
+    } catch (runsErr) {
+      return { ws, runs: null, runsError: runsErr }
+    }
+  })
+  const workspace = data?.ws ?? null
+  const runsData = data?.runs ?? null
+  const runsUnavailableReason = data?.runsError ? extractErrorInfo(data.runsError, locale).message : null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [draft, setDraft] = useState<BackupSchedule>(DEFAULT_SCHEDULE)
+  const savedSchedule = useMemo(
+    () => (workspace ? { ...(workspace.schedule ?? DEFAULT_SCHEDULE), revision: workspace.revision } : null),
+    [workspace],
+  )
+  const scheduleForm = useLiveForm(savedSchedule, { ...DEFAULT_SCHEDULE, revision: '' })
+  const draft = scheduleForm.values
+  const setDraft = scheduleForm.setValues
   const [saving, setSaving] = useState(false)
   const [runNowOpen, setRunNowOpen] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const ws = await apiGet<BackupWorkspaceResponse>('/api/backups/workspace')
-      setWorkspace(ws)
-      setDraft(ws.schedule ?? DEFAULT_SCHEDULE)
-
-      try {
-        const runs = await apiGet<BackupRunsResponse>('/api/backups/workspace/runs')
-        setRunsData(runs)
-        setRunsUnavailableReason(null)
-      } catch (runsErr) {
-        setRunsData(null)
-        setRunsUnavailableReason(extractErrorInfo(runsErr, locale).message)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleSave = async () => {
     if (!workspace) return
     setSaving(true)
     try {
-      const saved = await apiPut<{ schedule: BackupSchedule; revision: string }>('/api/backups/workspace/schedule', {
-        expectedRevision: workspace.revision,
+      await apiPut('/api/backups/workspace/schedule', {
+        expectedRevision: draft.revision,
         enabled: draft.enabled,
         frequency: draft.frequency,
         cron: draft.cron,
@@ -189,8 +179,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
         selectedAccounts: draft.selectedAccounts,
         destinationIds: draft.destinationIds,
       })
-      setWorkspace(prev => (prev ? { ...prev, schedule: saved.schedule, revision: saved.revision } : prev))
-      setDraft(saved.schedule)
+      scheduleForm.markSaved()
       pushToast({
         title: bi(locale, 'Backup schedule saved', 'تم حفظ جدول النسخ الاحتياطي'),
         tone: 'ok',
@@ -269,9 +258,11 @@ export default function BackupsPage(props: WorkspacePageProps) {
         id: 'scheduler',
         label: bi(locale, 'Host timer', 'مؤقت الخادم'),
         value: workspace?.application?.schedulerVerified ? t('states.verified') : t('states.hostGated'),
+        // The reason is a sentence: it wraps as helper text, never inside the one-line badge.
+        helper: workspace?.application?.schedulerReason ?? undefined,
         badge: {
           tone: workspace?.application?.schedulerVerified ? 'ok' : 'warn',
-          label: workspace?.application?.schedulerReason ?? (workspace?.application?.schedulerVerified ? 'ok' : 'pending'),
+          label: workspace?.application?.schedulerVerified ? 'ok' : 'pending',
         },
       },
     ]
@@ -416,6 +407,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                       />
                       <CardBody>
                         <div className="ds-form">
+                          <LiveFormNotice form={scheduleForm} />
                           <Switch
                             checked={draft.enabled}
                             onCheckedChange={(checked) => setDraft(prev => ({ ...prev, enabled: checked }))}
@@ -454,10 +446,19 @@ export default function BackupsPage(props: WorkspacePageProps) {
                             </Field>
                           </div>
 
-                          <CronBuilder
-                            value={draft.cron}
-                            onChange={(cron) => setDraft(prev => ({ ...prev, cron }))}
+                          <Switch
+                            checked={draft.cron !== null}
+                            onCheckedChange={(checked) => setDraft(prev => ({ ...prev, cron: checked ? '0 2 * * *' : null }))}
+                            label={bi(locale, 'Run at an exact UTC time', 'التشغيل في وقت محدد بتوقيت UTC')}
+                            description={bi(locale, 'Off: the frequency alone decides when backups run.', 'عند الإيقاف: يحدد التكرار وحده موعد النسخ الاحتياطي.')}
                           />
+
+                          {draft.cron !== null ? (
+                            <CronBuilder
+                              value={draft.cron}
+                              onChange={(cron) => setDraft(prev => ({ ...prev, cron }))}
+                            />
+                          ) : null}
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <Field label={bi(locale, 'Daily copies', 'النسخ اليومية')}>
@@ -537,7 +538,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                         <CardHeader title={bi(locale, 'Target destinations', 'وجهات النسخ')} />
                         <CardBody>
                           {(workspace?.destinations.length ?? 0) === 0 ? (
-                            <p className="m-0 text-[13px] text-muted">
+                            <p className="text-[13px] text-muted">
                               {bi(locale, 'No remote destinations configured; local archives remain active.', 'لا توجد وجهات بعيدة؛ سيتم حفظ الأرشيفات محلياً.')}
                             </p>
                           ) : (

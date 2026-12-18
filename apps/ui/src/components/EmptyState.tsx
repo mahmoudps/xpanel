@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 
 export interface EmptyStateProps {
   readonly title: string
-  readonly description?: string
+  readonly description?: ReactNode
   readonly icon?: ReactNode
   readonly action?: ReactNode
   readonly className?: string
@@ -16,8 +16,8 @@ export function EmptyState({ title, description, icon, action, className = '' }:
         {icon ?? <Inbox className="size-5" />}
       </div>
       <div className="max-w-md space-y-1">
-        <p className="m-0 text-[16px] leading-[24px] font-semibold text-text">{title}</p>
-        {description && <p className="m-0 text-[14px] leading-[22px] text-muted">{description}</p>}
+        <p className="text-[16px] leading-[24px] font-semibold text-text">{title}</p>
+        {description && <p className="text-[14px] leading-[22px] text-muted">{description}</p>}
       </div>
       {action && <div className="mt-2">{action}</div>}
     </div>

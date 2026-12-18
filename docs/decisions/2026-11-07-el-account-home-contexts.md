@@ -39,11 +39,11 @@ Every relabel runs as the account through `runuser`. A home is tenant-writable, 
 ## How the policy reaches a host
 
 - Fresh install: `configure_selinux` runs `scripts/selinux-account-homes.sh`.
-- Upgrade: the installer does not run, and the reconcile inside an upgrade belongs to the pre-upgrade release. The upgrade restarts the agent from the new release, so the agent applies the same script at startup when its SHA-256 differs from `/etc/xpanel/selinux-account-homes.sha256`, relabels every home, then writes the stamp. This runs in the background after the socket listens, so the first relabel of a large host does not hold the upgrade's health gate. An interrupted run repeats at the next start.
-- New account: each generation relabels the account directories and document roots without recursion, after creating them.
-- New document root: relabelled recursively once, because it can point at a folder that already holds files. This action stays out of the effects checksum, so it does not cost a second generation.
-- Restore and transfer: the home is relabelled recursively after extraction.
-- Directory Privacy: `~/.htpasswds` is relabelled before the `.htaccess` block names the password file.
+- Upgrade: the installer does not run, so the rules stay as the install wrote them. A release that changes `scripts/selinux-account-homes.sh` must ship the step that applies it to installed hosts.
+- New account: each generation runs `restorecon -F` on the home, `public_html`, `tmp`, `logs` and `mail`, as the account and without recursion, after creating them. Files the account then writes inherit the right type.
+- New document root outside `public_html`: the account creates it with `mkdir -p`, and it is relabelled with the account's directories, without recursion. A document root pointed at a folder that already holds files keeps those files' labels until `restorecon -RF` runs on it.
+- Restore and transfer: the home is relabelled recursively after extraction, as the account.
+- Directory Privacy: when it creates a password file, `~/.htpasswds` is relabelled recursively, as the account, before the `.htaccess` block names the file. Without it Apache answers 500 (`AH01620`).
 
 ## Known limits
 
@@ -53,10 +53,8 @@ Every relabel runs as the account through `runuser`. A home is tenant-writable, 
 
 ## Open, needs a live EL run
 
-Nothing here ran on EL. The rule set is derived from the policy source and the measured denials. Confirm on a guest in Enforcing mode, and correct the rules from real AVCs:
+Measured on AlmaLinux 9, Rocky Linux 9 and CentOS Stream 9 in Enforcing mode with 0.1.159 (2026-12-18): `semanage` accepts the lookahead, `matchpathcon` returns the types above, `restorecon -F` run as the account succeeds and changes the SELinux user, and a PHP file the account writes in `public_html` is served. Still to confirm from real AVCs:
 
-- `semanage` accepts the lookahead, and `matchpathcon` returns the expected types.
-- `restorecon -F` run as the account succeeds, including the change of SELinux user.
 - `httpd_builtin_scripting` is on, and PHP-FPM's domain (`ps -eZ`), including inside `ProtectHome=tmpfs`.
 - pure-ftpd's domain. The base policy has no rule for its binary, so it should run unconfined. If `ftpd_t`, it needs `ftpd_full_access`.
 - Account Redis and memcached sockets in `~/.xpanel-cache`. `redis_t` or `memcached_t` may refuse that directory, and no rule covers it.

@@ -183,9 +183,7 @@ fn has_own_credential(pathname: &str) -> bool {
 }
 
 async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePolicy>, ApiError> {
-    let raw = state
-        .read_state_json("extended/server/sec-panel-gate.json")
-        .await?;
+    let raw = state.read_state_json("server/sec-panel-gate.json").await?;
     let Some(val) = raw else {
         return Ok(None);
     };
@@ -200,10 +198,7 @@ async fn load_panel_gate_policy(state: &AppState) -> Result<Option<PanelGatePoli
 }
 
 pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<&str>) -> bool {
-    let val = match state
-        .read_state_json("extended/server/sec-panel-access.json")
-        .await
-    {
+    let val = match state.read_state_json("server/sec-panel-access.json").await {
         Ok(Some(v)) => v,
         Ok(None) => return true,
         Err(_) => return false,
@@ -515,7 +510,7 @@ async fn handle_branding_asset(state: &AppState, kind: &str) -> Result<Response,
         )
             .into_response()
     };
-    let Ok(Some(branding)) = state.read_state_json("extended/panel/branding.json").await else {
+    let Ok(Some(branding)) = state.read_state_json("server/panel/branding.json").await else {
         return Ok(missing());
     };
     let Some(asset) = branding.get(kind).and_then(Value::as_object) else {
@@ -539,7 +534,7 @@ async fn handle_branding_asset(state: &AppState, kind: &str) -> Result<Response,
     let asset_path: PathBuf = state
         .config
         .state_root
-        .join("extended")
+        .join(xpanel_state::paths::SERVER_DIR)
         .join("panel")
         .join("branding")
         .join(format!("{kind}-{sha}.{ext}"));
@@ -590,72 +585,6 @@ pub async fn handle_hook_op(
         "ingress-gate" => handle_ingress_gate(state, headers).await,
         "branding-logo" => handle_branding_asset(state, "logo").await,
         "branding-favicon" => handle_branding_asset(state, "favicon").await,
-        "panel-branding-upload" => {
-            let kind_str = path_param.unwrap_or("logo");
-            let kind = match kind_str {
-                "logo" => xpanel_state::BrandingAssetKind::Logo,
-                "favicon" => xpanel_state::BrandingAssetKind::Favicon,
-                _ => {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Validation,
-                        "invalid branding asset kind",
-                    ));
-                }
-            };
-            let declared_ct = headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            let ext = match (kind_str, declared_ct.as_str()) {
-                ("logo", "image/png") | ("favicon", "image/png") => "png",
-                ("logo", "image/jpeg") => "jpg",
-                ("favicon", "image/x-icon") | ("favicon", "image/vnd.microsoft.icon") => "ico",
-                _ => {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Validation,
-                        "unsupported branding image content type",
-                    ));
-                }
-            };
-            let store = state.store.clone();
-            let bytes_vec = body.to_vec();
-            let byte_len = bytes_vec.len();
-            let (sha, _path) = tokio::task::spawn_blocking(move || {
-                store.save_branding_asset(kind, ext, &bytes_vec)
-            })
-            .await
-            .map_err(|_| {
-                ApiError::unchanged(ErrorCode::ServiceUnavailable, "branding save failed")
-            })?
-            .map_err(ApiError::from_xpanel)?;
-            Ok(json_response(json!({
-                "ok": true,
-                "kind": kind_str,
-                "sha256": sha,
-                "bytes": byte_len,
-                "contentType": declared_ct,
-            })))
-        }
-        "panel-language-catalog-put" => {
-            let tag = path_param.unwrap_or("").trim();
-            if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Validation,
-                    "invalid language tag",
-                ));
-            }
-            let payload: Value = serde_json::from_slice(&body).map_err(|_| {
-                ApiError::unchanged(ErrorCode::Validation, "language catalog must be valid JSON")
-            })?;
-            let rel = format!("extended/panel/languages/{tag}.json");
-            state.write_state_json(&rel, &payload).await?;
-            Ok(json_response(json!({ "ok": true, "tag": tag })))
-        }
         "panel-whmcs-module" => {
             state
                 .forward_agent_raw(None, Method::GET, "/integrations/whmcs/module", None, None)
@@ -673,18 +602,6 @@ pub async fn handle_hook_op(
                 )
                 .await
         }
-        "server-theme-package" => {
-            let id = path_param.unwrap_or("");
-            state
-                .forward_agent_raw(
-                    None,
-                    Method::GET,
-                    &format!("/server/themes/{id}/package"),
-                    None,
-                    None,
-                )
-                .await
-        }
         "login-handoff" => consume_panel_handoff_login(state, headers, body).await,
         "temporary-login-get" => {
             let tok = path_param.unwrap_or("");
@@ -695,33 +612,48 @@ pub async fn handle_hook_op(
             handle_temporary_login(state, headers, tok, true).await
         }
         "mail-unsubscribe-get" | "mail-unsubscribe-post" => {
-            let path = if query.is_empty() {
-                "/mail/unsubscribe".to_owned()
-            } else {
-                format!("/mail/unsubscribe?{query}")
-            };
+            // Only the signed token and the reader's language reach the agent, which checks the
+            // signature and answers the page.
+            let token = url::form_urlencoded::parse(query.as_bytes())
+                .find(|(k, _)| k == "t")
+                .map(|(_, v)| v.into_owned())
+                .filter(|t| {
+                    t.len() <= 1024
+                        && t.bytes()
+                            .all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b'-')
+                })
+                .unwrap_or_default();
+            let lang = xpanel_core::i18n::negotiate_locale(
+                None,
+                headers
+                    .get(header::ACCEPT_LANGUAGE)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            let path = format!("/mail/unsubscribe?t={token}&lang={}", lang.as_str());
             let method = if op.ends_with("post") {
                 Method::POST
             } else {
                 Method::GET
             };
             state
-                .forward_agent_raw(None, method, &path, Some(body), None)
+                .forward_agent_raw(None, method, &path, None, None)
                 .await
         }
-        "nic-update-get" | "nic-update-post" => {
-            let path = if query.is_empty() {
-                "/nic/update".to_owned()
-            } else {
-                format!("/nic/update?{query}")
-            };
-            let method = if op.ends_with("post") {
-                Method::POST
-            } else {
-                Method::GET
-            };
+        "nic-update-get" => {
+            // The agent checks the credential: it gets the Basic header, the query and the client.
+            let forwarded = json!({
+                "authorization": headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()),
+                "query": query,
+                "remoteAddress": state.extract_client_ip(headers),
+            });
             state
-                .forward_agent_raw(None, method, &path, Some(body), None)
+                .forward_agent_raw(
+                    None,
+                    Method::POST,
+                    "/nic/update",
+                    Some(Bytes::from(forwarded.to_string())),
+                    Some("application/json"),
+                )
                 .await
         }
         "inbound-hook-get" | "inbound-hook-post" => {
@@ -745,23 +677,9 @@ pub async fn handle_hook_op(
             let wid = path_param.ok_or_else(|| {
                 ApiError::unchanged(ErrorCode::Validation, "webhook id is required")
             })?;
-            let sig = headers
-                .get("x-hub-signature-256")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let agent_path = format!("/git/webhook/{wid}");
-            let val = state
-                .forward_agent_json(
-                    None,
-                    Method::POST,
-                    &agent_path,
-                    Some(json!({
-                        "signature": sig,
-                        "payload": String::from_utf8_lossy(&body),
-                    })),
-                )
-                .await?;
-            Ok(json_response(val))
+            Ok(json_response(
+                crate::account_git::webhook(state, wid, headers, query).await?,
+            ))
         }
         "file-share-download" => {
             let tok = path_param.ok_or_else(|| {
@@ -834,7 +752,7 @@ pub async fn handle_hook_op(
                 .strip_prefix("Bearer ")
                 .or_else(|| tok.strip_prefix("bearer "))
                 .unwrap_or(tok);
-            let stored = state.read_state_json("extended/panel/whmcs.json").await?;
+            let stored = state.read_state_json("server/panel/whmcs.json").await?;
             let expected_hash = stored
                 .as_ref()
                 .and_then(|v| v.get("tokenHash"))
@@ -867,37 +785,7 @@ pub async fn handle_hook_op(
         | "cluster-dns-commit"
         | "cluster-dns-zone-get"
         | "cluster-dns-zone-put"
-        | "cluster-dns-zone-delete" => {
-            verify_cluster_dns_peer_token(state, headers).await?;
-            let (method, agent_path, payload) = match op {
-                "cluster-dns-hello" => (Method::GET, "/cluster/dns/hello".to_owned(), None),
-                "cluster-dns-zones" => (Method::GET, "/cluster/dns/zones".to_owned(), None),
-                "cluster-dns-commit" => (
-                    Method::POST,
-                    "/cluster/dns/commit".to_owned(),
-                    serde_json::from_slice::<Value>(&body).ok(),
-                ),
-                "cluster-dns-zone-get" => (
-                    Method::GET,
-                    format!("/cluster/dns/zones/{}", path_param.unwrap_or("")),
-                    None,
-                ),
-                "cluster-dns-zone-put" => (
-                    Method::PUT,
-                    format!("/cluster/dns/zones/{}", path_param.unwrap_or("")),
-                    serde_json::from_slice::<Value>(&body).ok(),
-                ),
-                _ => (
-                    Method::DELETE,
-                    format!("/cluster/dns/zones/{}", path_param.unwrap_or("")),
-                    None,
-                ),
-            };
-            let res = state
-                .forward_agent_json(None, method, &agent_path, payload)
-                .await?;
-            Ok(json_response(res))
-        }
+        | "cluster-dns-zone-delete" => cluster_dns_peer(state, op, headers, body, path_param).await,
         other => Err(ApiError::unchanged(
             ErrorCode::NotFound,
             format!("unsupported hook operation: {other}"),
@@ -905,49 +793,105 @@ pub async fn handle_hook_op(
     }
 }
 
-async fn verify_cluster_dns_peer_token(
+fn peer_answer(status: u16, body: Value) -> Response {
+    let mut resp = json_response(body);
+    *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// A call from another DNS cluster member. Its bearer token must match an inbound member's hash,
+/// the call must come from that member's address (as the trusted ingress saw it), and the root
+/// who issued the token must still be an active root. No session, cookie or browser reaches here.
+async fn cluster_dns_peer(
     state: &AppState,
+    op: &str,
     headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    let auth = headers
-        .get("authorization")
+    body: Bytes,
+    path_param: Option<&str>,
+) -> Result<Response, ApiError> {
+    let refused = |status: u16, code: &str| Ok(peer_answer(status, json!({ "code": code })));
+    let token = headers
+        .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let raw_tok = auth
-        .strip_prefix("Bearer ")
-        .or_else(|| auth.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ApiError::unchanged(ErrorCode::Unauthenticated, "cluster peer token required")
-        })?;
-    let tok_hash = sha256_hex(raw_tok);
-    let cfg = state
-        .read_state_json("extended/dns/sec-cluster.json")
-        .await?
-        .ok_or_else(|| {
-            ApiError::unchanged(ErrorCode::Forbidden, "DNS cluster is not configured")
-        })?;
-    let peers = cfg
-        .get("policy")
-        .unwrap_or(&cfg)
-        .get("peers")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "no DNS cluster peers"))?;
-    let matched = peers.iter().any(|p| {
-        p.get("enabled").and_then(Value::as_bool) != Some(false)
-            && p.get("tokenHash")
-                .and_then(Value::as_str)
-                .map(|h| constant_time_eq(h.as_bytes(), tok_hash.as_bytes()))
-                .unwrap_or(false)
-    });
-    if !matched {
-        return Err(ApiError::unchanged(
-            ErrorCode::Unauthenticated,
-            "invalid cluster peer token",
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_owned();
+    let store = state.store.clone();
+    let admitted =
+        tokio::task::spawn_blocking(move || crate::dns_cluster::inbound_for(&store, &token))
+            .await
+            .unwrap_or(Err("cluster_config_invalid"));
+    let peer = match admitted {
+        Ok(p) => p,
+        Err("token_invalid") => return refused(401, "token_invalid"),
+        Err("cluster_disabled") => return refused(403, "cluster_disabled"),
+        Err(code) => return refused(503, code),
+    };
+    if state.extract_client_ip(headers).as_deref() != peer["address"].as_str() {
+        return refused(403, "address_not_allowed");
+    }
+    let issuer = peer["issuedBy"].as_str().unwrap_or("").to_owned();
+    let db = state.require_db()?;
+    let active_root = tokio::task::spawn_blocking(move || {
+        xpanel_db::repos::principals::get_principal(&db, &issuer)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
+    .is_some_and(|p| p.kind == xpanel_db::repos::principals::PrincipalKind::Root && !p.disabled);
+    if !active_root {
+        return refused(403, "token_issuer_inactive");
+    }
+    let name = peer["name"].clone();
+    if op == "cluster-dns-hello" {
+        return Ok(peer_answer(
+            200,
+            json!({ "protocol": xpanel_os::dns_cluster::PROTOCOL, "member": name }),
         ));
     }
-    Ok(())
+    let zone = match path_param {
+        Some(z) => match xpanel_core::validation::validate_domain_name(z) {
+            Ok(z) => Value::String(z),
+            Err(_) => return refused(422, "zone_invalid"),
+        },
+        None => Value::Null,
+    };
+    let mut forwarded = json!({ "peer": name, "zone": zone, "op": match op {
+        "cluster-dns-zones" => "zones",
+        "cluster-dns-commit" => "commit",
+        "cluster-dns-zone-get" => "zone",
+        "cluster-dns-zone-put" => "put",
+        _ => "delete",
+    } });
+    if op == "cluster-dns-zone-put" {
+        if body.len() > xpanel_os::dns_cluster::MAX_ZONE_BYTES + 4096 {
+            return refused(413, "zone_too_large");
+        }
+        let parsed: Option<Value> = serde_json::from_slice(&body).ok();
+        let Some(b) = parsed.filter(|b| {
+            b.as_object().is_some_and(|o| o.len() == 3)
+                && b["text"].is_string()
+                && b["force"].is_boolean()
+                && b["serial"].is_u64()
+        }) else {
+            return refused(422, "body_invalid");
+        };
+        for k in ["text", "serial", "force"] {
+            forwarded[k] = b[k].clone();
+        }
+    }
+    state
+        .forward_agent_raw(
+            None,
+            Method::POST,
+            "/host/dns-cluster/peer",
+            Some(Bytes::from(forwarded.to_string())),
+            Some("application/json"),
+        )
+        .await
 }
 
 #[allow(dead_code)]

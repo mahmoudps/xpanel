@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { RefreshCw, Wrench } from 'lucide-react'
 import {
   Bdi,
@@ -12,6 +12,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -51,32 +52,14 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'tests' | 'drift'>('tests')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<unknown>(null)
-  const [health, setHealth] = useState<ConfigurationHealthView | null>(null)
+  const { data: health, loading, error, reload: loadData } = useLiveResource((signal) =>
+    apiGet<ConfigurationHealthView>('/api/server/configuration-health', { signal }),
+  )
   const [repairTarget, setRepairTarget] = useState<ConfigHealthTarget | null>(null)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<ConfigurationHealthView>('/api/server/configuration-health')
-      setHealth(res)
-    } catch (err) {
-      setError(err)
-      setHealth(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleRepair = async () => {
     if (!repairTarget || !health?.generation) return
-    const res = await apiPost<{ outcome: string; view: ConfigurationHealthView }>(
+    await apiPost<{ outcome: string; view: ConfigurationHealthView }>(
       '/api/server/configuration-health/repair',
       {
         target: repairTarget.token,
@@ -84,7 +67,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
         expectedGenerationChecksum: health.generation.checksum,
       },
     )
-    setHealth(res.view)
+    await loadData()
     pushToast({
       tone: 'ok',
       title: text('Configuration file repaired', 'تم إصلاح ملف الإعدادات'),

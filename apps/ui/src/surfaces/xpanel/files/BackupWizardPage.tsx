@@ -10,8 +10,9 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -21,6 +22,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -28,9 +30,10 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { Wizard, type WizardStep } from '../../../components/Wizard.tsx'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   FilesCardLoading,
@@ -48,7 +51,7 @@ interface AccountBackupArchive {
 
 interface AccountBackupPreviewRow {
   readonly path: string
-  readonly state: 'add' | 'replace' | 'unchanged' | 'keep' | 'preserve-mail'
+  readonly state: 'add' | 'replace' | 'keep' | 'preserve-mail'
   readonly archiveBytes: number | null
   readonly currentBytes: number | null
 }
@@ -57,7 +60,6 @@ interface AccountBackupPreview {
   readonly file: string
   readonly bytes: number
   readonly revision: string
-  readonly archiveSha256: string
   readonly rows: readonly AccountBackupPreviewRow[]
   readonly counts: Readonly<Record<AccountBackupPreviewRow['state'], number>>
 }
@@ -121,6 +123,8 @@ interface WebsiteBackupView {
   readonly databases: readonly string[]
   readonly contactEmail: string
   readonly job: { readonly kind: string } | null
+  readonly available: boolean
+  readonly reason: string | null
   readonly selected: {
     readonly domainId: string
     readonly estimateBytes: number | null
@@ -134,6 +138,10 @@ interface WebsiteBackupView {
     }[]
   } | null
 }
+
+/** The scheduled job runs the account backup through the account CLI API, as "Create backup" does. */
+const BACKUP_SCHEDULE_COMMAND = '/opt/xpanel/bin/xuapi backups create'
+const BACKUP_SCHEDULE_COMMENT = 'xpanel backup schedule'
 
 interface CronListView {
   readonly revision: string
@@ -159,11 +167,30 @@ export function BackupWizardPage(props: WorkspacePageProps) {
 
   const username = principal?.username ?? ''
   const [tab, setTab] = useState('partial-restore')
+  // The archives and schedule tabs load the first time they are opened.
+  const [archivesOpened, setArchivesOpened] = useState(false)
+  const [scheduleOpened, setScheduleOpened] = useState(false)
+  const selectTab = (next: string) => {
+    setTab(next)
+    if (next === 'archives') setArchivesOpened(true)
+    if (next === 'schedule') setScheduleOpened(true)
+  }
 
   // Partial Restore Wizard State (/api/account/file-restoration)
-  const [restoreArchives, setRestoreArchives] = useState<readonly RestorationArchiveItem[]>([])
-  const [loadingRestoreList, setLoadingRestoreList] = useState(true)
-  const [restoreListError, setRestoreListError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const {
+    data: restoreData,
+    loading: loadingRestoreList,
+    error: restoreLoadError,
+    reload: loadRestoreArchives,
+  } = useLiveResource(
+    signal => apiGet<{ archives: RestorationArchiveItem[] }>('/api/account/file-restoration', { signal }),
+    { topics: ['state', 'job'] },
+  )
+  const restoreArchives = useMemo<readonly RestorationArchiveItem[]>(() => restoreData?.archives ?? [], [restoreData])
+  const restoreListError = useMemo(
+    () => (restoreLoadError ? formatApiError(restoreLoadError, locale) : null),
+    [restoreLoadError, locale],
+  )
   const [openedArchive, setOpenedArchive] = useState<RestorationBrowseView | null>(null)
   const [browseDir, setBrowseDir] = useState('')
   const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set())
@@ -175,10 +202,23 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const [wizardError, setWizardError] = useState<string | null>(null)
 
   // Account Archives State (/api/account/backups)
-  const [accountArchives, setAccountArchives] = useState<readonly AccountBackupArchive[]>([])
-  const [loadingArchives, setLoadingArchives] = useState(false)
-  const [archivesError, setArchivesError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const {
+    data: archivesData,
+    loading: loadingArchives,
+    error: archivesLoadError,
+    reload: loadAccountArchives,
+  } = useLiveResource(async (signal) => {
+    if (!archivesOpened) return null
+    const res = await apiGet<{ backups: AccountBackupArchive[] }>('/api/account/backups', { signal })
+    return [...res.backups].sort((a, b) => b.file.localeCompare(a.file))
+  }, { topics: ['state', 'job'], deps: [archivesOpened] })
+  const accountArchives = useMemo<readonly AccountBackupArchive[]>(() => archivesData ?? [], [archivesData])
+  const archivesError = useMemo(
+    () => (archivesLoadError ? formatApiError(archivesLoadError, locale) : null),
+    [archivesLoadError, locale],
+  )
   const [createConfirmOpen, setCreateConfirmOpen] = useState(false)
+  const [websiteDeleteId, setWebsiteDeleteId] = useState<string | null>(null)
   const [diffDrawerArchive, setDiffDrawerArchive] = useState<string | null>(null)
   const [diffLoading, setDiffLoading] = useState(false)
   const [diffPreview, setDiffPreview] = useState<AccountBackupPreview | null>(null)
@@ -186,82 +226,45 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const [fullRestoreTarget, setFullRestoreTarget] = useState<AccountBackupPreview | null>(null)
 
   // Website Backups & Cron Backup Schedule State
-  const [websiteView, setWebsiteView] = useState<WebsiteBackupView | null>(null)
-  const [websiteDomainId, setWebsiteDomainId] = useState('')
-  const [loadingWebsite, setLoadingWebsite] = useState(false)
-  const [cronRev, setCronRev] = useState<string | null>(null)
-  const [backupScheduleExpr, setBackupScheduleExpr] = useState('0 2 * * *')
-  const [existingBackupCron, setExistingBackupCron] = useState<string | null>(null)
+  const [websiteDomainChoice, setWebsiteDomainId] = useState('')
+  const {
+    data: scheduleData,
+    loading: loadingWebsite,
+    reload: loadWebsiteAndSchedule,
+  } = useLiveResource(async (signal) => {
+    if (!scheduleOpened) return null
+    const siteView = (id: string) =>
+      apiGet<WebsiteBackupView>(
+        id ? `/api/account/website-backups?domainId=${encodeURIComponent(id)}` : '/api/account/website-backups',
+        { signal },
+      ).catch(() => null)
+    const [webRes, cronRes] = await Promise.all([
+      siteView(websiteDomainChoice),
+      apiGet<CronListView>('/api/account/cron', { signal }).catch(() => null),
+    ])
+    // Before a choice the first site is shown, so its backups are read too.
+    const firstSite = websiteDomainChoice ? '' : (webRes?.domains[0]?.id ?? '')
+    return { websiteView: firstSite ? await siteView(firstSite) : webRes, cron: cronRes }
+  }, { topics: ['state', 'job'], deps: [scheduleOpened, websiteDomainChoice] })
+  const websiteView = scheduleData?.websiteView ?? null
+  const websiteDomainId = websiteDomainChoice || (websiteView?.domains[0]?.id ?? '')
+  const backupCron = useMemo(() => {
+    const cron = scheduleData?.cron
+    if (!cron) return null
+    const matched = cron.jobs.find(j => j.comment === BACKUP_SCHEDULE_COMMENT)
+    return { revision: cron.revision, job: matched ? { id: matched.id, schedule: matched.schedule } : null }
+  }, [scheduleData])
+  const existingBackupCron = backupCron?.job ?? null
+  const savedSchedule = useMemo(
+    () => (backupCron ? { schedule: backupCron.job?.schedule ?? '0 2 * * *', revision: backupCron.revision } : null),
+    [backupCron],
+  )
+  const scheduleForm = useLiveForm(savedSchedule, { schedule: '0 2 * * *', revision: '' })
+  const backupScheduleExpr = scheduleForm.values.schedule
+  const setBackupScheduleExpr = (value: string) => scheduleForm.set('schedule', value)
+  const cronRev = scheduleForm.values.revision || null
   const [scheduleBusy, setScheduleBusy] = useState(false)
   const [scheduleError, setScheduleError] = useState<string | null>(null)
-
-  const loadRestoreArchives = useCallback(async () => {
-    setLoadingRestoreList(true)
-    setRestoreListError(null)
-    try {
-      const res = await apiGet<{ archives: RestorationArchiveItem[] }>('/api/account/file-restoration')
-      setRestoreArchives(res.archives)
-    } catch (err) {
-      setRestoreListError(formatApiError(err, locale))
-    } finally {
-      setLoadingRestoreList(false)
-    }
-  }, [locale])
-
-  const loadAccountArchives = useCallback(async () => {
-    setLoadingArchives(true)
-    setArchivesError(null)
-    try {
-      const res = await apiGet<{ backups: AccountBackupArchive[] }>('/api/account/backups')
-      setAccountArchives([...res.backups].sort((a, b) => b.file.localeCompare(a.file)))
-    } catch (err) {
-      setArchivesError(formatApiError(err, locale))
-    } finally {
-      setLoadingArchives(false)
-    }
-  }, [locale])
-
-  const loadWebsiteAndSchedule = useCallback(async (domainId = websiteDomainId) => {
-    setLoadingWebsite(true)
-    try {
-      const url = domainId
-        ? `/api/account/website-backups?domainId=${encodeURIComponent(domainId)}`
-        : '/api/account/website-backups'
-      const [webRes, cronRes] = await Promise.all([
-        apiGet<WebsiteBackupView>(url).catch(() => null),
-        apiGet<CronListView>('/api/account/cron').catch(() => null),
-      ])
-      if (webRes) {
-        setWebsiteView(webRes)
-        if (!domainId && webRes.domains[0]?.id) {
-          setWebsiteDomainId(webRes.domains[0].id)
-        }
-      }
-      if (cronRes) {
-        setCronRev(cronRes.revision)
-        const matched = cronRes.jobs.find(j => j.comment.toLowerCase().includes('backup') || j.command.includes('backup'))
-        if (matched) {
-          setBackupScheduleExpr(matched.schedule)
-          setExistingBackupCron(matched.schedule)
-        }
-      }
-    } finally {
-      setLoadingWebsite(false)
-    }
-  }, [websiteDomainId])
-
-  useEffect(() => {
-    void loadRestoreArchives()
-  }, [loadRestoreArchives])
-
-  useEffect(() => {
-    if (tab === 'archives' && accountArchives.length === 0 && !loadingArchives && !archivesError) {
-      void loadAccountArchives()
-    }
-    if (tab === 'schedule' && !websiteView && !loadingWebsite) {
-      void loadWebsiteAndSchedule()
-    }
-  }, [tab, accountArchives.length, loadingArchives, archivesError, loadAccountArchives, websiteView, loadingWebsite, loadWebsiteAndSchedule])
 
   const handleOpenArchiveForBrowse = async (file: string) => {
     if (wizardBusy) return
@@ -401,14 +404,13 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     setScheduleBusy(true)
     setScheduleError(null)
     try {
-      await apiPost('/api/account/cron', {
-        expectedRevision: cronRev,
-        schedule: backupScheduleExpr,
-        command: '/usr/bin/true # xpanel scheduled backup reminder',
-        comment: 'xpanel backup schedule',
-        enabled: true,
-      })
-      setExistingBackupCron(backupScheduleExpr)
+      const job = { schedule: backupScheduleExpr, command: BACKUP_SCHEDULE_COMMAND, enabled: true }
+      if (existingBackupCron) {
+        await apiPatch(`/api/account/cron/${encodeURIComponent(existingBackupCron.id)}`, job)
+      } else {
+        await apiPost('/api/account/cron', { ...job, expectedRevision: scheduleForm.values.revision, comment: BACKUP_SCHEDULE_COMMENT })
+      }
+      scheduleForm.markSaved()
       await loadWebsiteAndSchedule()
       pushToast({ title: bi(locale, 'Backup schedule saved', 'تم حفظ جدول النسخ الاحتياطي'), tone: 'ok' })
     } catch (err) {
@@ -622,7 +624,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   setRestorePreview(null)
                 }}
                 options={[
-                  { value: 'new-folder', label: bi(locale, 'Extract into a new restored-* folder (safest)', 'استخراج إلى مجلد جديد restored-* (الأكثر أماناً)') },
+                  { value: 'new-folder', label: bi(locale, 'Extract into a new xpanel-restored folder (safest)', 'استخراج إلى مجلد جديد xpanel-restored (الأكثر أماناً)') },
                   { value: 'in-place', label: bi(locale, 'Original location (skip existing files)', 'الموقع الأصلي (تخطي الملفات الموجودة)') },
                   { value: 'replace', label: bi(locale, 'Original location (replace existing files)', 'الموقع الأصلي (استبدال الملفات الموجودة)') },
                 ]}
@@ -840,7 +842,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
 
       <Tabs
         value={tab}
-        onValueChange={setTab}
+        onValueChange={selectTab}
         items={[
           {
             value: 'partial-restore',
@@ -927,7 +929,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 <Card className="lg:col-span-6">
                   <CardHeader
                     title={bi(locale, 'Backup schedule', 'جدول النسخ الاحتياطي')}
-                    subtitle={bi(locale, 'Configure an automated account schedule using systemd cron.', 'اضبط جدولاً زمنياً تلقائياً عبر المهام المجدولة.')}
+                    subtitle={bi(locale, 'Create an account archive on a schedule, as Create backup does.', 'أنشئ أرشيفاً للحساب وفق جدول، كما يفعل زر إنشاء نسخة.')}
                     actions={
                       existingBackupCron ? (
                         <StatusBadge tone="ok" label={bi(locale, 'Scheduled', 'مجدول')} icon={<CalendarClock className="size-3.5" />} />
@@ -935,6 +937,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     }
                   />
                   <CardBody className="space-y-4">
+                    <LiveFormNotice form={scheduleForm} />
                     <CronBuilder
                       value={backupScheduleExpr}
                       onChange={setBackupScheduleExpr}
@@ -962,6 +965,15 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     subtitle={bi(locale, 'Site-scoped file and database snapshots.', 'نسخ احتياطية مخصصة لكل موقع وقواعد بياناته.')}
                   />
                   <CardBody className="space-y-4">
+                    {websiteView && !websiteView.available && (
+                      <p className="text-[13px] text-muted">
+                        {bi(
+                          locale,
+                          'Per-site snapshots are not available on this server. Create an account archive instead.',
+                          'لقطات المواقع الفردية غير متاحة على هذا الخادم. أنشئ أرشيفاً للحساب بدلاً منها.',
+                        )}
+                      </p>
+                    )}
                     {websiteView && websiteView.domains.length > 0 ? (
                       <>
                         <div className="flex flex-wrap items-end gap-3">
@@ -971,10 +983,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                 <Select
                                   id={id}
                                   value={websiteDomainId}
-                                  onValueChange={(nextId) => {
-                                    setWebsiteDomainId(nextId)
-                                    void loadWebsiteAndSchedule(nextId)
-                                  }}
+                                  onValueChange={setWebsiteDomainId}
                                   options={websiteView.domains.map(d => ({ value: d.id, label: d.name }))}
                                 />
                               )}
@@ -983,7 +992,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                           <Button
                             variant="primary"
                             size="sm"
-                            disabled={Boolean(websiteView.job)}
+                            disabled={!websiteView.available || Boolean(websiteView.job)}
                             onClick={() => {
                               void apiPost('/api/account/website-backups', {
                                 op: 'create',
@@ -992,7 +1001,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                 notify: websiteView.contactEmail || null,
                               }).then(() => {
                                 pushToast({ title: bi(locale, 'Website backup started', 'بدأ النسخ الاحتياطي للموقع'), tone: 'ok' })
-                                void loadWebsiteAndSchedule(websiteDomainId)
+                                void loadWebsiteAndSchedule()
+                              }, (err: unknown) => {
+                                pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
                               })
                             }}
                           >
@@ -1014,34 +1025,56 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                   {formatBytes(snap.bytes, locale)}
                                 </Bdi>
                               </div>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                leadingIcon={<RotateCcw className="size-3.5" />}
-                                disabled={Boolean(websiteView.job)}
-                                onClick={() => {
-                                  void apiPost('/api/account/website-backups', {
-                                    op: 'extract',
-                                    domainId: websiteDomainId,
-                                    id: snap.id,
-                                  }).then(() => {
-                                    pushToast({ title: bi(locale, 'Extraction started', 'بدأ الاستخراج إلى مجلد جديد'), tone: 'ok' })
-                                  })
-                                }}
-                              >
-                                {bi(locale, 'Extract', 'استخراج')}
-                              </Button>
+                              <div className="inline-flex flex-wrap items-center gap-2">
+                                <a
+                                  href={`/api/account/website-backups/download?domainId=${encodeURIComponent(websiteDomainId)}&id=${encodeURIComponent(snap.id)}`}
+                                  download
+                                  className="ds-btn ds-btn--secondary ds-btn--sm"
+                                >
+                                  <Download className="size-3.5" aria-hidden="true" />
+                                  <span>{bi(locale, 'Download', 'تنزيل')}</span>
+                                </a>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  leadingIcon={<RotateCcw className="size-3.5" />}
+                                  disabled={!websiteView.available || Boolean(websiteView.job)}
+                                  onClick={() => {
+                                    void apiPost('/api/account/website-backups', {
+                                      op: 'extract',
+                                      domainId: websiteDomainId,
+                                      id: snap.id,
+                                    }).then(() => {
+                                      pushToast({ title: bi(locale, 'Extraction started', 'بدأ الاستخراج إلى مجلد جديد'), tone: 'ok' })
+                                      void loadWebsiteAndSchedule()
+                                    }, (err: unknown) => {
+                                      pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                                    })
+                                  }}
+                                >
+                                  {bi(locale, 'Extract', 'استخراج')}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  leadingIcon={<Trash2 className="size-3.5" />}
+                                  disabled={Boolean(websiteView.job)}
+                                  onClick={() => setWebsiteDeleteId(snap.id)}
+                                >
+                                  {bi(locale, 'Delete', 'حذف')}
+                                </Button>
+                              </div>
                             </div>
                           ))}
                           {(websiteView.selected?.backups ?? []).length === 0 && (
-                            <p className="m-0 text-[13px] text-muted">
+                            <p className="text-[13px] text-muted">
                               {bi(locale, 'No snapshots recorded for this site yet.', 'لا توجد لقطات مسجلة لهذا الموقع بعد.')}
                             </p>
                           )}
                         </div>
                       </>
                     ) : (
-                      <p className="m-0 text-[13px] text-muted">
+                      <p className="text-[13px] text-muted">
                         {bi(locale, 'No site snapshots available for this account.', 'لا توجد لقطات مواقع متاحة لهذا الحساب.')}
                       </p>
                     )}
@@ -1066,6 +1099,33 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         targetLabel={username}
         confirmLabel={bi(locale, 'Create backup', 'إنشاء النسخة')}
         onConfirm={handleCreateAccountBackup}
+      />
+
+      <ConfirmDialog
+        open={websiteDeleteId !== null}
+        onOpenChange={(open) => {
+          if (!open) setWebsiteDeleteId(null)
+        }}
+        title={bi(locale, 'Delete this website snapshot?', 'حذف لقطة الموقع هذه؟')}
+        description={bi(
+          locale,
+          'The snapshot files and database dumps are removed from the server. The live site is not changed.',
+          'تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم. لا يتغير الموقع الحالي.',
+        )}
+        targetLabel={websiteDeleteId ?? ''}
+        confirmLabel={bi(locale, 'Delete snapshot', 'حذف اللقطة')}
+        destructive
+        onConfirm={async () => {
+          if (!websiteDeleteId) return
+          try {
+            await apiPost('/api/account/website-backups', { op: 'delete', domainId: websiteDomainId, ids: [websiteDeleteId] })
+            pushToast({ title: bi(locale, 'Snapshot deleted', 'حُذفت اللقطة'), tone: 'ok' })
+            setWebsiteDeleteId(null)
+            void loadWebsiteAndSchedule()
+          } catch (err) {
+            pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+          }
+        }}
       />
 
       {/* Compare Diff & Full Home Restore Drawer */}

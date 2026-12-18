@@ -1,5 +1,5 @@
 import { ArrowRight, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Link } from 'react-router'
 import {
   ErrorState,
@@ -11,6 +11,7 @@ import {
   type WizardStep,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -21,31 +22,16 @@ import {
 
 export default function ServerMigrationPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [nodeCount, setNodeCount] = useState(0)
-  const [transferExecute, setTransferExecute] = useState(false)
-
-  const loadState = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [nodesRes, transferRes] = await Promise.all([
-        apiGet<{ config: { nodes: readonly unknown[] } }>('/api/server/nodes').catch(() => ({ config: { nodes: [] } })),
-        apiGet<{ capabilities: { execute: boolean } }>('/api/transfers/sessions').catch(() => ({ capabilities: { execute: false } })),
-      ])
-      setNodeCount(nodesRes.config.nodes.length)
-      setTransferExecute(transferRes.capabilities.execute)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadState()
-  }, [loadState])
+  const { data, loading, error: loadError, reload: loadState } = useLiveResource(async (signal) => {
+    const [nodesRes, transferRes] = await Promise.all([
+      apiGet<{ config: { nodes: readonly unknown[] } }>('/api/server/nodes', { signal }).catch(() => ({ config: { nodes: [] } })),
+      apiGet<{ capabilities: { execute: boolean } }>('/api/transfers/sessions', { signal }).catch(() => ({ capabilities: { execute: false } })),
+    ])
+    return { nodeCount: nodesRes.config.nodes.length, transferExecute: transferRes.capabilities.execute }
+  })
+  const nodeCount = data?.nodeCount ?? 0
+  const transferExecute = data?.transferExecute ?? false
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const steps = useMemo<WizardStep[]>(() => [
     {
@@ -61,7 +47,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
               </span>
               <StatusBadge tone="warn" label={t('states.unavailable')} />
             </div>
-            <p className="m-0 text-[13px] text-text-2">
+            <p className="text-[13px] text-text-2">
               {bi(
                 locale,
                 'Use Transfer Tool for per-account xPanel and cPanel archive migrations, and link peer servers under Server Nodes.',

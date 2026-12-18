@@ -28,7 +28,10 @@ xpanel-core = { path = "rust/crates/xpanel-core" }
 xpanel-state = { path = "rust/crates/xpanel-state" }
 xpanel-db = { path = "rust/crates/xpanel-db" }
 xpanel-os = { path = "rust/crates/xpanel-os" }
+xpanel-agent = { path = "rust/crates/xpanel-agent" }
 xpanel-peer-identity = { path = "rust/crates/xpanel-peer-identity" }
+xpanel-cli = { path = "rust/crates/xpanel-cli" }
+xpanel-lifecycle = { path = "rust/crates/xpanel-lifecycle" }
 
 # Serialization & errors (MIT OR Apache-2.0)
 serde = { version = "1.0.230", features = ["derive"] }
@@ -79,6 +82,11 @@ url = "2.5.9"
 regex = "1.13.2"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+
+# Mail messages and HTML sanitizing (Apache-2.0 OR MIT / MIT OR Apache-2.0)
+mail-parser = "1.0.6"
+mail-builder = { version = "2.0.1", default-features = false }
+ammonia = "4.2.6"
 
 [profile.dev.package.argon2]
 opt-level = 3

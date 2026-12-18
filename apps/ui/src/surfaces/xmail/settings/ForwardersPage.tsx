@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -13,6 +13,7 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -50,32 +51,16 @@ export function ForwardersPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<ForwardersResponse | null>(null)
+  const { data: view, loading, error, reload: loadForwarders } = useLiveResource((signal) =>
+    apiGet<ForwardersResponse>('/api/webmail/forwarders', { signal }),
+  )
+  const loadError = error ? formatApiError(error, locale) : null
 
   const [addOpen, setAddOpen] = useState(false)
   const [newAddress, setNewAddress] = useState('')
   const [addError, setAddError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [saving, setSaving] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
-
-  const loadForwarders = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<ForwardersResponse>('/api/webmail/forwarders')
-      setView(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadForwarders()
-  }, [loadForwarders])
 
   const destinations = useMemo<DestinationRow[]>(() => {
     const list = view?.forwarding?.destinations ?? []
@@ -87,12 +72,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
 
   const saveDestinations = async (nextDestinations: readonly string[], toastMessage: string) => {
     if (!view) return
-    const updated = await apiPut<ForwardersResponse>('/api/webmail/forwarders', {
+    await apiPut<ForwardersResponse>('/api/webmail/forwarders', {
       destinations: nextDestinations,
       keepCopy: true,
       expectedRevision: view.revision,
     })
-    setView(updated)
+    await loadForwarders()
     pushToast({ title: toastMessage, tone: 'ok' })
   }
 
@@ -230,8 +215,6 @@ export function ForwardersPage(props: WorkspacePageProps) {
         <SettingsLoadError error={loadError} onRetry={() => { void loadForwarders() }} />
       ) : view ? (
         <div className="space-y-6">
-          <StatStrip items={stats} />
-
           {view.review && (
             <ErrorState
               title={bi(locale, 'Forwarding managed by account owner', 'إعادة التوجيه مُدارة بواسطة مالك الحساب')}
@@ -272,6 +255,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
               ) : undefined
             }
           />
+          <StatStrip items={stats} />
         </div>
       ) : null}
 

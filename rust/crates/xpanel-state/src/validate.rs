@@ -1985,14 +1985,7 @@ pub fn validate_fpm(fpm: &FpmSettings, php_workers_cap: Limit) -> Result<FpmSett
 }
 
 pub fn validate_php_settings(php: &PhpSettings, plan: &Plan) -> Result<PhpSettings> {
-    let parts: Vec<&str> = php.version.split('.').collect();
-    if parts.len() != 2
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return Err(validation("php.version must look like 8.3"));
-    }
+    assert_php_version_shape(&php.version)?;
     let fpm = validate_fpm(&php.fpm, plan.caps.php_workers)?;
     Ok(PhpSettings {
         version: php.version.clone(),
@@ -2441,39 +2434,45 @@ fn valid_dns_rel_name(name: &str) -> bool {
     })
 }
 
+/// One record of the saved zone `zone` (an already validated zone name).
+pub fn validate_dns_record(zone: &str, r: &DnsRecord) -> Result<DnsRecord> {
+    if !valid_dns_rel_name(&r.name) {
+        return Err(validation("invalid dns record name"));
+    }
+    let needs_priority = matches!(r.r#type, DnsRecordType::Mx | DnsRecordType::Srv);
+    if needs_priority != r.priority.is_some() {
+        return Err(validation(
+            "MX and SRV records require priority; others forbid it",
+        ));
+    }
+    let content = assert_line(&r.content, 4096, "content", false)?;
+    if r.r#type == DnsRecordType::A {
+        assert_ipv4(&content, "A record content")?;
+    }
+    if r.r#type == DnsRecordType::Aaaa {
+        assert_ipv6(&content, "AAAA record content")?;
+    }
+    Ok(DnsRecord {
+        id: assert_id(&r.id, "id")?,
+        zone: zone.to_owned(),
+        name: r.name.clone(),
+        r#type: r.r#type,
+        ttl: r.ttl,
+        content,
+        priority: r.priority,
+    })
+}
+
 pub fn validate_dns_zone_file(z: &DnsZoneState) -> Result<DnsZoneState> {
     let zone_name = validate_domain_name(&z.name)?;
     if z.serial == 0 {
         return Err(validation("serial must be >= 1"));
     }
-    let mut records = Vec::with_capacity(z.records.len());
-    for r in &z.records {
-        if !valid_dns_rel_name(&r.name) {
-            return Err(validation("invalid dns record name"));
-        }
-        let needs_priority = matches!(r.r#type, DnsRecordType::Mx | DnsRecordType::Srv);
-        if needs_priority != r.priority.is_some() {
-            return Err(validation(
-                "MX and SRV records require priority; others forbid it",
-            ));
-        }
-        let content = assert_line(&r.content, 4096, "content", false)?;
-        if r.r#type == DnsRecordType::A {
-            assert_ipv4(&content, "A record content")?;
-        }
-        if r.r#type == DnsRecordType::Aaaa {
-            assert_ipv6(&content, "AAAA record content")?;
-        }
-        records.push(DnsRecord {
-            id: assert_id(&r.id, "id")?,
-            zone: zone_name.clone(),
-            name: r.name.clone(),
-            r#type: r.r#type,
-            ttl: r.ttl,
-            content,
-            priority: r.priority,
-        });
-    }
+    let records = z
+        .records
+        .iter()
+        .map(|r| validate_dns_record(&zone_name, r))
+        .collect::<Result<Vec<_>>>()?;
     let replica = match &z.replica {
         Some(rep) => Some(DnsZoneReplica {
             peer: validate_domain_name(&rep.peer)?,
@@ -2708,11 +2707,103 @@ pub fn validate_server_settings(s: &ServerSettings, allow_prefork: bool) -> Resu
         default_site: s.default_site.clone(),
         default_php_version: s.default_php_version.clone(),
         php_function_exceptions: s.php_function_exceptions.clone(),
+        php_ini: s
+            .php_ini
+            .as_ref()
+            .map(validate_server_php_ini)
+            .transpose()?,
+        php_pool_defaults: s
+            .php_pool_defaults
+            .as_ref()
+            .map(validate_php_pool_defaults)
+            .transpose()?,
         web: s.web.clone(),
         ftp: s.ftp.clone(),
-        ssh: s.ssh.clone(),
+        ssh: s
+            .ssh
+            .as_ref()
+            .map(|ssh| validate_server_ssh_settings(ssh, &port_set))
+            .transpose()?,
         default_ttl: s.default_ttl,
     })
+}
+
+pub const SSH_ROOT_LOGINS: [&str; 4] = ["prohibit-password", "no", "yes", "forced-commands-only"];
+
+/// The SSH sign-in policy is rendered into the sshd drop-in, so every value is checked here.
+/// `taken` holds the server's other ports; the old port kept open during a port move may not be one.
+fn validate_server_ssh_settings(
+    ssh: &ServerSshSettings,
+    taken: &BTreeSet<u16>,
+) -> Result<ServerSshSettings> {
+    if !ssh.password_auth && !ssh.pubkey_auth {
+        return Err(XpanelError::new(
+            ErrorCode::NoAuthMethod,
+            "password and key sign-in cannot both be off",
+        ));
+    }
+    if !SSH_ROOT_LOGINS.contains(&ssh.root_login.as_str()) {
+        return Err(validation(
+            "rootLogin is not a supported root sign-in policy",
+        ));
+    }
+    if let Some(p) = ssh.previous_port
+        && (p == 0 || taken.contains(&p))
+    {
+        return Err(validation(
+            "previousPort must be 1-65535 and not another server port",
+        ));
+    }
+    Ok(ssh.clone())
+}
+
+/// Server php.ini values per PHP version. The directive rules are applied by the panel before
+/// saving (`xpanel_os::validate::sanitize_php_ini`); here the shape is bounded.
+pub fn validate_server_php_ini(
+    by_version: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+    let mut out = BTreeMap::new();
+    for (version, ini) in by_version {
+        assert_php_version_shape(version)?;
+        if ini.len() > 64 {
+            return Err(validation("at most 64 php.ini directives may be set"));
+        }
+        if ini.iter().any(|(k, v)| {
+            k.is_empty() || k.len() > 64 || v.is_empty() || v.len() > 256 || v.contains('\n')
+        }) {
+            return Err(validation("php.ini directives need a name and a value"));
+        }
+        if !ini.is_empty() {
+            out.insert(version.clone(), ini.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn assert_php_version_shape(version: &str) -> Result<()> {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() != 2
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(validation("php.version must look like 8.3"));
+    }
+    Ok(())
+}
+
+/// Pool defaults follow php-fpm's own bounds, with no plan cap at server level.
+pub fn validate_php_pool_defaults(fpm: &FpmSettings) -> Result<FpmSettings> {
+    let v = validate_fpm(fpm, Limit::Unlimited)?;
+    if !(1..=10_000_000).contains(&v.max_requests) {
+        return Err(validation("max requests must be from 1 to 10000000"));
+    }
+    if !(1..=86_400).contains(&v.process_idle_timeout_sec) {
+        return Err(validation(
+            "process idle timeout must be from 1 to 86400 seconds",
+        ));
+    }
+    Ok(v)
 }
 
 pub fn validate_prefix_list(name: &str, entries: &[String]) -> Result<PrefixList> {
@@ -2772,17 +2863,44 @@ pub fn validate_firewall_rule(rule: &FirewallRule) -> Result<FirewallRule> {
             "rule id must be 1-64 letters, digits, '_' or '-'",
         ));
     }
-    if rule.comment.len() > 128 {
+    if rule.comment.len() > 128 || !rule.comment.chars().all(firewall_comment_char) {
         return Err(validation(
-            "firewall rule comment must be <= 128 UTF-8 bytes",
+            "comment must be at most 128 bytes of letters, digits, spaces and ._,:;()/@+#=%&!?*'[]-",
         ));
     }
     let source = match &rule.source {
         Some(s) => Some(assert_cidr(s, "rule.source")?),
         None => None,
     };
+    if let Some(port) = &rule.port
+        && parse_port_spec(port).is_none()
+    {
+        return Err(validation("port must be 1-65535 or a range like 8000-8100"));
+    }
     if rule.port.is_some() && rule.protocol.is_none() {
         return Err(validation("a port needs a protocol (tcp, udp or both)"));
+    }
+    if let Some(list) = &rule.list {
+        validate_prefix_list(list, &[])?;
+    }
+    if let Some(target) = &rule.forward_to {
+        let (ip, _) = parse_forward_target(target).ok_or_else(|| {
+            validation(
+                "forwardTo must be ip:port or [ipv6]:port and may not be loopback, unspecified, link-local, multicast or broadcast",
+            )
+        })?;
+        if rule.port.as_deref().is_some_and(|p| p.contains('-')) {
+            return Err(validation(
+                "forward rules take a single public port, not a range",
+            ));
+        }
+        if let Some(src) = source.as_deref().and_then(parse_cidr_str)
+            && src.version != ip.version
+        {
+            return Err(validation(
+                "source and forward target must be the same IP family",
+            ));
+        }
     }
     match rule.kind {
         FirewallRuleKind::Port => {
@@ -2831,6 +2949,156 @@ pub fn validate_firewall_rule(rule: &FirewallRule) -> Result<FirewallRule> {
         comment: rule.comment.clone(),
         enabled: rule.enabled,
     })
+}
+
+/// Letters, digits, marks and the punctuation nft reads inside a quoted comment; never `"` or `\\`.
+fn firewall_comment_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(
+            c,
+            ' ' | '_'
+                | '.'
+                | ','
+                | ':'
+                | ';'
+                | '('
+                | ')'
+                | '/'
+                | '@'
+                | '+'
+                | '#'
+                | '='
+                | '%'
+                | '&'
+                | '!'
+                | '?'
+                | '*'
+                | '\''
+                | '['
+                | ']'
+                | '-'
+        )
+}
+
+/// `80` or `8000-8100`; a range runs upwards (`80-80` is written `80`).
+pub fn parse_port_spec(input: &str) -> Option<(u16, u16)> {
+    let one = |p: &str| -> Option<u16> {
+        if p.is_empty()
+            || p.len() > 5
+            || p.starts_with('0')
+            || !p.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        p.parse::<u32>()
+            .ok()
+            .filter(|n| (1..=65535).contains(n))
+            .map(|n| n as u16)
+    };
+    match input.split_once('-') {
+        None => one(input).map(|p| (p, p)),
+        Some((a, b)) => {
+            let (from, to) = (one(a)?, one(b)?);
+            (from < to).then_some((from, to))
+        }
+    }
+}
+
+fn is_unusable_forward_target(ip: ParsedIp) -> bool {
+    let v = ip.value;
+    if v == 0 {
+        return true;
+    }
+    if ip.version == 4 {
+        v >> 24 == 127 || v >> 24 == 0 || v >> 16 == 0xa9fe || v >> 28 >= 0xe
+    } else {
+        v == 1 || v >> 118 == 0x3fa || v >> 120 == 0xff
+    }
+}
+
+/// `a.b.c.d:port` or `[v6]:port`; refuses loopback, unspecified, link-local, multicast,
+/// reserved and broadcast targets.
+pub fn parse_forward_target(input: &str) -> Option<(ParsedIp, u16)> {
+    if input.len() > 64 {
+        return None;
+    }
+    let (host, port) = input.rsplit_once(':')?;
+    let (ip, bracketed) = match host.strip_prefix('[') {
+        Some(inner) => (parse_ip_str(inner.strip_suffix(']')?)?, true),
+        None => {
+            if host.contains(':') {
+                return None;
+            }
+            (parse_ip_str(host)?, false)
+        }
+    };
+    if bracketed != (ip.version == 6) || is_unusable_forward_target(ip) {
+        return None;
+    }
+    let (p, q) = parse_port_spec(port)?;
+    (p == q).then_some((ip, p))
+}
+
+/// The server ports a rule list is checked against before it is stored.
+#[derive(Debug, Clone)]
+pub struct FirewallPorts {
+    pub ssh_port: u16,
+    pub panel_port: u16,
+    pub backend_ports: Vec<u16>,
+}
+
+/// Fixed HTTPS entry points and their private loopback listeners.
+pub const MANAGEMENT_PUBLIC_PORTS: [u16; 3] = [2083, 2087, 2096];
+pub const MANAGEMENT_BACKEND_PORTS: [u16; 3] = [12083, 12087, 12096];
+/// Web Disk and CalDAV/CardDAV TLS ports at the edge.
+pub const DAV_PUBLIC_PORTS: [u16; 2] = [2078, 2080];
+
+fn is_loopback_source(c: ParsedCidr) -> bool {
+    if c.version == 4 {
+        c.prefix >= 8 && c.value >> 24 == 127
+    } else {
+        c.prefix == 128 && c.value == 1
+    }
+}
+
+/// List-level checks, the same ones the nftables renderer relies on, run on every stored rule
+/// (disabled ones too, so a stored rule is always safe to enable):
+/// - an accept opens a backend port only from loopback (the web server is the only way in);
+/// - a forward never takes the panel, SSH, web, Web Disk or a backend port.
+pub fn validate_firewall_rule_set(rules: &[FirewallRule], ports: &FirewallPorts) -> Result<()> {
+    let mut backend: Vec<u16> = ports.backend_ports.clone();
+    backend.extend(MANAGEMENT_BACKEND_PORTS);
+    let mut reserved: Vec<u16> = vec![ports.ssh_port, ports.panel_port, 80, 443];
+    reserved.extend(MANAGEMENT_PUBLIC_PORTS);
+    reserved.extend(DAV_PUBLIC_PORTS);
+    reserved.extend(&backend);
+    for r in rules {
+        let Some((from, to)) = r.port.as_deref().and_then(parse_port_spec) else {
+            continue;
+        };
+        let covers = |list: &[u16]| list.iter().any(|p| (from..=to).contains(p));
+        if r.kind == FirewallRuleKind::Forward {
+            if covers(&reserved) {
+                return Err(validation(format!(
+                    "rule {}: forwards may not take the panel, SSH, HTTP(S) or backend ports",
+                    r.id
+                )));
+            }
+        } else if r.action == FirewallAction::Accept
+            && covers(&backend)
+            && !r
+                .source
+                .as_deref()
+                .and_then(parse_cidr_str)
+                .is_some_and(is_loopback_source)
+        {
+            return Err(validation(format!(
+                "rule {}: backend ports accept loopback only",
+                r.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_firewall_rules(rules: &[FirewallRule]) -> Result<Vec<FirewallRule>> {
@@ -3834,27 +4102,6 @@ pub fn validate_sec_flood_policy(p: &SecFloodPolicy) -> Result<SecFloodPolicy> {
         return Err(validation("a burst requires a new-connection rate"));
     }
     Ok(p.clone())
-}
-
-pub fn validate_sec_dns_cluster_config(c: &SecDnsClusterConfig) -> Result<SecDnsClusterConfig> {
-    if c.peers.len() > 16 {
-        return Err(validation("DNS cluster peers capped at 16"));
-    }
-    let mut peers = Vec::with_capacity(c.peers.len());
-    let mut names = BTreeSet::new();
-    let mut addrs = BTreeSet::new();
-    for p in &c.peers {
-        let name = validate_domain_name(&p.name)?;
-        let addr = assert_ip(&p.address, "peer.address")?;
-        if !names.insert(name.clone()) || !addrs.insert(addr.clone()) {
-            return Err(validation("peer names and addresses must be distinct"));
-        }
-        peers.push(SecDnsPeer {
-            name,
-            address: addr,
-        });
-    }
-    Ok(SecDnsClusterConfig { peers })
 }
 
 pub fn validate_sec_waf_sites(s: &SecWafSites) -> Result<SecWafSites> {

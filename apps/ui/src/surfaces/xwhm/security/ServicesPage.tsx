@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Power, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   ActionMenu,
@@ -14,6 +14,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -64,40 +65,29 @@ export function ServicesPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'core' | 'units'>('core')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<unknown>(null)
-  const [coreServices, setCoreServices] = useState<readonly HostServiceRow[]>([])
-  const [manager, setManager] = useState<ServiceManagerResponse | null>(null)
-  const [managerUnavailable, setManagerUnavailable] = useState<string | null>(null)
   const [stateFilter, setStateFilter] = useState<string>('all')
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    setManagerUnavailable(null)
-    const [coreRes, mgrRes] = await Promise.allSettled([
-      apiGet<HostServicesResponse>('/api/server/services'),
-      apiGet<ServiceManagerResponse>('/api/server/service-manager'),
-    ])
-    if (coreRes.status === 'fulfilled') {
-      setCoreServices(Array.isArray(coreRes.value?.services) ? coreRes.value.services : [])
-    } else if (mgrRes.status === 'rejected') {
-      setError(coreRes.reason)
-    }
-
-    if (mgrRes.status === 'fulfilled') {
-      setManager(mgrRes.value)
-    } else {
-      setManager(null)
-      setManagerUnavailable(describeApiError(mgrRes.reason, locale).message)
-    }
-    setLoading(false)
-  }, [locale])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async (signal) => {
+      const [coreRes, mgrRes] = await Promise.allSettled([
+        apiGet<HostServicesResponse>('/api/server/services', { signal }),
+        apiGet<ServiceManagerResponse>('/api/server/service-manager', { signal }),
+      ])
+      if (coreRes.status === 'rejected' && mgrRes.status === 'rejected') throw coreRes.reason
+      return {
+        coreServices:
+          coreRes.status === 'fulfilled' && Array.isArray(coreRes.value?.services) ? coreRes.value.services : [],
+        manager: mgrRes.status === 'fulfilled' ? mgrRes.value : null,
+        managerError: mgrRes.status === 'rejected' ? (mgrRes.reason as unknown) : null,
+      }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const coreServices: readonly HostServiceRow[] = data?.coreServices ?? []
+  const manager = data?.manager ?? null
+  const managerUnavailable =
+    data && data.managerError !== null ? describeApiError(data.managerError, locale).message : null
 
   const filteredCore = useMemo(() => {
     if (stateFilter === 'all') return coreServices

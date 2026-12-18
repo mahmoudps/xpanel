@@ -1,0 +1,1135 @@
+//! Server-to-server account transfer host work, one task at a time at the lowest CPU and IO
+//! priority, with the outcome kept in a root-only ledger (`tasks.json`).
+//!
+//! - `package` (source): the account archive (home with mail, and a dump of each MariaDB
+//!   database under `.xpanel-backup-data/`), made by the account backup itself, then kept as
+//!   `source/<id>/account.tar.gz` with its size and SHA-256 for the source API to sign and stream.
+//! - `fetch` (destination): each signed artifact downloaded from the source into
+//!   `incoming/<id>/`; a file whose size or SHA-256 is not the signed one is removed.
+//! - `restore` (destination): the fetched archive extracted as the new account user (mail
+//!   included, the dump folder left out), compared with the archive, then each dump loaded into
+//!   its renamed database by a MariaDB user confined to that database.
+//!
+//! A live transfer packages twice. The first package (`live`) archives the home against an empty
+//! GNU tar level file and keeps that file beside the archive; the final one (`live` with `base`,
+//! taken while the source account is frozen) archives what changed since, with the names that
+//! remain, so its `incremental` restore deletes what the source deleted. Databases are dumped
+//! again and replace the copy's tables. `home-changes` counts what the home gained since a time,
+//! which a revert of the cutover would drop.
+//!
+//! The API orchestrates the desired state; these tasks move and restore the bytes. A task that was
+//! queued or running when the agent stopped reads back as interrupted.
+
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, OsFamily, Result};
+
+use crate::crypto_util::{Sha256, hex_encode};
+use crate::error::xpanel_err;
+use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::ports::{AccountRecord, DatabaseRecord};
+
+pub const DEFAULT_ROOT: &str = "/var/lib/xpanel/transfers";
+/// The one artifact of a package: the account archive.
+pub const ARCHIVE: &str = "account.tar.gz";
+/// A live package's GNU tar level file, kept in its root-only folder for the next level.
+const LEVEL: &str = "level.snar";
+/// The account writes the level file; root copies at most this much of it.
+const MAX_LEVEL_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const MAX_TASKS: usize = 200;
+
+/// This process: a queued or running task another process recorded did not survive it.
+static OWNER: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+/// Serializes the ledger's read-modify-write.
+static LEDGER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One transfer task runs at a time on this host.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub kind: String,
+    pub username: String,
+    pub state: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub owner: String,
+    pub result: Value,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+pub fn default_root() -> PathBuf {
+    match std::env::var("XPANEL_TRANSFER_DIR") {
+        Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
+        _ => PathBuf::from(DEFAULT_ROOT),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> xpanel_core::XpanelError {
+    xpanel_err(ErrorCode::Validation, message)
+}
+
+fn io_err(e: std::io::Error) -> xpanel_core::XpanelError {
+    xpanel_err(ErrorCode::ServiceUnavailable, e.to_string())
+}
+
+pub fn is_artifact_name(name: &str) -> bool {
+    name == ARCHIVE
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A root-only folder (0700), created with its parents.
+fn private_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path).map_err(io_err)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(io_err)
+}
+
+// ---- Ledger -----------------------------------------------------------------------------------
+
+fn ledger_path(root: &Path) -> PathBuf {
+    root.join("tasks.json")
+}
+
+fn load(root: &Path) -> Result<Vec<Task>> {
+    let mut tasks: Vec<Task> =
+        crate::state_store::read_json_if_exists(&ledger_path(root))?.unwrap_or_default();
+    for t in &mut tasks {
+        if matches!(t.state.as_str(), "queued" | "running") && t.owner != *OWNER {
+            t.state = "interrupted".to_owned();
+            t.error = Some("the agent restarted during this task; nothing more ran".to_owned());
+        }
+    }
+    Ok(tasks)
+}
+
+fn save(root: &Path, tasks: &mut Vec<Task>) -> Result<()> {
+    private_dir(root)?;
+    if tasks.len() > MAX_TASKS {
+        let extra = tasks.len() - MAX_TASKS;
+        tasks.drain(..extra);
+    }
+    crate::state_store::atomic_write_json(&ledger_path(root), tasks, 0o600)
+}
+
+async fn update(root: &Path, id: &str, change: impl FnOnce(&mut Task)) -> Result<()> {
+    let _guard = LEDGER.lock().await;
+    let mut tasks = load(root)?;
+    if let Some(t) = tasks.iter_mut().find(|t| t.id == id) {
+        change(t);
+        t.updated_at = crate::ports::now_iso_utc();
+    }
+    save(root, &mut tasks)
+}
+
+pub async fn get(root: &Path, id: &str) -> Result<Task> {
+    let _guard = LEDGER.lock().await;
+    load(root)?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "transfer task not found"))
+}
+
+async fn succeeded(root: &Path, id: &str, kind: &str) -> Result<Task> {
+    let task = get(root, id).await?;
+    if task.kind != kind || task.state != "succeeded" {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("the {kind} task has not succeeded"),
+        ));
+    }
+    Ok(task)
+}
+
+/// Records a queued task and runs `work` after every earlier task; returns the queued record.
+pub async fn submit<F, Fut>(root: &Path, kind: &str, username: &str, work: F) -> Result<Task>
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Value>> + Send + 'static,
+{
+    let now = crate::ports::now_iso_utc();
+    let task = Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: kind.to_owned(),
+        username: username.to_owned(),
+        state: "queued".to_owned(),
+        created_at: now.clone(),
+        updated_at: now,
+        owner: OWNER.clone(),
+        result: Value::Null,
+        error: None,
+    };
+    {
+        let _guard = LEDGER.lock().await;
+        let mut tasks = load(root)?;
+        tasks.push(task.clone());
+        save(root, &mut tasks)?;
+    }
+    let (root, id) = (root.to_path_buf(), task.id.clone());
+    tokio::spawn(async move {
+        let _serial = SERIAL.lock().await;
+        let _ = update(&root, &id, |t| t.state = "running".to_owned()).await;
+        let outcome = work(id.clone()).await;
+        let _ = update(&root, &id, |t| match outcome {
+            Ok(result) => {
+                t.state = "succeeded".to_owned();
+                t.result = result;
+            }
+            Err(e) => {
+                t.state = "failed".to_owned();
+                t.error = Some(
+                    e.message
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(500)
+                        .collect(),
+                );
+            }
+        })
+        .await;
+    });
+    Ok(task)
+}
+
+/// Removes a finished task's package or incoming files once the orchestrator no longer needs them.
+pub async fn discard(root: &Path, id: &str) -> Result<()> {
+    let task = get(root, id).await?;
+    if matches!(task.state.as_str(), "queued" | "running") {
+        return Err(xpanel_err(ErrorCode::Conflict, "the task is still running"));
+    }
+    for dir in ["source", "incoming"] {
+        match std::fs::remove_dir_all(root.join(dir).join(&task.id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_err(e)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// ---- Source: package --------------------------------------------------------------------------
+
+/// A level file the account's tar can rewrite in place: a fresh name in a root-owned folder the
+/// account can only enter, holding `base`'s level (or nothing, for a level 0).
+async fn stage_level(
+    executor: &LinuxHostExecutor,
+    root: &Path,
+    user: &str,
+    base: Option<&str>,
+) -> Result<PathBuf> {
+    let dir = PathBuf::from(crate::backups::RESTORE_STAGING_DIR).join(user);
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: crate::backups::RESTORE_STAGING_DIR.to_owned(),
+            mode: 0o711,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: dir.to_string_lossy().into_owned(),
+            mode: 0o710,
+            owner: "root".to_owned(),
+            group: user.to_owned(),
+        })
+        .await?;
+    let staged = dir.join(format!("{}.snar", uuid::Uuid::new_v4()));
+    match base {
+        Some(base) => {
+            let task = succeeded(root, base, "package").await?;
+            if task.username != user || task.result["level"] != json!(true) {
+                return Err(invalid(
+                    "the base package is not a live package of this account",
+                ));
+            }
+            let mut from = crate::peer_auth::open_nofollow_readonly(
+                &root.join("source").join(base).join(LEVEL),
+            )?;
+            let mut to = new_private_file(&staged)?;
+            std::io::copy(&mut from, &mut to).map_err(io_err)?;
+        }
+        None => {
+            new_private_file(&staged)?;
+        }
+    }
+    let path = staged.to_string_lossy().into_owned();
+    exec(
+        executor,
+        vec![
+            "/bin/chown".into(),
+            format!("{user}:{user}"),
+            "--".into(),
+            path,
+        ],
+        None,
+    )
+    .await?;
+    Ok(staged)
+}
+
+/// A new 0600 file; an existing name is refused, so nothing is followed or overwritten.
+fn new_private_file(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(io_err)
+}
+
+/// The account archive of a package, with its size and SHA-256. A `live` package also keeps the
+/// level file its archive was made against; `base` names the live package it follows.
+#[allow(clippy::too_many_arguments)]
+pub async fn package(
+    executor: &LinuxHostExecutor,
+    root: &Path,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    id: &str,
+    live: bool,
+    base: Option<&str>,
+) -> Result<Value> {
+    let dir = root.join("source").join(id);
+    private_dir(&dir)?;
+    // shortcut: PostgreSQL databases stay on the source (the account model creates MariaDB only).
+    let mariadb: Vec<DatabaseRecord> = databases
+        .iter()
+        .filter(|d| {
+            d.account_id == account.account.id
+                && d.trashed_at.is_none()
+                && matches!(d.engine.as_str(), "" | "mariadb" | "mysql")
+        })
+        .cloned()
+        .collect();
+    let level = match live {
+        true => Some(stage_level(executor, root, &account.account.username, base).await?),
+        false => None,
+    };
+    let made = async {
+        let made = crate::backups::create_account_backup(
+            executor,
+            &dir,
+            account,
+            false,
+            &mariadb,
+            &crate::backups::ArchiveContent {
+                level: level.as_ref().map(|l| l.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        if let Some(level) = &level {
+            // The account wrote the level file; it is read once, never followed.
+            let mut from = crate::peer_auth::open_nofollow_readonly(level)?;
+            let mut to = new_private_file(&dir.join(LEVEL))?;
+            let copied = std::io::copy(
+                &mut std::io::Read::take(&mut from, MAX_LEVEL_BYTES + 1),
+                &mut to,
+            )
+            .map_err(io_err)?;
+            if copied > MAX_LEVEL_BYTES {
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    "the account's incremental level file is larger than a live transfer accepts",
+                ));
+            }
+        }
+        Ok::<_, xpanel_core::XpanelError>(made)
+    }
+    .await;
+    if let Some(level) = level {
+        let _ = executor
+            .run_action(&HostAction::RemovePath {
+                path: level.to_string_lossy().into_owned(),
+            })
+            .await;
+    }
+    let made = made?;
+    let made_dir = dir.join(&account.account.username);
+    let archive = dir.join(ARCHIVE);
+    std::fs::rename(made_dir.join(&made.file), &archive).map_err(io_err)?;
+    let _ = std::fs::remove_dir(&made_dir);
+    let sha256 = crate::backups::sha256_file_hex(&archive)?;
+    let mut names: Vec<String> = mariadb.into_iter().map(|d| d.name).collect();
+    names.sort();
+    Ok(json!({
+        "artifacts": [{ "name": ARCHIVE, "bytes": made.bytes, "sha256": sha256 }],
+        "databases": names,
+        "level": live,
+    }))
+}
+
+/// A packaged artifact for the source API to stream: only a name the package task listed, at
+/// its listed size.
+pub async fn open_artifact(root: &Path, id: &str, name: &str) -> Result<(std::fs::File, u64)> {
+    let task = succeeded(root, id, "package").await?;
+    let listed: Vec<Artifact> =
+        serde_json::from_value(task.result["artifacts"].clone()).unwrap_or_default();
+    let artifact = listed
+        .into_iter()
+        .find(|a| a.name == name && is_artifact_name(name))
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "artifact not found"))?;
+    let file = crate::peer_auth::open_nofollow_readonly(&root.join("source").join(id).join(name))?;
+    let meta = file.metadata().map_err(io_err)?;
+    if !meta.is_file() || meta.len() != artifact.bytes {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the packaged artifact changed",
+        ));
+    }
+    Ok((file, artifact.bytes))
+}
+
+// ---- Destination: fetch -----------------------------------------------------------------------
+
+/// The signed artifact list: known names, bounded sizes, lowercase SHA-256, no duplicates.
+pub fn parse_artifacts(raw: &Value) -> Result<Vec<Artifact>> {
+    let list: Vec<Artifact> =
+        serde_json::from_value(raw.clone()).map_err(|_| invalid("invalid artifact list"))?;
+    let ok = !list.is_empty()
+        && list.len() <= 16
+        && list.iter().all(|a| {
+            is_artifact_name(&a.name) && a.bytes <= MAX_ARTIFACT_BYTES && is_sha256(&a.sha256)
+        })
+        && list
+            .iter()
+            .map(|a| &a.name)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == list.len();
+    if !ok {
+        return Err(invalid("invalid artifact list"));
+    }
+    Ok(list)
+}
+
+/// Reads a downloaded file once: its size and SHA-256 must be exactly the signed ones, or the
+/// file is removed.
+pub fn verify_artifact(path: &Path, expected: &Artifact) -> Result<()> {
+    let check = || -> Result<()> {
+        let mut f = crate::peer_auth::open_nofollow_readonly(path)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = f.read(&mut buf).map_err(io_err)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > expected.bytes {
+                return Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    format!("{} is larger than its signed size", expected.name),
+                ));
+            }
+            hash.update(&buf[..n]);
+        }
+        if total != expected.bytes || hex_encode(&hash.finalize()) != expected.sha256 {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!(
+                    "{} does not match its signed size and SHA-256",
+                    expected.name
+                ),
+            ));
+        }
+        Ok(())
+    };
+    let outcome = check();
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    outcome
+}
+
+/// Downloads every signed artifact of source package `package` into `incoming/<id>/`.
+pub async fn fetch(
+    root: &Path,
+    id: &str,
+    req: &crate::transfer_source::SourceRequest,
+    source_username: &str,
+    package: &str,
+    artifacts: &[Artifact],
+) -> Result<Value> {
+    let dir = root.join("incoming").join(id);
+    private_dir(&dir)?;
+    for a in artifacts {
+        let part = dir.join(format!("{}.part", a.name));
+        let path = format!(
+            "/api/transfers/source/accounts/{source_username}/package/{package}/{}",
+            a.name
+        );
+        crate::transfer_source::download(req, &path, &part.to_string_lossy(), a.bytes).await?;
+        verify_artifact(&part, a)?;
+        std::fs::rename(&part, dir.join(&a.name)).map_err(io_err)?;
+    }
+    Ok(json!({
+        "artifacts": artifacts,
+        "bytes": artifacts.iter().map(|a| a.bytes).sum::<u64>(),
+    }))
+}
+
+// ---- Destination: restore ---------------------------------------------------------------------
+
+/// The account user extracts the archive into its home: the maildirs included, the dump folder
+/// and `etc` (mail settings this server writes from the account's state) left out. An
+/// `incremental` archive also removes what the source removed since the level it follows.
+pub fn extract_argv(staged: &str, home: &str, incremental: bool) -> Vec<String> {
+    let mut argv = extract_base_argv(staged, home);
+    if incremental {
+        argv.insert(3, "--incremental".to_owned());
+    }
+    argv
+}
+
+fn extract_base_argv(staged: &str, home: &str) -> Vec<String> {
+    vec![
+        "/usr/bin/tar".to_owned(),
+        "--extract".to_owned(),
+        "--gzip".to_owned(),
+        format!("--file={staged}"),
+        format!("--directory={home}"),
+        "--no-same-owner".to_owned(),
+        "--no-overwrite-dir".to_owned(),
+        "--anchored".to_owned(),
+        format!("--exclude=./{}", crate::backup_restore::BACKUP_DATA_DIR),
+        format!("--exclude={}", crate::backup_restore::BACKUP_DATA_DIR),
+        "--exclude=./etc".to_owned(),
+        "--exclude=etc".to_owned(),
+    ]
+}
+
+/// GNU tar compares the restored home with the archive (content, size, type, links).
+pub fn compare_argv(staged: &str, home: &str) -> Vec<String> {
+    let mut argv = extract_base_argv(staged, home);
+    argv[1] = "--compare".to_owned();
+    argv.retain(|a| a != "--no-same-owner" && a != "--no-overwrite-dir");
+    argv
+}
+
+/// Root reads one database dump out of the root-only archive, for the confined loader.
+pub fn dump_reader_argv(archive: &str, source_database: &str) -> Vec<String> {
+    vec![
+        "/usr/bin/tar".to_owned(),
+        "--extract".to_owned(),
+        "--to-stdout".to_owned(),
+        "--gzip".to_owned(),
+        format!("--file={archive}"),
+        "--".to_owned(),
+        crate::backup_restore::dump_member("mariadb", source_database),
+    ]
+}
+
+/// `[{ source, target }]`: each target belongs to `username` (the renamed account).
+pub fn parse_database_map(raw: &Value, username: &str) -> Result<Vec<(String, String)>> {
+    let list = match raw {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(a) if a.len() <= 1000 => a,
+        _ => return Err(invalid("databases must be a bounded list")),
+    };
+    list.iter()
+        .map(|item| {
+            let source = item["source"]
+                .as_str()
+                .filter(|s| crate::backup_restore::valid_db_name(s));
+            let target = item["target"]
+                .as_str()
+                .and_then(|t| xpanel_os::validate::assert_db_name_owned(username, t).ok());
+            match (source, target) {
+                (Some(s), Some(t)) => Ok((s.to_owned(), t)),
+                _ => Err(invalid("invalid database mapping")),
+            }
+        })
+        .collect()
+}
+
+async fn exec(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
+    executor
+        .run_action(&HostAction::Exec {
+            argv,
+            run_as_user: user.map(str::to_owned),
+        })
+        .await
+}
+
+/// What `tar --compare` found wrong with a restored home. A level archive lists each folder's
+/// names at the source, so a folder that also holds files this server wrote differs by design;
+/// its files are still compared one by one.
+pub fn compare_problems(
+    stdout: &str,
+    members: &[crate::backup_restore::ArchiveMember],
+) -> Vec<String> {
+    let folders: Vec<&str> = members
+        .iter()
+        .filter(|m| !m.regular && m.path.ends_with('/'))
+        .map(|m| m.path.trim_end_matches('/'))
+        .map(|p| if p.is_empty() { "." } else { p })
+        .collect();
+    crate::cpanel_import::tar_compare_problems(stdout)
+        .into_iter()
+        .filter(|line| {
+            line.strip_suffix(": Contents differ")
+                .is_none_or(|name| !folders.contains(&name))
+        })
+        .collect()
+}
+
+/// The statements that empty database `db` of the tables and views `listing` names (one
+/// `name<TAB>type` line each), so a reloaded dump leaves nothing the source dropped.
+pub fn empty_database_sql(db: &str, listing: &str) -> Result<String> {
+    let mut sql = vec!["SET FOREIGN_KEY_CHECKS=0;".to_owned()];
+    for line in listing.lines().filter(|l| !l.is_empty()) {
+        let (name, kind) = line
+            .split_once('\t')
+            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "the table listing is unreadable"))?;
+        let target = format!(
+            "{}.{}",
+            xpanel_os::db::quote_ident(db)?,
+            xpanel_os::db::quote_ident(name)?
+        );
+        sql.push(if kind == "VIEW" {
+            format!("DROP VIEW IF EXISTS {target};")
+        } else {
+            format!("DROP TABLE IF EXISTS {target};")
+        });
+    }
+    Ok(sql.join("\n"))
+}
+
+async fn empty_database(executor: &LinuxHostExecutor, db: &str) -> Result<()> {
+    let listing = executor
+        .run_mariadb(&format!(
+            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = {};",
+            xpanel_os::db::quote_string(db)?
+        ))
+        .await?;
+    executor
+        .run_mariadb(&empty_database_sql(db, &listing)?)
+        .await?;
+    Ok(())
+}
+
+/// Restores fetched archive `fetch_id` into `account`, then removes the fetched files. An
+/// `incremental` archive (a live transfer's final sync) is applied over the first copy and its
+/// databases replace the copy's.
+#[allow(clippy::too_many_arguments)]
+pub async fn restore(
+    executor: &LinuxHostExecutor,
+    root: &Path,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    fetch_id: &str,
+    map: &[(String, String)],
+    os_family: OsFamily,
+    incremental: bool,
+) -> Result<Value> {
+    crate::backups::assert_backup_account_target(account)?;
+    let fetched = succeeded(root, fetch_id, "fetch").await?;
+    if fetched.username != account.account.username {
+        return Err(invalid("the fetched package belongs to another account"));
+    }
+    let listed: Vec<Artifact> =
+        serde_json::from_value(fetched.result["artifacts"].clone()).unwrap_or_default();
+    let Some(signed) = listed.iter().find(|a| a.name == ARCHIVE) else {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the transfer package has no account archive",
+        ));
+    };
+    let dir = root.join("incoming").join(fetch_id);
+    let archive = dir.join(ARCHIVE);
+    // The bytes are checked again: nothing but this task wrote them, but they are about to load.
+    verify_artifact(&archive, signed)?;
+    let members = crate::backup_restore::list_members(executor, &archive, ARCHIVE).await?;
+    let archived = crate::backup_restore::archived_databases(&members);
+    for (source, _) in map {
+        if !archived
+            .iter()
+            .any(|(engine, name, _)| engine == "mariadb" && name == source)
+        {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("the archive holds no dump of {source}"),
+            ));
+        }
+    }
+    let acc = &account.account;
+    let user = acc.username.as_str();
+    let stage_dir = PathBuf::from(crate::backups::RESTORE_STAGING_DIR).join(user);
+    let staged = stage_dir
+        .join(format!("{}.tar.gz", uuid::Uuid::new_v4()))
+        .to_string_lossy()
+        .into_owned();
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: crate::backups::RESTORE_STAGING_DIR.to_owned(),
+            mode: 0o711,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: stage_dir.to_string_lossy().into_owned(),
+            mode: 0o710,
+            owner: "root".to_owned(),
+            group: user.to_owned(),
+        })
+        .await?;
+    let archive_s = archive.to_string_lossy().into_owned();
+    let home = async {
+        exec(
+            executor,
+            vec![
+                "/usr/bin/cp".into(),
+                "--".into(),
+                archive_s.clone(),
+                staged.clone(),
+            ],
+            None,
+        )
+        .await?;
+        exec(
+            executor,
+            vec![
+                "/bin/chown".into(),
+                format!("root:{user}"),
+                "--".into(),
+                staged.clone(),
+            ],
+            None,
+        )
+        .await?;
+        exec(
+            executor,
+            vec![
+                "/bin/chmod".into(),
+                "0640".into(),
+                "--".into(),
+                staged.clone(),
+            ],
+            None,
+        )
+        .await?;
+        exec(
+            executor,
+            extract_argv(&staged, &acc.home, incremental),
+            Some(user),
+        )
+        .await?;
+        // An incremental archive holds only what changed; there is nothing whole to compare.
+        let compared = match incremental {
+            true => None,
+            false => Some(
+                executor
+                    .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
+                    .await?,
+            ),
+        };
+        if compared.as_ref().is_some_and(|c| c.code > 1) {
+            return Err(xpanel_err(
+                ErrorCode::ConfigTestFailed,
+                "the restored home could not be compared with the archive",
+            ));
+        }
+        let problems = compared
+            .map(|c| compare_problems(&c.stdout, &members))
+            .unwrap_or_default();
+        if !problems.is_empty() {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!(
+                    "the restored home differs from the archive: {}",
+                    problems.join("; ").chars().take(300).collect::<String>()
+                ),
+            ));
+        }
+        if os_family == OsFamily::Rhel && Path::new("/usr/sbin/restorecon").exists() {
+            // As the account: a root walk of a tenant-writable tree could follow a swapped symlink out of it.
+            let _ = executor
+                .run_action(&HostAction::Exec {
+                    argv: vec![
+                        "/usr/sbin/restorecon".to_owned(),
+                        "-RF".to_owned(),
+                        "--".to_owned(),
+                        acc.home.clone(),
+                    ],
+                    run_as_user: Some(acc.username.clone()),
+                })
+                .await;
+        }
+        Ok(())
+    }
+    .await;
+    let _ = executor
+        .run_action(&HostAction::RemovePath { path: staged })
+        .await;
+    home?;
+    let mut loaded = Vec::new();
+    for (source, target) in map {
+        let reader = dump_reader_argv(&archive_s, source);
+        if incremental {
+            empty_database(executor, target).await?;
+        }
+        crate::mariadb_ops::load_into_database(executor, account, databases, target, &reader, None)
+            .await?;
+        loaded.push(json!({ "name": target }));
+    }
+    std::fs::remove_dir_all(&dir).map_err(io_err)?;
+    Ok(json!({
+        "home": { "bytes": signed.bytes, "compared": !incremental },
+        "databases": loaded,
+    }))
+}
+
+// ---- Destination: what a revert would drop ---------------------------------------------------
+
+/// Folders of the home that do not count as written content: logs, temporary files and caches.
+const NOT_CONTENT: [&str; 4] = ["logs", "tmp", ".cache", ".trash"];
+
+/// `find` as the account: every regular file of the home modified after `since` (seconds since
+/// the epoch), relative to the home, leaving out logs, temporary files and caches.
+pub fn home_changes_argv(home: &str, since: u64) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "/usr/bin/nice",
+        "-n",
+        "19",
+        "/usr/bin/ionice",
+        "-c3",
+        "/usr/bin/find",
+        home,
+        "-xdev",
+        "(",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for (i, dir) in NOT_CONTENT.iter().enumerate() {
+        if i > 0 {
+            argv.push("-o".to_owned());
+        }
+        argv.extend(["-path".to_owned(), format!("{home}/{dir}")]);
+    }
+    argv.extend(
+        [
+            ")",
+            "-prune",
+            "-o",
+            "-type",
+            "f",
+            "-newermt",
+            &format!("@{since}"),
+            "-printf",
+            "%P\\n",
+        ]
+        .map(str::to_owned),
+    );
+    argv
+}
+
+/// Counts what `find` listed: messages per mailbox (`mail/<domain>/<local>/...`, Dovecot's own
+/// index and size files and maildir `tmp` left out) and every other file.
+pub fn count_home_changes(listing: &str) -> Value {
+    let mut mail: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    let mut files = 0u64;
+    for path in listing.lines().filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = path.split('/').collect();
+        let name = parts.last().copied().unwrap_or_default();
+        if parts.first() == Some(&"mail") {
+            let in_store = parts.len() >= 5 && matches!(parts[parts.len() - 2], "cur" | "new");
+            if name.starts_with("dovecot") || name == "maildirsize" || parts.contains(&"tmp") {
+                continue;
+            }
+            if in_store {
+                *mail
+                    .entry(format!("{}@{}", parts[2], parts[1]))
+                    .or_default() += 1;
+                continue;
+            }
+        }
+        files += 1;
+    }
+    json!({
+        "files": files,
+        "mail": mail.into_iter().map(|(mailbox, messages)| json!({ "mailbox": mailbox, "messages": messages })).collect::<Vec<_>>(),
+    })
+}
+
+/// What the home of `account` gained since `since`, read as the account.
+pub async fn home_changes(
+    executor: &LinuxHostExecutor,
+    account: &AccountRecord,
+    since: u64,
+) -> Result<Value> {
+    let acc = &account.account;
+    let out = executor
+        .run_command_as(&home_changes_argv(&acc.home, since), Some(&acc.username))
+        .await?;
+    if !out.ok {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the home could not be read in full",
+        ));
+    }
+    Ok(count_home_changes(&out.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artifact(data: &[u8]) -> Artifact {
+        Artifact {
+            name: ARCHIVE.to_owned(),
+            bytes: data.len() as u64,
+            sha256: crate::crypto_util::sha256_hex(data),
+        }
+    }
+
+    #[test]
+    fn a_download_is_kept_only_at_its_signed_size_and_digest() {
+        let dir = std::env::temp_dir().join(format!("xpanel-artifact-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("account.tar.gz.part");
+        let data = b"archive bytes".to_vec();
+        std::fs::write(&path, &data).unwrap();
+        verify_artifact(&path, &artifact(&data)).unwrap();
+        assert!(path.exists());
+
+        let mut other = artifact(&data);
+        other.sha256 = "0".repeat(64);
+        let err = verify_artifact(&path, &other).unwrap_err();
+        assert!(err.message.contains("SHA-256"), "{}", err.message);
+        assert!(!path.exists(), "a refused download is removed");
+
+        std::fs::write(&path, &data).unwrap();
+        let mut short = artifact(&data);
+        short.bytes -= 1;
+        let err = verify_artifact(&path, &short).unwrap_err();
+        assert!(
+            err.message.contains("larger than its signed size"),
+            "{}",
+            err.message
+        );
+        assert!(!path.exists());
+
+        std::fs::write(&path, &data).unwrap();
+        let mut long = artifact(&data);
+        long.bytes += 1;
+        assert!(verify_artifact(&path, &long).is_err());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn artifact_lists_are_bounded_and_named() {
+        let good = json!([{ "name": ARCHIVE, "bytes": 3, "sha256": "a".repeat(64) }]);
+        assert_eq!(parse_artifacts(&good).unwrap().len(), 1);
+        for bad in [
+            json!([]),
+            json!([{ "name": "../x", "bytes": 3, "sha256": "a".repeat(64) }]),
+            json!([{ "name": ARCHIVE, "bytes": MAX_ARTIFACT_BYTES + 1, "sha256": "a".repeat(64) }]),
+            json!([{ "name": ARCHIVE, "bytes": 3, "sha256": "A".repeat(64) }]),
+            json!([{ "name": ARCHIVE, "bytes": 3, "sha256": "a".repeat(64) }, { "name": ARCHIVE, "bytes": 3, "sha256": "a".repeat(64) }]),
+            json!([{ "name": ARCHIVE, "bytes": 3, "sha256": "a".repeat(64), "extra": 1 }]),
+        ] {
+            assert!(parse_artifacts(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_home_is_extracted_and_compared_as_the_account_without_the_dumps() {
+        let argv = extract_argv(
+            "/run/xpanel-account-restores/carol2/x.tar.gz",
+            "/home/carol2",
+            false,
+        );
+        assert_eq!(
+            argv,
+            [
+                "/usr/bin/tar",
+                "--extract",
+                "--gzip",
+                "--file=/run/xpanel-account-restores/carol2/x.tar.gz",
+                "--directory=/home/carol2",
+                "--no-same-owner",
+                "--no-overwrite-dir",
+                "--anchored",
+                "--exclude=./.xpanel-backup-data",
+                "--exclude=.xpanel-backup-data",
+                "--exclude=./etc",
+                "--exclude=etc",
+            ]
+        );
+        assert!(!argv.iter().any(|a| a.contains("mail")), "mail is restored");
+        let compare = compare_argv("/s.tar.gz", "/home/carol2");
+        assert_eq!(compare[1], "--compare");
+        assert!(compare.contains(&"--exclude=./.xpanel-backup-data".to_owned()));
+        assert!(!compare.contains(&"--no-same-owner".to_owned()));
+        assert_eq!(
+            dump_reader_argv(
+                "/var/lib/xpanel/transfers/incoming/i/account.tar.gz",
+                "carol_shop"
+            ),
+            [
+                "/usr/bin/tar",
+                "--extract",
+                "--to-stdout",
+                "--gzip",
+                "--file=/var/lib/xpanel/transfers/incoming/i/account.tar.gz",
+                "--",
+                ".xpanel-backup-data/databases/mariadb/carol_shop.sql",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_final_sync_extracts_incrementally_and_reports_only_real_differences() {
+        let argv = extract_argv("/s.tar.gz", "/home/carol2", true);
+        assert_eq!(
+            &argv[..4],
+            ["/usr/bin/tar", "--extract", "--gzip", "--incremental"]
+        );
+        assert!(argv.contains(&"--exclude=./etc".to_owned()));
+        let members = [
+            ("./", false),
+            ("./public_html/", false),
+            ("./public_html/index.php", true),
+        ]
+        .map(|(path, regular)| crate::backup_restore::ArchiveMember {
+            path: path.to_owned(),
+            bytes: 0,
+            regular,
+        });
+        // A directory that holds files the archive does not list is not a difference.
+        let out = ".: Contents differ\n./public_html: Contents differ\n./public_html/index.php: Contents differ\n";
+        assert_eq!(
+            compare_problems(out, &members),
+            ["./public_html/index.php: Contents differ"]
+        );
+    }
+
+    #[test]
+    fn a_final_sync_empties_each_database_before_it_loads_again() {
+        assert_eq!(
+            empty_database_sql("carol2_shop", "orders\tBASE TABLE\nlatest\tVIEW\n").unwrap(),
+            "SET FOREIGN_KEY_CHECKS=0;\nDROP TABLE IF EXISTS `carol2_shop`.`orders`;\nDROP VIEW IF EXISTS `carol2_shop`.`latest`;"
+        );
+        assert!(empty_database_sql("carol2_shop", "orders\n").is_err());
+    }
+
+    #[test]
+    fn what_a_revert_drops_is_counted_per_mailbox_and_file() {
+        let argv = home_changes_argv("/home/carol2", 1_797_000_000);
+        assert_eq!(
+            &argv[..7],
+            [
+                "/usr/bin/nice",
+                "-n",
+                "19",
+                "/usr/bin/ionice",
+                "-c3",
+                "/usr/bin/find",
+                "/home/carol2"
+            ]
+        );
+        assert!(argv.contains(&"@1797000000".to_owned()));
+        assert!(argv.contains(&"/home/carol2/logs".to_owned()));
+        let listing = "mail/carol.example.org/info/cur/1.M1\nmail/carol.example.org/info/new/2.M2\nmail/carol.example.org/info/dovecot.index\nmail/carol.example.org/info/tmp/3\nmail/carol.example.org/info/maildirsize\npublic_html/upload.jpg\n";
+        assert_eq!(
+            count_home_changes(listing),
+            json!({ "files": 1, "mail": [{ "mailbox": "info@carol.example.org", "messages": 2 }] })
+        );
+    }
+
+    #[test]
+    fn renamed_databases_must_belong_to_the_new_account() {
+        let map = parse_database_map(
+            &json!([{ "source": "carol_shop", "target": "carol2_shop" }]),
+            "carol2",
+        )
+        .unwrap();
+        assert_eq!(map, [("carol_shop".to_owned(), "carol2_shop".to_owned())]);
+        for bad in [
+            json!([{ "source": "carol_shop", "target": "dave_shop" }]),
+            json!([{ "source": "../x", "target": "carol2_shop" }]),
+            json!([{ "source": "carol_shop" }]),
+            json!({ "source": "carol_shop" }),
+        ] {
+            assert!(parse_database_map(&bad, "carol2").is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tasks_run_in_order_and_a_stale_task_reads_back_interrupted() {
+        let dir = std::env::temp_dir().join(format!("xpanel-tasks-{}", uuid::Uuid::new_v4()));
+        let root = dir.as_path();
+        let task = submit(root, "fetch", "carol2", |id| async move {
+            Ok(json!({ "id": id }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(task.state, "queued");
+        let mut done = get(root, &task.id).await.unwrap();
+        for _ in 0..100 {
+            if done.state == "succeeded" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            done = get(root, &task.id).await.unwrap();
+        }
+        assert_eq!(done.state, "succeeded");
+        assert_eq!(done.result["id"], json!(task.id));
+        let failed = submit(root, "fetch", "carol2", |_| async {
+            Err(xpanel_err(ErrorCode::PreconditionFailed, "refused\nhere"))
+        })
+        .await
+        .unwrap();
+        let mut seen = get(root, &failed.id).await.unwrap();
+        for _ in 0..100 {
+            if seen.state == "failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            seen = get(root, &failed.id).await.unwrap();
+        }
+        assert_eq!(seen.error.as_deref(), Some("refusedhere"));
+        let mut tasks = load(root).unwrap();
+        tasks[0].state = "running".to_owned();
+        tasks[0].owner = "another-process".to_owned();
+        save(root, &mut tasks).unwrap();
+        let stale = get(root, &tasks[0].id).await.unwrap();
+        assert_eq!(stale.state, "interrupted");
+        assert_eq!(
+            std::fs::metadata(root.join("tasks.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        std::fs::create_dir_all(root.join("incoming").join(&task.id)).unwrap();
+        discard(root, &task.id).await.unwrap();
+        assert!(!root.join("incoming").join(&task.id).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

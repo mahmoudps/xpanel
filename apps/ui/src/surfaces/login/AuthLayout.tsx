@@ -72,9 +72,9 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
       <main className="w-full max-w-md mx-auto my-8">
         <Card>
           <div className="mb-6">
-            <h1 className="m-0 text-[26px] leading-[34px] font-bold text-text">{title}</h1>
+            <h1 className="text-[26px] leading-[34px] font-bold text-text">{title}</h1>
             {subtitle && (
-              <p className="mt-1.5 mb-0 text-[14px] leading-[22px] text-muted">{subtitle}</p>
+              <p className="mt-1.5 text-[14px] leading-[22px] text-muted">{subtitle}</p>
             )}
           </div>
           {children}
@@ -82,10 +82,10 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
       </main>
 
       <footer className="w-full max-w-md mx-auto text-center space-y-1 text-[12px] leading-[18px] text-muted">
-        {context.branding.footerText && <p className="m-0">{context.branding.footerText}</p>}
-        {!context.branding.hidePoweredBy && <p className="m-0">{t('auth.poweredBy')}</p>}
+        {context.branding.footerText && <p>{context.branding.footerText}</p>}
+        {!context.branding.hidePoweredBy && <p>{t('auth.poweredBy')}</p>}
         {context.supportEmail && (
-          <p className="m-0">
+          <p>
             <a href={`mailto:${context.supportEmail}`} className="text-accent hover:underline">
               {context.supportEmail}
             </a>

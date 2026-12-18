@@ -19,7 +19,8 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { healthCheckLabel, pick } from './i18n.ts'
 import type {
   AlertDeliveryLogEntry,
@@ -66,14 +67,14 @@ export default function AlertsPage(props: WorkspacePageProps) {
   const [quietStart, setQuietStart] = useState('02:00')
   const [quietEnd, setQuietEnd] = useState('04:00')
 
-  const alertsResource = useApiResource<MonitoringAlertsView>(
+  const alertsResource = useLiveResource<MonitoringAlertsView>(
     (signal) => apiGet<MonitoringAlertsView>('/api/server/monitoring-alerts', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
-  const notificationsResource = useApiResource<NotificationChannelsView>(
+  const notificationsResource = useLiveResource<NotificationChannelsView>(
     (signal) => apiGet<NotificationChannelsView>('/api/server/panel/notifications', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
   const view = alertsResource.data
@@ -430,7 +431,6 @@ export default function AlertsPage(props: WorkspacePageProps) {
         </div>
       ) : view ? (
         <>
-          <StatStrip items={stats} />
 
           <Tabs
             items={[
@@ -505,13 +505,13 @@ export default function AlertsPage(props: WorkspacePageProps) {
                       />
                       <CardBody className="space-y-3">
                         {view.quiet ? (
-                          <p className="m-0 text-[14px] leading-[22px] text-text">
+                          <p className="text-[14px] leading-[22px] text-text">
                             {pick(locale, 'Alert deliveries are held between {start} and {end} UTC.', 'يتم تأجيل إرسال التنبيهات بين {start} و {end} بالتوقيت العالمي.')
                               .replace('{start}', view.quiet.start)
                               .replace('{end}', view.quiet.end)}
                           </p>
                         ) : (
-                          <p className="m-0 text-[14px] leading-[22px] text-muted">
+                          <p className="text-[14px] leading-[22px] text-muted">
                             {pick(locale, 'No quiet window configured; alerts dispatch immediately on evaluation.', 'لا توجد فترة هدوء مضبوطة؛ تُرسل التنبيهات فور التقييم.')}
                           </p>
                         )}
@@ -548,6 +548,7 @@ export default function AlertsPage(props: WorkspacePageProps) {
               },
             ]}
           />
+          <StatStrip items={stats} />
         </>
       ) : null}
 

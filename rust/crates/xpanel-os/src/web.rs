@@ -10,13 +10,14 @@ use xpanel_core::{
 };
 
 use crate::RenderedFile;
+use crate::account_logs;
 use crate::crypto::sha256_hex;
 use crate::time_util::{now_epoch_millis, parse_iso_millis};
 use crate::types::{
-    AccountEdgePolicyExt, AccountRenderExt, Certificate, ConfigTest, DefaultSitePolicy,
-    DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode, ModsecurityRuleEngine,
-    ModsecuritySettings, NginxHttp2Style, ProxyOptions, RatePer, ServerSettings, SiteOptions,
-    WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
+    AccountEdgePolicyExt, AccountRenderExt, Certificate, CertificateSource, ConfigTest,
+    DefaultSitePolicy, DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode,
+    ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, ProxyOptions, RatePer,
+    ServerSettings, SiteOptions, WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
 };
 use crate::validate::{
     MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, Upstream, UpstreamAddressClass,
@@ -24,17 +25,20 @@ use crate::validate::{
     assert_domain_name, assert_id, assert_include_glob, assert_proxy_options, assert_redirect_url,
     assert_regex, assert_safe_abs_path, assert_site_options, assert_system_user,
     assert_web_directives, cidr_contains, classify_ip, format_cidr, include_lines, invalid,
-    is_domain_name, nginx_quote, nginx_regex_quote, normalize_hostname, parse_cidr_strict,
-    parse_ip, parse_upstream,
+    is_domain_name, is_proxy_rule_path, nginx_quote, nginx_regex_quote, normalize_hostname,
+    parse_cidr_strict, parse_ip, parse_upstream,
 };
 
 pub const XP_ACME_DIR: &str = "/var/lib/xpanel/acme";
 pub const XP_NGINX_CACHE_DIR: &str = "/var/cache/xpanel/nginx";
+/// Server-wide nginx logs; each account's site logs are in `crate::account_logs`.
 pub const XP_NGINX_LOG_DIR: &str = "/var/log/xpanel/nginx";
+/// The http-level access log: every server without its own, the management listeners included.
+pub const NGINX_PANEL_ACCESS_LOG: &str = "/var/log/xpanel/nginx/access.log";
+/// The default server's access log: requests for host names no account has bound.
+pub const NGINX_DEFAULT_ACCESS_LOG: &str = "/var/log/xpanel/nginx/default.access.log";
+pub const NGINX_ERROR_LOG: &str = "/var/log/xpanel/nginx/error.log";
 pub const XP_APACHE_LOG_DIR: &str = "/var/log/xpanel/apache";
-pub const XP_FPM_LOG_DIR: &str = "/var/log/xpanel/php-fpm";
-pub const XP_FPM_RUN_DIR: &str = "/run/xpanel-fpm";
-pub const XP_FPM_CONF_DIR: &str = "/etc/xpanel/php-fpm";
 pub const XP_SSL_DIR: &str = "/etc/xpanel/ssl";
 pub const XP_MODSEC_DIR: &str = "/etc/xpanel/modsecurity";
 pub const XP_SUSPENDED_DIR: &str = "/usr/share/xpanel/suspended";
@@ -66,16 +70,6 @@ pub fn cert_paths(cert_id: &str) -> Result<(String, String)> {
         format!("{XP_SSL_DIR}/{id}/fullchain.pem"),
         format!("{XP_SSL_DIR}/{id}/privkey.pem"),
     ))
-}
-
-pub fn nginx_access_log(domain: &str) -> Result<String> {
-    let d = assert_domain_name(domain, "domain")?;
-    Ok(format!("{XP_NGINX_LOG_DIR}/{d}.access.log"))
-}
-
-pub fn nginx_error_log(domain: &str) -> Result<String> {
-    let d = assert_domain_name(domain, "domain")?;
-    Ok(format!("{XP_NGINX_LOG_DIR}/{d}.error.log"))
 }
 
 pub fn nginx_module_includes(os: &XpanelOsProfile) -> Vec<String> {
@@ -353,6 +347,30 @@ pub fn cert_covers(cert: &Certificate, host: &str) -> bool {
     })
 }
 
+/// The certificate mail clients get for the server hostname: the latest-expiring issued or
+/// uploaded certificate that covers it and has not expired at `now_ms`. Self-signed ones are
+/// skipped, since mail clients refuse them.
+pub fn mail_hostname_certificate<'a>(
+    hostname: &str,
+    certs: &'a [Certificate],
+    now_ms: i64,
+) -> Option<&'a Certificate> {
+    if !hostname.contains('.') {
+        return None;
+    }
+    certs
+        .iter()
+        .filter_map(|c| {
+            let expires = parse_iso_millis(&c.not_after)?;
+            (c.source != CertificateSource::SelfSigned
+                && expires > now_ms
+                && cert_covers(c, hostname))
+            .then_some((expires, c))
+        })
+        .max_by_key(|(expires, _)| *expires)
+        .map(|(_, c)| c)
+}
+
 pub fn cert_for_name<'a>(
     host: &str,
     owner: &Domain,
@@ -509,6 +527,79 @@ pub fn render_trusted_proxy_real_ip(policy: &TrustedProxyPolicy) -> Result<Strin
         lines.push(String::new());
         Ok(lines.join("\n"))
     }
+}
+
+// ---- Panel TLS policy -------------------------------------------------------------------------
+
+/// First line of every management nginx file the TLS lifecycle accepts as xPanel's own.
+pub const MANAGEMENT_MANAGED_MARKER: &str = "# Managed by xPanel management TLS lifecycle v1.\n";
+/// The TLS policy every management listener (`:2083`, `:2087`, `:2096`) includes.
+pub const MANAGEMENT_TLS_POLICY_PATH: &str = "/etc/nginx/xpanel-management/tls-policy.conf";
+
+/// cPanel Web Services Configuration: the protocols and OpenSSL cipher list of the panel
+/// listeners.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelTlsPolicy {
+    pub protocols: Vec<String>,
+    pub ciphers: String,
+}
+
+impl Default for PanelTlsPolicy {
+    fn default() -> Self {
+        Self {
+            protocols: vec!["TLSv1.2".to_string(), "TLSv1.3".to_string()],
+            ciphers: "HIGH:!aNULL:!MD5".to_string(),
+        }
+    }
+}
+
+/// Distinct protocols from TLSv1.2 and TLSv1.3 in that order, and a cipher list of OpenSSL
+/// tokens only, so the value never ends the nginx directive.
+pub fn validate_panel_tls_policy(p: &PanelTlsPolicy) -> Result<PanelTlsPolicy> {
+    const KNOWN: [&str; 2] = ["TLSv1.2", "TLSv1.3"];
+    let distinct: BTreeSet<&str> = p.protocols.iter().map(String::as_str).collect();
+    if p.protocols.is_empty()
+        || distinct.len() != p.protocols.len()
+        || distinct.iter().any(|v| !KNOWN.contains(v))
+    {
+        return Err(invalid(
+            "panel TLS protocols",
+            &p.protocols.join(","),
+            "must be distinct values from TLSv1.2 and TLSv1.3",
+        ));
+    }
+    if p.ciphers.is_empty()
+        || p.ciphers.len() > 1024
+        || !p
+            .ciphers
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":+!@=_-".contains(&b))
+    {
+        return Err(invalid(
+            "panel TLS ciphers",
+            &p.ciphers,
+            "must be an OpenSSL cipher list",
+        ));
+    }
+    Ok(PanelTlsPolicy {
+        protocols: KNOWN
+            .iter()
+            .filter(|v| distinct.contains(*v))
+            .map(|v| (*v).to_string())
+            .collect(),
+        ciphers: p.ciphers.clone(),
+    })
+}
+
+/// The management `tls-policy.conf` the TLS lifecycle keeps once xPanel wrote it.
+pub fn render_panel_tls_policy(p: &PanelTlsPolicy) -> Result<String> {
+    let checked = validate_panel_tls_policy(p)?;
+    Ok(format!(
+        "{MANAGEMENT_MANAGED_MARKER}ssl_protocols {};\nssl_ciphers {};\n",
+        checked.protocols.join(" "),
+        checked.ciphers
+    ))
 }
 
 // ---- WAF & ModSecurity --------------------------------------------------------------------------
@@ -881,6 +972,44 @@ pub enum AccountPageKind {
     Suspended,
 }
 
+/// The largest page the Web Template Editor saves.
+pub const ACCOUNT_PAGE_MAX_BYTES: usize = 64 * 1024;
+
+fn account_page_frame(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>body{{font-family:system-ui,sans-serif;margin:0;padding:48px 24px;color:#1c2733}}main{{max-width:640px;margin:0 auto}}</style></head><body><main><h1>{title}</h1>{body}</main></body></html>\n"
+    )
+}
+
+/// The page the server ships; `%contact%` is the owner's public contact address.
+pub fn shipped_account_page(kind: AccountPageKind) -> String {
+    match kind {
+        AccountPageKind::Default => account_page_frame(
+            "Default web site page",
+            "<p>This site has not published any content yet. If you own it, upload your files to public_html.</p><p>Hosting contact: %contact%</p>",
+        ),
+        AccountPageKind::Suspended => account_page_frame(
+            "This account has been suspended",
+            "<p>Contact your hosting provider for more information.</p><p>Hosting contact: %contact%</p>",
+        ),
+    }
+}
+
+/// A plain-text page (an account template's) in the shipped frame: one paragraph per line.
+pub fn text_account_page(title: &str, body: &str) -> String {
+    let escape = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let paragraphs: String = escape(body)
+        .split('\n')
+        .map(|line| format!("<p>{line}</p>"))
+        .collect();
+    account_page_frame(&escape(title), &paragraphs)
+}
+
 pub fn account_page_dir(kind: AccountPageKind, scope: Option<&str>) -> Result<String> {
     let base = match kind {
         AccountPageKind::Default => XP_DEFAULT_SITE_DIR,
@@ -1030,10 +1159,14 @@ pub fn render_site_edge(domain: &Domain, serving: bool) -> Result<SiteEdgeRender
     })
 }
 
+/// Where the account's PHP-FPM unit mounts the probe; systemd creates it root-owned.
+pub fn account_probe_target(home: &str) -> String {
+    format!("{home}/.xpanel-probe")
+}
+
 pub fn account_probe_paths(account: &Account) -> Result<(String, String)> {
     let runtime = format!("{ACCOUNT_PROBE_RUNTIME}/{}", account.uid);
-    let target = format!("{}/.xpanel-probe", account.home);
-    Ok((runtime, target))
+    Ok((runtime, account_probe_target(&account.home)))
 }
 
 pub fn account_probe_nginx_location(account: &Account) -> Result<Vec<String>> {
@@ -1241,9 +1374,20 @@ pub fn render_nginx_main(
     let usage_vec: Vec<String> = USAGE_FORMAT.iter().map(|s| (*s).to_string()).collect();
     http.extend(indent_lines(&usage_vec, 1));
     http.push("    ;".to_string());
-    http.push(format!(
-        "access_log {XP_NGINX_LOG_DIR}/access.log xpanel_metrics;"
+    // Panel links carry credentials in their query (OIDC code and state, sign-in and webhook
+    // tokens), so the http-level log keeps only the path.
+    http.extend(nginx_block(
+        "map $request_uri $xpanel_request_path",
+        &["\"~^(?<xpanel_path>[^?]*)\" $xpanel_path;".to_string()],
     ));
+    http.push("log_format xpanel_panel escape=json".to_string());
+    let panel_vec: Vec<String> = METRICS_FORMAT
+        .iter()
+        .map(|s| s.replace("$request_uri", "$xpanel_request_path"))
+        .collect();
+    http.extend(indent_lines(&panel_vec, 1));
+    http.push("    ;".to_string());
+    http.push(format!("access_log {NGINX_PANEL_ACCESS_LOG} xpanel_panel;"));
     http.push(String::new());
     http.extend(real_ip_text.trim_end().split('\n').map(|s| s.to_string()));
     http.push(String::new());
@@ -1314,7 +1458,7 @@ pub fn render_nginx_main(
         format!("worker_processes {};", n.worker_processes),
         format!("worker_rlimit_nofile {};", n.worker_rlimit_nofile),
         "pid /run/nginx.pid;".to_string(),
-        format!("error_log {XP_NGINX_LOG_DIR}/error.log warn;"),
+        format!("error_log {NGINX_ERROR_LOG} warn;"),
     ];
     for m in modules {
         lines.push(format!("include {m};"));
@@ -1446,16 +1590,55 @@ pub struct ProxyRule {
     pub pinned_address: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ProxyProjectSite {
-    pub id: String,
-    pub name: String,
-    pub domains: Vec<String>,
-    pub rules: Vec<ProxyRule>,
-    pub cache: bool,
-    pub gzip: bool,
-    pub ssl_enabled: bool,
-    pub ssl_certificate_id: Option<String>,
+/// Rules one account keeps across its sites.
+pub const PROXY_RULES_MAX: usize = 64;
+
+/// A path-scoped reverse proxy rule of one site, saved by the server administrator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProxyRuleEntry {
+    pub domain: String,
+    pub path: String,
+    pub target: String,
+    pub options: ProxyOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_address: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProxyRulesRecord {
+    pub version: u8,
+    pub rules: Vec<ProxyRuleEntry>,
+    pub updated_at: String,
+}
+
+impl ProxyRulesRecord {
+    /// `None` for anything but a canonical record: version 1, bounded, one rule per site path.
+    pub fn parse(raw: &serde_json::Value) -> Option<Self> {
+        let rec: Self = serde_json::from_value(raw.clone()).ok()?;
+        let keys: BTreeSet<(&str, &str)> = rec
+            .rules
+            .iter()
+            .map(|r| (r.domain.as_str(), r.path.as_str()))
+            .collect();
+        (rec.version == 1 && rec.rules.len() <= PROXY_RULES_MAX && keys.len() == rec.rules.len())
+            .then_some(rec)
+    }
+
+    /// The rules keyed by the site's domain name, as `NginxSiteOptions::proxy_rules` takes them.
+    pub fn by_domain(&self) -> BTreeMap<String, Vec<ProxyRule>> {
+        let mut out: BTreeMap<String, Vec<ProxyRule>> = BTreeMap::new();
+        for r in &self.rules {
+            out.entry(r.domain.clone()).or_default().push(ProxyRule {
+                path: r.path.clone(),
+                target: r.target.clone(),
+                options: r.options.clone(),
+                pinned_address: r.pinned_address.clone(),
+            });
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1468,7 +1651,13 @@ pub struct NginxSiteOptions {
     pub app_routes: BTreeMap<String, Vec<AppRoute>>,
     pub dedicated_addresses: BTreeSet<String>,
     pub proxy_rules: BTreeMap<String, Vec<ProxyRule>>,
-    pub proxy_projects: Vec<ProxyProjectSite>,
+    pub proxy_projects: Vec<crate::proxy_projects::ProxyProject>,
+    /// Host names a site or an earlier proxy project already serves on this server; a proxy
+    /// project never takes them over.
+    pub claimed_names: BTreeSet<String>,
+    /// Owners of the server's names; a proxy project on a name another owner holds, or under
+    /// one, is never rendered.
+    pub name_owners: crate::proxy_projects::NameOwners,
     pub loopback_port_sockets: BTreeMap<u16, String>,
     pub account_edge: Option<AccountEdgePolicyExt>,
     pub mail_autoconfig: Option<MailAutoconfigOption>,
@@ -1634,11 +1823,7 @@ fn proxy_location(t: &ProxyTarget, cache: bool, at: &str) -> Result<Vec<String>>
 }
 
 fn app_locations(routes: &[AppRoute]) -> Result<(Vec<String>, Option<Vec<String>>)> {
-    static PATH_RE: OnceLock<Regex> = OnceLock::new();
     static SOCK_RE: OnceLock<Regex> = OnceLock::new();
-    let pre = PATH_RE.get_or_init(|| {
-        Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
-    });
     let sre = SOCK_RE.get_or_init(|| {
         Regex::new(r"^/run/xpanel-app-proxy/[a-z][a-z0-9]{0,15}-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.sock$").unwrap()
     });
@@ -1646,7 +1831,7 @@ fn app_locations(routes: &[AppRoute]) -> Result<(Vec<String>, Option<Vec<String>
     let mut root = None;
     let mut paths = Vec::new();
     for r in routes {
-        if !pre.is_match(&r.path) || !seen.insert(r.path.clone()) {
+        if !is_proxy_rule_path(&r.path) || !seen.insert(r.path.clone()) {
             return Err(invalid(
                 "app route path",
                 &r.path,
@@ -2016,12 +2201,9 @@ fn site_body(
     Ok(body)
 }
 
-fn proxy_rule_target(
-    rule: &ProxyRule,
-    settings: &ServerSettings,
-    e: &EdgeExtras,
-    loopback_port_sockets: &BTreeMap<u16, String>,
-) -> Result<ProxyTarget> {
+/// The checks a proxy rule passes on this server: its path, a target without a path or a
+/// forbidden address, and none of `panel_ports` (panel and web backend) or the management ports.
+pub fn check_proxy_rule(rule: &ProxyRule, panel_ports: &[u16]) -> Result<Upstream> {
     static RULE_PATH_RE: OnceLock<Regex> = OnceLock::new();
     let rpre = RULE_PATH_RE.get_or_init(|| {
         Regex::new(r"^/(?:[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62}){0,3})?$").unwrap()
@@ -2033,15 +2215,29 @@ fn proxy_rule_target(
     if !upstream.path.is_empty() || upstream.address_class == UpstreamAddressClass::Forbidden {
         return Err(invalid("proxy rule target", &rule.target, "forbidden"));
     }
-    let backend_p = assert_backend_port(settings)?;
-    if upstream.port == settings.panel_port
-        || upstream.port == backend_p
-        || upstream.port == settings.backend_tls_port
+    if panel_ports.contains(&upstream.port)
         || MANAGEMENT_PUBLIC_PORTS.contains(&upstream.port)
         || MANAGEMENT_BACKEND_PORTS.contains(&upstream.port)
     {
         return Err(invalid("proxy rule target", &rule.target, "panel port"));
     }
+    Ok(upstream)
+}
+
+fn proxy_rule_target(
+    rule: &ProxyRule,
+    settings: &ServerSettings,
+    e: &EdgeExtras,
+    loopback_port_sockets: &BTreeMap<u16, String>,
+) -> Result<ProxyTarget> {
+    let upstream = check_proxy_rule(
+        rule,
+        &[
+            settings.panel_port,
+            assert_backend_port(settings)?,
+            settings.backend_tls_port,
+        ],
+    )?;
     let options = Some(assert_proxy_options(&rule.options)?);
     let tls = upstream.scheme == "https";
     if upstream.address_class == UpstreamAddressClass::Loopback {
@@ -2137,6 +2333,153 @@ fn proxy_rule_target(
         host: None,
         ssl_name: None,
     })
+}
+
+/// Server blocks of one standalone proxy project: the names of it no site or earlier project
+/// already serves, the account's suspended and bandwidth pages like its sites, then the project's
+/// rules, with 404 for a path no rule answers. A host name target must carry the address it was
+/// pinned to when saved, so nginx never resolves it; a rule the server no longer admits is left
+/// out with a comment, as on a site. A project with a name another account or the server owns
+/// is left out whole with a comment, and only the account's own certificates serve it.
+fn render_proxy_project(
+    project: &crate::proxy_projects::ProxyProject,
+    account: &AccountRenderExt,
+    settings: &ServerSettings,
+    e: &EdgeExtras,
+    opts: &NginxSiteOptions,
+    certs: &[Certificate],
+    claimed: &mut BTreeSet<String>,
+) -> Result<Vec<String>> {
+    let acc = &account.account;
+    if let Some(taken) = project
+        .domains
+        .iter()
+        .find(|d| opts.name_owners.taken_from(d, &acc.id))
+    {
+        let taken = assert_domain_name(taken, "proxy project domain")?;
+        return Ok(vec![format!(
+            "# proxy project skipped: {taken} (name_owned_elsewhere)"
+        )]);
+    }
+    let mut names = Vec::new();
+    for raw in &project.domains {
+        let name = assert_domain_name(raw, "proxy project domain")?;
+        if claimed.insert(name.clone()) {
+            names.push(name);
+        }
+    }
+    let Some(primary) = names.first() else {
+        return Ok(Vec::new());
+    };
+    let bind = BindSpec {
+        v4: opts
+            .dedicated_addresses
+            .contains(&acc.ipv4)
+            .then(|| acc.ipv4.clone()),
+        v6: acc
+            .ipv6
+            .clone()
+            .filter(|a| opts.dedicated_addresses.contains(a)),
+        default4: false,
+        default6: false,
+    };
+    let mut body = vec![
+        if project.gzip {
+            "gzip on;"
+        } else {
+            "gzip off;"
+        }
+        .to_string(),
+    ];
+    body.extend(acme_location());
+    if acc.status != AccountStatus::Active {
+        body.extend(suspended_locations(opts.page_scope.as_deref())?);
+    } else if account.bandwidth_limited_month.is_some() {
+        body.extend(bandwidth_limit_locations()?);
+    } else {
+        let mut root = None;
+        for rule in &project.rules {
+            let unpinned = rule.pinned_address.is_none()
+                && parse_upstream(&rule.target, "proxy rule target")
+                    .is_ok_and(|u| u.host_kind == UpstreamHostKind::Name);
+            let site_rule = ProxyRule {
+                path: rule.path.clone(),
+                target: rule.target.clone(),
+                options: rule.options(),
+                pinned_address: rule.pinned_address.clone(),
+            };
+            let target = if unpinned {
+                None
+            } else {
+                proxy_rule_target(&site_rule, settings, e, &opts.loopback_port_sockets).ok()
+            };
+            let Some(target) = target else {
+                let why = if unpinned {
+                    "unpinned_hostname"
+                } else {
+                    "refused"
+                };
+                body.push(format!("# proxy rule skipped: {} ({why})", rule.path));
+                continue;
+            };
+            if rule.path == "/" {
+                root = Some(proxy_location(&target, project.cache, "/")?);
+            } else {
+                body.extend(nginx_block(
+                    &format!("location = {}", rule.path),
+                    &[format!("return 308 {}/$is_args$args;", rule.path)],
+                ));
+                body.extend(proxy_location(&target, project.cache, &rule.path)?);
+            }
+        }
+        body.extend(
+            root.unwrap_or_else(|| nginx_block("location /", &["return 404;".to_string()])),
+        );
+    }
+    let mut head = vec![
+        format!("server_name {};", names.join(" ")),
+        format!(
+            "access_log {} xpanel_metrics;",
+            account_logs::nginx_access_log(&acc.username, primary)?
+        ),
+        format!(
+            "error_log {} warn;",
+            account_logs::nginx_error_log(&acc.username, primary)?
+        ),
+    ];
+    head.extend(render_account_edge_server(
+        opts.account_edge.as_ref(),
+        project.cache,
+    )?);
+    let label: String = project
+        .name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut out = vec![format!("# proxy project {label} ({primary})")];
+    let mut plain = listen_lines(80, e, "", Some(&bind));
+    plain.extend(head.iter().cloned());
+    plain.extend(body.iter().cloned());
+    out.extend(nginx_block("server", &plain));
+    if project.ssl.enabled {
+        let mut own = certs
+            .iter()
+            .filter(|c| c.account_id.as_deref() == Some(acc.id.as_str()));
+        let cert = match &project.ssl.certificate_id {
+            Some(id) => own.find(|c| &c.id == id),
+            None => own.find(|c| names.iter().all(|n| cert_covers(c, n))),
+        };
+        if let Some(cert) = cert {
+            let (cert_f, key_f) = cert_paths(&cert.id)?;
+            let mut tls = listen_lines(443, e, "", Some(&bind));
+            tls.extend(head);
+            tls.push(format!("ssl_certificate {cert_f};"));
+            tls.push(format!("ssl_certificate_key {key_f};"));
+            tls.extend(body);
+            out.extend(nginx_block("server", &tls));
+        }
+    }
+    Ok(out)
 }
 
 struct NamePart<'a> {
@@ -2247,8 +2590,8 @@ pub fn render_nginx_site(
             site_mode(&account.account, &g.main, opts.now_ms) != SiteMode::Suspended,
         )?;
         let acc_edge = render_account_edge_server(opts.account_edge.as_ref(), cache)?;
-        let acc_log = nginx_access_log(name)?;
-        let err_log = nginx_error_log(name)?;
+        let acc_log = account_logs::nginx_access_log(&account.account.username, name)?;
+        let err_log = account_logs::nginx_error_log(&account.account.username, name)?;
 
         let head = |names: &[String]| -> Vec<String> {
             let mut h = vec![
@@ -2333,6 +2676,21 @@ pub fn render_nginx_site(
         parts.push(out.join("\n"));
     }
 
+    let mut claimed = opts.claimed_names.clone();
+    claimed.extend(
+        groups
+            .iter()
+            .flat_map(|g| g.names.iter().chain(g.wildcards.iter()))
+            .map(|n| n.to_ascii_lowercase()),
+    );
+    for project in &opts.proxy_projects {
+        let rendered =
+            render_proxy_project(project, account, settings, &e, opts, &certs, &mut claimed)?;
+        if !rendered.is_empty() {
+            parts.push(rendered.join("\n"));
+        }
+    }
+
     if let Some(auto) = &opts.mail_autoconfig {
         let mut srv_blocks = Vec::new();
         let served: BTreeSet<String> = groups
@@ -2410,15 +2768,26 @@ pub fn nginx_site_file(
     account: &AccountRenderExt,
     domains: &[Domain],
     settings: &ServerSettings,
-    os: &XpanelOsProfile,
     certs: &[Certificate],
     opts: &NginxSiteOptions,
 ) -> Result<RenderedFile> {
     let content = render_nginx_site(account, domains, settings, certs, opts)?;
+    Ok(RenderedFile {
+        path: crate::account_config::nginx_site(&account.account.username),
+        content,
+        mode: 0o644,
+    })
+}
+
+/// The one server-scope file that loads every account's server blocks.
+pub fn nginx_accounts_include_file(os: &XpanelOsProfile) -> Result<RenderedFile> {
     let dir = assert_safe_abs_path(&os.paths.nginx_vhost_dir, "nginx vhost dir")?;
     Ok(RenderedFile {
-        path: format!("{dir}/xpanel-{}.conf", account.account.username),
-        content,
+        path: format!("{dir}/xpanel-accounts.conf"),
+        content: format!(
+            "# Managed by xPanel: the server blocks of every account\ninclude {};\n",
+            crate::account_config::NGINX_INCLUDE
+        ),
         mode: 0o644,
     })
 }
@@ -2487,7 +2856,7 @@ pub fn render_default_site(
     body.push(format!("server_name _{host_suffix};"));
     body.extend(tls);
     body.push(format!(
-        "access_log {XP_NGINX_LOG_DIR}/default.access.log xpanel_metrics;"
+        "access_log {NGINX_DEFAULT_ACCESS_LOG} xpanel_metrics;"
     ));
     body.push("if ($xpanel_waf_deny_ip) { return 403; }".to_string());
     body.extend(acme_location());
@@ -2647,4 +3016,33 @@ pub fn assert_nginx_edge_header_sanitization(nginx_site: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+
+    #[test]
+    fn a_site_compression_choice_renders_its_gzip_directives() {
+        let lines = |mode, types: &[&str]| {
+            site_compression_lines(Some(&SiteCompression {
+                mode,
+                types: types.iter().map(|t| (*t).to_owned()).collect(),
+            }))
+        };
+        assert!(site_compression_lines(None).is_empty());
+        assert_eq!(lines(CompressionMode::Disabled, &[]), ["gzip off;"]);
+        assert_eq!(
+            lines(CompressionMode::All, &[]),
+            ["gzip on;", "gzip_types *;"]
+        );
+        // text/html is always compressed by Nginx and may not be listed again.
+        assert_eq!(
+            lines(
+                CompressionMode::Types,
+                &["text/html", "text/css", "application/json"]
+            ),
+            ["gzip on;", "gzip_types text/css application/json;"]
+        );
+    }
 }

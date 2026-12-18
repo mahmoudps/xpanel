@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -12,12 +12,12 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { fetchDatabaseInsights } from './api.ts'
 import { useDbI18n } from './i18n.ts'
 import type {
   DatabaseInsightsDatabaseRow,
-  DatabaseInsightsResponse,
   DatabaseInsightsTableRow,
   DatabaseInsightsUserRow,
   WorkspacePageProps,
@@ -29,38 +29,21 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const [activeTab, setActiveTab] = useState<'tables' | 'databases' | 'users'>('tables')
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [insights, setInsights] = useState<DatabaseInsightsResponse | null>(null)
-  const [selectedDbName, setSelectedDbName] = useState('')
+  const [pickedDbName, setSelectedDbName] = useState('')
 
-  const loadInsights = useCallback(async (isInitial = false) => {
-    if (isInitial) setLoading(true)
-    else setRefreshing(true)
-    setError(null)
-    try {
-      const data = await fetchDatabaseInsights()
-      setInsights(data)
-      const presentDbs = data.databases.filter(d => d.server === 'present')
-      setSelectedDbName((prev) => {
-        if (prev && presentDbs.some(d => d.name === prev)) return prev
-        return presentDbs[0]?.name ?? ''
-      })
-    } catch (err) {
-      setError({
-        message: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
-        unknownOutcome: err instanceof ApiError ? err.unknownOutcome : false,
-      })
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadInsights(true)
-  }, [loadInsights])
+  const { data: insights, loading, error: loadError, reload: loadInsights } = useLiveResource(
+    () => fetchDatabaseInsights(),
+  )
+  const error = useMemo(
+    () =>
+      loadError
+        ? {
+            message: loadError instanceof ApiError ? loadError.message : t('states.errorDefaultBody'),
+            unknownOutcome: loadError instanceof ApiError ? loadError.unknownOutcome : false,
+          }
+        : null,
+    [loadError, t],
+  )
 
   const capabilityState: CapabilityState = useMemo(() => {
     if (!insights) return error ? 'unavailable' : (page.disposition ?? 'verified')
@@ -73,6 +56,10 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     () => (insights?.databases ?? []).filter(d => d.server === 'present'),
     [insights],
   )
+
+  const selectedDbName = presentDatabases.some(d => d.name === pickedDbName)
+    ? pickedDbName
+    : (presentDatabases[0]?.name ?? '')
 
   const selectedDatabase = useMemo(
     () => presentDatabases.find(d => d.name === selectedDbName) ?? null,
@@ -399,8 +386,8 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         primaryAction={{
           label: td('insights.runAnalysis'),
           icon: <RefreshCw className="size-4" />,
-          disabled: refreshing,
-          onClick: () => { void loadInsights(false) },
+          disabled: loading,
+          onClick: () => { void loadInsights() },
         }}
       />
 
@@ -408,7 +395,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadInsights(true) }}
+          onRetry={() => { void loadInsights() }}
         />
       )}
 
@@ -428,12 +415,13 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
 
           {(insights?.state === 'partial' || omittedTotal > 0) && (
             <ErrorState
-              unknownOutcome
+              tone="warn"
+              title={t('states.partialDataTitle')}
               message={[
                 insights?.state === 'partial' ? td('insights.partialWarning') : '',
                 omittedTotal > 0 ? td('insights.omittedWarning', { count: formatNumber(omittedTotal, locale) }) : '',
               ].filter(Boolean).join(' ')}
-              onRetry={() => { void loadInsights(false) }}
+              onRetry={() => { void loadInsights() }}
             />
           )}
 

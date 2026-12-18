@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Download, Play, RefreshCw, Save, ShieldAlert, Trash2 } from 'lucide-react'
+import { useCallback, useMemo, useState } from 'react'
+import { Download, Play, RefreshCw, RotateCcw, Save, ShieldAlert, Trash2 } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -10,6 +10,7 @@ import {
   DataTable,
   Dialog,
   Field,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -19,6 +20,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -45,6 +47,14 @@ interface AntivirusScanView {
   readonly infected: readonly ScanFinding[]
 }
 
+interface QuarantineEntry {
+  readonly id: string
+  readonly account: string
+  readonly path: string
+  readonly signature: string
+  readonly quarantinedAt: string
+}
+
 interface AntivirusRead {
   readonly observedAt: string
   readonly engine: {
@@ -57,6 +67,7 @@ interface AntivirusRead {
   readonly jobsAvailable: boolean
   readonly accounts: readonly { readonly username: string; readonly status: string }[]
   readonly scans: readonly AntivirusScanView[]
+  readonly quarantine: readonly QuarantineEntry[]
 }
 
 interface AntivirusScope {
@@ -75,58 +86,56 @@ interface AntivirusScopeResponse {
 }
 
 export function AntivirusPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, text, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'scans' | 'scope'>('scans')
-  const [loading, setLoading] = useState(true)
+  const [tab, setTab] = useState<'scans' | 'quarantine' | 'scope'>('scans')
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [av, setAv] = useState<AntivirusRead | null>(null)
-  const [scopeResp, setScopeResp] = useState<AntivirusScopeResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+    const [avRes, scRes] = await Promise.allSettled([
+      apiGet<AntivirusRead>('/api/server/security-tools/antivirus', { signal }),
+      apiGet<AntivirusScopeResponse>('/api/server/sec/antivirus-scope', { signal }),
+    ])
+    if (scRes.status === 'rejected' && avRes.status === 'rejected') throw scRes.reason
+    return {
+      av: avRes.status === 'fulfilled' ? avRes.value : null,
+      scope: scRes.status === 'fulfilled' ? scRes.value : null,
+    }
+  })
+  const av = data?.av ?? null
+  const scopeResp = data?.scope ?? null
   const [scanOpen, setScanOpen] = useState(false)
-  const [scanAccount, setScanAccount] = useState('')
+  const [chosenScanAccount, setScanAccount] = useState('')
+  const scanAccount = chosenScanAccount || (av?.accounts[0]?.username ?? '')
   const [selectedScan, setSelectedScan] = useState<AntivirusScanView | null>(null)
 
   // Global scope toggles
-  const [scopeHome, setScopeHome] = useState(true)
-  const [scopeMail, setScopeMail] = useState(true)
-  const [scopeFtp, setScopeFtp] = useState(true)
-  const [scopeWeb, setScopeWeb] = useState(true)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [avRes, scRes] = await Promise.allSettled([
-      apiGet<AntivirusRead>('/api/server/security-tools/antivirus'),
-      apiGet<AntivirusScopeResponse>('/api/server/sec/antivirus-scope'),
-    ])
-    if (avRes.status === 'fulfilled') {
-      setAv(avRes.value)
-      if (!scanAccount && avRes.value.accounts.length > 0) {
-        setScanAccount(avRes.value.accounts[0]!.username)
-      }
-    } else {
-      setAv(null)
-    }
-    if (scRes.status === 'fulfilled') {
-      setScopeResp(scRes.value)
-      if (scRes.value.policy) {
-        setScopeHome(scRes.value.policy.global.home)
-        setScopeMail(scRes.value.policy.global.mail)
-        setScopeFtp(scRes.value.policy.global.publicFtp)
-        setScopeWeb(scRes.value.policy.global.publicWeb)
-      }
-    } else if (avRes.status === 'rejected') {
-      setError(scRes.reason)
-    }
-    setLoading(false)
-  }, [scanAccount])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  const savedScope = useMemo(
+    () =>
+      scopeResp
+        ? {
+            home: scopeResp.policy?.global.home ?? true,
+            mail: scopeResp.policy?.global.mail ?? true,
+            publicFtp: scopeResp.policy?.global.publicFtp ?? true,
+            publicWeb: scopeResp.policy?.global.publicWeb ?? true,
+            revision: scopeResp.revision,
+          }
+        : null,
+    [scopeResp],
+  )
+  const scopeForm = useLiveForm(savedScope, {
+    home: true,
+    mail: true,
+    publicFtp: true,
+    publicWeb: true,
+    revision: '',
+  })
+  const { home: scopeHome, mail: scopeMail, publicFtp: scopeFtp, publicWeb: scopeWeb } = scopeForm.values
+  const setScopeHome = (value: boolean) => scopeForm.set('home', value)
+  const setScopeMail = (value: boolean) => scopeForm.set('mail', value)
+  const setScopeFtp = (value: boolean) => scopeForm.set('publicFtp', value)
+  const setScopeWeb = (value: boolean) => scopeForm.set('publicWeb', value)
 
   const handleStartScan = async () => {
     if (!scanAccount) return
@@ -196,12 +205,39 @@ export function AntivirusPage(props: WorkspacePageProps) {
     }
   }
 
+  const handleQuarantined = useCallback(async (action: 'restore' | 'delete', entry: QuarantineEntry) => {
+    setSaving(true)
+    try {
+      await apiPost(`/api/server/security-tools/antivirus/${action}`, { id: entry.id })
+      pushToast({
+        tone: 'ok',
+        title:
+          action === 'restore'
+            ? text('File restored to its original path', 'أُعيد الملف إلى مساره الأصلي')
+            : text('Quarantined file deleted', 'حُذف الملف المحجور'),
+        description: entry.path,
+      })
+      await loadData()
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title:
+          action === 'restore'
+            ? text('Restore failed', 'تعذّرت الاستعادة')
+            : text('Delete failed', 'تعذّر الحذف'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }, [loadData, locale, pushToast, text])
+
   const handleSaveScope = async () => {
     if (!scopeResp?.policy) return
     setSaving(true)
     try {
-      const res = await apiPut<AntivirusScopeResponse>('/api/server/sec/antivirus-scope', {
-        expectedRevision: scopeResp.revision,
+      await apiPut<AntivirusScopeResponse>('/api/server/sec/antivirus-scope', {
+        expectedRevision: scopeForm.values.revision,
         policy: {
           global: {
             home: scopeHome,
@@ -212,11 +248,12 @@ export function AntivirusPage(props: WorkspacePageProps) {
           users: scopeResp.policy.users,
         },
       })
-      setScopeResp(res)
+      scopeForm.markSaved()
       pushToast({
         tone: 'ok',
         title: text('Antivirus scan scope saved', 'تم حفظ نطاق فحص مكافح الفيروسات'),
       })
+      await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -307,6 +344,80 @@ export function AntivirusPage(props: WorkspacePageProps) {
     [text, formatTs, formatNum],
   )
 
+  const quarantineColumns = useMemo<DataTableColumn<QuarantineEntry>[]>(
+    () => [
+      {
+        id: 'path',
+        header: text('File', 'الملف'),
+        sortValue: (row) => row.path,
+        mobileRole: 'primary',
+        cell: (row) => (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="font-mono text-[13px] font-semibold text-text break-all">
+              <Bdi>{row.path}</Bdi>
+            </span>
+            <span className="font-mono text-[12px] text-bad">
+              <Bdi>{row.signature}</Bdi>
+            </span>
+          </div>
+        ),
+      },
+      {
+        id: 'account',
+        header: text('Account', 'الحساب'),
+        sortValue: (row) => row.account,
+        mobileRole: 'secondary',
+        cell: (row) => (
+          <span className="font-mono text-text-2">
+            <Bdi>{row.account}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'quarantinedAt',
+        header: text('Quarantined', 'تاريخ الحجر'),
+        sortValue: (row) => row.quarantinedAt,
+        mobileRole: 'metric',
+        cell: (row) => (
+          <span className="text-[13px] text-text-2" data-ds-ts="true">
+            <Bdi>{formatTs(row.quarantinedAt)}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: text('Actions', 'الإجراءات'),
+        align: 'end',
+        mobileRole: 'actions',
+        cell: (row) => (
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<RotateCcw className="size-3.5" aria-hidden="true" />}
+              disabled={saving}
+              aria-label={text('Restore {path}', 'استعادة {path}', { path: row.path })}
+              onClick={() => void handleQuarantined('restore', row)}
+            >
+              {text('Restore', 'استعادة')}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
+              disabled={saving}
+              aria-label={text('Delete {path}', 'حذف {path}', { path: row.path })}
+              onClick={() => void handleQuarantined('delete', row)}
+            >
+              {text('Delete', 'حذف')}
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [text, formatTs, saving, handleQuarantined],
+  )
+
   return (
     <SecurityPageShell
       {...props}
@@ -351,7 +462,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'scans' | 'scope')}
+        onValueChange={(next) => setTab(next as 'scans' | 'quarantine' | 'scope')}
         items={[
           {
             value: 'scans',
@@ -379,8 +490,12 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     {
                       id: 'engine',
                       label: text('ClamAV engine', 'محرك ClamAV'),
-                      value: av.engine.version ?? av.engine.state,
-                      technical: true,
+                      value: av.engine.version ?? (av.engine.state === 'read'
+                        ? t('common.unknown')
+                        : av.engine.state === 'not_installed'
+                          ? t('security.engineState.notInstalled')
+                          : t('security.engineState.unavailable')),
+                      technical: av.engine.version !== null,
                     },
                     {
                       id: 'sigVer',
@@ -413,6 +528,29 @@ export function AntivirusPage(props: WorkspacePageProps) {
             ),
           },
           {
+            value: 'quarantine',
+            label: text('Quarantine ({count})', 'الحجر ({count})', {
+              count: formatNum(av?.quarantine.length ?? 0),
+            }),
+            content: (
+              <DataTable
+                rows={av?.quarantine ?? []}
+                columns={quarantineColumns}
+                getRowId={(row) => row.id}
+                getRowLabel={(row) => row.path}
+                searchPlaceholder={text('Search by file or account...', 'ابحث بالملف أو الحساب...')}
+                searchMatcher={(row, q) =>
+                  row.path.toLowerCase().includes(q) || row.account.toLowerCase().includes(q)
+                }
+                emptyTitle={text('No files in quarantine', 'لا توجد ملفات محجورة')}
+                emptyDescription={text(
+                  'Files you quarantine from scan findings appear here until you restore or delete them.',
+                  'تظهر هنا الملفات التي تحجرها من نتائج الفحص حتى تستعيدها أو تحذفها.',
+                )}
+              />
+            ),
+          },
+          {
             value: 'scope',
             label: text('Scan scope policy', 'نطاق الفحص'),
             content: (
@@ -426,6 +564,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
+                    <LiveFormNotice form={scopeForm} />
                     <Switch
                       checked={scopeHome}
                       onCheckedChange={setScopeHome}

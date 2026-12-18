@@ -109,7 +109,7 @@ server {
         proxy_read_timeout 300s;
     }
     # These paths carry a credential, so no access log may keep them.
-    location ~ ^/(?:share|login/temporary)/ {
+    location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {
         auth_request off;
         access_log off;
         proxy_pass http://127.0.0.1:12083;
@@ -285,7 +285,7 @@ server {
         proxy_read_timeout 300s;
     }
     # These paths carry a credential, so no access log may keep them.
-    location ~ ^/(?:share|login/temporary)/ {
+    location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {
         auth_request off;
         access_log off;
         proxy_pass http://127.0.0.1:12087;
@@ -461,7 +461,7 @@ server {
         proxy_read_timeout 300s;
     }
     # These paths carry a credential, so no access log may keep them.
-    location ~ ^/(?:share|login/temporary)/ {
+    location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {
         auth_request off;
         access_log off;
         proxy_pass http://127.0.0.1:12096;

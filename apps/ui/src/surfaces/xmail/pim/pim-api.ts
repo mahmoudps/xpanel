@@ -763,6 +763,32 @@ export async function fetchContacts(): Promise<{
   }
 }
 
+export async function shareContact(
+  contactId: string,
+  payload: {
+    readonly principal: string
+    readonly permission: 'read' | 'read-write'
+    readonly expectedRevision: string
+  },
+): Promise<PimContact> {
+  const res = await apiPost<{ readonly contact: PimContact }>(
+    `/api/webmail/contacts/${encodeURIComponent(contactId)}/share`,
+    payload,
+  )
+  return res.contact
+}
+
+export async function revokeContactShare(
+  contactId: string,
+  payload: { readonly principal: string; readonly expectedRevision: string },
+): Promise<PimContact> {
+  const res = await apiDelete<{ readonly contact: PimContact }>(
+    `/api/webmail/contacts/${encodeURIComponent(contactId)}/share`,
+    payload,
+  )
+  return res.contact
+}
+
 export async function fetchContactGroups(): Promise<PimContactGroupsSnapshot> {
   return apiGet<PimContactGroupsSnapshot>('/api/webmail/contact-groups')
 }

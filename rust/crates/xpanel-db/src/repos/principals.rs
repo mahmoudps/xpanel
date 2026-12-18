@@ -347,6 +347,37 @@ pub fn find_principal_by_account_id(db: &Db, account_id: &str) -> Result<Option<
     })
 }
 
+/// Every account sign-in of the control database at `db_path`, principal id to account id;
+/// empty before the database or its schema exists (no sign-in can exist yet).
+pub fn user_principal_accounts(
+    db_path: &std::path::Path,
+) -> Result<std::collections::BTreeMap<Id, Id>> {
+    if !db_path.exists() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    Db::open_path(db_path)?.with_conn(|conn| {
+        let schema: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'principals'",
+                [],
+                |row| row.get(0),
+            )
+            .map_db()?;
+        if schema == 0 {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT id, account_id FROM principals WHERE account_id IS NOT NULL")
+            .map_db()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_db()?;
+        rows.collect::<std::result::Result<_, _>>().map_db()
+    })
+}
+
 pub fn revoke_account_sessions_and_tokens(
     db: &Db,
     account_id: &str,

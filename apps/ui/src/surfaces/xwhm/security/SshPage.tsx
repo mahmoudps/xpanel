@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { KeyRound, Plus, Power, RefreshCw, Save, Trash2 } from 'lucide-react'
 import {
   Bdi,
@@ -9,6 +9,7 @@ import {
   CardHeader,
   ConfirmDialog,
   DataTable,
+  LiveFormNotice,
   Drawer,
   Field,
   Input,
@@ -20,6 +21,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -88,68 +90,72 @@ export function SshPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'policy' | 'keys' | 'failures'>('policy')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [sshData, setSshData] = useState<SshWorkspaceData | null>(null)
-  const [secSsh, setSecSsh] = useState<SecuritySshResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async () => {
+      const [sshRes, secRes] = await Promise.allSettled([
+        apiGet<SshWorkspaceData>('/api/server/ssh'),
+        apiGet<SecuritySshResponse>('/api/security/ssh?window=24h'),
+      ])
+      if (sshRes.status === 'rejected') throw sshRes.reason
+      return { ssh: sshRes.value, sec: secRes.status === 'fulfilled' ? secRes.value : null }
+    },
+    { topics: ['state', 'job', 'host:ssh', 'host:services'] },
+  )
+  const sshData = data?.ssh ?? null
+  const secSsh = data?.sec ?? null
+  const loginAlarm = sshData?.settings.loginAlarm ?? false
 
   // Policy fields
-  const [port, setPort] = useState('22')
-  const [passwordAuth, setPasswordAuth] = useState(false)
-  const [pubkeyAuth, setPubkeyAuth] = useState(true)
-  const [rootLogin, setRootLogin] = useState<SshRootLogin>('prohibit-password')
-  const [loginAlarm, setLoginAlarm] = useState(false)
+  const savedPolicy = useMemo(
+    () =>
+      sshData
+        ? {
+            port: String(sshData.settings.port),
+            passwordAuth: sshData.settings.passwordAuth,
+            pubkeyAuth: sshData.settings.pubkeyAuth,
+            rootLogin: sshData.settings.rootLogin,
+            revision: sshData.settings.revision,
+          }
+        : null,
+    [sshData],
+  )
+  const policyForm = useLiveForm(savedPolicy, {
+    port: '22',
+    passwordAuth: false,
+    pubkeyAuth: true,
+    rootLogin: 'prohibit-password' as SshRootLogin,
+    revision: '',
+  })
+  const { port, passwordAuth, pubkeyAuth, rootLogin } = policyForm.values
+  const setPort = (value: string) => policyForm.set('port', value)
+  const setPasswordAuth = (value: boolean) => policyForm.set('passwordAuth', value)
+  const setPubkeyAuth = (value: boolean) => policyForm.set('pubkeyAuth', value)
+  const setRootLogin = (value: SshRootLogin) => policyForm.set('rootLogin', value)
 
   // Add key drawer
   const [addKeyOpen, setAddKeyOpen] = useState(false)
   const [publicKeyText, setPublicKeyText] = useState('')
   const [removeKeyTarget, setRemoveKeyTarget] = useState<SshKeyItem | null>(null)
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [sshRes, secRes] = await Promise.allSettled([
-      apiGet<SshWorkspaceData>('/api/server/ssh'),
-      apiGet<SecuritySshResponse>('/api/security/ssh?window=24h'),
-    ])
-    if (sshRes.status === 'fulfilled') {
-      setSshData(sshRes.value)
-      setPort(String(sshRes.value.settings.port))
-      setPasswordAuth(sshRes.value.settings.passwordAuth)
-      setPubkeyAuth(sshRes.value.settings.pubkeyAuth)
-      setRootLogin(sshRes.value.settings.rootLogin)
-      setLoginAlarm(sshRes.value.settings.loginAlarm)
-    } else {
-      setError(sshRes.reason)
-    }
-    if (secRes.status === 'fulfilled') {
-      setSecSsh(secRes.value)
-    } else {
-      setSecSsh(null)
-    }
-    setLoading(false)
-  }, [])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
-
   const handleSavePolicy = async () => {
     if (!sshData) return
     setSaving(true)
     try {
-      await apiPut('/api/server/ssh', {
+      const res = await apiPut<{ application: { changed: boolean } }>('/api/server/ssh', {
         port: Number(port),
         passwordAuth,
         pubkeyAuth,
         rootLogin,
-        expectedRevision: sshData.settings.revision,
+        expectedRevision: policyForm.values.revision,
       })
+      policyForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('SSH policy verified & applied', 'تم التحقق من سياسة SSH وتطبيقها'),
+        title: res.application.changed
+          ? text('SSH policy verified & applied', 'تم التحقق من سياسة SSH وتطبيقها')
+          : text('No changes to apply', 'لا توجد تغييرات لتطبيقها'),
       })
       await loadData()
     } catch (err) {
@@ -167,7 +173,7 @@ export function SshPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       await apiPut('/api/server/ssh/login-alarm', { enabled: next })
-      setLoginAlarm(next)
+      await loadData()
       pushToast({
         tone: 'ok',
         title: next
@@ -188,11 +194,19 @@ export function SshPage(props: WorkspacePageProps) {
   const handleServiceAction = async (action: 'start' | 'stop') => {
     setSaving(true)
     try {
-      await apiPost('/api/server/ssh/service', { action })
-      pushToast({
-        tone: 'ok',
-        title: action === 'start' ? text('SSH daemon started', 'تم تشغيل خدمة SSH') : text('SSH daemon stopped', 'تم إيقاف خدمة SSH'),
-      })
+      const res = await apiPost<{ verified: boolean }>('/api/server/ssh/service', { action })
+      pushToast(
+        res.verified
+          ? {
+              tone: 'ok',
+              title: action === 'start' ? text('SSH daemon started', 'تم تشغيل خدمة SSH') : text('SSH daemon stopped', 'تم إيقاف خدمة SSH'),
+            }
+          : {
+              tone: 'warn',
+              title: text('SSH daemon state not confirmed', 'لم يتم التأكد من حالة خدمة SSH'),
+              description: text('The command ran, but the port did not answer as expected. Check the status below.', 'نُفّذ الأمر، لكن المنفذ لم يستجب كما هو متوقع. راجع الحالة أدناه.'),
+            },
+      )
       await loadData()
     } catch (err) {
       pushToast({
@@ -457,6 +471,7 @@ export function SshPage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody>
+                    <LiveFormNotice form={policyForm} className="mb-4" />
                     <div className="ds-form max-w-xl">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Field label={text('SSH port', 'منفذ SSH')}>

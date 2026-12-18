@@ -17,6 +17,7 @@ import {
   type WizardStep,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -51,8 +52,9 @@ interface InventoryResponse {
       readonly databases: readonly { readonly name: string; readonly bytes: number; readonly current: string }[]
     }
     readonly dns: {
-      readonly state: string
-      readonly zones: readonly { readonly name: string; readonly bytes: number; readonly current: string }[]
+      readonly state: 'available' | 'unavailable' | 'not-in-archive'
+      readonly reason: string
+      readonly zones: readonly { readonly name: string; readonly bytes: number }[]
     }
   }
 }
@@ -74,12 +76,32 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [accounts, setAccounts] = useState<readonly AccountRef[]>([])
-  const [selectedUser, setSelectedUser] = useState('')
-  const [archives, setArchives] = useState<readonly ArchiveRef[]>([])
-  const [selectedArchive, setSelectedArchive] = useState('')
+  const { data, loading, error: loadError, reload: loadAccounts } = useLiveResource((signal) =>
+    apiGet<{ accounts: readonly AccountRef[] }>('/api/backups/files', { signal }),
+  )
+  const accounts = useMemo(() => data?.accounts ?? [], [data])
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const [userChoice, setUserChoice] = useState('')
+  const selectedUser = userChoice || accounts[0]?.username || ''
+
+  const archivesResource = useLiveResource(
+    async (signal) => {
+      if (!selectedUser) return null
+      const res = await apiGet<{ archives: readonly ArchiveRef[] }>(
+        `/api/backups/files/${encodeURIComponent(selectedUser)}`,
+        { signal },
+      )
+      return { user: selectedUser, archives: res.archives }
+    },
+    { deps: [selectedUser] },
+  )
+  // A new account's first read is still running while the previous account's list is held.
+  const archives = useMemo(
+    () => (archivesResource.data?.user === selectedUser ? archivesResource.data.archives : []),
+    [archivesResource.data, selectedUser],
+  )
+  const [archiveChoice, setSelectedArchive] = useState('')
+  const selectedArchive = archiveChoice || archives[0]?.file || ''
   const [inventory, setInventory] = useState<InventoryResponse | null>(null)
   const [selectedMailboxes, setSelectedMailboxes] = useState<readonly string[]>([])
   const [selectedDbs, setSelectedDbs] = useState<readonly string[]>([])
@@ -88,42 +110,20 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const [submitting, setSubmitting] = useState(false)
   const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
 
-  const loadAccounts = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<{ accounts: readonly AccountRef[] }>('/api/backups/files')
-      setAccounts(res.accounts)
-      if (res.accounts[0] && !selectedUser) {
-        setSelectedUser(res.accounts[0].username)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, selectedUser])
-
-  useEffect(() => {
-    void loadAccounts()
-  }, [loadAccounts])
-
-  useEffect(() => {
-    if (!selectedUser) return
-    setArchives([])
+  const setSelectedUser = (username: string) => {
+    setUserChoice(username)
     setSelectedArchive('')
     setInventory(null)
     setPreview(null)
-    void apiGet<{ archives: readonly ArchiveRef[] }>(`/api/backups/files/${encodeURIComponent(selectedUser)}`)
-      .then((res) => {
-        setArchives(res.archives)
-        if (res.archives[0]) setSelectedArchive(res.archives[0].file)
-      })
-      .catch((err) => {
-        const info = extractErrorInfo(err, locale)
-        pushToast({ title: selectedUser, description: info.message, tone: 'warn' })
-      })
-  }, [selectedUser, locale, pushToast])
+  }
+
+  const archivesError = archivesResource.error
+  useEffect(() => {
+    if (!archivesError || !selectedUser) return
+    const info = extractErrorInfo(archivesError, locale)
+    pushToast({ title: selectedUser, description: info.message, tone: 'warn' })
+    // Toast once per failed read, not on every render.
+  }, [archivesError])
 
   const loadInventory = async () => {
     if (!selectedUser || !selectedArchive) return
@@ -136,7 +136,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       setInventory(inv)
       setSelectedMailboxes(inv.components.mail.mailboxes.map(m => m.address))
       setSelectedDbs(inv.components.databases.databases.map(d => d.name))
-      setSelectedZones(inv.components.dns.zones.map(z => z.name))
+      setSelectedZones(inv.components.dns.state === 'available' ? inv.components.dns.zones.map(z => z.name) : [])
       setPreview(null)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -264,7 +264,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       ) : (
         <div className="space-y-4">
           <div className="space-y-2">
-            <h3 className="m-0 text-[15px] font-semibold text-text">
+            <h3 className="text-[15px] font-semibold text-text">
               {bi(locale, 'Mailboxes', 'صناديق البريد')} ({formatCount(inventory.components.mail.mailboxes.length, locale)})
             </h3>
             {inventory.components.mail.mailboxes.map(box => (
@@ -283,7 +283,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           </div>
 
           <div className="space-y-2 border-t border-line pt-4">
-            <h3 className="m-0 text-[15px] font-semibold text-text">
+            <h3 className="text-[15px] font-semibold text-text">
               {bi(locale, 'Databases', 'قواعد البيانات')} ({formatCount(inventory.components.databases.databases.length, locale)})
             </h3>
             {inventory.components.databases.databases.map(db => (
@@ -300,18 +300,28 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           </div>
 
           <div className="space-y-2 border-t border-line pt-4">
-            <h3 className="m-0 text-[15px] font-semibold text-text">
+            <h3 className="text-[15px] font-semibold text-text">
               {bi(locale, 'DNS zones', 'مناطق DNS')} ({formatCount(inventory.components.dns.zones.length, locale)})
             </h3>
+            {inventory.components.dns.state === 'unavailable' && (
+              <p className="text-[13px] text-muted">
+                {bi(
+                  locale,
+                  'Zones in an archive are a reference copy; zones come back with the account’s saved settings.',
+                  'المناطق في الأرشيف نسخة مرجعية فقط؛ تُستعاد المناطق مع إعدادات الحساب المحفوظة.',
+                )}
+              </p>
+            )}
             {inventory.components.dns.zones.map(zone => (
               <Switch
                 key={zone.name}
                 checked={selectedZones.includes(zone.name)}
+                disabled={inventory.components.dns.state !== 'available'}
                 onCheckedChange={(checked) =>
                   setSelectedZones(prev => (checked ? [...prev, zone.name] : prev.filter(n => n !== zone.name)))
                 }
                 label={zone.name}
-                description={`${formatBytes(zone.bytes, locale)} (${zone.current})`}
+                description={formatBytes(zone.bytes, locale)}
               />
             ))}
           </div>
@@ -325,16 +335,16 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       validate: () => Boolean(inventory && (selectedMailboxes.length > 0 || selectedDbs.length > 0 || selectedZones.length > 0)),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
-          <p className="m-0">
+          <p>
             {bi(locale, 'Target account:', 'الحساب المستهدف:')}{' '}
             <strong className="font-mono text-text"><Bdi>{selectedUser}</Bdi></strong>
           </p>
-          <p className="m-0">
+          <p>
             {bi(locale, 'Archive:', 'الأرشيف:')}{' '}
             <strong className="font-mono text-text"><Bdi>{selectedArchive}</Bdi></strong>
           </p>
           {preview && (
-            <p className="m-0">
+            <p>
               {bi(locale, 'Mail preview:', 'معاينة البريد:')}{' '}
               <span className="tabular-nums">
                 {formatCount(preview.counts.batch, locale)} / {formatCount(preview.counts.messages, locale)}

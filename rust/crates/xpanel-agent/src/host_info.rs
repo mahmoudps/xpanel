@@ -2,33 +2,28 @@
 //! `/host/monitoring/bandwidth`, `/host/account-usage`, and `/host/dkim-*`.
 
 use crate::HostMetricsCollector;
+use crate::bandwidth::BandwidthMeterService;
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::ports::{
     AccountRecord, AgentDbPort, HostMetricsObservation, PlanRecord, is_account_home,
-    is_valid_domain_name, is_valid_username, now_iso_millis_utc, now_iso_utc,
+    is_valid_username, now_iso_millis_utc, now_iso_utc,
 };
-use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
+use crate::state_store::FileDesiredStateStore;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use xpanel_core::{AccountStatus, ErrorCode, Limit, OsFamily, Result};
 use xpanel_os::SupportedOs;
 
-pub const BANDWIDTH_LEDGER_PATH: &str = "/var/lib/xpanel/bandwidth.json";
-pub const BANDWIDTH_SITE_READ_BYTES: usize = 1024 * 1024;
-pub const BANDWIDTH_TICK_READ_BYTES: usize = 8 * 1024 * 1024;
-pub const BANDWIDTH_NEAR_PERCENT: f64 = 80.0;
 pub const OPENDKIM_SOCKET_PATH: &str = "/var/spool/postfix/opendkim/opendkim.sock";
-const OPENDKIM_SIGNING_PATH: &str = "/etc/opendkim/signing.json";
-const OPENDKIM_KEYS_DIR: &str = "/etc/opendkim/keys";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1243,24 +1238,23 @@ pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<Host
     Ok(rows)
 }
 
+/// The PHP-FPM units the rows read: the distro's (`php8.3-fpm`, Remi's `php83-php-fpm`) and the
+/// per-account pools. Naming them keeps `list-unit-files` from walking every unit on the host,
+/// which took about a second on a host with many account units.
+const FPM_UNIT_PATTERNS: [&str; 2] = ["php*-fpm.service", "xpanel-php-fpm-*.service"];
+
 async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceStatus> {
-    let units_args = [
-        "/usr/bin/systemctl".to_string(),
-        "list-units".to_string(),
-        "--type=service".to_string(),
-        "--all".to_string(),
-        "--plain".to_string(),
-        "--no-legend".to_string(),
-        "--no-pager".to_string(),
-    ];
-    let files_args = [
-        "/usr/bin/systemctl".to_string(),
-        "list-unit-files".to_string(),
-        "--type=service".to_string(),
-        "--plain".to_string(),
-        "--no-legend".to_string(),
-        "--no-pager".to_string(),
-    ];
+    let listing = |verb: &str, all: bool| -> Vec<String> {
+        ["/usr/bin/systemctl", verb, "--type=service"]
+            .into_iter()
+            .chain(all.then_some("--all"))
+            .chain(["--plain", "--no-legend", "--no-pager", "--"])
+            .chain(FPM_UNIT_PATTERNS)
+            .map(str::to_owned)
+            .collect()
+    };
+    let units_args = listing("list-units", true);
+    let files_args = listing("list-unit-files", false);
     let (units_res, files_res) = tokio::join!(
         executor.run_command(&units_args),
         executor.run_command(&files_args),
@@ -1656,201 +1650,6 @@ pub async fn read_quota_usage(executor: &LinuxHostExecutor, home: &str) -> Quota
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BandwidthTotals {
-    pub count: u64,
-    pub received_bytes: u64,
-    pub sent_bytes: u64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BandwidthMonthEntry {
-    pub web: BandwidthTotals,
-    pub mail: BandwidthTotals,
-    pub ftp: BandwidthTotals,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BandwidthLedger {
-    pub since: String,
-    pub updated_at: Option<String>,
-    #[serde(default)]
-    pub pending_bytes: u64,
-    #[serde(default)]
-    pub unavailable_sites: u64,
-    #[serde(default)]
-    pub skipped_lines: u64,
-    #[serde(default)]
-    pub cursors: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    pub months: BTreeMap<String, BTreeMap<String, BandwidthMonthEntry>>,
-}
-
-pub struct BandwidthMeterService {
-    store: Arc<FileDesiredStateStore>,
-    ledger_path: PathBuf,
-    lock: Mutex<()>,
-}
-
-impl BandwidthMeterService {
-    pub fn new(store: Arc<FileDesiredStateStore>) -> Self {
-        Self {
-            store,
-            ledger_path: PathBuf::from(BANDWIDTH_LEDGER_PATH),
-            lock: Mutex::new(()),
-        }
-    }
-
-    pub async fn report(&self) -> Result<serde_json::Value> {
-        let _guard = self.lock.lock().await;
-        let now = time::OffsetDateTime::now_utc();
-        let month = format!("{:04}-{:02}", now.year(), now.month() as u8);
-        let today = format!(
-            "{:04}-{:02}-{:02}",
-            now.year(),
-            now.month() as u8,
-            now.day()
-        );
-        let snapshot = self.store.read_snapshot()?;
-        let plans_by_id: BTreeMap<&str, &crate::ports::PlanRecord> =
-            snapshot.plans.iter().map(|p| (p.id.as_str(), p)).collect();
-        let ledger: Option<BandwidthLedger> = read_json_if_exists(&self.ledger_path).ok().flatten();
-
-        let mut accounts_out = Vec::with_capacity(snapshot.accounts.len());
-        for acc in &snapshot.accounts {
-            let plan = plans_by_id.get(acc.account.plan_id.as_str()).copied();
-            let limit_mb = plan.map(|p| acc.effective_resources(p).bandwidth_mb_month);
-            let limit_bytes = match limit_mb {
-                Some(Limit::Bounded(mb)) => Some(mb.saturating_mul(1024 * 1024)),
-                _ => None,
-            };
-            let entry = ledger
-                .as_ref()
-                .and_then(|l| l.months.get(&month))
-                .and_then(|m| m.get(&acc.account.id));
-            let (web, mail, ftp, total_bytes) = if let (Some(l), Some(e)) = (&ledger, entry) {
-                if l.updated_at.is_some() {
-                    let sum = e.web.received_bytes
-                        + e.web.sent_bytes
-                        + e.mail.received_bytes
-                        + e.mail.sent_bytes
-                        + e.ftp.received_bytes
-                        + e.ftp.sent_bytes;
-                    (
-                        Some(e.web.clone()),
-                        Some(e.mail.clone()),
-                        Some(e.ftp.clone()),
-                        Some(sum),
-                    )
-                } else {
-                    (None, None, None, None)
-                }
-            } else if ledger
-                .as_ref()
-                .and_then(|l| l.updated_at.as_ref())
-                .is_some()
-            {
-                (
-                    Some(BandwidthTotals::default()),
-                    Some(BandwidthTotals::default()),
-                    Some(BandwidthTotals::default()),
-                    Some(0),
-                )
-            } else {
-                (None, None, None, None)
-            };
-            let used_percent = match (total_bytes, limit_bytes) {
-                (Some(t), Some(lim)) if lim > 0 => {
-                    Some(((t as f64 / lim as f64) * 1000.0).round() / 10.0)
-                }
-                _ => None,
-            };
-            let limit_state = match (total_bytes, limit_bytes, used_percent) {
-                (None, _, _) => "unmeasured",
-                (Some(_), None, _) => "unlimited",
-                (Some(_), Some(_), Some(pct)) if pct >= 100.0 => "over",
-                (Some(_), Some(_), Some(pct)) if pct >= BANDWIDTH_NEAR_PERCENT => "near",
-                _ => "within",
-            };
-            let relief = acc
-                .extra
-                .bandwidth_relief_date
-                .as_deref()
-                .filter(|d| *d >= today.as_str())
-                .map(str::to_string);
-            accounts_out.push(serde_json::json!({
-                "username": acc.account.username,
-                "domain": acc.account.primary_domain,
-                "status": acc.account.status,
-                "month": {
-                    "web": web,
-                    "mail": mail,
-                    "ftp": ftp,
-                },
-                "totalBytes": total_bytes,
-                "limitBytes": limit_bytes,
-                "usedPercent": used_percent,
-                "limitState": limit_state,
-                "enforced": plan.is_some_and(|p| p.enforce_bandwidth),
-                "limited": acc.extra.bandwidth_limited_month.is_some(),
-                "customLimit": acc.extra.limits.as_ref().and_then(|l| l.resources.as_ref()).and_then(|r| r.bandwidth_mb_month).is_some(),
-                "reliefThrough": relief,
-            }));
-        }
-
-        let state = match &ledger {
-            Some(l) if l.updated_at.is_some() => {
-                if l.pending_bytes > 0 || l.unavailable_sites > 0 || l.skipped_lines > 0 {
-                    "partial"
-                } else {
-                    "read"
-                }
-            }
-            _ => "unavailable",
-        };
-        let since = ledger.as_ref().map(|l| l.since.clone());
-        let updated_at = ledger.as_ref().and_then(|l| l.updated_at.clone());
-        Ok(serde_json::json!({
-            "state": state,
-            "month": month,
-            "since": since,
-            "updatedAt": updated_at,
-            "sources": {
-                "web": { "state": state, "since": since },
-                "mail": { "state": state, "since": since },
-                "ftp": { "state": state, "since": since },
-            },
-            "pendingBytes": ledger.as_ref().map(|l| l.pending_bytes).unwrap_or(0),
-            "unavailableSites": ledger.as_ref().map(|l| l.unavailable_sites).unwrap_or(0),
-            "skippedLines": ledger.as_ref().map(|l| l.skipped_lines).unwrap_or(0),
-            "accounts": accounts_out,
-        }))
-    }
-
-    pub async fn collect_once(&self) -> Result<()> {
-        let _guard = self.lock.lock().await;
-        let now_str = now_iso_utc();
-        let mut ledger: BandwidthLedger =
-            read_json_if_exists(&self.ledger_path)?.unwrap_or_else(|| BandwidthLedger {
-                since: now_str.clone(),
-                updated_at: None,
-                ..Default::default()
-            });
-        ledger.updated_at = Some(now_str);
-        if ledger_writable(&self.ledger_path) {
-            atomic_write_json(&self.ledger_path, &ledger, 0o600)?;
-        }
-        Ok(())
-    }
-}
-
-fn ledger_writable(path: &Path) -> bool {
-    path.parent().is_some_and(|p| p.exists())
-}
-
 pub async fn read_account_usage(
     executor: &LinuxHostExecutor,
     username: &str,
@@ -2028,38 +1827,16 @@ pub fn probe_dkim_outcome() -> serde_json::Value {
     serde_json::json!({ "status": status })
 }
 
-pub async fn read_opendkim_public_material(
-    executor: &LinuxHostExecutor,
-    raw_domain: &str,
-) -> Result<Option<serde_json::Value>> {
-    let domain = is_valid_domain_name(raw_domain)?;
-    let Some(signing_raw) = executor.read_file(OPENDKIM_SIGNING_PATH).await? else {
-        return Ok(None);
-    };
-    let parsed: serde_json::Value = serde_json::from_str(&signing_raw).unwrap_or_default();
-    let Some(mat) = parsed.get("domains").and_then(|d| d.get(&domain)) else {
-        return Ok(None);
-    };
-    let Some(selector) = mat.get("selector").and_then(|v| v.as_str()) else {
-        return Ok(None);
-    };
-    let Some(pub_pem) = mat.get("publicKeyPem").and_then(|v| v.as_str()) else {
-        return Ok(None);
-    };
-    if pub_pem.contains("PRIVATE KEY") {
-        return Ok(None);
-    }
-    let key_path = format!("{OPENDKIM_KEYS_DIR}/{domain}/{selector}.private");
-    if executor.read_file(&key_path).await?.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::json!({
-        "selector": selector,
-        "publicKeyPem": pub_pem,
-    })))
+/// One address bound to a host interface, as `ip -j addr` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceAddress {
+    pub address: String,
+    pub prefix_length: u8,
+    pub interface_name: String,
 }
 
-pub async fn read_host_addresses(executor: &LinuxHostExecutor) -> Vec<String> {
+pub async fn read_interface_addresses(executor: &LinuxHostExecutor) -> Vec<InterfaceAddress> {
     let primary = executor
         .run_command(&[
             "/usr/sbin/ip".to_string(),
@@ -2081,17 +1858,56 @@ pub async fn read_host_addresses(executor: &LinuxHostExecutor) -> Vec<String> {
             Err(_) => return Vec::new(),
         },
     };
+    parse_interface_addresses(&res.stdout)
+}
+
+/// The IPv4 address the host sends from by default: the source of the route to a TEST-NET address.
+/// `ip route get` only looks the route up; nothing is sent.
+pub async fn read_default_ipv4(executor: &LinuxHostExecutor) -> Option<String> {
+    let res = executor
+        .run_command(&[
+            "/usr/sbin/ip".to_string(),
+            "-j".to_string(),
+            "route".to_string(),
+            "get".to_string(),
+            "192.0.2.1".to_string(),
+        ])
+        .await
+        .ok()
+        .filter(|r| r.ok)?;
+    parse_default_ipv4(&res.stdout)
+}
+
+pub fn parse_default_ipv4(stdout: &str) -> Option<String> {
+    let routes = serde_json::from_str::<Vec<serde_json::Value>>(stdout).ok()?;
+    routes
+        .iter()
+        .find_map(|r| r.get("prefsrc").and_then(|v| v.as_str()))
+        .filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+        .map(str::to_owned)
+}
+
+pub fn parse_interface_addresses(stdout: &str) -> Vec<InterfaceAddress> {
     let mut addresses = Vec::new();
-    if let Ok(parsed) = serde_json::from_str::<Vec<serde_json::Value>>(&res.stdout) {
-        for iface in parsed {
-            if let Some(infos) = iface.get("addr_info").and_then(|v| v.as_array()) {
-                for info in infos {
-                    if let Some(local) = info.get("local").and_then(|v| v.as_str())
-                        && !local.is_empty()
-                    {
-                        addresses.push(local.to_string());
-                    }
-                }
+    let Ok(parsed) = serde_json::from_str::<Vec<serde_json::Value>>(stdout) else {
+        return addresses;
+    };
+    for iface in parsed {
+        let name = iface.get("ifname").and_then(|v| v.as_str()).unwrap_or("");
+        for info in iface
+            .get("addr_info")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let local = info.get("local").and_then(|v| v.as_str()).unwrap_or("");
+            let prefix = info.get("prefixlen").and_then(|v| v.as_u64());
+            if let (false, Some(prefix)) = (local.is_empty(), prefix) {
+                addresses.push(InterfaceAddress {
+                    address: local.to_string(),
+                    prefix_length: prefix.min(128) as u8,
+                    interface_name: name.to_string(),
+                });
             }
         }
     }
@@ -2764,91 +2580,6 @@ pub async fn read_server_limits(
     }))
 }
 
-pub async fn evaluate_server_health(
-    executor: &LinuxHostExecutor,
-    store: &FileDesiredStateStore,
-    reconciler: &crate::reconciler::HostReconciler,
-) -> Result<serde_json::Value> {
-    let info = build_host_info(executor, store).await?;
-    let services = read_host_services(executor).await.unwrap_or_default();
-    let drift = reconciler.check_drift().await.ok();
-    let mut checks = Vec::new();
-    let mut failing = 0usize;
-    let mut warnings = 0usize;
-
-    let load1 = info
-        .get("load")
-        .and_then(|l| l.get("load1"))
-        .and_then(|v| v.as_f64());
-    let cores = info.get("cores").and_then(|v| v.as_f64()).unwrap_or(1.0);
-    if let Some(l1) = load1 {
-        let high = l1 > cores * 2.0;
-        if high {
-            warnings += 1;
-        }
-        checks.push(serde_json::json!({
-            "id": "cpu_load",
-            "status": if high { "warning" } else { "ok" },
-            "load1": l1,
-            "cores": cores,
-        }));
-    }
-    if let Some(cfg_checks) = info.get("configChecks").and_then(|v| v.as_object()) {
-        for (name, val) in cfg_checks {
-            let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            if !ok {
-                failing += 1;
-            }
-            checks.push(serde_json::json!({
-                "id": format!("config_{name}"),
-                "status": if ok { "ok" } else { "failed" },
-                "detail": val,
-            }));
-        }
-    }
-    let failed_svcs: Vec<&HostServiceStatus> =
-        services.iter().filter(|s| s.state == "failed").collect();
-    failing += failed_svcs.len();
-    checks.push(serde_json::json!({
-        "id": "services",
-        "status": if failed_svcs.is_empty() { "ok" } else { "failed" },
-        "total": services.len(),
-        "failed": failed_svcs.iter().map(|s| &s.id).collect::<Vec<_>>(),
-    }));
-    if let Some(ref d) = drift {
-        let drift_count = d.items.len();
-        if drift_count > 0 {
-            warnings += 1;
-        }
-        checks.push(serde_json::json!({
-            "id": "host_drift",
-            "status": if drift_count == 0 { "ok" } else { "warning" },
-            "driftedItems": drift_count,
-        }));
-    }
-
-    let overall = if failing > 0 {
-        "critical"
-    } else if warnings > 0 {
-        "warning"
-    } else {
-        "healthy"
-    };
-
-    Ok(serde_json::json!({
-        "observedAt": now_iso_millis_utc(),
-        "host": "read",
-        "status": overall,
-        "counts": {
-            "checks": checks.len(),
-            "failing": failing,
-            "warnings": warnings,
-        },
-        "checks": checks,
-        "info": info,
-    }))
-}
-
 pub async fn read_monitoring_metrics(
     metrics: &HostMetricsService,
     executor: &LinuxHostExecutor,
@@ -2894,4 +2625,61 @@ pub async fn read_account_live_resources(
         "slice": slice,
         "limits": limits,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_ipv4_is_the_route_source_address() {
+        let natted = r#"[{"dst":"192.0.2.1","gateway":"172.30.194.1","dev":"eth0","prefsrc":"172.30.194.2","flags":[],"uid":0,"cache":[]}]"#;
+        assert_eq!(parse_default_ipv4(natted).as_deref(), Some("172.30.194.2"));
+        assert_eq!(parse_default_ipv4("[]"), None);
+        assert_eq!(parse_default_ipv4("not json"), None);
+    }
+
+    #[test]
+    fn fpm_unit_patterns_name_every_unit_the_rows_read() {
+        // systemd glob with one `*`, as the patterns use
+        let matches = |p: &str, n: &str| {
+            let (a, b) = p.split_once('*').unwrap();
+            n.len() >= a.len() + b.len() && n.starts_with(a) && n.ends_with(b)
+        };
+        for ver in SUPPORTED_PHP_VERSIONS {
+            let compact = ver.replace('.', "");
+            for unit in [
+                format!("php{ver}-fpm.service"),
+                format!("php{compact}-php-fpm.service"),
+                format!("xpanel-php-fpm-alice-{ver}.service"),
+            ] {
+                assert!(
+                    FPM_UNIT_PATTERNS.iter().any(|p| matches(p, &unit)),
+                    "{unit}"
+                );
+            }
+        }
+        assert!(
+            !FPM_UNIT_PATTERNS
+                .iter()
+                .any(|p| matches(p, "nginx.service"))
+        );
+    }
+
+    #[test]
+    fn interface_addresses_carry_their_prefix_and_interface() {
+        let out = r#"[{"ifname":"lo","addr_info":[{"local":"127.0.0.1","prefixlen":8}]},
+            {"ifname":"eth0","addr_info":[{"local":"192.0.2.10","prefixlen":24},{"local":"2001:db8::10","prefixlen":64},{"prefixlen":64}]}]"#;
+        let parsed = parse_interface_addresses(out);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(
+            parsed[1],
+            InterfaceAddress {
+                address: "192.0.2.10".into(),
+                prefix_length: 24,
+                interface_name: "eth0".into(),
+            }
+        );
+        assert!(parse_interface_addresses("not json").is_empty());
+    }
 }

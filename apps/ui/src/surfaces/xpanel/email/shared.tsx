@@ -1,5 +1,5 @@
 import { Copy, Check } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -19,14 +19,13 @@ export interface EmailTx {
   readonly tx: (en: string, ar: string) => string
 }
 
+/** Stable per locale: pages list `tx` in effect and callback dependencies. */
 export function useEmailTx(): EmailTx {
   const { locale } = useI18n()
-  const isAr = locale === 'ar'
-  return {
-    locale,
-    isAr,
-    tx: (en: string, ar: string) => toAsciiDigits(isAr ? ar : en),
-  }
+  return useMemo(() => {
+    const isAr = locale === 'ar'
+    return { locale, isAr, tx: (en: string, ar: string) => toAsciiDigits(isAr ? ar : en) }
+  }, [locale])
 }
 
 export interface EmailPageShellProps extends WorkspacePageProps {

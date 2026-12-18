@@ -1,0 +1,428 @@
+//! The nginx edge WAF: the saved server-wide lists and limits, the per-domain ModSecurity
+//! switches and the deployed custom rules become the edge settings the compiler renders.
+//!
+//! ModSecurity is rendered only when the policy asks for it, the nginx ModSecurity module is
+//! installed and a ModSecurity engine configuration exists; otherwise its state is `host_gated`
+//! with the missing piece named, and no ModSecurity directive reaches nginx. `nginx -t` checks
+//! every generation before it goes live.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, Limit, OsFamily, Result, XpanelError};
+use xpanel_os::types::{
+    EdgeExtras, ModsecurityRuleEngine, ModsecuritySettings, RatePer, WafGlobalPolicy, WafRateLimit,
+    WafSitePolicy,
+};
+use xpanel_os::web::{modsec_rule_ids, modsec_rule_problem};
+use xpanel_state::types::{SecFloodPolicy, SecRecord, SecWafPolicy, SecWafSites};
+
+use crate::state_store::read_json_if_exists;
+
+/// The custom rule store `/host/security-tools/waf-rules` keeps.
+pub const RULES_STATE: &str = "server/security-tools/waf-rules.json";
+const VENDORS_STATE: &str = "server/security-tools/waf-vendors.json";
+const MAX_RULES: usize = 500;
+
+/// Where each OS family installs the nginx connector, the engine configuration and the CRS.
+pub struct ModsecPaths {
+    pub nginx_module: &'static str,
+    pub engine_conf: &'static [&'static str],
+    pub crs_dirs: &'static [&'static str],
+}
+
+pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
+    match family {
+        OsFamily::Debian => ModsecPaths {
+            nginx_module: "/usr/lib/nginx/modules/ngx_http_modsecurity_module.so",
+            engine_conf: &[
+                "/etc/modsecurity/modsecurity.conf",
+                "/etc/nginx/modsec/modsecurity.conf",
+            ],
+            crs_dirs: &["/usr/share/modsecurity-crs"],
+        },
+        OsFamily::Rhel => ModsecPaths {
+            nginx_module: "/usr/lib64/nginx/modules/ngx_http_modsecurity_module.so",
+            engine_conf: &[
+                "/etc/httpd/conf.d/mod_security.conf",
+                "/etc/nginx/modsecurity.conf",
+            ],
+            crs_dirs: &[
+                "/usr/share/mod_modsecurity_crs",
+                "/usr/share/modsecurity-crs",
+            ],
+        },
+    }
+}
+
+/// What the host offers ModSecurity; tests answer with fixed paths.
+pub trait Probe {
+    fn file(&self, path: &str) -> bool;
+    fn dir(&self, path: &str) -> bool;
+    /// `*.conf` names in a directory, sorted.
+    fn rule_files(&self, dir: &str) -> Vec<String>;
+}
+
+pub struct HostProbe;
+
+impl Probe for HostProbe {
+    fn file(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+    }
+    fn dir(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+    }
+    fn rule_files(&self, dir: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .filter(|n| is_rule_file(n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+fn is_rule_file(name: &str) -> bool {
+    name.len() <= 133
+        && name.ends_with(".conf")
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The edge settings of one generation.
+pub struct EdgeWaf {
+    pub extras: EdgeExtras,
+    /// Per-domain site policy, keyed by domain name.
+    pub sites: BTreeMap<String, WafSitePolicy>,
+    /// `verified` when ModSecurity is rendered, `off` when the policy turns it off, otherwise
+    /// `host_gated` with the reason.
+    pub modsecurity: Value,
+}
+
+fn read_state<T: serde::de::DeserializeOwned>(root: &Path, rel: &str) -> Result<Option<T>> {
+    read_json_if_exists::<T>(&root.join(rel)).map_err(|_| {
+        XpanelError::new(
+            ErrorCode::PreconditionFailed,
+            format!("saved security configuration {rel} is unreadable; review it before applying"),
+        )
+    })
+}
+
+/// The ModSecurity state on this host for the saved policy, and the settings to render.
+pub fn modsecurity_for(
+    enabled: bool,
+    family: OsFamily,
+    probe: &dyn Probe,
+    rules: &Value,
+    crs_disabled: &[String],
+) -> (Option<ModsecuritySettings>, Value) {
+    if !enabled {
+        return (None, json!({ "state": "off", "reason": null }));
+    }
+    let paths = modsec_paths(family);
+    if !probe.file(paths.nginx_module) {
+        return (
+            None,
+            json!({ "state": "host_gated", "reason": "nginx-modsecurity-module-missing",
+                    "message": format!("the nginx ModSecurity module {} is not installed", paths.nginx_module) }),
+        );
+    }
+    let Some(engine_conf) = paths.engine_conf.iter().find(|p| probe.file(p)) else {
+        return (
+            None,
+            json!({ "state": "host_gated", "reason": "modsecurity-engine-config-missing",
+                    "message": "no ModSecurity engine configuration (modsecurity.conf) is installed" }),
+        );
+    };
+    let crs_dir = paths.crs_dirs.iter().find(|d| probe.dir(d)).copied();
+    let crs_files = crs_dir.filter(|_| !crs_disabled.is_empty()).map(|d| {
+        probe
+            .rule_files(&format!("{d}/rules"))
+            .into_iter()
+            .filter(|n| !crs_disabled.contains(n))
+            .collect()
+    });
+    let rule_engine = match rules["deployedEngine"].as_str() {
+        Some("On") => Some(ModsecurityRuleEngine::On),
+        Some("DetectionOnly") => Some(ModsecurityRuleEngine::DetectionOnly),
+        _ => None,
+    };
+    let custom: Vec<String> = rules["deployed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["enabled"] == json!(true))
+        .filter_map(|r| r["text"].as_str().map(str::to_owned))
+        .collect();
+    (
+        Some(ModsecuritySettings {
+            engine_conf: (*engine_conf).to_owned(),
+            crs_dir: crs_dir.map(str::to_owned),
+            rule_engine,
+            crs_files,
+            vendor_files: None,
+            custom_rules: (!custom.is_empty()).then_some(custom),
+        }),
+        json!({ "state": "verified", "reason": null }),
+    )
+}
+
+/// Reads the saved WAF, flood, site switch and custom rule state for `domains` (name, account).
+pub fn read_edge_waf(
+    root: &Path,
+    family: OsFamily,
+    probe: &dyn Probe,
+    domains: &[(String, String)],
+) -> Result<EdgeWaf> {
+    let waf = read_state::<SecRecord<SecWafPolicy>>(root, "server/sec-waf.json")?
+        .map(|r| r.policy)
+        .unwrap_or_default();
+    let flood = read_state::<SecRecord<SecFloodPolicy>>(root, "server/sec-flood.json")?
+        .map(|r| r.policy)
+        .unwrap_or_default();
+    let switches = read_state::<SecRecord<SecWafSites>>(root, "server/sec-waf-sites.json")?
+        .map(|r| r.policy.sites)
+        .unwrap_or_default();
+    let rules = read_state::<Value>(root, RULES_STATE)?.unwrap_or(Value::Null);
+    let crs_disabled: Vec<String> = read_state::<Value>(root, VENDORS_STATE)?
+        .and_then(|v| {
+            serde_json::from_value(v.get("crsDisabledFiles").cloned().unwrap_or_default()).ok()
+        })
+        .unwrap_or_default();
+    let (modsec, modsecurity) =
+        modsecurity_for(waf.modsecurity, family, probe, &rules, &crs_disabled);
+    let mut sites = BTreeMap::new();
+    for (name, account_id) in domains {
+        // A switch saved for a domain that later moved to another account is not inherited.
+        let own = switches.get(name).filter(|s| &s.account_id == account_id);
+        sites.insert(
+            name.clone(),
+            WafSitePolicy {
+                rate_limit: waf.requests_per_second.map(|requests| WafRateLimit {
+                    requests,
+                    per: RatePer::Second,
+                    burst: waf.burst.unwrap_or(0),
+                    nodelay: Some(true),
+                }),
+                conn_limit: flood
+                    .enabled
+                    .then_some(flood.web_connections_per_address)
+                    .flatten(),
+                modsecurity: own.map(|s| s.modsecurity),
+                ..Default::default()
+            },
+        );
+    }
+    Ok(EdgeWaf {
+        extras: EdgeExtras {
+            waf: Some(WafGlobalPolicy {
+                deny_ips: waf.deny_ips,
+                deny_paths: waf.deny_paths,
+                deny_user_agents: waf.deny_user_agents,
+                trusted_ips: Vec::new(),
+                deny_status: Some(waf.denied_response),
+            }),
+            modsecurity: modsec,
+            client_max_body_mb: Some(
+                waf.max_body_mb
+                    .map_or(Limit::Unlimited, |mb| Limit::Bounded(mb.into())),
+            ),
+            ..Default::default()
+        },
+        sites,
+        modsecurity,
+    })
+}
+
+fn invalid(message: &str) -> XpanelError {
+    let mut e = XpanelError::new(ErrorCode::Validation, message);
+    e.detail.insert("stateChanged".to_owned(), json!(false));
+    e
+}
+
+fn rule_list(value: &Value, what: &str) -> Result<Vec<Value>> {
+    let list = value
+        .as_array()
+        .filter(|l| l.len() <= MAX_RULES)
+        .ok_or_else(|| invalid(&format!("{what} are a list of at most 500 rules")))?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for rule in list {
+        let obj = rule
+            .as_object()
+            .filter(|o| {
+                o.len() == 4
+                    && ["id", "text", "note", "enabled"]
+                        .iter()
+                        .all(|k| o.contains_key(*k))
+            })
+            .ok_or_else(|| {
+                invalid("a rule needs an id from 1 to 99999, text, a note and enabled")
+            })?;
+        let id = obj["id"]
+            .as_u64()
+            .filter(|i| (1..=99_999).contains(i))
+            .ok_or_else(|| {
+                invalid("a rule needs an id from 1 to 99999, text, a note and enabled")
+            })?;
+        let text = obj["text"]
+            .as_str()
+            .filter(|t| (1..=8192).contains(&t.chars().count()))
+            .ok_or_else(|| invalid("a rule is at most 8192 characters"))?;
+        if let Some(problem) = modsec_rule_problem(text) {
+            let mut e = invalid("this rule cannot be loaded");
+            e.detail.insert("reason".to_owned(), json!(problem));
+            e.detail.insert("ruleId".to_owned(), json!(id));
+            return Err(e);
+        }
+        if modsec_rule_ids(text) != [id as u32] {
+            return Err(invalid("the rule text must carry exactly its own id"));
+        }
+        let note = obj["note"]
+            .as_str()
+            .filter(|n| n.chars().count() <= 256 && !n.chars().any(char::is_control))
+            .ok_or_else(|| invalid("the note is at most 256 characters on one line"))?;
+        let enabled = obj["enabled"]
+            .as_bool()
+            .ok_or_else(|| invalid("enabled must be true or false"))?;
+        if !ids.insert(id) {
+            return Err(invalid("rule ids must be distinct"));
+        }
+        out.push(json!({ "id": id, "text": text, "note": note, "enabled": enabled }));
+    }
+    Ok(out)
+}
+
+fn engine(value: &Value) -> Result<&'static str> {
+    match value.as_str() {
+        Some("inherit") => Ok("inherit"),
+        Some("On") => Ok("On"),
+        Some("DetectionOnly") => Ok("DetectionOnly"),
+        _ => Err(invalid(
+            "the rule engine must be inherit, On or DetectionOnly",
+        )),
+    }
+}
+
+/// Exactly engine, deployedEngine, staged and deployed, each rule checked as nginx would load it.
+pub fn parse_rules(value: &Value) -> Result<Value> {
+    let obj = value
+        .as_object()
+        .filter(|o| {
+            o.len() == 4
+                && ["engine", "deployedEngine", "staged", "deployed"]
+                    .iter()
+                    .all(|k| o.contains_key(*k))
+        })
+        .ok_or_else(|| {
+            invalid("WAF rules need exactly engine, deployedEngine, staged and deployed")
+        })?;
+    Ok(json!({
+        "engine": engine(&obj["engine"])?,
+        "deployedEngine": engine(&obj["deployedEngine"])?,
+        "staged": rule_list(&obj["staged"], "staged rules")?,
+        "deployed": rule_list(&obj["deployed"], "deployed rules")?,
+    }))
+}
+
+pub fn default_rules() -> Value {
+    json!({ "engine": "inherit", "deployedEngine": "inherit", "staged": [], "deployed": [] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake {
+        files: Vec<&'static str>,
+        dirs: Vec<&'static str>,
+    }
+
+    impl Probe for Fake {
+        fn file(&self, path: &str) -> bool {
+            self.files.contains(&path)
+        }
+        fn dir(&self, path: &str) -> bool {
+            self.dirs.contains(&path)
+        }
+        fn rule_files(&self, _dir: &str) -> Vec<String> {
+            vec!["REQUEST-901.conf".to_owned(), "REQUEST-942.conf".to_owned()]
+        }
+    }
+
+    fn rule(id: u32) -> Value {
+        json!({ "id": id, "text": format!("SecRule ARGS \"@contains evil\" \"id:{id},phase:2,deny\""), "note": "", "enabled": true })
+    }
+
+    #[test]
+    fn modsecurity_needs_the_module_and_an_engine_configuration() {
+        let rules = json!({ "engine": "On", "deployedEngine": "DetectionOnly", "staged": [], "deployed": [rule(10001)] });
+        let none = Fake {
+            files: vec![],
+            dirs: vec![],
+        };
+        let (settings, state) = modsecurity_for(true, OsFamily::Debian, &none, &rules, &[]);
+        assert!(settings.is_none());
+        assert_eq!(state["state"], json!("host_gated"));
+        assert_eq!(state["reason"], json!("nginx-modsecurity-module-missing"));
+
+        let module_only = Fake {
+            files: vec!["/usr/lib/nginx/modules/ngx_http_modsecurity_module.so"],
+            dirs: vec![],
+        };
+        let (_, state) = modsecurity_for(true, OsFamily::Debian, &module_only, &rules, &[]);
+        assert_eq!(state["reason"], json!("modsecurity-engine-config-missing"));
+
+        let host = Fake {
+            files: vec![
+                "/usr/lib/nginx/modules/ngx_http_modsecurity_module.so",
+                "/etc/modsecurity/modsecurity.conf",
+            ],
+            dirs: vec!["/usr/share/modsecurity-crs"],
+        };
+        let (settings, state) = modsecurity_for(
+            true,
+            OsFamily::Debian,
+            &host,
+            &rules,
+            &["REQUEST-942.conf".to_owned()],
+        );
+        assert_eq!(state["state"], json!("verified"));
+        let s = settings.unwrap();
+        assert_eq!(s.engine_conf, "/etc/modsecurity/modsecurity.conf");
+        assert_eq!(s.rule_engine, Some(ModsecurityRuleEngine::DetectionOnly));
+        assert_eq!(s.crs_files, Some(vec!["REQUEST-901.conf".to_owned()]));
+        assert_eq!(s.custom_rules.as_ref().map(Vec::len), Some(1));
+
+        let (settings, state) = modsecurity_for(false, OsFamily::Debian, &host, &rules, &[]);
+        assert!(settings.is_none());
+        assert_eq!(state["state"], json!("off"));
+    }
+
+    #[test]
+    fn custom_rules_are_checked_as_the_typescript_did() {
+        let ok = json!({ "engine": "On", "deployedEngine": "inherit", "staged": [rule(10001)], "deployed": [] });
+        assert_eq!(parse_rules(&ok).unwrap()["staged"][0]["id"], json!(10001));
+        let wrong_id = json!({ "engine": "On", "deployedEngine": "inherit",
+            "staged": [{ "id": 5, "text": "SecRule ARGS \"x\" \"id:6,deny\"", "note": "", "enabled": true }], "deployed": [] });
+        assert_eq!(
+            parse_rules(&wrong_id).unwrap_err().code,
+            ErrorCode::Validation
+        );
+        let include = json!({ "engine": "On", "deployedEngine": "inherit",
+            "staged": [{ "id": 7, "text": "Include /etc/passwd", "note": "", "enabled": true }], "deployed": [] });
+        let err = parse_rules(&include).unwrap_err();
+        assert_eq!(err.detail["reason"], json!("forbidden_directive"));
+        let dup = json!({ "engine": "On", "deployedEngine": "inherit", "staged": [rule(9), rule(9)], "deployed": [] });
+        assert!(parse_rules(&dup).is_err());
+        let extra = json!({ "engine": "On", "deployedEngine": "inherit", "staged": [], "deployed": [], "x": 1 });
+        assert!(parse_rules(&extra).is_err());
+        assert!(parse_rules(&json!({ "engine": "Off", "deployedEngine": "inherit", "staged": [], "deployed": [] })).is_err());
+    }
+}

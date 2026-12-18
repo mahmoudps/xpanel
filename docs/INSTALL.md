@@ -14,7 +14,7 @@ This guide describes the Pure-Rust installer contract of this source revision: `
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. Account creation refuses until user quota is enforced. |
 | Kernel | The installer makes sure every bootable kernel carries the quota format modules (on Ubuntu it adds `linux-modules-extra` when needed). |
-| SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs. |
+| SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. |
 | Existing services | The xPanel API and agent must not be running. Existing DNS configuration and zones are preserved, and the installer refuses to take them over without a reviewed migration. An existing MariaDB data directory is kept; it must be running with local root socket access. |
 
 The live installer provisions Apache with `mpm-itk` behind nginx. It refuses other web engine or MPM choices, so no account ever shares an identity.
@@ -102,7 +102,7 @@ Run the installer from this extracted copy. It verifies the archive and compiled
 
 ## 4. Inspect the plan
 
-A dry run renders the package list, directory layout, service units and management TLS plan without changing the host. It also validates the release trust inputs:
+A dry run renders the package list, directory layout, service units and management TLS plan without changing the host. It also checks that the archive, its manifest (`xpanel-release-X.Y.Z.manifest.json` beside it) and the trust files exist and are root-owned; the live run verifies the archive and copies the trust into `/etc/xpanel`:
 
 ```sh
 bash /root/xpanel-src/scripts/install.sh --dry-run --new-install \
@@ -138,7 +138,7 @@ The installer runs in numbered phases and records each one in `/var/lib/xpanel/i
 1. prepares the kernel quota modules, then verifies the Rust binaries (`rust/bin/*`), static SPA (`apps/ui/dist/index.html`), and release;
 2. creates the `xpanel` and `xpanel-agent` service identities and the directory layout, and sets `/home` to `0711`;
 3. installs the packages, applies the OS profile, sets SELinux policy on Enterprise Linux, and configures the optional services;
-4. installs the jailed shell and the compiled Rust helpers/CLIs (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-ctl`, `xpanel-cli` as `xuapi`/`xwhmapi`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`);
+4. installs the jailed shell and the compiled Rust helpers/CLIs (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-ctl`, `xpanel-cli` as `xuapi`/`xwhmapi`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`; `xpanel-bind-guard` runs from the release itself, `/opt/xpanel/current/rust/bin`);
 5. applies kernel link protection, writes the systemd slice, units, and socket-activated `xpanel-lifecycle.socket`, initializes `control.db` via `xpanel-ctl db migrate`, and enforces user disk quota on `/home` via `xpanel-ctl quota-setup --apply --yes`;
 6. finalizes installation via `xpanel-ctl install --apply --yes`, plans/applies management TLS (`xpanel-ctl tls plan/apply`), configures nginx for static `apps/ui/dist/` + `xpanel-api`, and enables `xpanel.slice`, `xpanel-lifecycle.socket`, `xpanel-agent.service`, and `xpanel-api.service`.
 
@@ -152,8 +152,8 @@ If the run stops after the release was prepared, resume it with `--resume-prepar
    systemctl start xpanel-lifecycle.socket xpanel-agent.service xpanel-api.service
    ```
 
-2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the provisioned credential, and set a new password when prompted.
-3. Complete the first-run setup (host name, nameservers, contact address and primary address) in xWHM under **Server > Setup & settings**, or with `xwhmapi setup wizard_create`.
+2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request.
+3. Complete the first-run setup (host name, nameservers and contact address) in xWHM under **Server > Setup & settings**, or with `xwhmapi server settings_update` (`hostname`, `nameservers:=[...]`, `adminEmail` and the web server fields that `xwhmapi server settings_get` shows). Saving them also makes the server's default-route IPv4 its primary shared address when the IP pool has none; accounts take that address. Until a shared IPv4 exists, creating an account without an address is refused. Behind NAT the default-route address is the private one: set the public address under **IP Addresses** before hosting sites.
 4. If quota was reported as pending, enable it (on XFS, add the `uquota` mount option first and reboot), then run:
 
    ```sh
@@ -172,7 +172,7 @@ xpanel-ctl install --apply --yes \
   --signing-key /etc/xpanel/release-hmac.key --key-id <archive key id>
 ```
 
-A populated installation uses `xpanel-ctl adopt --apply --yes ...` instead. For upgrading a Stage `0.1.82` installation to `0.1.83+` Pure-Rust, use `xpanel-ctl cutover-from-0.1.82 --apply --yes ...` (with automatic `cutover-rollback` on failure).
+A populated installation uses `xpanel-ctl adopt --apply --yes ...` instead.
 
 `xpanel-ctl install --apply --yes` reports `installationActive: true` on success. `xpanel-ctl doctor` reports the installed version and observed prerequisites.
 
@@ -196,8 +196,8 @@ Installation does not qualify the host. Native qualification of a release is a s
 | `/var/lib/xpanel/state` | Desired hosting state: accounts, domains, plans, resellers and server settings |
 | `/var/lib/xpanel/control.db` | SQLite control database: identity, sessions, MFA, tokens, jobs, audit and the derived index |
 | `/var/lib/xpanel/generations` | Configuration generations used for rollback |
-| `/var/lib/xpanel-lifecycle` | Installation receipt, lifecycle journal, cutover snapshots, and upgrade snapshots |
+| `/var/lib/xpanel-lifecycle` | Installation receipt, lifecycle journal and upgrade snapshots |
 | `/run/xpanel/`, `/run/xpanel-api/`, `/run/xpanel-lifecycle/` | Runtime sockets (`agent.sock`, `xuapi.sock`/`xwhmapi.sock`, `upgrade.sock`/`operator.sock`) |
-| `/var/log/xpanel` and the systemd journal | Logs |
+| `/var/log/xpanel` and the systemd journal | Logs; each account's logs in `/var/log/xpanel/accounts/<username>/` ([state layout](STATE-LAYOUT.md#logs-of-each-account)) |
 
 Next: [operations](OPERATIONS.md).

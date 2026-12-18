@@ -52,6 +52,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ARCHIVE_FILE_RE,
   base64ToBytes,
@@ -59,6 +60,7 @@ import {
   bytesToBase64,
   detectEditorLanguage,
   DIR_MAX_MODE,
+  encodeSingleByteText,
   downloadBlob,
   FILE_MAX_BINARY_BYTES,
   FILE_MAX_EDIT_BYTES,
@@ -201,17 +203,19 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const validUsername = USERNAME_RE.test(username)
   const filesEndpoint = `/api/accounts/${encodeURIComponent(username)}/files`
 
-  const [accountHome, setAccountHome] = useState<string>(username ? `/home/${username}` : '')
-  const [diskUsedBytes, setDiskUsedBytes] = useState<number | null>(null)
-  const [diskLimitMb, setDiskLimitMb] = useState<number | 'unlimited' | null>(null)
+  // Optional account summary; file operations remain functional via principal.username.
+  const { data: accountContext } = useLiveResource(async (signal) => {
+    if (!validUsername) return null
+    return apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal }).catch(() => null)
+  }, { topics: ['state', 'job'], deps: [validUsername] })
+  const accountHome = accountContext?.account?.home || (username ? `/home/${username}` : '')
+  const diskUsedBytes: number | null = accountContext?.usage?.diskBytes ?? null
+  const diskLimitMb: number | 'unlimited' | null = accountContext?.plan?.resources?.diskMb ?? null
 
   const [currentDir, setCurrentDir] = useState<string>('')
   const [navHistory, setNavHistory] = useState<readonly string[]>([''])
   const [historyIndex, setHistoryIndex] = useState(0)
   const [showHidden, setShowHidden] = useState(true)
-  const [entries, setEntries] = useState<readonly FileEntry[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
   const [treeOpenMobile, setTreeOpenMobile] = useState(false)
   const [expandedDirs, setExpandedDirs] = useState<ReadonlySet<string>>(() => new Set(['']))
@@ -275,56 +279,35 @@ export function FileManagerPage(props: WorkspacePageProps) {
     return apiPost<T>(filesEndpoint, body)
   }, [validUsername, filesEndpoint, locale])
 
-  const loadDirectory = useCallback(async (dir: string, hiddenFlag = showHidden) => {
+  const { data: listing, loading, error: rawLoadError, reload: loadDirectory } = useLiveResource(async () => {
     if (!validUsername) {
-      setLoading(false)
-      setLoadError({
-        message: bi(locale, 'File manager requires an active hosting account context.', 'يتطلب مدير الملفات سياق حساب استضافة نشط.'),
-        unknownOutcome: false,
-      })
-      return
+      throw new Error(bi(locale, 'File manager requires an active hosting account context.', 'يتطلب مدير الملفات سياق حساب استضافة نشط.'))
     }
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await callFilesApi<{ entries: FileEntry[] }>({
-        op: 'list',
-        path: dir,
-        showHidden: hiddenFlag,
-      })
-      const sorted = sortEntries(res.entries)
-      setEntries(sorted)
-      setTreeChildren(prev => ({
-        ...prev,
-        [dir]: sorted.filter(item => item.kind === 'directory'),
-      }))
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [validUsername, showHidden, callFilesApi, locale])
+    const res = await callFilesApi<{ entries: FileEntry[] }>({
+      op: 'list',
+      path: currentDir,
+      showHidden,
+    })
+    return { dir: currentDir, entries: sortEntries(res.entries) }
+  }, { topics: ['state', 'job'], deps: [validUsername, filesEndpoint, currentDir, showHidden] })
+  const entries = useMemo<readonly FileEntry[]>(() => listing?.entries ?? [], [listing])
+  const loadError = useMemo(
+    () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
+    [rawLoadError, locale],
+  )
 
+  // Each listing also refreshes that folder's node in the folder tree.
   useEffect(() => {
-    if (!validUsername) return
-    void apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true })
-      .then((res) => {
-        if (res.account?.home) setAccountHome(res.account.home)
-        if (res.usage?.diskBytes !== undefined) setDiskUsedBytes(res.usage.diskBytes)
-        if (res.plan?.resources?.diskMb !== undefined) setDiskLimitMb(res.plan.resources.diskMb)
-      })
-      .catch(() => {
-        // Optional account summary; file operations remain functional via principal.username.
-      })
-  }, [validUsername])
-
-  useEffect(() => {
-    void loadDirectory(currentDir, showHidden)
-  }, [currentDir, showHidden, loadDirectory])
+    if (!listing) return
+    setTreeChildren(prev => ({
+      ...prev,
+      [listing.dir]: listing.entries.filter(item => item.kind === 'directory'),
+    }))
+  }, [listing])
 
   const navigateTo = useCallback((nextDir: string) => {
     if (nextDir === currentDir) {
-      void loadDirectory(nextDir, showHidden)
+      void loadDirectory()
       return
     }
     setCurrentDir(nextDir)
@@ -432,6 +415,19 @@ export function FileManagerPage(props: WorkspacePageProps) {
       setEditorError(bi(locale, 'Content exceeds the 1.0 MiB UTF-8 editor limit.', 'المحتوى يتجاوز حد 1.0 MiB بترميز UTF-8.'))
       return
     }
+    // Non-UTF-8 text is written as its own bytes; text outside the charset is refused before anything is written.
+    const singleByte = editorCharset === 'UTF-8' ? null : encodeSingleByteText(editorDraft, editorCharset)
+    if (editorCharset !== 'UTF-8' && !singleByte && !editorFallbackUtf8) {
+      setEditorError(
+        bi(
+          locale,
+          `The text has characters outside ${editorCharset}. Turn on Fallback UTF-8 or choose UTF-8; nothing was saved.`,
+          `يحتوي النص على أحرف خارج ترميز ${editorCharset}. فعّل احتياط UTF-8 أو اختر UTF-8؛ لم يُحفظ شيء.`,
+        ),
+      )
+      return
+    }
+    const savedCharset = singleByte ? editorCharset : 'UTF-8'
     setEditorSaving(true)
     setEditorError(null)
     setEditorConflict(null)
@@ -448,15 +444,13 @@ export function FileManagerPage(props: WorkspacePageProps) {
         )
         return
       }
-      await callFilesApi<FileEntry>({
-        op: 'write',
-        path: editorBaseline.path,
-        content: editorDraft,
-        overwrite: true,
-        mode: FILE_MAX_MODE,
-        ...(editorCharset !== 'UTF-8' ? { to_charset: editorCharset, fallback: editorFallbackUtf8 } : {}),
-      })
-      const verified = await readFileTextForCharset(editorBaseline.path, editorCharset)
+      await callFilesApi<FileEntry>(
+        singleByte
+          ? { op: 'put-bytes', path: editorBaseline.path, contentBase64: bytesToBase64(singleByte), overwrite: true, mode: FILE_MAX_MODE }
+          : { op: 'write', path: editorBaseline.path, content: editorDraft, overwrite: true, mode: FILE_MAX_MODE },
+      )
+      if (savedCharset !== editorCharset) setEditorCharset(savedCharset)
+      const verified = await readFileTextForCharset(editorBaseline.path, savedCharset)
       setEditorBaseline(verified)
       setEditorDraft(verified.content)
       pushToast({
@@ -464,7 +458,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         description: leafName(editorBaseline.path),
         tone: 'ok',
       })
-      void loadDirectory(currentDir, showHidden)
+      void loadDirectory()
     } catch (err) {
       setEditorError(formatApiError(err, locale).message)
     } finally {
@@ -531,7 +525,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         tone: 'ok',
       })
       if (clipboard.mode === 'cut') setClipboard(null)
-      await loadDirectory(currentDir, showHidden)
+      await loadDirectory()
     } catch (err) {
       pushToast({
         title: bi(locale, 'Paste failed', 'فشل اللصق'),
@@ -591,7 +585,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           mode: FILE_MAX_MODE,
         })
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({ title: bi(locale, 'File created', 'تم إنشاء الملف'), description: leafName(clean), tone: 'ok' })
       } else if (modal.kind === 'new-folder') {
         const clean = normalizeAccountPath(joinAccountPath(currentDir, inputValue))
@@ -602,7 +596,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           mode: DIR_MAX_MODE,
         })
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({ title: bi(locale, 'Folder created', 'تم إنشاء المجلد'), description: leafName(clean), tone: 'ok' })
       } else if (modal.kind === 'go-path') {
         const target = normalizeAccountPath(inputValue)
@@ -620,7 +614,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           destination: dest,
         })
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({ title: bi(locale, 'Renamed', 'تمت إعادة التسمية'), description: newLeaf, tone: 'ok' })
       } else if (modal.kind === 'relocate') {
         const destFolder = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
@@ -633,7 +627,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           })
         }
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({
           title: modal.mode === 'move'
             ? bi(locale, 'Moved selected items', 'تم نقل العناصر المحددة')
@@ -654,7 +648,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           })
         }
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({ title: bi(locale, 'Permissions updated', 'تم تحديث الصلاحيات'), tone: 'ok' })
       } else if (modal.kind === 'compress') {
         const cleanBase = inputValue.trim().replace(/^\/+/, '').replace(/\/+$/, '')
@@ -667,7 +661,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           destination,
         })
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({ title: bi(locale, 'Archive created', 'تم إنشاء الأرشيف'), description: leafName(destination), tone: 'ok' })
       } else if (modal.kind === 'extract') {
         const dest = inputValue.trim() ? normalizeAccountPath(inputValue) : ''
@@ -677,7 +671,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           destination: dest,
         })
         setModal({ kind: 'none' })
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({
           title: bi(locale, 'Archive extracted', 'تم فك ضغط الأرشيف'),
           description: bi(
@@ -760,7 +754,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     }
 
     if (uploadedAny) {
-      await loadDirectory(currentDir, showHidden)
+      await loadDirectory()
     }
   }
 
@@ -771,7 +765,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       const item = await callFilesApi<TrashResult>({ op: 'trash', path: entry.path })
       trashedIds.push(item.id)
     }
-    await loadDirectory(currentDir, showHidden)
+    await loadDirectory()
     pushToast({
       title: bi(locale, 'Moved to Trash', 'تم النقل إلى سلة المحذوفات'),
       description: trashTarget.length === 1
@@ -782,7 +776,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         for (const trashId of trashedIds) {
           await callFilesApi<FileEntry>({ op: 'restore', trashId, overwrite: false })
         }
-        await loadDirectory(currentDir, showHidden)
+        await loadDirectory()
         pushToast({ title: bi(locale, 'Restored from Trash', 'تمت الاستعادة من سلة المحذوفات'), tone: 'ok' })
       },
     })
@@ -1013,7 +1007,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     const children = treeChildren[dirPath] ?? []
     if (!expandedDirs.has(dirPath) || children.length === 0) return null
     return (
-      <ul className="list-none m-0 ps-4 space-y-0.5 border-s border-line ms-2.5">
+      <ul className="list-none ps-4 space-y-0.5 border-s border-line ms-2.5">
         {children.map((child) => {
           const isCurrent = currentDir === child.path
           const isExpanded = expandedDirs.has(child.path)
@@ -1085,7 +1079,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       label: t('common.refresh'),
       icon: <RefreshCw className="size-4" />,
       onSelect: () => {
-        void loadDirectory(currentDir, showHidden)
+        void loadDirectory()
       },
     },
   ]
@@ -1251,7 +1245,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         <aside className="lg:col-span-3 min-w-0">
           <Card className="p-3">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
-              <h2 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+              <h2 className="text-[14px] leading-[22px] font-semibold text-text">
                 {bi(locale, 'Folders', 'المجلدات')}
               </h2>
               <Button
@@ -1304,7 +1298,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           {loading ? (
             <FilesTableLoading rows={6} columns={5} />
           ) : loadError ? (
-            <FilesLoadError error={loadError} onRetry={() => { void loadDirectory(currentDir, showHidden) }} />
+            <FilesLoadError error={loadError} onRetry={() => { void loadDirectory() }} />
           ) : (
             <DataTable
               rows={entries}
@@ -1466,7 +1460,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
           {modal.kind === 'chmod' && (
             <div className="space-y-4">
-              <p className="m-0 text-[13px] leading-[20px] text-muted">
+              <p className="text-[13px] leading-[20px] text-muted">
                 {bi(
                   locale,
                   `Maximum allowed mode: ${formatOctalMode(chmodCeiling)} (world-writable modes are refused).`,
@@ -1528,7 +1522,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 )}
               </Field>
               {secondaryValue && parseOctalMode(secondaryValue, chmodCeiling) === null && (
-                <p className="m-0 text-[12px] leading-[18px] text-muted">
+                <p className="text-[12px] leading-[18px] text-muted">
                   {bi(locale, 'Enter 3 or 4 octal digits within the allowed ceiling.', 'أدخل 3 أو 4 أرقام ثمانية ضمن الحد المسموح.')}
                 </p>
               )}
@@ -1554,10 +1548,10 @@ export function FileManagerPage(props: WorkspacePageProps) {
               >
                 <Upload className="size-6 mx-auto text-accent" aria-hidden="true" />
                 <div className="space-y-1">
-                  <p className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                  <p className="text-[14px] leading-[22px] font-semibold text-text">
                     {bi(locale, 'Drop files here to upload', 'أسقط الملفات هنا لرفعها')}
                   </p>
-                  <p className="m-0 text-[13px] leading-[20px] text-muted">
+                  <p className="text-[13px] leading-[20px] text-muted">
                     {bi(locale, 'Up to 2.0 MiB per file into the current folder.', 'حتى 2.0 MiB لكل ملف داخل المجلد الحالي.')}
                   </p>
                 </div>
@@ -1588,7 +1582,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
               />
 
               {uploadQueue.length > 0 && (
-                <ul className="list-none m-0 p-0 space-y-2 max-h-48 overflow-y-auto">
+                <ul className="list-none p-0 space-y-2 max-h-48 overflow-y-auto">
                   {uploadQueue.map(item => (
                     <li
                       key={item.id}
@@ -1629,7 +1623,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
               </div>
               {shareResultUrl ? (
                 <div className="space-y-3">
-                  <p className="m-0 text-[13px] leading-[20px] text-ok font-medium">
+                  <p className="text-[13px] leading-[20px] text-ok font-medium">
                     {bi(locale, 'Copy this share link now. The secret token is shown only once.', 'انسخ رابط المشاركة الآن. يظهر الرمز السري مرة واحدة فقط.')}
                   </p>
                   <div className="flex items-center gap-2">
@@ -1702,13 +1696,13 @@ export function FileManagerPage(props: WorkspacePageProps) {
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-line">
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <DialogPrimitive.Title className="m-0 text-[18px] leading-[24px] font-semibold text-text truncate">
+                  <DialogPrimitive.Title className="text-[18px] leading-[24px] font-semibold text-text truncate">
                     <Bdi className="font-mono">{editorBaseline?.path ?? ''}</Bdi>
                   </DialogPrimitive.Title>
                   <StatusBadge tone="info" label={editorLang} />
                   {editorDirty && <StatusBadge tone="warn" label={bi(locale, 'Unsaved', 'غير محفوظ')} />}
                 </div>
-                <DialogPrimitive.Description className="m-0 text-[12px] leading-[18px] text-muted tabular-nums">
+                <DialogPrimitive.Description className="text-[12px] leading-[18px] text-muted tabular-nums">
                   {editorBaseline ? (
                     <>
                       {bi(locale, 'Modified:', 'آخر تعديل:')}{' '}
@@ -1887,7 +1881,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   <pre
                     ref={editorGutterRef}
                     aria-hidden="true"
-                    className="m-0 py-3 px-3 bg-subtle border-e border-line text-end font-mono text-[13px] leading-[20px] text-muted select-none overflow-hidden tabular-nums shrink-0"
+                    className="py-3 px-3 bg-subtle border-e border-line text-end font-mono text-[13px] leading-[20px] text-muted select-none overflow-hidden tabular-nums shrink-0"
                   >
                     {editorLines.map((_, idx) => idx + 1).join('\n')}
                   </pre>

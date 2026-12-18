@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   PageHeader,
   Select,
   StatusBadge,
@@ -22,6 +23,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -119,32 +121,69 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   const { pushToast } = useToast();
 
   const [activeTab, setActiveTab] = useState('campaigns');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<MarketingWorkspaceResponse | null>(null);
-  const [throttleRes, setThrottleRes] = useState<MailxSectionResponse<MailxMarketingPolicy> | null>(
-    null,
+  const marketing = useLiveResource(async (signal) => {
+    const [workspace, throttle] = await Promise.all([
+      apiGet<MarketingWorkspaceResponse>('/api/server/mail/marketing', { signal }),
+      apiGet<MailxSectionResponse<MailxMarketingPolicy>>('/api/server/mailx/marketing', { signal }),
+    ]);
+    return { workspace, throttle };
+  });
+  const { loading, reload: loadData } = marketing;
+  const error = marketing.error ? extractErrorMessage(marketing.error, locale).message : null;
+  const data = marketing.data?.workspace ?? null;
+  const throttleRes = marketing.data?.throttle ?? null;
+  const savedThrottle = useMemo(
+    () =>
+      throttleRes
+        ? { policy: throttleRes.policy as MailxMarketingPolicy | null, revision: throttleRes.revision }
+        : null,
+    [throttleRes],
   );
-  const [throttleDraft, setThrottleDraft] = useState<MailxMarketingPolicy | null>(null);
+  const throttleForm = useLiveForm(savedThrottle, { policy: null, revision: '' });
+  const throttleDraft = throttleForm.values.policy;
+  const setThrottleDraft = (value: MailxMarketingPolicy) => throttleForm.set('policy', value);
   const [mutating, setMutating] = useState(false);
+  // Create/edit dialogs send the workspace revision they opened on: a concurrent change is refused,
+  // not overwritten. One-click row actions send the latest revision.
+  const [dialogRevision, setDialogRevision] = useState('');
+  const captureDialogRevision = () => setDialogRevision(data?.revision ?? '');
 
-  const [campaignDialogOpen, setCampaignDialogOpen] = useState(false);
+  const [campaignDialogOpen, setCampaignDialogOpenState] = useState(false);
+  const setCampaignDialogOpen = (open: boolean) => {
+    if (open) captureDialogRevision();
+    setCampaignDialogOpenState(open);
+  };
   const [campName, setCampName] = useState('');
   const [campFromName, setCampFromName] = useState('');
   const [campFromAddress, setCampFromAddress] = useState('');
   const [campSubject, setCampSubject] = useState('');
-  const [campGroup, setCampGroup] = useState('');
-  const [campTemplate, setCampTemplate] = useState('');
+  const [campGroupChoice, setCampGroup] = useState('');
+  const [campTemplateChoice, setCampTemplate] = useState('');
+  const campGroup = campGroupChoice || (data?.groups[0]?.name ?? '');
+  const campTemplate = campTemplateChoice || (data?.templates[0]?.name ?? '');
   const [campRate, setCampRate] = useState('30');
 
-  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  const [groupDialogOpen, setGroupDialogOpenState] = useState(false);
+  const setGroupDialogOpen = (open: boolean) => {
+    if (open) captureDialogRevision();
+    setGroupDialogOpenState(open);
+  };
   const [newGroupName, setNewGroupName] = useState('');
 
-  const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [importGroup, setImportGroup] = useState('');
+  const [importDialogOpen, setImportDialogOpenState] = useState(false);
+  const setImportDialogOpen = (open: boolean) => {
+    if (open) captureDialogRevision();
+    setImportDialogOpenState(open);
+  };
+  const [importGroupChoice, setImportGroup] = useState('');
+  const importGroup = importGroupChoice || (data?.groups[0]?.name ?? '');
   const [importAddresses, setImportAddresses] = useState('');
 
-  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [templateDialogOpen, setTemplateDialogOpenState] = useState(false);
+  const setTemplateDialogOpen = (open: boolean) => {
+    if (open) captureDialogRevision();
+    setTemplateDialogOpenState(open);
+  };
   const [tplName, setTplName] = useState('');
   const [tplSubject, setTplSubject] = useState('');
   const [tplText, setTplText] = useState('');
@@ -159,48 +198,24 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     label: string;
   } | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [mkt, thr] = await Promise.all([
-        apiGet<MarketingWorkspaceResponse>('/api/server/mail/marketing'),
-        apiGet<MailxSectionResponse<MailxMarketingPolicy>>('/api/server/mailx/marketing'),
-      ]);
-      setData(mkt);
-      setThrottleRes(thr);
-      setThrottleDraft(thr.policy);
-      setCampGroup((prev) => prev || (mkt.groups[0]?.name ?? ''));
-      setImportGroup((prev) => prev || (mkt.groups[0]?.name ?? ''));
-      setCampTemplate((prev) => prev || (mkt.templates[0]?.name ?? ''));
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
   const runAction = async (
     op: string,
     payload: Record<string, unknown>,
     successTitle: string,
+    expectedRevision?: string,
   ): Promise<boolean> => {
     if (!data) return false;
     setMutating(true);
     try {
-      const updated = await apiPost<MarketingWorkspaceResponse>(
+      await apiPost<MarketingWorkspaceResponse>(
         `/api/server/mail/marketing/${op}`,
         {
-          expectedRevision: data.revision,
+          expectedRevision: expectedRevision ?? data.revision,
           ...payload,
         },
       );
-      setData(updated);
       pushToast({ tone: 'ok', title: successTitle });
+      await loadData();
       return true;
     } catch (err) {
       pushToast({
@@ -241,6 +256,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         ratePerMinute: Number.isFinite(ratePerMinute) ? ratePerMinute : 30,
       },
       bi(locale, 'Campaign saved', 'تم حفظ الحملة'),
+      dialogRevision,
     );
     if (ok) {
       setCampaignDialogOpen(false);
@@ -255,6 +271,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       'groups/add',
       { name: newGroupName.trim() },
       bi(locale, 'Subscriber list created', 'تم إنشاء قائمة المشتركين'),
+      dialogRevision,
     );
     if (ok) {
       setGroupDialogOpen(false);
@@ -268,6 +285,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       'subscribers/import',
       { group: importGroup, addresses: importAddresses },
       bi(locale, 'Subscribers imported', 'تم استيراد المشتركين'),
+      dialogRevision,
     );
     if (ok) {
       setImportDialogOpen(false);
@@ -292,6 +310,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         html: tplHtml,
       },
       bi(locale, 'Template saved', 'تم حفظ القالب'),
+      dialogRevision,
     );
     if (ok) {
       setTemplateDialogOpen(false);
@@ -309,13 +328,13 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       const updated = await apiPut<MailxSectionResponse<MailxMarketingPolicy>>(
         '/api/server/mailx/marketing',
         {
-          expectedRevision: throttleRes.revision,
+          expectedRevision: throttleForm.values.revision,
           policy: throttleDraft,
         },
       );
-      setThrottleRes(updated);
-      setThrottleDraft(updated.policy);
+      throttleForm.markSaved();
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -333,9 +352,9 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: bi(locale, 'Campaign', 'الحملة'),
       sortValue: (r) => r.name,
       cell: (r) => (
-        <div className="ds-stack-xs">
+        <div className="space-y-2">
           <span>{r.name}</span>
-          <Bdi className="ds-text-muted ds-text-xs">{r.fromAddress}</Bdi>
+          <Bdi className="text-muted text-[12px]">{r.fromAddress}</Bdi>
         </div>
       ),
     },
@@ -374,7 +393,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           {r.status === 'draft' || r.status === 'paused' ? (
             <Button
               size="sm"
@@ -457,7 +476,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button
             size="sm"
             variant="ghost"
@@ -516,7 +535,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button
             size="sm"
             variant="ghost"
@@ -583,7 +602,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button
             size="sm"
             variant="secondary"
@@ -621,14 +640,9 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   const templateOptions = (data?.templates ?? []).map((tpl) => ({ value: tpl.name, label: tpl.name }));
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Manage subscriber lists, message templates, scheduled campaigns, flows, and Postfix bulk throttling.',
-          'إدارة قوائم المشتركين وقوالب الرسائل والحملات المجدولة ومسارات الأتمتة وحدود الإرسال.',
-        )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (
@@ -703,7 +717,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               value: 'subscribers',
               label: bi(locale, 'Lists & subscribers', 'القوائم والمشتركون'),
               content: (
-                <div className="ds-stack-lg">
+                <div className="space-y-6">
                   <DataTable
                     rows={data?.subscribers ?? []}
                     columns={subscriberColumns}
@@ -712,7 +726,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                     searchPlaceholder={bi(locale, 'Search subscriber email', 'ابحث ببريد المشترك')}
                     searchMatcher={(r, q) => r.address.toLowerCase().includes(q)}
                     toolbarExtra={
-                      <div className="ds-cluster-sm">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button variant="secondary" onClick={() => setImportDialogOpen(true)}>
                           {bi(locale, 'Import addresses', 'استيراد عناوين')}
                         </Button>
@@ -766,7 +780,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               value: 'flows',
               label: bi(locale, 'Flows & sending limits', 'الأتمتة وحدود الإرسال'),
               content: (
-                <div className="ds-stack-lg">
+                <div className="space-y-6">
                   <DataTable
                     rows={data?.flows ?? []}
                     columns={flowColumns}
@@ -790,7 +804,8 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                         )}
                       />
                       <CardBody>
-                        <div className="ds-form-grid">
+                        <LiveFormNotice form={throttleForm} className="mb-4" />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <Field label={bi(locale, 'Message rate limit (0 = unlimited)', 'حد معدل الرسائل')}>
                             {({ id, describedBy }) => (
                               <Input
@@ -927,7 +942,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         onOpenChange={setCampaignDialogOpen}
         title={bi(locale, 'Create mail campaign', 'إنشاء حملة بريدية')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setCampaignDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
@@ -937,7 +952,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           </div>
         }
       >
-        <div className="ds-stack-md">
+        <div className="space-y-4">
           <Field label={bi(locale, 'Campaign name', 'اسم الحملة')} required>
             {({ id, describedBy }) => (
               <Input
@@ -948,7 +963,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               />
             )}
           </Field>
-          <div className="ds-form-grid">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={bi(locale, 'From name', 'اسم المرسل')} required>
               {({ id, describedBy }) => (
                 <Input
@@ -982,7 +997,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               />
             )}
           </Field>
-          <div className="ds-form-grid">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={bi(locale, 'Subscriber list', 'قائمة المشتركين')} required>
               {({ id, describedBy }) => (
                 <Select
@@ -1029,7 +1044,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         onOpenChange={setGroupDialogOpen}
         title={bi(locale, 'Create subscriber list', 'إنشاء قائمة مشتركين')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setGroupDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
@@ -1056,7 +1071,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         onOpenChange={setImportDialogOpen}
         title={bi(locale, 'Import subscribers', 'استيراد مشتركين')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setImportDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
@@ -1066,7 +1081,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           </div>
         }
       >
-        <div className="ds-stack-md">
+        <div className="space-y-4">
           <Field label={bi(locale, 'Target subscriber list', 'القائمة المستهدفة')} required>
             {({ id, describedBy }) => (
               <Select
@@ -1099,7 +1114,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         onOpenChange={setTemplateDialogOpen}
         title={bi(locale, 'Create email template', 'إنشاء قالب بريد')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setTemplateDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
@@ -1109,7 +1124,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           </div>
         }
       >
-        <div className="ds-stack-md">
+        <div className="space-y-4">
           <Field label={bi(locale, 'Template name', 'اسم القالب')} required>
             {({ id, describedBy }) => (
               <Input
@@ -1163,7 +1178,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         }}
         title={bi(locale, 'Send test campaign email', 'إرسال بريد اختباري للحملة')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setTestCampaign(null)}>
               {t('common.cancel')}
             </Button>

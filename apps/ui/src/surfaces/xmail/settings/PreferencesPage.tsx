@@ -1,17 +1,19 @@
 import { Plus, Save, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import type { DensityMode, LocaleCode, ThemeMode } from '../../../lib/types.ts'
 import {
@@ -64,64 +66,71 @@ export function PreferencesPage(props: WorkspacePageProps) {
   const { theme, density, setTheme, setDensity, setLanguage } = useAuth()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [prefsView, setPrefsView] = useState<MailboxPreferencesView | null>(null)
-  const [settingsView, setSettingsView] = useState<MailboxSettingsView | null>(null)
+  const { data, loading, error, reload: loadPreferences } = useLiveResource(async (signal) => {
+    const [prefsRes, settingsRes] = await Promise.all([
+      apiGet<MailboxPreferencesView>('/api/webmail/preferences', { signal }),
+      apiGet<MailboxSettingsView>('/api/webmail/mailbox-settings', { signal }).catch(() => null),
+    ])
+    return { prefs: prefsRes, settings: settingsRes }
+  })
+  const prefsView = data?.prefs ?? null
+  const settingsView = data?.settings ?? null
+  const loadError = error ? formatApiError(error, locale) : null
 
   const [selectedTheme, setSelectedTheme] = useState<ThemeMode>(theme)
   const [selectedLocale, setSelectedLocale] = useState<LocaleCode>(locale)
-  const [selectedDensity, setSelectedDensity] = useState<DensityMode>(density)
-  const [messagesPerPage, setMessagesPerPage] = useState<PageSizeOption>(25)
-  const [replyIdentityId, setReplyIdentityId] = useState<string>('none')
-  const [dateFormat, setDateFormat] = useState<DateFormatOption>('local')
 
-  const [plusFolders, setPlusFolders] = useState<PlusFolderMode>('off')
-  const [loginAlerts, setLoginAlerts] = useState(false)
-  const [alertKnownRanges, setAlertKnownRanges] = useState(false)
-  const [notifyAddresses, setNotifyAddresses] = useState<string[]>([])
+  const savedPrefs = useMemo(() => {
+    if (!data) return null
+    const prefs = data.prefs.preferences
+    const settings = data.settings?.settings
+    return {
+      density: prefs ? prefs.density : density,
+      messagesPerPage: prefs ? prefs.messagesPerPage : (25 as PageSizeOption),
+      replyIdentityId: prefs ? (prefs.replyIdentityId ?? 'none') : 'none',
+      dateFormat: prefs ? prefs.dateFormat : ('local' as DateFormatOption),
+      plusFolders: settings ? settings.plusFolders : ('off' as PlusFolderMode),
+      loginAlerts: settings ? settings.loginAlerts : false,
+      alertKnownRanges: settings ? settings.alertKnownRanges : false,
+      notifyAddresses: settings ? [...settings.addresses] : ([] as string[]),
+      revision: data.prefs.revision,
+    }
+  }, [data, density])
+  const prefsForm = useLiveForm(savedPrefs, {
+    density,
+    messagesPerPage: 25 as PageSizeOption,
+    replyIdentityId: 'none',
+    dateFormat: 'local' as DateFormatOption,
+    plusFolders: 'off' as PlusFolderMode,
+    loginAlerts: false,
+    alertKnownRanges: false,
+    notifyAddresses: [] as string[],
+    revision: '',
+  })
+  const {
+    density: selectedDensity,
+    messagesPerPage,
+    replyIdentityId,
+    dateFormat,
+    plusFolders,
+    loginAlerts,
+    alertKnownRanges,
+    notifyAddresses,
+  } = prefsForm.values
+  const setSelectedDensity = (value: DensityMode) => prefsForm.set('density', value)
+  const setMessagesPerPage = (value: PageSizeOption) => prefsForm.set('messagesPerPage', value)
+  const setReplyIdentityId = (value: string) => prefsForm.set('replyIdentityId', value)
+  const setDateFormat = (value: DateFormatOption) => prefsForm.set('dateFormat', value)
+  const setPlusFolders = (value: PlusFolderMode) => prefsForm.set('plusFolders', value)
+  const setLoginAlerts = (value: boolean) => prefsForm.set('loginAlerts', value)
+  const setAlertKnownRanges = (value: boolean) => prefsForm.set('alertKnownRanges', value)
+  const setNotifyAddresses = (update: (prev: string[]) => string[]) =>
+    prefsForm.setValues(current => ({ ...current, notifyAddresses: update(current.notifyAddresses) }))
   const [newNotifyAddress, setNewNotifyAddress] = useState('')
   const [notifyError, setNotifyError] = useState<string | null>(null)
 
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-
-  const applyLoaded = useCallback((prefs: MailboxPreferencesView, settings: MailboxSettingsView | null) => {
-    setPrefsView(prefs)
-    setSettingsView(settings)
-    if (prefs.preferences) {
-      setSelectedDensity(prefs.preferences.density)
-      setMessagesPerPage(prefs.preferences.messagesPerPage)
-      setReplyIdentityId(prefs.preferences.replyIdentityId ?? 'none')
-      setDateFormat(prefs.preferences.dateFormat)
-    }
-    if (settings) {
-      setPlusFolders(settings.settings.plusFolders)
-      setLoginAlerts(settings.settings.loginAlerts)
-      setAlertKnownRanges(settings.settings.alertKnownRanges)
-      setNotifyAddresses([...settings.settings.addresses])
-    }
-  }, [])
-
-  const loadPreferences = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [prefsRes, settingsRes] = await Promise.all([
-        apiGet<MailboxPreferencesView>('/api/webmail/preferences'),
-        apiGet<MailboxSettingsView>('/api/webmail/mailbox-settings').catch(() => null),
-      ])
-      applyLoaded(prefsRes, settingsRes)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyLoaded, locale])
-
-  useEffect(() => {
-    void loadPreferences()
-  }, [loadPreferences])
 
   const addNotifyAddress = () => {
     setNotifyError(null)
@@ -148,17 +157,16 @@ export function PreferencesPage(props: WorkspacePageProps) {
     setSaving(true)
     setSaveError(null)
     try {
-      const updatedPrefs = await apiPut<MailboxPreferencesView>('/api/webmail/preferences', {
+      await apiPut<MailboxPreferencesView>('/api/webmail/preferences', {
         density: selectedDensity,
         messagesPerPage,
         replyIdentityId: replyIdentityId === 'none' ? null : replyIdentityId,
         dateFormat,
-        expectedRevision: prefsView.revision,
+        expectedRevision: prefsForm.values.revision,
       })
 
-      let updatedSettings = settingsView
       if (settingsView) {
-        updatedSettings = await apiPut<MailboxSettingsView>('/api/webmail/mailbox-settings', {
+        await apiPut<MailboxSettingsView>('/api/webmail/mailbox-settings', {
           addresses: notifyAddresses,
           loginAlerts,
           alertKnownRanges,
@@ -166,7 +174,8 @@ export function PreferencesPage(props: WorkspacePageProps) {
         })
       }
 
-      applyLoaded(updatedPrefs, updatedSettings)
+      prefsForm.markSaved()
+      await loadPreferences()
       if (selectedTheme !== theme) setTheme(selectedTheme)
       if (selectedLocale !== locale) setLanguage(selectedLocale)
       if (selectedDensity !== density) setDensity(selectedDensity)
@@ -212,6 +221,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         <SettingsLoadError error={loadError} onRetry={() => { void loadPreferences() }} />
       ) : prefsView ? (
         <form className="space-y-6" onSubmit={(e) => { void handleSave(e) }} noValidate>
+          <LiveFormNotice form={prefsForm} />
           {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
           <Card>
@@ -407,7 +417,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                     </div>
 
                     {notifyAddresses.length > 0 && (
-                      <ul className="m-0 p-0 list-none divide-y divide-line">
+                      <ul className="p-0 list-none divide-y divide-line">
                         {notifyAddresses.map(addr => (
                           <li key={addr} className="flex items-center justify-between gap-2 py-2">
                             <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>

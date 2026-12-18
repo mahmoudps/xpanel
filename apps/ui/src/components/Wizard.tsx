@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
@@ -9,7 +9,7 @@ import { StatusBadge } from './StatusBadge.tsx'
 export interface WizardStep {
   readonly id: string
   readonly title: string
-  readonly description?: string
+  readonly description?: ReactNode
   readonly content: ReactNode
   readonly validate?: () => boolean
 }
@@ -53,11 +53,17 @@ export function Wizard({
     message: string
   }>({ status: 'idle', message: '' })
 
+  // The check reruns when its key changes, never because the page re-rendered (a live refetch
+  // or the check's own state updates would otherwise restart it in a loop).
+  const onPreflightRef = useRef(onPreflight)
+  onPreflightRef.current = onPreflight
+  const hasPreflight = onPreflight !== undefined
   useEffect(() => {
-    if (!onPreflight || preflightKey === undefined) return
+    const preflight = onPreflightRef.current
+    if (!preflight || preflightKey === undefined) return
     setPreflightState({ status: 'checking', message: t('wizard.preflightChecking') })
     const timer = window.setTimeout(() => {
-      void onPreflight()
+      void preflight()
         .then((res) => {
           setPreflightState({
             status: res.ok ? 'ok' : 'warn',
@@ -72,7 +78,7 @@ export function Wizard({
         })
     }, 300)
     return () => window.clearTimeout(timer)
-  }, [onPreflight, preflightKey, t])
+  }, [hasPreflight, preflightKey, t])
 
   const activeStep = steps[stepIndex]
   const isFirst = stepIndex === 0
@@ -101,7 +107,7 @@ export function Wizard({
           )}
         </div>
 
-        <ol className="flex flex-wrap gap-2 list-none p-0 m-0">
+        <ol className="flex flex-wrap gap-2 list-none p-0 ">
           {steps.map((step, idx) => {
             const current = idx === stepIndex
             const completed = idx < stepIndex
@@ -135,16 +141,16 @@ export function Wizard({
 
         {activeStep && (
           <Card>
-            <h2 className="m-0 text-[20px] leading-[26px] font-semibold text-text">{activeStep.title}</h2>
+            <h2 className="text-[20px] leading-[26px] font-semibold text-text">{activeStep.title}</h2>
             {activeStep.description && (
-              <p className="mt-1 mb-0 text-[13px] leading-[20px] text-muted">{activeStep.description}</p>
+              <p className="mt-1 text-[13px] leading-[20px] text-muted">{activeStep.description}</p>
             )}
             <div className="mt-4">{activeStep.content}</div>
 
             {isLast && dryRunPlan.length > 0 && (
               <div className="mt-6 rounded-control bg-subtle border border-line p-4 space-y-2">
-                <p className="m-0 text-[13px] leading-[20px] font-semibold text-text">{t('wizard.dryRunTitle')}</p>
-                <ul className="m-0 ps-5 space-y-1 text-[13px] leading-[20px] text-text-2">
+                <p className="text-[13px] leading-[20px] font-semibold text-text">{t('wizard.dryRunTitle')}</p>
+                <ul className="ps-5 space-y-1 text-[13px] leading-[20px] text-text-2">
                   {dryRunPlan.map((line, i) => (
                     <li key={i}>{line}</li>
                   ))}
@@ -213,12 +219,12 @@ export function Wizard({
 
       <aside className="lg:col-span-4">
         <Card>
-          <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text">{t('wizard.summaryTitle')}</h2>
-          <dl className="mt-4 mb-0 space-y-3">
+          <h2 className="text-[16px] leading-[24px] font-semibold text-text">{t('wizard.summaryTitle')}</h2>
+          <dl className="mt-4 space-y-3">
             {summaryItems.map((item, idx) => (
               <div key={idx} className="space-y-1">
                 <dt className="text-[12px] leading-[18px] font-medium text-muted">{item.label}</dt>
-                <dd className="m-0 text-[14px] leading-[22px] font-medium text-text">{item.value}</dd>
+                <dd className="text-[14px] leading-[22px] font-medium text-text">{item.value}</dd>
               </div>
             ))}
           </dl>

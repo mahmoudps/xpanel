@@ -1,4 +1,4 @@
-//! Complete desired-state, panel, security, generation, and extended state types.
+//! Complete desired-state, panel, security, generation, and server-scope state types.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -121,7 +121,7 @@ pub struct ShellJailException {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellJailPolicy {
     pub private_tmp: bool,
@@ -140,6 +140,20 @@ pub struct ServerSshSettings {
     pub previous_port: Option<u16>,
     pub login_alarm: bool,
     pub jail: ShellJailPolicy,
+}
+
+/// The policy the host renders while `server.json` holds no `ssh` block.
+impl Default for ServerSshSettings {
+    fn default() -> Self {
+        Self {
+            password_auth: false,
+            pubkey_auth: true,
+            root_login: "prohibit-password".to_owned(),
+            previous_port: None,
+            login_alarm: false,
+            jail: ShellJailPolicy::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +176,12 @@ pub struct ServerSettings {
     pub default_php_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_function_exceptions: Option<Vec<PhpFunctionException>>,
+    /// Server-wide php.ini values per PHP version, inherited by every pool of that version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_ini: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    /// PHP-FPM process settings for pools whose domains keep the built-in defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_pool_defaults: Option<FpmSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<ServerWebSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -481,6 +501,15 @@ pub struct NewReseller {
     pub suspended: Option<bool>,
 }
 
+/// A present field, `null` included: serde maps a JSON `null` to the outer `None` otherwise.
+fn present<'de, D, T>(d: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResellerPatch {
@@ -491,11 +520,14 @@ pub struct ResellerPatch {
     pub oversell: Option<ResellerOversell>,
     pub nameservers: Option<Vec<String>>,
     pub delegated_ips: Option<Vec<String>>,
-    /// `Some(None)` clears `package_limits`; `None` leaves unchanged.
+    /// `Some(None)` (JSON `null`) clears `package_limits`; `None` (absent) leaves unchanged.
+    #[serde(default, deserialize_with = "present")]
     pub package_limits: Option<Option<Vec<ResellerPackageLimit>>>,
-    /// `Some(None)` clears `shared_ip`; `None` leaves unchanged.
+    /// `Some(None)` (JSON `null`) clears `shared_ip`; `None` (absent) leaves unchanged.
+    #[serde(default, deserialize_with = "present")]
     pub shared_ip: Option<Option<String>>,
-    /// `Some(None)` clears `contact_email`; `None` leaves unchanged.
+    /// `Some(None)` (JSON `null`) clears `contact_email`; `None` (absent) leaves unchanged.
+    #[serde(default, deserialize_with = "present")]
     pub contact_email: Option<Option<String>>,
     pub suspended: Option<bool>,
 }
@@ -1327,6 +1359,12 @@ pub struct MailRoutingState {
     pub vacations: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoresponders: Option<Vec<serde_json::Value>>,
+    /// distribution lists: the address fans out to its members, or reaches its hidden gate user
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mailing_lists: Option<Vec<serde_json::Value>>,
+    /// account Spam Filters settings and mailbox spam preferences
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spam_policies: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1824,19 +1862,6 @@ pub struct SecFloodPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SecDnsPeer {
-    pub name: String,
-    pub address: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecDnsClusterConfig {
-    pub peers: Vec<SecDnsPeer>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SecWafSiteEntry {
     pub account_id: Id,
     pub modsecurity: bool,
@@ -2049,207 +2074,11 @@ impl Default for TeamFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetupWizardState {
-    pub hostname: String,
-    pub nameservers: Vec<String>,
-    pub contact_email: String,
-    pub engine: Engine,
-    pub primary_ipv4: String,
-    #[serde(default)]
-    pub primary_ipv6: Option<String>,
-    pub quota_filesystem: String,
-    pub quota_initialized: bool,
-    pub completed: bool,
-    pub current_step: u8,
-    pub completed_at: Option<String>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FilesystemQuotaState {
     pub filesystem: String,
     pub quota_initialized: bool,
     pub status: String,
     pub initialized_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DomainForwarder {
-    pub id: Id,
-    pub account_id: Id,
-    pub from_domain: String,
-    pub to_domain: String,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailForwarder {
-    pub id: Id,
-    pub account_id: Id,
-    pub source: String,
-    pub destination: String,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailingList {
-    pub id: Id,
-    pub account_id: Id,
-    pub name: String,
-    pub domain: String,
-    pub list_address: String,
-    pub admin_email: String,
-    pub archive_public: bool,
-    pub members: Vec<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailFilterRule {
-    pub field: String,
-    pub operator: String,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailFilter {
-    pub id: Id,
-    pub account_id: Id,
-    pub mailbox: Option<String>,
-    pub name: String,
-    pub rules: Vec<EmailFilterRule>,
-    pub action: String,
-    pub action_target: Option<String>,
-    pub enabled: bool,
-    pub priority: u32,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpamSettings {
-    pub account_id: Id,
-    pub spam_assassin_enabled: bool,
-    pub score_threshold: f64,
-    pub auto_delete: bool,
-    pub auto_delete_score: f64,
-    pub spam_box_enabled: bool,
-    pub whitelist: Vec<String>,
-    pub blacklist: Vec<String>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeliveryRecord {
-    pub id: Id,
-    pub account_id: Id,
-    pub domain: String,
-    pub sender: String,
-    pub recipient: String,
-    pub status: String,
-    pub smtp_code: u16,
-    pub message: String,
-    pub timestamp: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebmailMessage {
-    pub id: Id,
-    pub mailbox_login: String,
-    pub folder: String,
-    pub from: String,
-    pub to: String,
-    pub cc: Option<String>,
-    pub subject: String,
-    pub body: String,
-    pub html: Option<String>,
-    pub has_attachment: bool,
-    pub read: bool,
-    pub sent_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebmailIdentity {
-    pub id: Id,
-    pub mailbox_login: String,
-    pub display_name: String,
-    pub email: String,
-    pub reply_to: String,
-    pub signature_html: String,
-    pub is_default: bool,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VacationResponder {
-    pub mailbox_login: String,
-    pub enabled: bool,
-    pub subject: String,
-    pub body: String,
-    pub start_at: Option<String>,
-    pub end_at: Option<String>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarShare {
-    pub principal_email: String,
-    pub permission: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarEvent {
-    pub id: Id,
-    pub title: String,
-    pub start_at: String,
-    pub end_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalDavCalendar {
-    pub id: Id,
-    pub mailbox_login: String,
-    pub name: String,
-    pub color: String,
-    pub timezone: String,
-    pub shares: Vec<CalendarShare>,
-    pub events: Vec<CalendarEvent>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CardDavContact {
-    pub id: Id,
-    pub mailbox_login: String,
-    pub full_name: String,
-    pub email: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phone: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub company: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
-    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2273,33 +2102,35 @@ pub struct DnsTemplate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EmailAuthProvisionRecord {
-    pub domain: String,
-    pub selector: String,
-    pub dkim_public_key: String,
-    pub dkim_private_key_digest: String,
-    pub dkim_txt_name: String,
-    pub dkim_txt_value: String,
-    pub spf_txt_value: String,
-    pub dmarc_txt_name: String,
-    pub dmarc_txt_value: String,
-    pub dkim_verified: bool,
-    pub spf_verified: bool,
-    pub dmarc_verified: bool,
-    pub provisioned_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BackupDestination {
     pub id: Id,
     pub name: String,
+    /// `s3`, `backblaze` (S3-compatible), `sftp`, `rsync` (over SSH), `ftp` (FTPS or FTP) or
+    /// `local` (a directory on this server); `backup_target::transport` checks each kind.
     pub protocol: String,
+    /// `https://host[:port]` for S3, `host` or `sftp://host[:port]` for SFTP, `host` or
+    /// `ssh://host[:port]` for rsync, `ftps://host[:port]` or `ftp://host[:port]` for FTP, and
+    /// empty for a local directory.
     pub host: String,
+    /// The S3 bucket; empty for the other kinds.
     pub bucket_or_path: String,
     pub enabled: bool,
     pub retention_days: u32,
     pub updated_at: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    /// The folder archives go under: a key prefix for S3, a remote directory for SFTP, rsync and
+    /// FTP, and an absolute directory for a local destination.
+    #[serde(default)]
+    pub path_prefix: String,
+    /// The SFTP, rsync or FTP login.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// The root-only credential profile on the server that signs or logs in.
+    #[serde(default)]
+    pub credential_ref: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2307,119 +2138,46 @@ pub struct BackupDestination {
 pub struct BackupSchedule {
     pub enabled: bool,
     pub frequency: String,
-    pub retain_count: u32,
+    /// Five UTC cron fields; when set, they decide when the schedule runs.
+    #[serde(default)]
+    pub cron: Option<String>,
+    /// Newest archives kept per account.
+    pub retention_count: u32,
+    /// Additionally keeps the newest archive of each of the last N ISO weeks.
+    #[serde(default)]
+    pub retention_weekly: u32,
+    /// Additionally keeps the newest archive of each of the last N calendar months.
+    #[serde(default)]
+    pub retention_monthly: u32,
+    /// `gzip` or `zstd`.
+    #[serde(default = "default_backup_compress")]
+    pub compress: String,
     pub selected_account_ids: Vec<Id>,
     pub destination_ids: Vec<Id>,
     pub include_databases: bool,
     pub include_mail: bool,
+    /// Copies the account's rendered DNS zone files into the archive.
+    #[serde(default = "default_true")]
+    pub include_dns: bool,
+    /// Also writes a control snapshot of the panel state on each scheduled run.
+    #[serde(default = "default_true")]
+    pub include_control: bool,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupSnapshotRecord {
-    pub id: Id,
-    pub account_id: Id,
-    pub username: String,
-    pub kind: String,
-    pub size_bytes: u64,
-    pub files: BTreeMap<String, String>,
-    pub databases: Vec<String>,
-    pub created_at: String,
+fn default_backup_compress() -> String {
+    "gzip".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TransferSession {
-    pub id: Id,
-    pub source_host: String,
-    pub auth_method: String,
-    pub selected_accounts: Vec<String>,
-    pub status: String,
-    pub progress_percent: u8,
-    pub logs: Vec<String>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HotlinkProtectionConfig {
-    pub account_id: Id,
-    pub enabled: bool,
-    pub allowed_domains: Vec<String>,
-    pub extensions: Vec<String>,
-    pub allow_blank_referrer: bool,
-    pub redirect_url: Option<String>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebDiskConfig {
-    pub account_id: Id,
-    pub enabled: bool,
-    pub read_only: bool,
-    pub digest_auth: bool,
-    pub path: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GitRelease {
-    pub id: Id,
-    pub commit_sha: String,
-    pub deployed_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GitRepoRecord {
-    pub id: Id,
-    pub account_id: Id,
-    pub name: String,
-    pub branch: String,
-    pub repo_rel_path: String,
-    pub deploy_rel_path: String,
-    pub auto_deploy: bool,
-    pub last_commit_sha: Option<String>,
-    pub releases: Vec<GitRelease>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebRedirectRule {
-    pub id: Id,
-    pub source_path: String,
-    pub target_url: String,
-    pub code: u16,
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebExtrasConfig {
     pub account_id: Id,
-    pub error_pages: BTreeMap<String, String>,
-    pub redirects: Vec<WebRedirectRule>,
-    pub mime_types: BTreeMap<String, String>,
     pub ip_blocker: Vec<String>,
-    pub directory_indexes: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContainerRecord {
-    pub id: Id,
-    pub account_id: Id,
-    pub name: String,
-    pub image: String,
-    pub status: String,
-    pub internal_port: u16,
-    pub domain_id: Option<Id>,
-    pub memory_mb: u32,
-    pub env: BTreeMap<String, String>,
     pub updated_at: String,
 }
 
@@ -2439,14 +2197,24 @@ pub struct InstalledAppRecord {
     pub updated_at: String,
 }
 
+/// One domain that follows a primary domain rename.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClusterNodeRecord {
+pub struct DomainMove {
     pub id: Id,
+    pub from: String,
+    pub to: String,
+}
+
+/// What renaming an account's primary domain changes: the primary and every subdomain under it
+/// move to the new name, with their service users and DNS zones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrimaryRename {
+    pub account_id: Id,
+    pub previous: String,
     pub name: String,
-    pub hostname: String,
-    pub ipv4: String,
-    pub role: String,
-    pub status: String,
-    pub updated_at: String,
+    /// The primary first, then its subdomains.
+    pub moves: Vec<DomainMove>,
+    /// Every state file (root-relative) the rename writes or removes.
+    pub files: Vec<String>,
 }

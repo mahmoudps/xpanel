@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -8,6 +8,7 @@ import {
   CardHeader,
   ErrorState,
   Field,
+  LiveFormNotice,
   Input,
   PageHeader,
   Skeleton,
@@ -16,6 +17,7 @@ import {
   useToast,
 } from '../../../components/index.ts';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
   bi,
@@ -41,43 +43,34 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<MailxSectionResponse<RelayPolicy> | null>(null);
+  const relay = useLiveResource((signal) =>
+    apiGet<MailxSectionResponse<RelayPolicy>>('/api/server/mailx/relay', { signal }),
+  );
+  const { data, loading, reload: loadData } = relay;
+  const error = relay.error ? extractErrorMessage(relay.error, locale).message : null;
 
-  const [enabled, setEnabled] = useState(false);
-  const [host, setHost] = useState('');
-  const [port, setPort] = useState('587');
-  const [username, setUsername] = useState('');
+  const savedForm = useMemo(
+    () =>
+      data
+        ? {
+            enabled: data.policy.enabled,
+            host: data.policy.host ?? '',
+            port: String(data.policy.port || 587),
+            username: data.policy.username ?? '',
+            revision: data.revision,
+          }
+        : null,
+    [data],
+  );
+  const form = useLiveForm(savedForm, { enabled: false, host: '', port: '587', username: '', revision: '' });
+  const { enabled, host, port, username } = form.values;
+  const setEnabled = (value: boolean) => form.set('enabled', value);
+  const setHost = (value: string) => form.set('host', value);
+  const setPort = (value: string) => form.set('port', value);
+  const setUsername = (value: string) => form.set('username', value);
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
-
-  const syncForm = useCallback((res: MailxSectionResponse<RelayPolicy>) => {
-    setData(res);
-    setEnabled(res.policy.enabled);
-    setHost(res.policy.host ?? '');
-    setPort(String(res.policy.port || 587));
-    setUsername(res.policy.username ?? '');
-    setPassword('');
-  }, []);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiGet<MailxSectionResponse<RelayPolicy>>('/api/server/mailx/relay');
-      syncForm(res);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale, syncForm]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
 
   const handleSave = async () => {
     if (!data) return;
@@ -106,7 +99,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
     setSaving(true);
     try {
       const updated = await apiPut<MailxSectionResponse<RelayPolicy>>('/api/server/mailx/relay', {
-        expectedRevision: data.revision,
+        expectedRevision: form.values.revision,
         policy: {
           enabled,
           host: host.trim() || null,
@@ -115,8 +108,10 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
         },
         password: password.trim() ? password.trim() : null,
       });
-      syncForm(updated);
+      form.markSaved();
+      setPassword('');
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -154,7 +149,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -213,13 +208,14 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
             }
           />
           <CardBody>
-            <div className="ds-stack-md">
+            <div className="space-y-4">
+              <LiveFormNotice form={form} className="mb-4" />
               <Switch
                 checked={enabled}
                 onCheckedChange={setEnabled}
                 label={bi(locale, 'Enable outbound SMTP relay', 'تفعيل مرحل SMTP الصادر')}
               />
-              <div className="ds-form-grid">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label={bi(locale, 'Relay hostname', 'اسم مضيف المرحل')} required={enabled}>
                   {({ id, describedBy }) => (
                     <Input

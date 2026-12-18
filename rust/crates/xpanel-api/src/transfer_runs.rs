@@ -1,0 +1,1368 @@
+//! Running a reviewed server-to-server transfer, and the source side it reads.
+//!
+//! Source: `POST /api/transfers/source/accounts/<user>/package` has the host package the account
+//! (its archive: home with mail and a dump of each MariaDB database); `GET …/package/<id>` answers
+//! the signed manifest once it is ready: the artifacts with their size and SHA-256, and the
+//! account's desired state (`bundle`). The signature is HMAC-SHA256 under the root API token the
+//! destination called with, over the manifest's JSON text. `GET …/package/<id>/<artifact>`
+//! streams an artifact; `DELETE …/package/<id>` removes the files.
+//!
+//! Destination: the accounts of the review run one at a time in the background. For each, the
+//! source packages it, the manifest is verified, the host downloads every artifact and checks its
+//! signed size and digest, the account is rebuilt here from the bundle under the review's
+//! resolutions (new name, plan, dropped domains, a fresh uid), the host restores the home and
+//! loads each database. A failure after the account exists removes that account. A stop request
+//! ends the run after the current account. A live session adds the freeze, final sync and cutover
+//! of `live_transfer` after the first copy.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use axum::http::Method;
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Map, Value, json};
+use sha2::Sha256;
+use xpanel_core::{Account, AccountStatus, ErrorCode, XpanelError};
+use xpanel_state::{
+    DatabaseGrant, DomainPatch, MutationOptions, NewAccount, NewDatabaseUser, NewDomain, NewPlan,
+    NewServiceUser, PhpSettings, StateStore,
+};
+
+use crate::routes::{ApiError, CallerContext};
+use crate::transfer_sessions::{self as sessions, Progress, ReviewAccount, Session};
+use crate::{AppState, default_php_settings, parse_mail_auth_options, provision_default_zone};
+
+pub(crate) const ARCHIVE: &str = "account.tar.gz";
+const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const POLL: Duration = Duration::from_secs(3);
+/// Packaging a large home and copying it can take long; each wait has its own bound.
+const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+const DB_NAME_MAX: usize = 64;
+const DB_USER_MAX: usize = 80;
+
+/// Sessions whose run this process drives now.
+static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+type Result<T> = xpanel_core::Result<T>;
+
+fn fail(code: ErrorCode, message: impl Into<String>) -> XpanelError {
+    XpanelError::with_detail(
+        code,
+        message,
+        [("stateChanged".to_owned(), json!(false))].into(),
+    )
+}
+
+fn precondition(message: impl Into<String>) -> XpanelError {
+    fail(ErrorCode::PreconditionFailed, message)
+}
+
+pub(crate) fn is_running(id: &str) -> bool {
+    RUNNING.lock().map(|r| r.contains(id)).unwrap_or(false)
+}
+
+fn set_running(id: &str, on: bool) -> bool {
+    let Ok(mut r) = RUNNING.lock() else {
+        return false;
+    };
+    if on {
+        r.is_empty() && r.insert(id.to_owned())
+    } else {
+        r.remove(id)
+    }
+}
+
+// ---- Source -----------------------------------------------------------------------------------
+
+fn without(mut v: Value, keys: &[&str]) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        for k in keys {
+            o.remove(*k);
+        }
+    }
+    v
+}
+
+/// The account's desired state as this server holds it. Password material travels as the stored
+/// hashes only (mailbox scheme hashes, MariaDB authentication strings), so sites and mail keep
+/// working after the move; it is sent once over the pinned channel and never saved in a session.
+pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value> {
+    let snap = store.read_snapshot()?;
+    let acc = snap
+        .accounts
+        .iter()
+        .find(|a| a.username == username && a.status != AccountStatus::Terminating)
+        .ok_or_else(|| fail(ErrorCode::NotFound, "account not found"))?;
+    let plan = snap
+        .plans
+        .iter()
+        .find(|p| p.id == acc.plan_id)
+        .ok_or_else(|| precondition("the account plan is not saved here"))?;
+    let own = |id: &str| id == acc.id;
+    let names: std::collections::HashMap<&str, &str> = snap
+        .domains
+        .iter()
+        .filter(|d| own(&d.account_id))
+        .map(|d| (d.id.as_str(), d.name.as_str()))
+        .collect();
+    let domains: Vec<Value> = snap
+        .domains
+        .iter()
+        .filter(|d| own(&d.account_id))
+        .map(|d| {
+            let mut v = without(
+                json!(d),
+                &[
+                    "id",
+                    "accountId",
+                    "parentId",
+                    "certificateId",
+                    "ipv4",
+                    "ipv6",
+                ],
+            );
+            v["parent"] = json!(d.parent_id.as_deref().and_then(|p| names.get(p)));
+            v
+        })
+        .collect();
+    let databases: Vec<&xpanel_state::Database> = snap
+        .databases
+        .iter()
+        .filter(|d| {
+            own(&d.account_id) && d.trashed_at.is_none() && json!(d.engine) == json!("mariadb")
+        })
+        .collect();
+    let db_name = |id: &str| {
+        databases
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.name.clone())
+    };
+    let users: Vec<Value> = snap
+        .database_users
+        .iter()
+        .filter(|u| own(&u.account_id))
+        .map(|u| {
+            let grants: Vec<Value> = u
+                .grants
+                .iter()
+                .filter_map(|g| Some(json!({ "database": db_name(&g.database_id)?, "privileges": g.privileges })))
+                .collect();
+            json!({ "name": u.name, "authPlugin": u.auth_plugin, "authString": u.auth_string, "grants": grants })
+        })
+        .collect();
+    let mailboxes: Vec<Value> = snap
+        .service_users
+        .iter()
+        .filter(|m| own(&m.account_id))
+        .map(|m| {
+            json!({ "login": m.login, "passwordHash": m.password_hash, "services": m.services,
+                    "mailboxQuotaMb": m.mailbox_quota_mb, "ftpDir": m.ftp_dir })
+        })
+        .collect();
+    let zones: Vec<Value> = snap
+        .zones
+        .iter()
+        .filter(|z| z.account_id.as_deref() == Some(acc.id.as_str()))
+        .map(|z| {
+            let records: Vec<Value> = z
+                .records
+                .iter()
+                .map(|r| json!({ "name": r.name, "type": r.r#type, "ttl": r.ttl, "content": r.content, "priority": r.priority }))
+                .collect();
+            json!({ "name": z.name, "records": records })
+        })
+        .collect();
+    let cron: Vec<Value> = snap
+        .cron_jobs
+        .iter()
+        .filter(|j| own(&j.account_id))
+        .map(|j| json!({ "schedule": j.schedule, "command": j.command, "comment": j.comment, "enabled": j.enabled, "maxRuntimeSec": j.max_runtime_sec }))
+        .collect();
+    Ok(json!({
+        "account": { "username": acc.username, "home": acc.home, "primaryDomain": acc.primary_domain,
+                     "contactEmail": acc.contact_email, "ipv4": acc.ipv4 },
+        "plan": without(json!(plan), &["id", "ownerId", "featureListId"]),
+        "domains": domains,
+        "databases": databases.iter().map(|d| json!({ "name": d.name })).collect::<Vec<_>>(),
+        "databaseUsers": users,
+        "mailboxes": mailboxes,
+        "zones": zones,
+        "cron": cron,
+    }))
+}
+
+/// The manifest of a finished package task (`task` as the host answered it).
+pub(crate) fn source_manifest(
+    store: &StateStore,
+    username: &str,
+    package: &str,
+    task: &Value,
+) -> Result<Value> {
+    let source = store
+        .get_server_settings()?
+        .map(|s| s.settings.hostname)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| {
+            precondition("this server has no saved hostname; finish server setup first")
+        })?;
+    Ok(json!({
+        "source": source,
+        "username": username,
+        "package": package,
+        "createdAt": task["updatedAt"],
+        "artifacts": task["result"]["artifacts"],
+        "bundle": source_bundle(store, username)?,
+    }))
+}
+
+fn mac(token: &str, manifest: &Value) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("hmac accepts any key");
+    mac.update(manifest.to_string().as_bytes());
+    mac
+}
+
+/// HMAC-SHA256 under the API token both servers hold, over the manifest's JSON text.
+pub(crate) fn sign_manifest(token: &str, manifest: &Value) -> String {
+    hex::encode(mac(token, manifest).finalize().into_bytes())
+}
+
+fn keys_are(v: &Value, keys: &[&str]) -> bool {
+    v.as_object()
+        .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
+}
+
+fn bounded(v: &Value, max: usize) -> bool {
+    v.as_array().is_some_and(|a| a.len() <= max)
+}
+
+/// The destination's check of a source reply: the exact envelope, the expected source, account
+/// and package, a matching signature, and artifacts this server will accept. The store rules
+/// check the rest when the account is built.
+pub(crate) fn verify_manifest(
+    raw: &Value,
+    token: &str,
+    source: &str,
+    username: &str,
+    package: &str,
+) -> Result<Value> {
+    let bad = || precondition("the source returned an invalid or unsigned package manifest");
+    if !keys_are(raw, &["manifest", "signature", "state"]) || raw["state"] != "ready" {
+        return Err(bad());
+    }
+    let signature = raw["signature"]
+        .as_str()
+        .filter(|s| s.len() == 64)
+        .and_then(|s| hex::decode(s).ok())
+        .ok_or_else(bad)?;
+    let m = &raw["manifest"];
+    mac(token, m).verify_slice(&signature).map_err(|_| bad())?;
+    let ok = keys_are(
+        m,
+        &[
+            "artifacts",
+            "bundle",
+            "createdAt",
+            "package",
+            "source",
+            "username",
+        ],
+    ) && m["source"] == source
+        && m["username"] == username
+        && m["package"] == package
+        && m["createdAt"].as_str().is_some_and(|c| c.len() <= 40);
+    let artifacts = m["artifacts"].as_array().ok_or_else(bad)?;
+    let artifacts_ok = artifacts.len() == 1
+        && artifacts.iter().all(|a| {
+            keys_are(a, &["bytes", "name", "sha256"])
+                && a["name"] == ARCHIVE
+                && a["bytes"].as_u64().is_some_and(|b| b <= MAX_ARTIFACT_BYTES)
+                && a["sha256"].as_str().is_some_and(|h| {
+                    h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+        });
+    let b = &m["bundle"];
+    let bundle_ok = b["account"]["username"] == username
+        && b["account"]["home"].as_str().is_some()
+        && b["plan"].is_object()
+        && bounded(&b["domains"], 5000)
+        && bounded(&b["databases"], 10_000)
+        && bounded(&b["databaseUsers"], 10_000)
+        && bounded(&b["mailboxes"], 100_000)
+        && bounded(&b["zones"], 5000)
+        && bounded(&b["cron"], 1000);
+    if !(ok && artifacts_ok && bundle_ok) {
+        return Err(bad());
+    }
+    Ok(m.clone())
+}
+
+// ---- Destination: the account built from a bundle -------------------------------------------
+
+/// `source_x` -> `target_x` for databases and database users when the account is renamed.
+pub(crate) fn rename_prefixed(
+    name: &str,
+    source: &str,
+    target: &str,
+    max: usize,
+) -> Result<String> {
+    let rest = name
+        .strip_prefix(source)
+        .filter(|r| r.starts_with('_'))
+        .ok_or_else(|| precondition(format!("{name} does not carry the account prefix")))?;
+    let renamed = format!("{target}{rest}");
+    if renamed.len() > max {
+        return Err(precondition(format!(
+            "{renamed} would exceed the database name limit; rename the account to a shorter name"
+        )));
+    }
+    Ok(renamed)
+}
+
+/// A source path inside the source home, as a path relative to the home.
+pub(crate) fn relative_to_home(path: &str, home: &str) -> Result<String> {
+    if path == home {
+        return Ok(String::new());
+    }
+    path.strip_prefix(home)
+        .and_then(|r| r.strip_prefix('/'))
+        .map(str::to_owned)
+        .ok_or_else(|| precondition("a path is outside the source account home"))
+}
+
+fn list(v: &Value) -> Vec<Value> {
+    v.as_array().cloned().unwrap_or_default()
+}
+
+/// `transfers.accounts.import`: saves the account a bundle describes under the review's
+/// resolutions. Nothing is kept when a step fails; the host applies the account after this returns.
+pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value> {
+    let b = &params["bundle"];
+    let (source, target) = (
+        params["source"].as_str().unwrap_or_default(),
+        params["target"].as_str().unwrap_or_default(),
+    );
+    let dropped: BTreeSet<String> =
+        serde_json::from_value(params["droppedDomains"].clone()).unwrap_or_default();
+    if store.get_account(target)?.is_some() {
+        return Err(precondition(format!(
+            "this server already has an account named {target}; nothing was changed"
+        )));
+    }
+    let primary = b["account"]["primaryDomain"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if dropped.contains(&primary) {
+        return Err(precondition(format!(
+            "the primary domain of {source} is dropped; it cannot be transferred"
+        )));
+    }
+    let plan_name = params["plan"].as_str().unwrap_or_default();
+    let opts = MutationOptions::default();
+    let plan_id = match store
+        .list_plans(None)?
+        .into_iter()
+        .find(|p| p.name == plan_name)
+    {
+        Some(p) => p.id,
+        None if params["createPlan"] == true => {
+            let features = store
+                .list_feature_lists(Some(None))?
+                .into_iter()
+                .next()
+                .ok_or_else(|| precondition("this server has no feature list for a new plan"))?;
+            let mut raw = b["plan"].clone();
+            raw["name"] = json!(plan_name);
+            raw["ownerId"] = Value::Null;
+            raw["featureListId"] = json!(features.id);
+            let new: NewPlan = serde_json::from_value(raw)
+                .map_err(|_| precondition("the source plan cannot be created here"))?;
+            store.create_plan(&new, &opts)?.id
+        }
+        None => {
+            return Err(precondition(format!(
+                "plan {plan_name} does not exist on this server"
+            )));
+        }
+    };
+    let (account, _) = store.create_account(
+        &NewAccount {
+            username: target.to_owned(),
+            primary_domain: primary.clone(),
+            plan_id: plan_id.clone(),
+            owner_id: None,
+            contact_email: b["account"]["contactEmail"]
+                .as_str()
+                .map_or_else(|| format!("{target}@{primary}"), str::to_owned),
+            ipv4: crate::resolve_create_ipv4(store, &json!({}), None, &plan_id)?,
+            ipv6: None,
+            extra_ips: None,
+            shell: xpanel_core::ShellAccess::None,
+            home_base: None,
+            php: default_php_settings(store),
+        },
+        &opts,
+    )?;
+    let summary = match build(store, &account, b, source, &dropped) {
+        Ok(s) => s,
+        Err(mut e) => {
+            // Nothing reached the host yet: taking the saved account back undoes the import.
+            if store.delete_account(&account.id, &opts).is_err() {
+                e.message = format!(
+                    "{}; the partly saved account {target} could not be taken back, review it before retrying",
+                    e.message
+                );
+                e.detail
+                    .insert("verificationRequired".to_owned(), json!(true));
+                e.detail.insert("stateChanged".to_owned(), json!(true));
+            }
+            return Err(e);
+        }
+    };
+    Ok(json!({
+        "account": Account::from(&account),
+        "result": summary,
+        "_initialPasswordHash": params["_initialPasswordHash"],
+        "_forcePasswordChange": true,
+    }))
+}
+
+fn build(
+    store: &StateStore,
+    account: &xpanel_state::StoredAccount,
+    b: &Value,
+    source: &str,
+    dropped: &BTreeSet<String>,
+) -> Result<Value> {
+    let opts = MutationOptions::default();
+    let (aid, home, target) = (
+        account.id.clone(),
+        account.home.clone(),
+        account.username.clone(),
+    );
+    let source_home = b["account"]["home"].as_str().unwrap_or_default();
+    let template = crate::account_templates::records_for_new_account(
+        store,
+        &account.plan_id,
+        &account.primary_domain,
+    )?;
+    provision_default_zone(
+        store,
+        account,
+        parse_mail_auth_options(&json!({}))?,
+        template.as_deref(),
+    )?;
+    let fallback = default_php_settings(store);
+    let php = |v: &Value| -> PhpSettings {
+        serde_json::from_value::<PhpSettings>(v.clone())
+            .ok()
+            .filter(|p| xpanel_os::validate::is_php_version(&p.version))
+            .unwrap_or_else(|| fallback.clone())
+    };
+    let doc_root = |d: &Value| -> Result<String> {
+        let rel = relative_to_home(d["docRoot"].as_str().unwrap_or_default(), source_home)?;
+        xpanel_os::validate::validate_doc_root(&home, &rel)
+    };
+    let mut domains: std::collections::HashMap<String, (String, String)> = store
+        .list_domains(Some(&aid))?
+        .into_iter()
+        .map(|d| (d.name.clone(), (d.id, d.doc_root)))
+        .collect();
+    let wanted: Vec<Value> = list(&b["domains"])
+        .into_iter()
+        .filter(|d| !d["name"].as_str().is_some_and(|n| dropped.contains(n)))
+        .collect();
+    let primary = account.primary_domain.clone();
+    let mut versions = BTreeSet::new();
+    if let Some(p) = wanted.iter().find(|d| d["name"] == primary.as_str()) {
+        let root = doc_root(p)?;
+        let settings = php(&p["php"]);
+        versions.insert(settings.version.clone());
+        let (pid, _) = domains[&primary].clone();
+        store.update_domain(
+            &pid,
+            &DomainPatch {
+                doc_root: Some(root.clone()),
+                site_type: serde_json::from_value(p["siteType"].clone()).ok(),
+                upstream: Some(p["upstream"].as_str().map(str::to_owned)),
+                redirect: Some(serde_json::from_value(p["redirect"].clone()).ok().flatten()),
+                php: Some(settings),
+                wildcard: Some(p["wildcard"] == true),
+                index_files: Some(
+                    serde_json::from_value(p["indexFiles"].clone())
+                        .ok()
+                        .flatten(),
+                ),
+                ..DomainPatch::default()
+            },
+            &opts,
+        )?;
+        domains.insert(primary.clone(), (pid, root));
+    }
+    let others: Vec<Value> = wanted
+        .into_iter()
+        .filter(|d| d["name"] != primary.as_str())
+        .collect();
+    for d in crate::cpanel_imports::parents_first(others, &primary)? {
+        let name = d["name"].as_str().unwrap_or_default().to_owned();
+        let settings = php(&d["php"]);
+        versions.insert(settings.version.clone());
+        let mut raw: Map<String, Value> = d.as_object().cloned().unwrap_or_default();
+        raw.remove("parent");
+        raw.insert("accountId".into(), json!(aid));
+        raw.insert(
+            "parentId".into(),
+            json!(
+                d["parent"]
+                    .as_str()
+                    .and_then(|p| domains.get(p))
+                    .map(|(id, _)| id)
+            ),
+        );
+        raw.insert("docRoot".into(), json!(doc_root(&d)?));
+        raw.insert("php".into(), json!(settings));
+        raw.insert("certificateId".into(), Value::Null);
+        raw.insert("suspended".into(), json!(false));
+        raw.insert("expiresAt".into(), Value::Null);
+        let new: NewDomain = serde_json::from_value(Value::Object(raw))
+            .map_err(|_| precondition(format!("the domain {name} cannot be created here")))?;
+        let created = store.create_domain(&new, &opts)?;
+        domains.insert(name, (created.id, created.doc_root));
+    }
+    let mut databases = std::collections::BTreeMap::new();
+    for db in list(&b["databases"]) {
+        let name = db["name"].as_str().unwrap_or_default();
+        let renamed = rename_prefixed(name, source, &target, DB_NAME_MAX)?;
+        databases.insert(
+            name.to_owned(),
+            (
+                renamed.clone(),
+                store.create_database(&aid, &renamed, &opts)?.id,
+            ),
+        );
+    }
+    let users = list(&b["databaseUsers"]);
+    for u in &users {
+        let name = u["name"].as_str().unwrap_or_default();
+        let renamed = if name == source {
+            target.clone()
+        } else {
+            rename_prefixed(name, source, &target, DB_USER_MAX)?
+        };
+        let created = store.create_database_user(
+            &NewDatabaseUser {
+                account_id: aid.clone(),
+                name: renamed,
+                auth_string: u["authString"].as_str().unwrap_or_default().to_owned(),
+                auth_plugin: u["authPlugin"].as_str().map(str::to_owned),
+                initial_grant: None,
+            },
+            &opts,
+        )?;
+        let grants: Vec<DatabaseGrant> = list(&u["grants"])
+            .iter()
+            .filter_map(|g| {
+                Some(DatabaseGrant {
+                    database_id: databases.get(g["database"].as_str()?)?.1.clone(),
+                    privileges: serde_json::from_value(g["privileges"].clone()).ok()?,
+                })
+            })
+            .collect();
+        if !grants.is_empty() {
+            store.set_database_user_grants(&created.id, grants, &opts)?;
+        }
+    }
+    let mailboxes: Vec<Value> = list(&b["mailboxes"])
+        .into_iter()
+        .filter(|m| {
+            m["login"]
+                .as_str()
+                .and_then(|l| l.split_once('@'))
+                .is_some_and(|(_, d)| domains.contains_key(d))
+        })
+        .collect();
+    for m in &mailboxes {
+        store.create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: aid.clone(),
+                login: m["login"].as_str().unwrap_or_default().to_owned(),
+                password_hash: m["passwordHash"].as_str().unwrap_or_default().to_owned(),
+                services: serde_json::from_value(m["services"].clone())
+                    .map_err(|_| precondition("a mailbox has unknown services"))?,
+                mailbox_quota_mb: serde_json::from_value(m["mailboxQuotaMb"].clone())
+                    .unwrap_or(xpanel_core::Limit::Unlimited),
+                ftp_dir: m["ftpDir"].as_str().unwrap_or_default().to_owned(),
+                webdisk_read_only: None,
+            },
+            &opts,
+        )?;
+    }
+    // The zone import of the cPanel path: this server's name servers at the apex, A records that
+    // named the source address name the account's address here.
+    let shaped = json!({
+        "account": { "sourceIp": b["account"]["ipv4"] },
+        "dnsZones": list(&b["zones"]).iter().map(|z| json!({ "zone": z["name"], "records": z["records"] })).collect::<Vec<_>>(),
+    });
+    let zones = crate::cpanel_imports::import_zones(store, account, &shaped, &domains)?;
+    let cron = list(&b["cron"]);
+    for job in &cron {
+        let command = job["command"]
+            .as_str()
+            .unwrap_or_default()
+            .replace(&format!("{source_home}/"), &format!("{home}/"));
+        store.create_cron_job(
+            &aid,
+            job["schedule"].as_str().unwrap_or_default(),
+            &command,
+            job["comment"].as_str().unwrap_or_default(),
+            job["enabled"] == true,
+            job["maxRuntimeSec"]
+                .as_u64()
+                .and_then(|s| u32::try_from(s).ok()),
+            &opts,
+        )?;
+    }
+    let mut names: Vec<&String> = domains.keys().collect();
+    names.sort();
+    Ok(json!({
+        "domains": names,
+        "droppedDomains": dropped,
+        "databases": databases.values().map(|(n, _)| n).collect::<Vec<_>>(),
+        "databaseUsers": users.len(),
+        "mailboxes": mailboxes.len(),
+        "zones": zones,
+        "cronJobs": cron.len(),
+        "php": versions,
+        "passwordResetRequired": true,
+    }))
+}
+
+// ---- Destination: the run ---------------------------------------------------------------------
+
+fn api(e: XpanelError) -> ApiError {
+    ApiError::from_xpanel(e)
+}
+
+fn only_keys(body: &Value, keys: &[&str]) -> Result<()> {
+    match body
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !keys.contains(&k.as_str())))
+    {
+        Some(k) => Err(fail(
+            ErrorCode::Validation,
+            format!(
+                "unsupported field {}",
+                k.chars().take(40).collect::<String>()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Changes session `id` under the session lock and returns it as the page reads it.
+fn change(
+    store: &StateStore,
+    id: &str,
+    step: impl FnOnce(&mut Session) -> Result<()>,
+) -> Result<Value> {
+    let _guard = sessions::lock()?;
+    let mut all = sessions::read_all(store)?;
+    let s = all
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(|| fail(ErrorCode::NotFound, "transfer session not found"))?;
+    step(s)?;
+    s.updated_at = crate::session::now_iso_utc();
+    let out = sessions::project(s);
+    sessions::write_all(store, &all)?;
+    Ok(out)
+}
+
+fn log(s: &mut Session, event: &str, detail: impl Into<String>) {
+    s.log.push(sessions::LogEntry {
+        at: crate::session::now_iso_utc(),
+        event: event.to_owned(),
+        detail: detail.into(),
+    });
+}
+
+/// `run`: a current reviewed transfer starts in the background; 202 with the applying session.
+pub(crate) async fn start(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    body: &Value,
+) -> std::result::Result<Value, ApiError> {
+    only_keys(body, &["expectedRevision", "action", "digest"]).map_err(api)?;
+    let expected = sessions::expected_revision(body).map_err(api)?.to_owned();
+    let local = sessions::local_inventory(&state.store).map_err(api)?;
+    let store = state.store.clone();
+    let mut claimed = false;
+    let out = change(&store, id, |s| {
+        if sessions::revision(s) != expected {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "transfer session changed; read it again",
+            ));
+        }
+        let review = sessions::build_review(s);
+        let digest = sessions::review_digest(&review);
+        if s.state != "reviewed"
+            || s.review_digest.as_deref() != Some(digest.as_str())
+            || body["digest"].as_str() != Some(digest.as_str())
+        {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "a current reviewed transfer is required",
+            ));
+        }
+        if s.local.as_ref() != Some(&local) {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "local inventory changed; select and review again",
+            ));
+        }
+        if sessions::sealed_token(&store, &s.auth.token_id)?.is_none() {
+            return Err(precondition(
+                "the stored source credential no longer exists",
+            ));
+        }
+        claimed = set_running(id, true);
+        if !claimed {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "another transfer is running; wait for it to finish",
+            ));
+        }
+        s.state = "applying".to_owned();
+        s.error = None;
+        s.stop_requested_at = None;
+        s.results.clear();
+        s.progress = review
+            .accounts
+            .iter()
+            .map(|a| {
+                (
+                    a.source.clone(),
+                    Progress {
+                        target_username: a.target.clone(),
+                        phase: "pending".to_owned(),
+                        error: None,
+                    },
+                )
+            })
+            .collect();
+        log(s, "confirm", digest);
+        Ok(())
+    })
+    .map_err(|e| {
+        // The run slot was taken but the session was not saved: nothing starts.
+        if claimed {
+            set_running(id, false);
+        }
+        api(e)
+    })?;
+    let (state, caller, id) = (state.clone(), caller.clone(), id.to_owned());
+    tokio::spawn(async move {
+        run(&state, &caller, &id).await;
+        set_running(&id, false);
+    });
+    Ok(out)
+}
+
+/// `stop`: the running transfer ends after its current account.
+pub(crate) fn stop(store: &StateStore, id: &str, body: &Value) -> Result<Value> {
+    only_keys(body, &["expectedRevision", "action"])?;
+    let expected = sessions::expected_revision(body)?.to_owned();
+    change(store, id, |s| {
+        if sessions::revision(s) != expected {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "transfer session changed; read it again",
+            ));
+        }
+        if s.state != "applying" {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "only a running transfer can be stopped",
+            ));
+        }
+        s.stop_requested_at = Some(crate::session::now_iso_utc());
+        log(s, "stop", "requested");
+        Ok(())
+    })
+}
+
+/// Changes the saved result of `account` in session `id`; the session as the page reads it.
+pub(crate) fn save_result(
+    store: &StateStore,
+    id: &str,
+    account: &str,
+    edit: impl FnOnce(&mut Value),
+) -> Result<Value> {
+    change(store, id, |s| {
+        let r = s.results.get_mut(account).ok_or_else(|| {
+            fail(
+                ErrorCode::NotFound,
+                "the account is not part of this transfer",
+            )
+        })?;
+        edit(r);
+        log(s, "revert", account);
+        Ok(())
+    })
+}
+
+struct Source {
+    url: String,
+    token: String,
+    tls: Option<String>,
+    hostname: String,
+}
+
+async fn source_call(
+    state: &AppState,
+    caller: &CallerContext,
+    src: &Source,
+    method: &str,
+    path: &str,
+    payload: Option<&Value>,
+) -> std::result::Result<(u64, Value), ApiError> {
+    let mut call = json!({ "url": src.url, "token": src.token, "tlsFingerprint": src.tls, "method": method, "path": path });
+    if let Some(p) = payload {
+        call["payload"] = p.clone();
+    }
+    let reply = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/source-call",
+            Some(call),
+        )
+        .await?;
+    let status = reply["status"].as_u64().unwrap_or(0);
+    let json_type = reply["contentType"]
+        .as_str()
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
+    if !matches!(status, 200 | 202) || !json_type {
+        return Err(api(precondition(format!(
+            "the source refused the package request ({status})"
+        ))));
+    }
+    let body = serde_json::from_str(reply["body"].as_str().unwrap_or_default())
+        .map_err(|_| api(precondition("the source reply was not JSON")))?;
+    Ok((status, body))
+}
+
+/// Starts a host task and waits for its outcome; a failed or interrupted task fails with its own message.
+pub(crate) async fn host_task(
+    state: &AppState,
+    caller: &CallerContext,
+    body: Value,
+) -> std::result::Result<(String, Value), ApiError> {
+    let started = state
+        .forward_agent_json(Some(caller), Method::POST, "/transfers/tasks", Some(body))
+        .await?;
+    let id = started["task"]["id"]
+        .as_str()
+        .ok_or_else(|| api(precondition("the host did not return a task")))?
+        .to_owned();
+    let deadline = tokio::time::Instant::now() + STEP_TIMEOUT;
+    loop {
+        let read = state
+            .forward_agent_json(
+                Some(caller),
+                Method::GET,
+                &format!("/transfers/tasks/{id}"),
+                None,
+            )
+            .await?;
+        let task = &read["task"];
+        match task["state"].as_str() {
+            Some("succeeded") => return Ok((id, task["result"].clone())),
+            Some("failed" | "interrupted") => {
+                return Err(api(precondition(
+                    task["error"]
+                        .as_str()
+                        .unwrap_or("the host task failed")
+                        .to_owned(),
+                )));
+            }
+            _ if tokio::time::Instant::now() > deadline => {
+                return Err(api(precondition("the host task did not finish in time")));
+            }
+            _ => tokio::time::sleep(POLL).await,
+        }
+    }
+}
+
+fn package_path(username: &str, id: Option<&str>) -> String {
+    let base = format!("/api/transfers/source/accounts/{username}/package");
+    id.map_or(base.clone(), |id| format!("{base}/{id}"))
+}
+
+/// Starts a package on the source (its id goes to `started` at once, for the cleanup) and waits
+/// for its signed manifest. A live transfer asks for a live package, and for its final one, what
+/// changed since the first (`base`).
+async fn package_on_source(
+    state: &AppState,
+    caller: &CallerContext,
+    src: &Source,
+    username: &str,
+    request: Option<&Value>,
+    started: &mut Option<String>,
+) -> std::result::Result<Value, ApiError> {
+    let (_, reply) = source_call(
+        state,
+        caller,
+        src,
+        "POST",
+        &package_path(username, None),
+        request,
+    )
+    .await?;
+    let id = reply["package"]
+        .as_str()
+        .filter(|p| uuid::Uuid::parse_str(p).is_ok_and(|u| u.hyphenated().to_string() == *p))
+        .ok_or_else(|| api(precondition("the source did not start a package")))?
+        .to_owned();
+    *started = Some(id.clone());
+    let deadline = tokio::time::Instant::now() + STEP_TIMEOUT;
+    loop {
+        let (_, polled) = source_call(
+            state,
+            caller,
+            src,
+            "GET",
+            &package_path(username, Some(&id)),
+            None,
+        )
+        .await?;
+        match polled["state"].as_str() {
+            Some("ready") => {
+                return verify_manifest(&polled, &src.token, &src.hostname, username, &id)
+                    .map_err(api);
+            }
+            Some("failed") => {
+                return Err(api(precondition(format!(
+                    "the source could not package the account: {}",
+                    polled["error"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
+                ))));
+            }
+            _ if tokio::time::Instant::now() > deadline => {
+                return Err(api(precondition(
+                    "the source did not finish packaging in time",
+                )));
+            }
+            _ => tokio::time::sleep(POLL).await,
+        }
+    }
+}
+
+fn set_phase(
+    store: &StateStore,
+    id: &str,
+    source: &str,
+    phase: &str,
+    error: Option<String>,
+    result: Option<Value>,
+) {
+    let _ = change(store, id, |s| {
+        if let Some(p) = s.progress.get_mut(source) {
+            p.phase = phase.to_owned();
+            p.error.clone_from(&error);
+        }
+        if let Some(r) = result {
+            s.results.insert(source.to_owned(), r);
+        }
+        log(s, "progress", format!("{source} {phase}"));
+        Ok(())
+    });
+}
+
+async fn run(state: &AppState, caller: &CallerContext, id: &str) {
+    let store = &state.store;
+    let outcome: std::result::Result<(), ApiError> = async {
+        let session = sessions::get(store, id).map_err(api)?;
+        let sealed = sessions::sealed_token(store, &session.auth.token_id)
+            .map_err(api)?
+            .ok_or_else(|| {
+                api(precondition(
+                    "the stored source credential no longer exists",
+                ))
+            })?;
+        let src = Source {
+            url: session.auth.url.clone(),
+            token: crate::session::unseal_transfer_token(&sealed, state.server_secret())?,
+            tls: session.auth.tls_fingerprint.clone(),
+            hostname: session
+                .source
+                .as_ref()
+                .map(|s| s.hostname.clone())
+                .ok_or_else(|| api(precondition("the transfer source is not connected")))?,
+        };
+        let review = sessions::build_review(&session);
+        for account in &review.accounts {
+            if sessions::get(store, id)
+                .map_err(api)?
+                .stop_requested_at
+                .is_some()
+            {
+                break;
+            }
+            run_account(state, caller, id, &src, &review, account).await;
+        }
+        Ok(())
+    }
+    .await;
+    let _ = change(store, id, |s| {
+        let failed = s.progress.values().filter(|p| p.phase == "failed").count();
+        match &outcome {
+            Ok(()) if failed > 0 => {
+                s.state = "failed".to_owned();
+                s.error = Some(format!(
+                    "{failed} of {} accounts were not moved; each one names why",
+                    s.progress.len()
+                ));
+            }
+            Ok(()) if s.stop_requested_at.is_some() => s.state = "cancelled".to_owned(),
+            Ok(()) => s.state = "completed".to_owned(),
+            Err(e) => {
+                s.state = "failed".to_owned();
+                s.error = Some(e.message.chars().take(300).collect());
+            }
+        }
+        let state = s.state.clone();
+        log(s, &state, "run finished");
+        Ok(())
+    });
+}
+
+/// One account: package, verify, copy, build here, restore; a live transfer then freezes the
+/// source, copies what changed since and cuts it over. A failure after the account exists removes
+/// it, and after a freeze releases the source; the source packages and the copied files are
+/// removed either way.
+async fn run_account(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    src: &Source,
+    review: &sessions::Review,
+    account: &ReviewAccount,
+) {
+    let store = &state.store;
+    let source = account.source.as_str();
+    let mut packages: [Option<String>; 2] = [None, None];
+    let mut fetches: Vec<String> = Vec::new();
+    let mut created: Option<xpanel_state::StoredAccount> = None;
+    let mut frozen: Option<Value> = None;
+    let steps: std::result::Result<Value, ApiError> = async {
+        if store.get_account(&account.target).map_err(api)?.is_some() {
+            return Err(api(precondition(format!(
+                "this server already has an account named {}; nothing was changed",
+                account.target
+            ))));
+        }
+        let node = match review.live {
+            true => Some(crate::live_transfer::source_node(store, &src.url).map_err(api)?),
+            false => None,
+        };
+        set_phase(store, id, source, "exporting", None, None);
+        let live = json!({ "live": true });
+        let manifest = package_on_source(
+            state,
+            caller,
+            src,
+            source,
+            review.live.then_some(&live),
+            &mut packages[0],
+        )
+        .await?;
+        let pid = manifest["package"].as_str().unwrap_or_default().to_owned();
+        set_phase(store, id, source, "copying", None, None);
+        let fid = fetch_package(state, caller, src, account, &manifest, &mut fetches).await?;
+        set_phase(store, id, source, "importing", None, None);
+        let create_plan = review.plans.iter().any(|p| p.target == account.plan && p.action != "map");
+        let imported = state
+            .store_mutate(
+                caller,
+                "transfers.accounts.import",
+                json!({ "source": source, "target": account.target, "plan": account.plan, "createPlan": create_plan,
+                        "droppedDomains": account.dropped_domains, "bundle": manifest["bundle"] }),
+            )
+            .await;
+        // A refused host apply may leave the saved account behind: it is this run's to remove.
+        created = store.get_account(&account.target).map_err(api)?;
+        let imported = imported?;
+        if let Some(acc) = &created {
+            set_phase(store, id, source, "reconciling", None, Some(json!({ "createdAccountId": acc.id })));
+        }
+        let map: Vec<Value> = list(&manifest["bundle"]["databases"])
+            .iter()
+            .filter_map(|d| d["name"].as_str())
+            .map(|n| {
+                rename_prefixed(n, source, &account.target, DB_NAME_MAX)
+                    .map(|t| json!({ "source": n, "target": t }))
+            })
+            .collect::<Result<_>>()
+            .map_err(api)?;
+        let (_, restored) = host_task(
+            state,
+            caller,
+            json!({ "kind": "restore", "username": account.target, "fetch": fid, "databases": map }),
+        )
+        .await?;
+        fetches.clear();
+        let mut result = imported["result"].clone();
+        result["home"] = restored["home"].clone();
+        result["plan"] = json!(account.plan);
+        result["createdAccountId"] = json!(created.as_ref().map(|a| &a.id));
+        result["rolledBack"] = json!(false);
+        let (Some(node), Some(acc)) = (node, created.as_ref()) else {
+            return Ok(result);
+        };
+        set_phase(store, id, source, "freezing", None, None);
+        // From the request on the source may be frozen: a failure releases it.
+        frozen = Some(node.clone());
+        crate::live_transfer::step(state, &node, source, "freeze", json!({ "session": id })).await?;
+        set_phase(store, id, source, "syncing", None, None);
+        let delta = json!({ "live": true, "base": pid });
+        let last = package_on_source(state, caller, src, source, Some(&delta), &mut packages[1]).await?;
+        if crate::live_transfer::state_digest(&last["bundle"])
+            != crate::live_transfer::state_digest(&manifest["bundle"])
+        {
+            return Err(api(precondition(
+                "the account changed on the source during the copy; run the transfer again",
+            )));
+        }
+        let fid = fetch_package(state, caller, src, account, &last, &mut fetches).await?;
+        host_task(
+            state,
+            caller,
+            json!({ "kind": "restore", "username": account.target, "fetch": fid, "databases": map, "incremental": true }),
+        )
+        .await?;
+        fetches.clear();
+        // The final sync set the home to the source's: what this server keeps in it comes back.
+        state
+            .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
+            .await?;
+        set_phase(store, id, source, "cutting-over", None, None);
+        let cut = crate::live_transfer::step(
+            state,
+            &node,
+            source,
+            "cutover",
+            json!({ "session": id, "ipv4": acc.ipv4 }),
+        )
+        .await?;
+        let serials: serde_json::Map<String, Value> = store
+            .list_zones(Some(&acc.id))
+            .map_err(api)?
+            .into_iter()
+            .map(|z| (z.name, json!(z.serial)))
+            .collect();
+        result["live"] = json!({
+            "cutoverAt": crate::session::now_iso_utc(),
+            "zones": cut["zones"].as_u64().unwrap_or(0),
+            "revertedAt": null,
+            "zoneSerials": serials,
+        });
+        Ok(result)
+    }
+    .await;
+    match steps {
+        Ok(result) => set_phase(store, id, source, "done", None, Some(result)),
+        Err(e) => {
+            let why: String = e.message.chars().take(300).collect();
+            let released = match &frozen {
+                None => String::new(),
+                Some(node) => match crate::live_transfer::step(
+                    state,
+                    node,
+                    source,
+                    "revert",
+                    json!({ "session": id }),
+                )
+                .await
+                {
+                    Ok(_) => " The source account was released and serves as before.".to_owned(),
+                    Err(_) => " The source could not be released; its account stays suspended until it is reviewed there.".to_owned(),
+                },
+            };
+            let (message, rolled_back, rollback_failed) = match &created {
+                None => (
+                    format!("{why}. Nothing was changed here.{released}"),
+                    false,
+                    false,
+                ),
+                Some(acc) => {
+                    match crate::routes::xwhm::terminate_account(state, caller, &Account::from(acc))
+                        .await
+                    {
+                        Ok(_) => (
+                            format!(
+                                "{why}. The partial account was removed; nothing of it remains here.{released}"
+                            ),
+                            true,
+                            false,
+                        ),
+                        Err(_) => (
+                            format!(
+                                "{why}. The partial account could not be removed; review {} before retrying.{released}",
+                                account.target
+                            ),
+                            false,
+                            true,
+                        ),
+                    }
+                }
+            };
+            set_phase(
+                store,
+                id,
+                source,
+                "failed",
+                Some(message),
+                Some(json!({ "rolledBack": rolled_back, "rollbackFailed": rollback_failed })),
+            );
+        }
+    }
+    for fid in fetches {
+        let _ = state
+            .forward_agent_json(
+                Some(caller),
+                Method::DELETE,
+                &format!("/transfers/tasks/{fid}"),
+                None,
+            )
+            .await;
+    }
+    for pid in packages.into_iter().flatten() {
+        let _ = source_call(
+            state,
+            caller,
+            src,
+            "DELETE",
+            &package_path(source, Some(&pid)),
+            None,
+        )
+        .await;
+    }
+}
+
+/// Copies a verified package here; its fetch id is kept in `fetches` for the cleanup.
+async fn fetch_package(
+    state: &AppState,
+    caller: &CallerContext,
+    src: &Source,
+    account: &ReviewAccount,
+    manifest: &Value,
+    fetches: &mut Vec<String>,
+) -> std::result::Result<String, ApiError> {
+    let (fid, _) = host_task(
+        state,
+        caller,
+        json!({ "kind": "fetch", "username": account.target, "url": src.url, "token": src.token,
+                "tlsFingerprint": src.tls, "source": account.source, "package": manifest["package"],
+                "artifacts": manifest["artifacts"] }),
+    )
+    .await?;
+    fetches.push(fid.clone());
+    Ok(fid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const PKG: &str = "0b0e6f53-2f7e-4c5e-9a43-9e1c7c2b1f00";
+
+    fn manifest() -> Value {
+        json!({
+            "source": "old.example.net", "username": "carol", "package": PKG,
+            "createdAt": "2026-12-16T00:00:00.000Z",
+            "artifacts": [{ "name": ARCHIVE, "bytes": 10, "sha256": "a".repeat(64) }],
+            "bundle": { "account": { "username": "carol", "home": "/home/carol" }, "plan": {},
+                        "domains": [], "databases": [], "databaseUsers": [], "mailboxes": [], "zones": [], "cron": [] },
+        })
+    }
+
+    fn signed(m: &Value, token: &str) -> Value {
+        json!({ "state": "ready", "manifest": m, "signature": sign_manifest(token, m) })
+    }
+
+    #[test]
+    fn a_manifest_is_accepted_only_with_its_signature_and_identity() {
+        let m = manifest();
+        let ok = verify_manifest(&signed(&m, TOKEN), TOKEN, "old.example.net", "carol", PKG);
+        assert_eq!(ok.unwrap(), m);
+        // The JSON text round-trips: what the source signed is what the destination reads.
+        let reparsed: Value = serde_json::from_str(&signed(&m, TOKEN).to_string()).unwrap();
+        assert!(verify_manifest(&reparsed, TOKEN, "old.example.net", "carol", PKG).is_ok());
+        let other = "xp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        assert!(
+            verify_manifest(&signed(&m, other), TOKEN, "old.example.net", "carol", PKG).is_err()
+        );
+        let mut tampered = signed(&m, TOKEN);
+        tampered["manifest"]["artifacts"][0]["bytes"] = json!(11);
+        assert!(verify_manifest(&tampered, TOKEN, "old.example.net", "carol", PKG).is_err());
+        assert!(
+            verify_manifest(&signed(&m, TOKEN), TOKEN, "evil.example.net", "carol", PKG).is_err()
+        );
+        assert!(
+            verify_manifest(&signed(&m, TOKEN), TOKEN, "old.example.net", "dave", PKG).is_err()
+        );
+        let mut extra = signed(&m, TOKEN);
+        extra["note"] = json!(1);
+        assert!(verify_manifest(&extra, TOKEN, "old.example.net", "carol", PKG).is_err());
+        for (key, bad) in [
+            ("name", json!("../etc/passwd")),
+            ("bytes", json!(MAX_ARTIFACT_BYTES + 1)),
+            ("sha256", json!("A".repeat(64))),
+        ] {
+            let mut m = manifest();
+            m["artifacts"][0][key] = bad;
+            assert!(
+                verify_manifest(&signed(&m, TOKEN), TOKEN, "old.example.net", "carol", PKG)
+                    .is_err(),
+                "{key}"
+            );
+        }
+        let mut m = manifest();
+        m["bundle"]["account"]["username"] = json!("dave");
+        assert!(
+            verify_manifest(&signed(&m, TOKEN), TOKEN, "old.example.net", "carol", PKG).is_err()
+        );
+    }
+
+    #[test]
+    fn renamed_accounts_carry_their_database_prefix_and_home_paths() {
+        assert_eq!(
+            rename_prefixed("carol_shop", "carol", "carol2", 64).unwrap(),
+            "carol2_shop"
+        );
+        assert!(rename_prefixed("carolshop", "carol", "carol2", 64).is_err());
+        assert!(rename_prefixed("dave_shop", "carol", "carol2", 64).is_err());
+        assert!(
+            rename_prefixed(&format!("carol_{}", "x".repeat(58)), "carol", "carol22", 64).is_err()
+        );
+        assert_eq!(
+            relative_to_home("/home/carol/public_html", "/home/carol").unwrap(),
+            "public_html"
+        );
+        assert_eq!(relative_to_home("/home/carol", "/home/carol").unwrap(), "");
+        assert!(relative_to_home("/home/carolx/public_html", "/home/carol").is_err());
+        assert!(relative_to_home("/etc", "/home/carol").is_err());
+    }
+}

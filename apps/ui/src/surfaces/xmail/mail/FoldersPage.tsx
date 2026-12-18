@@ -6,7 +6,7 @@ import {
   RotateCw,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import {
   ActionMenu,
@@ -27,7 +27,9 @@ import {
   TableSkeleton,
   useToast,
 } from '../../../components/index.ts'
+import { ApiError } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   formatMailCount,
   formatMailTimestamp,
@@ -43,7 +45,7 @@ import {
   renameImapFolder,
   setImapFolderSubscription,
 } from './mail-api.ts'
-import type { MailFolderListView, MailFolderView, WorkspacePageProps } from './types.ts'
+import type { MailFolderView, WorkspacePageProps } from './types.ts'
 
 const TOP_LEVEL_VALUE = '__top__'
 const DEPTH_PADDING_CLASS: readonly string[] = ['ps-0', 'ps-4', 'ps-8', 'ps-12']
@@ -55,9 +57,21 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const pageTitle = tPage(surface, page.id, page.name)
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; uncertain: boolean } | null>(null)
-  const [view, setView] = useState<MailFolderListView | null>(null)
+  const {
+    data: view,
+    loading,
+    error: loadFailure,
+    reload: loadFolders,
+  } = useLiveResource(() => fetchImapFolders(), {
+    topics: ['state', 'job', 'mail.received', 'mail.flags', 'mail.changed'],
+  })
+  const error = loadFailure
+    ? {
+        message: loadFailure.message || t('states.errorDefaultBody'),
+        uncertain: isUncertainApiError(loadFailure),
+        hostGated: loadFailure instanceof ApiError && loadFailure.hostGated,
+      }
+    : null
   const [mutating, setMutating] = useState(false)
   const [uncertain, setUncertain] = useState(false)
 
@@ -72,26 +86,6 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const [deleteTarget, setDeleteTarget] = useState<MailFolderView | null>(null)
   const [emptyTarget, setEmptyTarget] = useState<'Trash' | 'Junk' | null>(null)
-
-  const loadFolders = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const next = await fetchImapFolders()
-      setView(next)
-    } catch (err) {
-      setError({
-        message: err instanceof Error ? err.message : t('states.errorDefaultBody'),
-        uncertain: isUncertainApiError(err),
-      })
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadFolders()
-  }, [loadFolders])
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault()
@@ -108,7 +102,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         trimmed,
         createParent === TOP_LEVEL_VALUE ? null : createParent,
       )
-      setView(res.view)
+      await loadFolders()
       setCreateOpen(false)
       setCreateName('')
       setCreateParent(TOP_LEVEL_VALUE)
@@ -138,7 +132,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     setRenameError(null)
     try {
       const res = await renameImapFolder(renameTarget.folder, trimmed)
-      setView(res.view)
+      await loadFolders()
       setRenameTarget(null)
       setRenameValue('')
       if (res.outcome === 'unknown' || res.verificationRequired) {
@@ -160,7 +154,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     setMutating(true)
     try {
       const res = await setImapFolderSubscription(folder.folder, nextSubscribed)
-      setView(res.view)
+      await loadFolders()
       if (res.outcome === 'unknown' || res.verificationRequired) {
         setUncertain(true)
         pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
@@ -186,7 +180,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         ? { folder: deleteTarget.folder, messages: deleteTarget.messages }
         : undefined
     const res = await deleteImapFolder(deleteTarget.folder, confirmPayload)
-    setView(res.view)
+    await loadFolders()
     if (res.outcome === 'unknown' || res.verificationRequired) {
       setUncertain(true)
       pushToast({ title: t('states.unknownOutcomeTitle'), description: t('states.unknownOutcomeBody'), tone: 'warn' })
@@ -405,7 +399,8 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
       {uncertain && (
         <ErrorState
-          unknownOutcome
+          tone="warn"
+          title={t('states.unknownOutcomeTitle')}
           message={t('states.unknownOutcomeBody')}
           onRetry={() => {
             setUncertain(false)
@@ -419,6 +414,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
       ) : error ? (
         <ErrorState
           unknownOutcome={error.uncertain}
+          hostGated={error.hostGated}
           message={error.message}
           onRetry={() => void loadFolders()}
         />

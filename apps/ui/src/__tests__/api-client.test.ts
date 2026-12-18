@@ -127,6 +127,13 @@ describe('api-client', () => {
     expect(unauthorized).toHaveBeenCalledTimes(1)
   })
 
+  it('marks only declared engine or setup gaps as host-gated', () => {
+    expect(new ApiError(503, 'Engine missing', { code: 'ENGINE_UNAVAILABLE' }).hostGated).toBe(true)
+    expect(new ApiError(412, 'Helper missing', { code: 'PRECONDITION_FAILED' }).hostGated).toBe(true)
+    expect(new ApiError(503, 'Upstream down', { code: 'SERVICE_UNAVAILABLE' }).hostGated).toBe(false)
+    expect(new ApiError(500, 'Boom').hostGated).toBe(false)
+  })
+
   it('invokes 421 listener mismatch handler with server message', async () => {
     const mismatch = vi.fn()
     const unsub = onListenerMismatch(mismatch)
@@ -149,6 +156,13 @@ describe('api-client', () => {
     unsub()
     await expect(apiGet('/api/server/overview')).rejects.toBeInstanceOf(ApiError)
     expect(mismatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a read that answers 503 as a failure, never as an unknown outcome', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ code: 'SERVICE_UNAVAILABLE', message: 'The store is down.' }, 503, 'Service Unavailable'),
+    )
+    await expect(apiGet('/api/webmail/calendars')).rejects.toMatchObject({ status: 503, unknownOutcome: false })
   })
 
   it('enforces unknownOutcome truthfulness on 503 responses, explicit unknownOutcome payloads, and network errors', async () => {
@@ -180,9 +194,13 @@ describe('api-client', () => {
       )
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503, statusText: 'Service Unavailable' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 'SERVICE_UNAVAILABLE', message: 'Store unavailable.', stateChanged: false }, 503, 'Service Unavailable'),
+      )
       .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'))
 
-    // 503 always sets unknownOutcome = true, even without JSON body
+    // 503 on a change sets unknownOutcome = true, even without JSON body
     await expect(apiPost('/api/domains', { domain: 'example.com' })).rejects.toMatchObject({
       status: 503,
       code: 'HTTP_503',
@@ -221,6 +239,14 @@ describe('api-client', () => {
       code: 'NETWORK_ERROR',
       unknownOutcome: false,
       verificationRequired: false,
+    })
+
+    // 503 on a read, or on a change the server reports unchanged, is a plain failure
+    await expect(apiGet('/api/webmail/calendars')).rejects.toMatchObject({ status: 503, unknownOutcome: false })
+    await expect(apiPost('/api/domains', { domain: 'example.com' })).rejects.toMatchObject({
+      status: 503,
+      unknownOutcome: false,
+      stateChanged: false,
     })
 
     // AbortError propagates directly without wrapping

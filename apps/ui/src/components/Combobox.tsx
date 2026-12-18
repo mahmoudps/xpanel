@@ -125,7 +125,7 @@ export function Combobox({
               id={listboxId}
               role="listbox"
               aria-label={ariaLabel ?? t('common.search')}
-              className="max-h-72 overflow-y-auto p-2 m-0 list-none space-y-1"
+              className="max-h-72 overflow-y-auto p-2 list-none space-y-1"
             >
               {filtered.map((opt, idx) => {
                 const isSelected = opt.value === value

@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 
 use nix::unistd::geteuid;
 use xpanel_core::ApacheMpm;
-use xpanel_lifecycle::cutover::{
-    CutoverOptions, CutoverRollbackOptions, cutover_from_0_1_82, cutover_rollback,
-};
 use xpanel_lifecycle::error::{EXIT_OK, LifecycleError, Result};
 use xpanel_lifecycle::kernel_quota;
 use xpanel_lifecycle::release;
@@ -41,8 +38,6 @@ Commands:
   kernel-package <args...>   Ubuntu kernel quota package helper (verify-deb|plan|apply-plan)
   quota-setup [path]         Verify and enable user disk quota on /home
   db migrate [--check]       Verify or apply SQLite operational migrations
-  cutover-from-0.1.82        Execute authenticated 0.1.82 -> 0.1.83+ pure-Rust cutover
-  cutover-rollback           Restore pre-0.1.83 snapshot on cutover failure
 
 Options:
   --plan                     Dry-run plan without mutating host state (default for change commands)
@@ -52,7 +47,6 @@ Options:
   --artifact FILE --sha256 HEX --signing-key FILE --key-id ID
   --artifact-dir DIR
   --release VER
-  --snapshot DIR
   --db FILE
 ";
 
@@ -64,14 +58,12 @@ struct ParsedFlags {
     yes: bool,
     check: bool,
     dry_run: bool,
-    prune: bool,
     artifact: Option<String>,
     sha256: Option<String>,
     signing_key: Option<String>,
     key_id: Option<String>,
     artifact_dir: Option<String>,
     release: Option<String>,
-    snapshot: Option<String>,
     db_path: Option<String>,
     os_config_dir: Option<String>,
     os_release: Option<String>,
@@ -140,7 +132,6 @@ fn parse_flags(args: &[String]) -> Result<(Vec<String>, ParsedFlags)> {
             "yes" => flags.yes = true,
             "check" => flags.check = true,
             "dry-run" => flags.dry_run = true,
-            "prune" => flags.prune = true,
             "with-mail" => flags.with_mail = true,
             "without-mail" => flags.with_mail = false,
             "with-dns" => flags.with_dns = true,
@@ -161,7 +152,6 @@ fn parse_flags(args: &[String]) -> Result<(Vec<String>, ParsedFlags)> {
                 flags.artifact_dir = Some(take_val(args, &mut i, inline, "--artifact-dir")?)
             }
             "release" => flags.release = Some(take_val(args, &mut i, inline, "--release")?),
-            "snapshot" => flags.snapshot = Some(take_val(args, &mut i, inline, "--snapshot")?),
             "db" => flags.db_path = Some(take_val(args, &mut i, inline, "--db")?),
             "os-config" => {
                 flags.os_config_dir = Some(take_val(args, &mut i, inline, "--os-config")?)
@@ -583,32 +573,6 @@ pub fn dispatch(
                 .map(PathBuf::from)
                 .unwrap_or(paths.control_db);
             transition::db_migrate(&db_path, flags.check).map_err(|e| (e, json))?
-        }
-        "cutover-from-0.1.82" => {
-            let mode = resolve_change_mode(&flags, false).map_err(|e| (e, json))?;
-            let art = parse_artifact_opt(&flags, true)
-                .map_err(|e| (e, json))?
-                .unwrap();
-            cutover_from_0_1_82(
-                &paths,
-                &CutoverOptions {
-                    artifact: art,
-                    apply: mode == LifecycleMode::Apply,
-                    prune_previous: flags.prune,
-                },
-            )
-            .map_err(|e| (e, json))?
-        }
-        "cutover-rollback" => {
-            let mode = resolve_change_mode(&flags, false).map_err(|e| (e, json))?;
-            cutover_rollback(
-                &paths,
-                &CutoverRollbackOptions {
-                    snapshot_dir: flags.snapshot.map(PathBuf::from),
-                    apply: mode == LifecycleMode::Apply,
-                },
-            )
-            .map_err(|e| (e, json))?
         }
         other => {
             return Err((

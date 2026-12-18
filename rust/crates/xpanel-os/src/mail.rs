@@ -1,1361 +1,639 @@
-//! Mail service configuration renderers: Dovecot passwd/conf/Sieve/FTS/quota,
-//! Postfix virtual/relay/submission maps, managed main.cf/master.cf blocks,
-//! DKIM TXT record formatting, domain forwarders, mailing lists, and MTA policies.
+//! Mail service configuration renderers of the account-home model: the Dovecot conf.d files,
+//! the managed Postfix main.cf and master.cf blocks with their outbound IP transports, the Sieve
+//! check of staged scripts, and the BoxTrapper and list gate rule documents.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use xpanel_core::{Limit, Result};
+use std::collections::BTreeMap;
+use xpanel_core::Result;
 
 use crate::RenderedFile;
-use crate::dns::{DEFAULT_TTL, validate_record};
-use crate::time_util::parse_ymd;
-use crate::types::{AccountRef, ConfigTest, HostAction, RecordInput, XpanelOsProfile, ZoneRecord};
+use crate::types::{Certificate, ConfigTest, XpanelOsProfile};
 use crate::validate::{
-    assert_abs_path, assert_account_ref, assert_line, assert_no_control, assert_str_max,
-    canonical_ipv4, canonical_ipv6, invalid, is_dns_label, is_domain_name, normalize_dns_name,
-    normalize_email, normalize_hosted_email, normalize_hostname, normalize_mailbox_local,
-    parse_cidr_strict, service_login, validation_err,
+    assert_abs_path, assert_line, canonical_ipv4, canonical_ipv6, normalize_hosted_email,
+    normalize_hostname,
 };
-
-pub const XP_VMAIL_BASE: &str = "/var/vmail";
-pub const XP_DOVECOT_DIR: &str = "/etc/dovecot";
-pub const XP_DOVECOT_PASSWD: &str = "/etc/dovecot/passwd";
-pub const XP_DOVECOT_CONF_D: &str = "/etc/dovecot/conf.d";
-pub const XP_POSTFIX_DIR: &str = "/etc/postfix";
-pub const XP_OPENDKIM_DIR: &str = "/etc/opendkim";
-pub const DOVECOT_PASSWD_MODE: u32 = 0o640;
-
-pub const VMAIL_UID: u32 = 5000;
-pub const VMAIL_GID: u32 = 5000;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailboxInput {
-    pub email: String,
-    pub password_hash: String,
-    pub quota_mb: Limit,
-    #[serde(default)]
-    pub suspended: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub maildir: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForwarderInput {
-    pub source: String,
-    pub destinations: Vec<String>,
-    #[serde(default)]
-    pub keep_copy: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AliasInput {
-    pub alias: String,
-    pub target: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DomainForwarderInput {
-    pub source_domain: String,
-    pub target_domain: String,
-}
+use crate::web::cert_paths;
 
 // =================================================================================================
-// Dovecot passwd, auth, quota, FTS, Sieve configuration
+// Dovecot conf.d
 // =================================================================================================
 
-pub fn assert_dovecot_hash(hash: &str) -> Result<String> {
-    let s = assert_line("Dovecot password hash", hash, 512)?.trim();
-    if s.contains(':') {
-        return Err(invalid(
-            "Dovecot password hash",
-            "[redacted]",
-            "cannot contain ':' field delimiter",
-        ));
-    }
-    if !s.starts_with('{') {
-        return Err(invalid(
-            "Dovecot password hash",
-            "[redacted]",
-            "must include a Dovecot scheme prefix such as {BLF-CRYPT} or {ARGON2ID}",
-        ));
-    }
-    let Some(close) = s.find('}') else {
-        return Err(invalid(
-            "Dovecot password hash",
-            "[redacted]",
-            "unclosed scheme brace",
-        ));
-    };
-    let scheme = &s[1..close];
-    if scheme.is_empty()
-        || !scheme
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
-    {
-        return Err(invalid(
-            "Dovecot password hash scheme",
-            scheme,
-            "invalid scheme characters",
-        ));
-    }
-    let digest = &s[close + 1..];
-    if digest.len() < 16 {
-        return Err(invalid(
-            "Dovecot password hash",
-            "[redacted]",
-            "hash body is too short",
-        ));
-    }
-    Ok(s.to_string())
-}
+/// Postmaster of a server without a dotted hostname.
+pub const DEFAULT_POSTMASTER: &str = "postmaster@localhost.localdomain";
 
-pub fn mailbox_home_path(local: &str, domain: &str, base: &str) -> Result<String> {
-    let l = normalize_mailbox_local(local, "mailbox local-part")?;
-    let d = normalize_hostname(domain, "mailbox domain")?;
-    let vmail = assert_abs_path("vmail_base", base)?;
-    Ok(format!("{vmail}/{d}/{l}"))
-}
-
-pub fn dovecot_passwd_line(m: &MailboxInput, vmail_base: Option<&str>) -> Result<String> {
-    let parts = normalize_hosted_email(&m.email, "mailbox email")?;
-    let hash = if m.suspended {
-        "*LOCKED*".to_string()
-    } else {
-        assert_dovecot_hash(&m.password_hash)?
-    };
-    let base = vmail_base.unwrap_or(XP_VMAIL_BASE);
-    let home = match &m.maildir {
-        Some(dir) => assert_abs_path("maildir", dir)?.to_string(),
-        None => mailbox_home_path(&parts.local, &parts.domain, base)?,
-    };
-    let quota_rule = match m.quota_mb {
-        Limit::Unlimited => "userdb_quota_rule=*:bytes=0".to_string(),
-        Limit::Bounded(mb) => format!("userdb_quota_rule=*:storage={mb}M"),
-    };
-    let allow_nets = if m.suspended {
-        " nopassword nologin"
-    } else {
-        ""
-    };
+fn dovecot_conf_d(os: &XpanelOsProfile) -> Result<String> {
     Ok(format!(
-        "{login}:{hash}:{uid}:{gid}::{home}::{quota_rule}{allow_nets}",
-        login = service_login(&parts.local, &parts.domain)?,
-        uid = VMAIL_UID,
-        gid = VMAIL_GID,
+        "{}/conf.d",
+        assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?
     ))
 }
 
-pub fn dovecot_passwd_file(
-    mailboxes: &[MailboxInput],
-    vmail_base: Option<&str>,
-    path: Option<&str>,
-) -> Result<RenderedFile> {
-    let mut seen = BTreeSet::new();
-    let mut sorted = mailboxes.to_vec();
-    sorted.sort_by(|a, b| a.email.cmp(&b.email));
-    let mut lines = Vec::with_capacity(sorted.len());
-    for m in &sorted {
-        let parts = normalize_hosted_email(&m.email, "mailbox email")?;
-        let key = service_login(&parts.local, &parts.domain)?;
-        if !seen.insert(key.clone()) {
-            return Err(invalid("mailbox", &key, "duplicate mailbox email"));
-        }
-        lines.push(dovecot_passwd_line(m, vmail_base)?);
-    }
-    let content = if lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", lines.join("\n"))
-    };
-    Ok(RenderedFile {
-        path: assert_abs_path("passwd_path", path.unwrap_or(XP_DOVECOT_PASSWD))?.to_string(),
-        content,
-        mode: DOVECOT_PASSWD_MODE,
-    })
-}
-
-pub fn render_dovecot_auth_conf(passwd_path: Option<&str>) -> Result<RenderedFile> {
-    let pw = assert_abs_path("passwd_path", passwd_path.unwrap_or(XP_DOVECOT_PASSWD))?;
-    let content = format!(
-        "# Managed by xPanel — do not edit manually\n\
-auth_mechanisms = plain login\n\
-disable_plaintext_auth = yes\n\n\
-passdb {{\n\
-  driver = passwd-file\n\
-  args = scheme=BLF-CRYPT username_format=%u {pw}\n\
-}}\n\n\
-userdb {{\n\
-  driver = passwd-file\n\
-  args = username_format=%u {pw}\n\
-  default_fields = uid={VMAIL_UID} gid={VMAIL_GID} home={XP_VMAIL_BASE}/%d/%n\n\
-}}\n\n\
-service auth {{\n\
-  unix_listener /var/spool/postfix/private/auth {{\n\
-    mode = 0660\n\
-    user = postfix\n\
-    group = postfix\n\
-  }}\n\
-}}\n"
-    );
-    Ok(RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/10-xpanel-auth.conf"),
-        content,
-        mode: 0o644,
-    })
-}
-
-pub fn render_dovecot_mailbox_conf(vmail_base: Option<&str>) -> Result<RenderedFile> {
-    let base = assert_abs_path("vmail_base", vmail_base.unwrap_or(XP_VMAIL_BASE))?;
-    let content = format!(
-        "# Managed by xPanel — mail location and LMTP\n\
-mail_location = maildir:{base}/%d/%n/Maildir\n\
-mail_uid = {VMAIL_UID}\n\
-mail_gid = {VMAIL_GID}\n\
-first_valid_uid = {VMAIL_UID}\n\
-last_valid_uid = {VMAIL_UID}\n\n\
-service lmtp {{\n\
-  unix_listener /var/spool/postfix/private/dovecot-lmtp {{\n\
-    mode = 0600\n\
-    user = postfix\n\
-    group = postfix\n\
-  }}\n\
-}}\n"
-    );
-    Ok(RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/10-xpanel-mail.conf"),
-        content,
-        mode: 0o644,
-    })
-}
-
-pub fn render_dovecot_special_use_conf() -> RenderedFile {
-    let content = "# Managed by xPanel — RFC 6154 special-use mailboxes\n\
-namespace inbox {\n\
-  inbox = yes\n\
-  mailbox Drafts {\n\
-    auto = subscribe\n\
-    special_use = \\Drafts\n\
-  }\n\
-  mailbox Junk {\n\
-    auto = subscribe\n\
-    special_use = \\Junk\n\
-  }\n\
-  mailbox Sent {\n\
-    auto = subscribe\n\
-    special_use = \\Sent\n\
-  }\n\
-  mailbox Trash {\n\
-    auto = subscribe\n\
-    special_use = \\Trash\n\
-  }\n\
-}\n"
-    .to_string();
+fn root_conf(path: String, content: String) -> RenderedFile {
     RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/15-xpanel-mailboxes.conf"),
+        path,
         content,
         mode: 0o644,
     }
 }
 
-pub fn render_dovecot_quota_conf(warning_script_path: Option<&str>) -> Result<RenderedFile> {
-    let script = assert_abs_path(
-        "warning_script",
-        warning_script_path.unwrap_or("/usr/local/libexec/xpanel/quota-warning.sh"),
-    )?;
-    let content = format!(
-        "# Managed by xPanel — Dovecot Maildir++ quota enforcement\n\
-mail_plugins = $mail_plugins quota\n\
-protocol imap {{\n\
-  mail_plugins = $mail_plugins imap_quota\n\
-}}\n\n\
-plugin {{\n\
-  quota = count:User quota\n\
-  quota_vsizes = yes\n\
-  quota_warning = storage=95%% quota-warning 95 %u\n\
-  quota_warning2 = storage=80%% quota-warning 80 %u\n\
-}}\n\n\
-service quota-warning {{\n\
-  executable = script {script}\n\
-  user = vmail\n\
-  unix_listener quota-warning {{\n\
-    user = vmail\n\
-  }}\n\
-}}\n"
-    );
-    Ok(RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/90-xpanel-quota.conf"),
-        content,
-        mode: 0o644,
-    })
-}
-
-pub fn render_dovecot_xpanel_conf(
-    tls_cert_path: &str,
-    tls_key_path: &str,
-    postmaster_email: &str,
-) -> Result<RenderedFile> {
-    let cert = assert_abs_path("tls_cert_path", tls_cert_path)?;
-    let key = assert_abs_path("tls_key_path", tls_key_path)?;
-    let pm = normalize_email(postmaster_email, "postmaster_email")?;
-    let pm_addr = service_login(&pm.local, &pm.domain)?;
-    let content = format!(
-        "# Managed by xPanel — TLS & protocol defaults\n\
-protocols = imap pop3 lmtp sieve\n\
-ssl = required\n\
-ssl_cert = <{cert}\n\
-ssl_key = <{key}\n\
-ssl_min_protocol = TLSv1.2\n\
-ssl_prefer_server_ciphers = yes\n\n\
-protocol lmtp {{\n\
-  postmaster_address = {pm_addr}\n\
-  mail_plugins = $mail_plugins quota sieve\n\
-}}\n"
-    );
-    Ok(RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/99-xpanel.conf"),
-        content,
-        mode: 0o644,
-    })
-}
-
-pub fn render_dovecot_sieve_conf(vmail_base: Option<&str>) -> Result<RenderedFile> {
-    let base = assert_abs_path("vmail_base", vmail_base.unwrap_or(XP_VMAIL_BASE))?;
-    let content = format!(
-        "# Managed by xPanel — Pigeonhole Sieve & ManageSieve\n\
-plugin {{\n\
-  sieve = file:{base}/%d/%n/sieve;active={base}/%d/%n/.dovecot.sieve\n\
-  sieve_default = {XP_DOVECOT_DIR}/sieve/default.sieve\n\
-  sieve_before = {XP_DOVECOT_DIR}/sieve/before.d/\n\
-  sieve_max_script_size = 1M\n\
-  sieve_max_actions = 32\n\
-  sieve_max_redirects = 4\n\
-}}\n\n\
-service managesieve-login {{\n\
-  inet_listener sieve {{\n\
-    port = 4190\n\
-  }}\n\
-}}\n"
-    );
-    Ok(RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/90-xpanel-sieve.conf"),
-        content,
-        mode: 0o644,
-    })
-}
-
-pub fn render_dovecot_fts_conf(enabled: bool) -> RenderedFile {
-    let content = if enabled {
-        "# Managed by xPanel — Full-Text Search (Solr/Flatcurve)\n\
-mail_plugins = $mail_plugins fts fts_flatcurve\n\
-plugin {\n\
-  fts = flatcurve\n\
-  fts_autoindex = yes\n\
-  fts_enforced = yes\n\
-}\n"
-        .to_string()
-    } else {
-        "# Managed by xPanel — FTS disabled\n".to_string()
-    };
-    RenderedFile {
-        path: format!("{XP_DOVECOT_CONF_D}/90-xpanel-fts.conf"),
-        content,
-        mode: 0o644,
+/// One postmaster for LMTP bounces: postmaster@<hostname> for a dotted server hostname.
+pub fn mailbox_postmaster(hostname: Option<&str>) -> String {
+    let host = hostname.map(str::trim).unwrap_or("");
+    if !host.contains('.') || host.contains('@') || host.contains(char::is_whitespace) {
+        return DEFAULT_POSTMASTER.to_string();
     }
+    normalize_hosted_email(&format!("postmaster@{host}"), "postmaster address")
+        .map(|p| p.address)
+        .unwrap_or_else(|_| DEFAULT_POSTMASTER.to_string())
 }
 
-pub fn render_quota_warning_script(
-    postmaster_email: &str,
-    path: Option<&str>,
-) -> Result<RenderedFile> {
-    let pm = normalize_email(postmaster_email, "postmaster_email")?;
-    let from = service_login(&pm.local, &pm.domain)?;
-    let target = assert_abs_path(
-        "warning_script",
-        path.unwrap_or("/usr/local/libexec/xpanel/quota-warning.sh"),
-    )?;
-    let content = format!(
-        "#!/bin/sh\n\
-PERCENT=\"$1\"\n\
-USER=\"$2\"\n\
-cat << EOF | /usr/libexec/dovecot/dovecot-lda -d \"$USER\" -o \"plugin/quota=count:User quota:noenforcing\"\n\
-From: {from}\n\
-Subject: Mailbox quota warning ($PERCENT% full)\n\n\
-Your mailbox ($USER) is now $PERCENT% full. Please remove unneeded messages or archive old mail to avoid delivery rejection.\n\
-EOF\n"
-    );
-    Ok(RenderedFile {
-        path: target.to_string(),
-        content,
-        mode: 0o755,
-    })
+/// Replaces the distribution's conf.d/10-auth.conf so the stock PAM passdb is gone: Linux account
+/// passwords never open IMAP. Passdb and userdb are owned by conf.d/11-xpanel-mailboxes.conf.
+/// The passdb fields of a mailbox whose account moved to `ipv4` in a live transfer: the login is
+/// checked against the hash the transfer carried here, then passes through to the destination,
+/// which holds the same hash. STARTTLS to it accepts any certificate: the destination may not
+/// have its own yet at the cutover. The caller gives a validated IPv4 address.
+pub fn dovecot_proxy_fields(ipv4: &str) -> String {
+    format!(" proxy=y host={ipv4} starttls=any-cert")
 }
 
-pub fn mailbox_postmaster(domain: &str) -> Result<String> {
-    let d = normalize_hostname(domain, "domain")?;
-    Ok(format!("postmaster@{d}"))
+/// The `transport_maps` entry that relays a moved account's accepted mail straight to the
+/// destination's address, so no MX lookup can loop it back here.
+pub fn moved_domain_transport(domain: &str, ipv4: &str) -> String {
+    format!("{domain}\tsmtp:[{ipv4}]:25")
 }
 
-pub fn resolve_mailbox_postmaster(
-    configured: Option<&str>,
-    server_hostname: &str,
-) -> Result<String> {
-    if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        let parsed = normalize_email(raw, "postmaster")?;
-        return service_login(&parsed.local, &parsed.domain);
-    }
-    mailbox_postmaster(server_hostname)
-}
-
-// =================================================================================================
-// Postfix virtual maps, main.cf/master.cf managed blocks, local submission & MTA tuning
-// =================================================================================================
-
-pub fn render_postfix_maps(
-    domains: &[String],
-    mailboxes: &[MailboxInput],
-    forwarders: &[ForwarderInput],
-    aliases: &[AliasInput],
-    vmail_base: Option<&str>,
-) -> Result<Vec<RenderedFile>> {
-    let mut dom_set = BTreeSet::new();
-    for d in domains {
-        dom_set.insert(normalize_hostname(d, "mail domain")?);
-    }
-    let base = assert_abs_path("vmail_base", vmail_base.unwrap_or(XP_VMAIL_BASE))?;
-
-    let mut vmailbox_lines = Vec::new();
-    let mut sender_login_map = BTreeMap::<String, BTreeSet<String>>::new();
-
-    for m in mailboxes {
-        let parts = normalize_hosted_email(&m.email, "mailbox email")?;
-        let addr = service_login(&parts.local, &parts.domain)?;
-        dom_set.insert(parts.domain.clone());
-        let maildir = match &m.maildir {
-            Some(dir) => format!("{}/Maildir/", assert_abs_path("maildir", dir)?),
-            None => format!("{base}/{}/{}/Maildir/", parts.domain, parts.local),
-        };
-        if !m.suspended {
-            vmailbox_lines.push(format!("{addr} {maildir}"));
-            sender_login_map
-                .entry(addr.clone())
-                .or_default()
-                .insert(addr);
-        }
-    }
-
-    let mut virtual_map = BTreeMap::<String, BTreeSet<String>>::new();
-    for f in forwarders {
-        let src = normalize_hosted_email(&f.source, "forwarder source")?;
-        let src_addr = service_login(&src.local, &src.domain)?;
-        dom_set.insert(src.domain);
-        let dests = virtual_map.entry(src_addr.clone()).or_default();
-        if f.keep_copy {
-            dests.insert(src_addr);
-        }
-        for d in &f.destinations {
-            let p = normalize_email(d, "forwarder destination")?;
-            dests.insert(service_login(&p.local, &p.domain)?);
-        }
-    }
-    for a in aliases {
-        let src = normalize_hosted_email(&a.alias, "alias address")?;
-        let src_addr = service_login(&src.local, &src.domain)?;
-        dom_set.insert(src.domain);
-        let dst = normalize_email(&a.target, "alias target")?;
-        let dst_addr = service_login(&dst.local, &dst.domain)?;
-        virtual_map
-            .entry(src_addr.clone())
-            .or_default()
-            .insert(dst_addr.clone());
-        sender_login_map
-            .entry(src_addr)
-            .or_default()
-            .insert(dst_addr);
-    }
-
-    vmailbox_lines.sort();
-    let vdomains_content = if dom_set.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "{}\n",
-            dom_set.iter().cloned().collect::<Vec<_>>().join("\n")
-        )
-    };
-    let vmailbox_content = if vmailbox_lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", vmailbox_lines.join("\n"))
-    };
-    let virtual_lines: Vec<String> = virtual_map
-        .into_iter()
-        .map(|(k, v)| format!("{k} {}", v.into_iter().collect::<Vec<_>>().join(", ")))
-        .collect();
-    let virtual_content = if virtual_lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", virtual_lines.join("\n"))
-    };
-    let sender_lines: Vec<String> = sender_login_map
-        .into_iter()
-        .map(|(k, v)| format!("{k} {}", v.into_iter().collect::<Vec<_>>().join(", ")))
-        .collect();
-    let sender_content = if sender_lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", sender_lines.join("\n"))
-    };
-
-    Ok(vec![
-        RenderedFile {
-            path: format!("{XP_POSTFIX_DIR}/virtual_domains"),
-            content: vdomains_content,
-            mode: 0o644,
-        },
-        RenderedFile {
-            path: format!("{XP_POSTFIX_DIR}/vmailbox"),
-            content: vmailbox_content,
-            mode: 0o644,
-        },
-        RenderedFile {
-            path: format!("{XP_POSTFIX_DIR}/virtual"),
-            content: virtual_content,
-            mode: 0o644,
-        },
-        RenderedFile {
-            path: format!("{XP_POSTFIX_DIR}/sender_login_maps"),
-            content: sender_content,
-            mode: 0o644,
-        },
-    ])
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PostfixMainInput {
-    pub myhostname: String,
-    pub tls_cert_path: String,
-    pub tls_key_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_size_limit_mb: Option<u32>,
-    #[serde(default = "default_submission_port")]
-    pub submission_port: u16,
-    #[serde(default)]
-    pub with_opendkim: bool,
-    #[serde(default = "default_dkim_port")]
-    pub opendkim_port: u16,
-}
-
-fn default_submission_port() -> u16 {
-    587
-}
-
-fn default_dkim_port() -> u16 {
-    8891
-}
-
-pub fn postfix_main_settings(opts: &PostfixMainInput) -> Result<BTreeMap<String, String>> {
-    let host = normalize_hostname(&opts.myhostname, "myhostname")?;
-    let cert = assert_abs_path("tls_cert_path", &opts.tls_cert_path)?;
-    let key = assert_abs_path("tls_key_path", &opts.tls_key_path)?;
-    let msg_bytes = (opts.message_size_limit_mb.unwrap_or(50) as u64).saturating_mul(1024 * 1024);
-
-    let mut map = BTreeMap::new();
-    map.insert("myhostname".to_string(), host);
-    map.insert("inet_interfaces".to_string(), "all".to_string());
-    map.insert("inet_protocols".to_string(), "all".to_string());
-    map.insert(
-        "virtual_mailbox_domains".to_string(),
-        format!("{XP_POSTFIX_DIR}/virtual_domains"),
-    );
-    map.insert(
-        "virtual_mailbox_maps".to_string(),
-        format!("hash:{XP_POSTFIX_DIR}/vmailbox"),
-    );
-    map.insert(
-        "virtual_alias_maps".to_string(),
-        format!("hash:{XP_POSTFIX_DIR}/virtual"),
-    );
-    map.insert(
-        "virtual_transport".to_string(),
-        "lmtp:unix:private/dovecot-lmtp".to_string(),
-    );
-    map.insert("smtpd_sasl_type".to_string(), "dovecot".to_string());
-    map.insert("smtpd_sasl_path".to_string(), "private/auth".to_string());
-    map.insert("smtpd_sasl_auth_enable".to_string(), "yes".to_string());
-    map.insert(
-        "smtpd_sender_login_maps".to_string(),
-        format!("hash:{XP_POSTFIX_DIR}/sender_login_maps"),
-    );
-    map.insert("smtpd_tls_cert_file".to_string(), cert.to_string());
-    map.insert("smtpd_tls_key_file".to_string(), key.to_string());
-    map.insert("smtpd_tls_security_level".to_string(), "may".to_string());
-    map.insert("smtp_tls_security_level".to_string(), "may".to_string());
-    map.insert(
-        "smtpd_tls_mandatory_protocols".to_string(),
-        "!SSLv2,!SSLv3,!TLSv1,!TLSv1.1".to_string(),
-    );
-    map.insert("message_size_limit".to_string(), msg_bytes.to_string());
-    if opts.with_opendkim {
-        let milter = format!("inet:127.0.0.1:{}", opts.opendkim_port);
-        map.insert("smtpd_milters".to_string(), milter.clone());
-        map.insert("non_smtpd_milters".to_string(), milter);
-        map.insert("milter_default_action".to_string(), "accept".to_string());
-    }
-    Ok(map)
-}
-
-pub fn render_postfix_main_fragment(opts: &PostfixMainInput) -> Result<RenderedFile> {
-    let settings = postfix_main_settings(opts)?;
-    let mut lines = vec!["# Managed by xPanel — Postfix main.cf directives".to_string()];
-    for (k, v) in settings {
-        lines.push(format!("{k} = {v}"));
-    }
-    Ok(RenderedFile {
-        path: format!("{XP_POSTFIX_DIR}/xpanel-main.cf"),
-        content: format!("{}\n", lines.join("\n")),
-        mode: 0o644,
-    })
-}
-
-pub fn postconf_action(key: &str, value: &str) -> Result<HostAction> {
-    assert_no_control("postconf key", key, 64)?;
-    assert_line("postconf value", value, 512)?;
-    if !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Err(invalid("postconf key", key, "must match [A-Za-z0-9_]+"));
-    }
-    Ok(HostAction::Exec {
-        argv: vec![
-            "/usr/sbin/postconf".to_string(),
-            "-e".to_string(),
-            format!("{key} = {value}"),
-        ],
-        run_as_user: None,
-        creates: None,
-    })
-}
-
-pub fn postfix_client_services(with_submission: bool, with_smtps: bool) -> String {
-    let mut out = Vec::new();
-    if with_submission {
-        out.push(
-            "submission inet n       -       y       -       -       smtpd\n\
-  -o syslog_name=postfix/submission\n\
-  -o smtpd_tls_security_level=encrypt\n\
-  -o smtpd_sasl_auth_enable=yes\n\
-  -o smtpd_tls_auth_only=yes\n\
-  -o smtpd_reject_unlisted_recipient=no\n\
-  -o smtpd_client_restrictions=permit_sasl_authenticated,reject\n\
-  -o smtpd_sender_restrictions=reject_sender_login_mismatch\n\
-  -o milter_macro_daemon_name=ORIGINATING"
-                .to_string(),
-        );
-    }
-    if with_smtps {
-        out.push(
-            "smtps     inet  n       -       y       -       -       smtpd\n\
-  -o syslog_name=postfix/smtps\n\
-  -o smtpd_tls_wrappermode=yes\n\
-  -o smtpd_sasl_auth_enable=yes\n\
-  -o smtpd_client_restrictions=permit_sasl_authenticated,reject\n\
-  -o smtpd_sender_restrictions=reject_sender_login_mismatch\n\
-  -o milter_macro_daemon_name=ORIGINATING"
-                .to_string(),
-        );
-    }
-    out.join("\n")
-}
-
-pub fn replace_managed_block(existing: &str, marker_id: &str, body: &str) -> Result<String> {
-    assert_line("marker_id", marker_id, 64)?;
-    let begin = format!("# BEGIN XPANEL {marker_id}");
-    let end = format!("# END XPANEL {marker_id}");
-    let block = format!("{begin}\n{}\n{end}", body.trim_end());
-
-    if let Some(b_pos) = existing.find(&begin)
-        && let Some(e_rel) = existing[b_pos..].find(&end)
-    {
-        let e_pos = b_pos + e_rel + end.len();
-        let prefix = existing[..b_pos].trim_end_matches('\n');
-        let suffix = existing[e_pos..].trim_start_matches('\n');
-        let mut out = String::new();
-        if !prefix.is_empty() {
-            out.push_str(prefix);
-            out.push('\n');
-        }
-        out.push_str(&block);
-        out.push('\n');
-        if !suffix.is_empty() {
-            out.push_str(suffix);
-            if !suffix.ends_with('\n') {
-                out.push('\n');
-            }
-        }
-        return Ok(out);
-    }
-    let trimmed = existing.trim_end_matches('\n');
-    if trimmed.is_empty() {
-        Ok(format!("{block}\n"))
-    } else {
-        Ok(format!("{trimmed}\n\n{block}\n"))
-    }
-}
-
-pub fn local_delivery_main_block(myhostname: &str, mynetworks: &[String]) -> Result<String> {
-    let host = normalize_hostname(myhostname, "myhostname")?;
-    let mut nets = vec!["127.0.0.0/8".to_string(), "[::1]/128".to_string()];
-    for n in mynetworks {
-        let c = parse_cidr_strict(n, "mynetworks")?;
-        nets.push(crate::validate::format_cidr(c));
-    }
-    nets.dedup();
-    Ok(format!(
-        "myhostname = {host}\n\
-mydestination = localhost\n\
-mynetworks = {}\n\
-virtual_transport = lmtp:unix:private/dovecot-lmtp",
-        nets.join(" ")
+pub fn render_dovecot_auth_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    Ok(root_conf(
+        format!("{}/10-auth.conf", dovecot_conf_d(os)?),
+        "# managed by xPanel: disable the distribution PAM passdb
+# Mailbox passdb and userdb are owned by conf.d/11-xpanel-mailboxes.conf.
+disable_plaintext_auth = yes
+auth_mechanisms = plain login
+auth_username_format = %Lu
+auth_username_chars = abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890.-_@\n"
+            .to_string(),
     ))
 }
 
-pub fn local_submission_master_block() -> String {
-    postfix_client_services(true, true)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalSubmissionAuthProbe {
-    pub dovecot_auth_socket: String,
-    pub master_cf_has_submission: bool,
-    pub main_cf_sasl_enabled: bool,
-    pub ready: bool,
-    pub issues: Vec<String>,
-}
-
-pub fn probe_local_submission_auth(main_cf: &str, master_cf: &str) -> LocalSubmissionAuthProbe {
-    let mut issues = Vec::new();
-    let has_sasl = main_cf.contains("smtpd_sasl_auth_enable = yes")
-        || main_cf.contains("smtpd_sasl_auth_enable=yes");
-    let has_dovecot = main_cf.contains("smtpd_sasl_type = dovecot")
-        || main_cf.contains("smtpd_sasl_type=dovecot");
-    let has_sub = master_cf.contains("submission ") && master_cf.contains("smtpd");
-    if !has_sasl {
-        issues.push("main.cf missing smtpd_sasl_auth_enable = yes".to_string());
-    }
-    if !has_dovecot {
-        issues.push("main.cf missing smtpd_sasl_type = dovecot".to_string());
-    }
-    if !has_sub {
-        issues.push("master.cf missing submission smtpd service".to_string());
-    }
-    LocalSubmissionAuthProbe {
-        dovecot_auth_socket: "/var/spool/postfix/private/auth".to_string(),
-        master_cf_has_submission: has_sub,
-        main_cf_sasl_enabled: has_sasl && has_dovecot,
-        ready: issues.is_empty(),
-        issues,
-    }
-}
-
-pub fn mail_config_tests() -> Vec<ConfigTest> {
-    vec![
-        ConfigTest {
-            name: "postfix-check".to_string(),
-            argv: vec!["/usr/sbin/postfix".to_string(), "check".to_string()],
-        },
-        ConfigTest {
-            name: "doveconf-check".to_string(),
-            argv: vec!["/usr/bin/doveconf".to_string(), "-n".to_string()],
-        },
-    ]
-}
-
-pub fn render_client_limit_exceptions(cidrs_or_ips: &[String]) -> Result<RenderedFile> {
-    let mut lines = vec!["# Managed by xPanel — smtpd_client_event_limit_exceptions".to_string()];
-    for raw in cidrs_or_ips {
-        let s = raw.trim();
-        if s.is_empty() {
-            continue;
-        }
-        if s.contains('/') {
-            let c = parse_cidr_strict(s, "client limit exception CIDR")?;
-            lines.push(format!("{} OK", crate::validate::format_cidr(c)));
-        } else if let Ok(v4) = canonical_ipv4(s, "client limit exception IPv4") {
-            lines.push(format!("{v4} OK"));
-        } else if let Ok(v6) = canonical_ipv6(s, "client limit exception IPv6") {
-            lines.push(format!("{v6} OK"));
-        } else {
-            let host = normalize_hostname(s, "client limit exception host")?;
-            lines.push(format!("{host} OK"));
-        }
-    }
-    Ok(RenderedFile {
-        path: format!("{XP_POSTFIX_DIR}/client_limit_exceptions"),
-        content: format!("{}\n", lines.join("\n")),
-        mode: 0o644,
-    })
-}
-
-pub fn render_domain_forwarders_map(
-    entries: &[DomainForwarderInput],
-    path: Option<&str>,
+/// Single owner of the mailbox passdb and userdb (one passwd file per domain, each line giving the
+/// account uid, gid and home), the Postfix SASL socket and LMTP delivery.
+pub fn render_dovecot_mailbox_conf(
+    os: &XpanelOsProfile,
+    postmaster: &str,
+    tls: Option<&MailTls>,
 ) -> Result<RenderedFile> {
-    let target = assert_abs_path(
-        "domain_forwarders_path",
-        path.unwrap_or("/etc/postfix/domain_forwarders"),
-    )?;
-    let mut seen = BTreeSet::new();
-    let mut lines =
-        vec!["# Managed by xPanel — domain-level forwarders (virtual_alias_maps)".to_string()];
-    for entry in entries {
-        let src = normalize_hostname(&entry.source_domain, "sourceDomain")?;
-        let dst = normalize_hostname(&entry.target_domain, "targetDomain")?;
-        if src == dst {
-            return Err(invalid(
-                "domain forwarder",
-                &src,
-                "source and target domain cannot be identical",
-            ));
-        }
-        if !seen.insert(src.clone()) {
-            return Err(invalid("domain forwarder", &src, "duplicate source domain"));
-        }
-        lines.push(format!("@{src} @{dst}"));
-    }
-    Ok(RenderedFile {
-        path: target.to_string(),
-        content: format!("{}\n", lines.join("\n")),
-        mode: 0o644,
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailingListInput {
-    pub address: String,
-    pub members: Vec<String>,
-    #[serde(default)]
-    pub moderators: Vec<String>,
-    #[serde(default)]
-    pub members_only_post: bool,
-}
-
-pub fn render_mailing_list_config(list: &MailingListInput) -> Result<Vec<RenderedFile>> {
-    let addr = normalize_hosted_email(&list.address, "mailing list address")?;
-    let list_addr = service_login(&addr.local, &addr.domain)?;
-    let mut members = BTreeSet::new();
-    for m in &list.members {
-        let mp = normalize_email(m, "mailing list member")?;
-        members.insert(service_login(&mp.local, &mp.domain)?);
-    }
-    let members_vec: Vec<String> = members.into_iter().collect();
-    let alias_line = if members_vec.is_empty() {
-        String::new()
-    } else {
-        format!("{list_addr} {}\n", members_vec.join(", "))
-    };
-    let mut meta_lines = vec![
-        format!("# Managed by xPanel — mailing list {list_addr}"),
-        format!("list = {list_addr}"),
-        format!(
-            "members_only_post = {}",
-            if list.members_only_post { "yes" } else { "no" }
+    let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
+    let postmaster = assert_line("postmaster address", postmaster, 254)?;
+    let tls = match tls {
+        Some(t) => format!(
+            "ssl = required\nssl_cert = <{}\nssl_key = <{}\n\n",
+            assert_abs_path("TLS certificate", &t.cert_file)?,
+            assert_abs_path("TLS key", &t.key_file)?
         ),
-    ];
-    if !list.moderators.is_empty() {
-        let mut mods = Vec::new();
-        for md in &list.moderators {
-            let p = normalize_email(md, "moderator email")?;
-            mods.push(service_login(&p.local, &p.domain)?);
-        }
-        meta_lines.push(format!("moderators = {}", mods.join(", ")));
-    }
-    let slug = format!("{}__{}", addr.domain, addr.local);
-    Ok(vec![
-        RenderedFile {
-            path: format!("{XP_POSTFIX_DIR}/lists/{slug}.aliases"),
-            content: alias_line,
-            mode: 0o644,
-        },
-        RenderedFile {
-            path: format!("{XP_POSTFIX_DIR}/lists/{slug}.conf"),
-            content: format!("{}\n", meta_lines.join("\n")),
-            mode: 0o644,
-        },
-    ])
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MtaAdvancedInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_host: Option<String>,
-    #[serde(default = "default_relay_port")]
-    pub relay_port: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_username: Option<String>,
-    #[serde(default)]
-    pub rate_limit_per_hour: Option<u32>,
-    #[serde(default)]
-    pub rbl_hosts: Vec<String>,
-    #[serde(default)]
-    pub require_tls_outbound: bool,
-}
-
-fn default_relay_port() -> u16 {
-    587
-}
-
-pub fn render_mta_advanced_config(opts: &MtaAdvancedInput) -> Result<Vec<RenderedFile>> {
-    let mut main_lines = vec!["# Managed by xPanel — advanced MTA settings".to_string()];
-    if let Some(rh) = opts
-        .relay_host
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let host = normalize_hostname(rh, "relay_host")?;
-        if opts.relay_port == 0 {
-            return Err(invalid("relay_port", "0", "port must be 1..=65535"));
-        }
-        main_lines.push(format!("relayhost = [{host}]:{}", opts.relay_port));
-        if opts.relay_username.is_some() {
-            main_lines.push("smtp_sasl_auth_enable = yes".to_string());
-            main_lines.push(format!(
-                "smtp_sasl_password_maps = hash:{XP_POSTFIX_DIR}/sasl_passwd"
-            ));
-            main_lines.push("smtp_sasl_security_options = noanonymous".to_string());
-        }
-    }
-    if let Some(rate) = opts.rate_limit_per_hour {
-        let per_min = (rate / 60).max(1);
-        main_lines.push("anvil_rate_time_unit = 60s".to_string());
-        main_lines.push(format!("smtpd_client_message_rate_limit = {per_min}"));
-    }
-    if !opts.rbl_hosts.is_empty() {
-        let mut rbls = Vec::new();
-        for r in &opts.rbl_hosts {
-            let h = normalize_dns_name(r, "RBL host")?;
-            rbls.push(format!("reject_rbl_client {h}"));
-        }
-        main_lines.push(format!(
-            "smtpd_recipient_restrictions = permit_sasl_authenticated, permit_mynetworks, reject_unauth_destination, {}",
-            rbls.join(", ")
-        ));
-    }
-    main_lines.push(format!(
-        "smtp_tls_security_level = {}",
-        if opts.require_tls_outbound {
-            "encrypt"
-        } else {
-            "may"
-        }
-    ));
-
-    Ok(vec![RenderedFile {
-        path: format!("{XP_POSTFIX_DIR}/xpanel-mta-advanced.cf"),
-        content: format!("{}\n", main_lines.join("\n")),
-        mode: 0o644,
-    }])
-}
-
-// =================================================================================================
-// Sieve scripts & DKIM DNS records
-// =================================================================================================
-
-fn sieve_quote(v: &str, what: &str) -> Result<String> {
-    assert_str_max(what, v, 4096)?;
-    let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
-    Ok(format!("\"{escaped}\""))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VacationInput {
-    pub enabled: bool,
-    pub subject: String,
-    pub body: String,
-    #[serde(default = "default_vacation_days")]
-    pub days: u16,
-    #[serde(default)]
-    pub addresses: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_date: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_date: Option<String>,
-}
-
-fn default_vacation_days() -> u16 {
-    7
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SieveMatchField {
-    From,
-    To,
-    Subject,
-    Header,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SieveMatchKind {
-    Contains,
-    Is,
-    Matches,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SieveActionKind {
-    Fileinto,
-    Redirect,
-    Discard,
-    Keep,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SieveFilterRule {
-    pub name: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub field: SieveMatchField,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_name: Option<String>,
-    pub match_kind: SieveMatchKind,
-    pub pattern: String,
-    pub action: SieveActionKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_arg: Option<String>,
-    #[serde(default)]
-    pub stop: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-pub fn render_vacation_sieve(v: &VacationInput) -> Result<String> {
-    if !v.enabled {
-        return Ok(String::new());
-    }
-    if v.days == 0 || v.days > 90 {
-        return Err(invalid(
-            "vacation days",
-            &v.days.to_string(),
-            "must be 1..=90",
-        ));
-    }
-    if let Some(sd) = &v.start_date
-        && parse_ymd(sd).is_none()
-    {
-        return Err(invalid("vacation startDate", sd, "must be YYYY-MM-DD"));
-    }
-    if let Some(ed) = &v.end_date
-        && parse_ymd(ed).is_none()
-    {
-        return Err(invalid("vacation endDate", ed, "must be YYYY-MM-DD"));
-    }
-    let subj = sieve_quote(&v.subject, "vacation subject")?;
-    let body = sieve_quote(&v.body, "vacation body")?;
-    let mut addrs = Vec::new();
-    for a in &v.addresses {
-        let p = normalize_email(a, "vacation address")?;
-        addrs.push(format!("\"{}\"", service_login(&p.local, &p.domain)?));
-    }
-    let addr_clause = if addrs.is_empty() {
-        String::new()
-    } else {
-        format!(" :addresses [{}]", addrs.join(", "))
+        None => String::new(),
     };
-    let mut block = format!(
-        "vacation :days {}{addr_clause} :subject {subj} {body};",
-        v.days
-    );
-    if let (Some(sd), Some(ed)) = (&v.start_date, &v.end_date) {
-        block = format!(
-            "if allof (currentdate :value \"ge\" \"date\" \"{sd}\", currentdate :value \"le\" \"date\" \"{ed}\") {{\n  {block}\n}}"
-        );
-    } else if let Some(sd) = &v.start_date {
-        block = format!("if currentdate :value \"ge\" \"date\" \"{sd}\" {{\n  {block}\n}}");
-    } else if let Some(ed) = &v.end_date {
-        block = format!("if currentdate :value \"le\" \"date\" \"{ed}\" {{\n  {block}\n}}");
-    }
-    Ok(block)
-}
+    Ok(root_conf(
+        format!("{dovecot_dir}/conf.d/11-xpanel-mailboxes.conf"),
+        format!(
+            "# managed by xPanel: per-domain passwd-file, Postfix SASL, and LMTP delivery
+first_valid_uid = 1000
+last_valid_uid = 60000
+first_valid_gid = 1000
+last_valid_gid = 60000
+recipient_delimiter = +
 
-pub fn render_sieve_filter_script(rules: &[SieveFilterRule]) -> Result<String> {
-    let mut requires = BTreeSet::new();
-    requires.insert("fileinto");
-    let mut blocks = Vec::new();
+{tls}passdb {{
+  driver = passwd-file
+  args = username_format=%Lu {dovecot_dir}/xpanel/domains/%Ld.passwd
+  result_success = return-ok
+}}
 
-    for rule in rules {
-        if !rule.enabled {
-            continue;
-        }
-        assert_line("filter rule name", &rule.name, 128)?;
-        let op = match rule.match_kind {
-            SieveMatchKind::Contains => ":contains",
-            SieveMatchKind::Is => ":is",
-            SieveMatchKind::Matches => ":matches",
-        };
-        let header = match rule.field {
-            SieveMatchField::From => "From".to_string(),
-            SieveMatchField::To => "To".to_string(),
-            SieveMatchField::Subject => "Subject".to_string(),
-            SieveMatchField::Header => {
-                let h = rule
-                    .header_name
-                    .as_deref()
-                    .ok_or_else(|| validation_err("header_name required for custom header rule"))?;
-                if h.is_empty()
-                    || h.len() > 78
-                    || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                {
-                    return Err(invalid(
-                        "header_name",
-                        h,
-                        "must match ^[A-Za-z0-9-]{1,78}$ (RFC-safe MIME header token)",
-                    ));
-                }
-                h.to_string()
-            }
-        };
-        let pat = sieve_quote(&rule.pattern, "filter pattern")?;
-        let act = match rule.action {
-            SieveActionKind::Fileinto => {
-                requires.insert("fileinto");
-                let folder = rule
-                    .action_arg
-                    .as_deref()
-                    .ok_or_else(|| validation_err("action_arg folder required for fileinto"))?;
-                format!("fileinto {};", sieve_quote(folder, "target folder")?)
-            }
-            SieveActionKind::Redirect => {
-                let target = rule
-                    .action_arg
-                    .as_deref()
-                    .ok_or_else(|| validation_err("action_arg email required for redirect"))?;
-                let p = normalize_email(target, "redirect email")?;
-                format!("redirect \"{}\";", service_login(&p.local, &p.domain)?)
-            }
-            SieveActionKind::Discard => "discard;".to_string(),
-            SieveActionKind::Keep => "keep;".to_string(),
-        };
-        let stop = if rule.stop { "\n  stop;" } else { "" };
-        blocks.push(format!(
-            "# rule: {}\n\
-if header {op} \"{header}\" {pat} {{\n\
-  {act}{stop}\n\
-}}",
-            rule.name
-        ));
-    }
+userdb {{
+  driver = passwd-file
+  args = username_format=%Lu {dovecot_dir}/xpanel/domains/%Ld.passwd
+}}
 
-    let req_list: Vec<String> = requires.into_iter().map(|r| format!("\"{r}\"")).collect();
-    if blocks.is_empty() {
-        return Ok("keep;\n".to_string());
-    }
-    Ok(format!(
-        "require [{}];\n\n{}\n",
-        req_list.join(", "),
-        blocks.join("\n\n")
+service auth {{
+  unix_listener /var/spool/postfix/private/auth {{
+    mode = 0660
+    user = postfix
+    group = postfix
+  }}
+}}
+
+service lmtp {{
+  vsz_limit = 0
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {{
+    mode = 0600
+    user = postfix
+    group = postfix
+  }}
+}}
+
+protocol lmtp {{
+  postmaster_address = {postmaster}
+}}\n"
+        ),
     ))
 }
 
-pub fn render_sieve_script(
-    vacation: Option<&VacationInput>,
-    rules: &[SieveFilterRule],
-) -> Result<String> {
-    let mut requires = BTreeSet::new();
-    let mut sections = Vec::new();
-    if let Some(v) = vacation {
-        let vac = render_vacation_sieve(v)?;
-        if !vac.is_empty() {
-            requires.insert("vacation");
-            if v.start_date.is_some() || v.end_date.is_some() {
-                requires.insert("date");
-                requires.insert("relational");
-            }
-            sections.push(vac);
-        }
-    }
-    if !rules.is_empty() {
-        let filters = render_sieve_filter_script(rules)?;
-        if let Some(rest) = filters.strip_prefix("require [")
-            && let Some((_, body)) = rest.split_once("];\n\n")
-        {
-            requires.insert("fileinto");
-            sections.push(body.trim_end().to_string());
-        }
-    }
-    if sections.is_empty() {
-        return Ok("keep;\n".to_string());
-    }
-    let reqs: Vec<String> = requires.into_iter().map(|r| format!("\"{r}\"")).collect();
-    Ok(format!(
-        "require [{}];\n\n{}\n",
-        reqs.join(", "),
-        sections.join("\n\n")
+/// Replaces the distribution's conf.d/15-mailboxes.conf: one inbox namespace (a second one makes
+/// doveconf fail) whose special-use folders are created and subscribed on the next access.
+pub fn render_dovecot_special_use_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    let folders: String = [
+        ("Sent", "\\Sent"),
+        ("Drafts", "\\Drafts"),
+        ("Junk", "\\Junk"),
+        ("Trash", "\\Trash"),
+        ("Archive", "\\Archive"),
+    ]
+    .iter()
+    .map(|(name, usage)| {
+        format!("  mailbox {name} {{\n    auto = subscribe\n    special_use = {usage}\n  }}\n")
+    })
+    .collect();
+    Ok(root_conf(
+        format!("{}/15-mailboxes.conf", dovecot_conf_d(os)?),
+        format!(
+            "# managed by xPanel: special-use folders
+# subscribe creates the folder on the next access and subscribes it.
+namespace inbox {{\n  separator = .\n  inbox = yes\n{folders}}}\n"
+        ),
     ))
 }
 
-pub fn sieve_file(email: &str, script: &str, vmail_base: Option<&str>) -> Result<RenderedFile> {
-    let parts = normalize_hosted_email(email, "mailbox email")?;
-    let base = assert_abs_path("vmail_base", vmail_base.unwrap_or(XP_VMAIL_BASE))?;
-    Ok(RenderedFile {
-        path: format!("{base}/{}/{}/.dovecot.sieve", parts.domain, parts.local),
-        content: script.to_string(),
-        mode: 0o640,
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailboxPolicyInput {
-    pub email: String,
-    #[serde(default)]
-    pub autoresponder: Option<VacationInput>,
-    #[serde(default)]
-    pub filters: Vec<SieveFilterRule>,
-}
-
-pub fn render_mailbox_policy_sieve_script(policy: &MailboxPolicyInput) -> Result<String> {
-    let _ = normalize_hosted_email(&policy.email, "mailbox email")?;
-    render_sieve_script(policy.autoresponder.as_ref(), &policy.filters)
-}
-
-pub fn render_mailbox_policy_sieve(
-    policy: &MailboxPolicyInput,
-    vmail_base: Option<&str>,
-) -> Result<RenderedFile> {
-    let script = render_mailbox_policy_sieve_script(policy)?;
-    sieve_file(&policy.email, &script, vmail_base)
-}
-
-pub fn sieve_config_test(script_path: &str) -> Result<ConfigTest> {
-    let p = assert_abs_path("script_path", script_path)?;
-    Ok(ConfigTest {
-        name: "sievec".to_string(),
-        argv: vec![
-            "/usr/bin/sievec".to_string(),
-            p.to_string(),
-            "/dev/null".to_string(),
-        ],
-    })
-}
-
-pub fn dkim_dns_record(
-    zone: &str,
-    selector: &str,
-    public_key_pem_or_b64: &str,
-    ttl: Option<u32>,
-) -> Result<ZoneRecord> {
-    let z = normalize_zone_local(zone)?;
-    if !is_dns_label(selector) {
-        return Err(invalid("DKIM selector", selector, "invalid DNS label"));
-    }
-    assert_no_control("DKIM public key", public_key_pem_or_b64, 4096)?;
-    let body: String = public_key_pem_or_b64
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("-----BEGIN ") && !l.starts_with("-----END "))
-        .collect::<Vec<_>>()
-        .join("");
-    if body.is_empty() {
-        return Err(validation_err("DKIM public key is empty"));
-    }
-    validate_record(&RecordInput {
-        zone: z,
-        name: format!("{selector}._domainkey"),
-        record_type: "TXT".to_string(),
-        ttl: ttl.unwrap_or(DEFAULT_TTL),
-        content: format!("v=DKIM1; h=sha256; k=rsa; p={body}"),
-        priority: None,
-    })
-}
-
-fn normalize_zone_local(zone: &str) -> Result<String> {
-    if !is_domain_name(zone.trim().trim_end_matches('.')) {
-        return normalize_hostname(zone, "zone");
-    }
-    normalize_hostname(zone, "zone")
-}
-
-// =================================================================================================
-// Dovecot Sieve `execute :pipe` renderers: xpanel-boxtrapper & xpanel-list-gate
-// =================================================================================================
-
-pub const SIEVE_EXECUTE_BIN_DIR: &str = "/usr/local/sbin/xpanel-sieve-execute";
-pub const BOXTRAPPER_PROGRAM_NAME: &str = "xpanel-boxtrapper";
-pub const BOXTRAPPER_PROGRAM: &str = "/usr/local/sbin/xpanel-sieve-execute/xpanel-boxtrapper";
-pub const LIST_GATE_PROGRAM_NAME: &str = "xpanel-list-gate";
-pub const LIST_GATE_PROGRAM: &str = "/usr/local/sbin/xpanel-sieve-execute/xpanel-list-gate";
-pub const MAX_SIEVE_REDIRECTS: usize = 4;
-pub const LIST_GATE_QUOTA_MB: u64 = 256;
-
-const SIEVE_EXECUTE_SETTINGS: &str = "  sieve_plugins = sieve_extprograms\n\
-  sieve_global_extensions = +vnd.dovecot.execute\n\
-  sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute\n\
-  sieve_execute_input_eol = lf\n\
-  sieve_execute_exec_timeout = 30s\n";
-
+/// Root-owned before-scripts, one per mailbox: `<dovecot dir>/xpanel/sieve/<domain>/<local>.sieve`.
 pub fn mailbox_policy_sieve_dir(os: &XpanelOsProfile) -> Result<String> {
     let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
     Ok(format!("{dovecot_dir}/xpanel/sieve"))
 }
 
-pub fn render_dovecot_policy_sieve_conf(
-    os: &XpanelOsProfile,
-    execute: bool,
-) -> Result<RenderedFile> {
-    let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
+// Global only: a mailbox's own script cannot name these programs.
+const SIEVE_EXECUTE_SETTINGS: &str = "  sieve_plugins = sieve_extprograms
+  sieve_global_extensions = +vnd.dovecot.execute
+  sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute
+  sieve_execute_input_eol = lf
+  sieve_execute_exec_timeout = 30s\n";
+
+/// Pigeonhole settings for LMTP delivery: the mailbox spam policy and BoxTrapper run before the
+/// mailbox's own script. `execute` adds the external programs BoxTrapper and list gates call.
+/// The sieve plugin itself is loaded for LMTP by conf.d/99-xpanel-quota.conf.
+pub fn render_dovecot_sieve_conf(os: &XpanelOsProfile, execute: bool) -> Result<RenderedFile> {
     let sieve_dir = mailbox_policy_sieve_dir(os)?;
     let extra = if execute { SIEVE_EXECUTE_SETTINGS } else { "" };
-    let content = format!(
-        "# managed by xPanel: Sieve during delivery, mailbox spam policy before the mailbox's own filters\n\
-protocol lmtp {{\n\
-  mail_plugins = $mail_plugins sieve\n\
-}}\n\n\
-plugin {{\n\
-  sieve = file:~/mail/%Ld/%Ln/sieve;active=~/mail/%Ld/%Ln/.dovecot.sieve\n\
-  sieve_before = {sieve_dir}/%Ld/%Ln.sieve\n\
-  sieve_before2 = {sieve_dir}/%Ld/%Ln.boxtrapper.sieve\n\
-  sieve_extensions = +vacation-seconds\n\
-  sieve_max_script_size = 1M\n\
-  sieve_max_actions = 32\n\
-  sieve_max_redirects = {MAX_SIEVE_REDIRECTS}\n\
-  sieve_vacation_min_period = 1h\n\
+    Ok(root_conf(
+        format!("{}/95-xpanel-sieve.conf", dovecot_conf_d(os)?),
+        format!(
+            "# managed by xPanel: Sieve during delivery, mailbox spam policy before the mailbox's own filters
+plugin {{
+  sieve = file:~/mail/%Ld/%Ln/sieve;active=~/mail/%Ld/%Ln/.dovecot.sieve
+  sieve_before = {sieve_dir}/%Ld/%Ln.sieve
+  sieve_before2 = {sieve_dir}/%Ld/%Ln.boxtrapper.sieve
+  sieve_extensions = +vacation-seconds
+  sieve_max_script_size = 1M
+  sieve_max_actions = 32
+  sieve_max_redirects = {MAX_SIEVE_REDIRECTS}
+  sieve_vacation_min_period = 1h
 {extra}}}\n"
+        ),
+    ))
+}
+
+/// The fts-xapian plugin of the Debian family, then EL. Dovecot refuses a configuration that names
+/// a missing plugin, so full text search is rendered only where one of them is installed.
+pub const FTS_XAPIAN_PLUGINS: [&str; 2] = [
+    "/usr/lib/dovecot/modules/lib21_fts_xapian_plugin.so",
+    "/usr/lib64/dovecot/lib21_fts_xapian_plugin.so",
+];
+
+/// Full text search through fts-xapian, indexed when a search needs it and never during delivery.
+pub fn render_dovecot_fts_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    Ok(root_conf(
+        format!("{}/96-xpanel-fts.conf", dovecot_conf_d(os)?),
+        "# managed by xPanel: full text search
+mail_plugins = $mail_plugins fts fts_xapian
+
+plugin {
+  fts = xapian
+  fts_xapian = partial=3 full=20
+  fts_autoindex = no
+}\n"
+        .to_string(),
+    ))
+}
+
+/// The count quota, then the per-protocol plugin lists. Dovecot expands `$mail_plugins` inside a
+/// protocol filter when it reads that line, so both filters live in this last conf.d file, after
+/// every global `mail_plugins` line (quota here, fts in 96): LMTP delivery loads quota and sieve.
+pub fn render_dovecot_quota_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    Ok(root_conf(
+        format!("{}/99-xpanel-quota.conf", dovecot_conf_d(os)?),
+        "# managed by xPanel: count quota with virtual sizes, then the plugins of each protocol
+mail_plugins = $mail_plugins quota
+
+protocol imap {
+  mail_plugins = $mail_plugins imap_quota
+}
+
+protocol lmtp {
+  mail_plugins = $mail_plugins sieve
+}
+
+plugin {
+  quota = count:User quota
+  quota_vsizes = yes
+}\n"
+        .to_string(),
+    ))
+}
+
+// =================================================================================================
+// Postfix managed main.cf and master.cf blocks
+// =================================================================================================
+
+pub const MANAGED_BLOCK_BEGIN: &str = "# xpanel-managed-begin";
+pub const MANAGED_BLOCK_END: &str = "# xpanel-managed-end";
+
+fn managed_block_range(existing: &str) -> Option<(usize, usize)> {
+    let start = existing.find(MANAGED_BLOCK_BEGIN)?;
+    let mut end = start + existing[start..].find(MANAGED_BLOCK_END)? + MANAGED_BLOCK_END.len();
+    if existing[end..].starts_with('\n') {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+/// Replaces the one marked region or appends it; repeating it with the same body changes nothing.
+pub fn replace_managed_block(existing: &str, body: &str) -> String {
+    let block = format!(
+        "{MANAGED_BLOCK_BEGIN}\n{}\n{MANAGED_BLOCK_END}\n",
+        body.trim_end()
     );
-    Ok(RenderedFile {
-        path: format!("{dovecot_dir}/conf.d/95-xpanel-sieve.conf"),
-        content,
-        mode: 0o644,
+    match managed_block_range(existing) {
+        Some((start, end)) => format!("{}{block}{}", &existing[..start], &existing[end..]),
+        None if existing.is_empty() || existing.ends_with('\n') => format!("{existing}{block}"),
+        None => format!("{existing}\n{block}"),
+    }
+}
+
+/// Prefix of a main.cf setting outside the block that the block now sets; stripping the block
+/// restores it, so postconf never sees the same key twice.
+const SHADOWED_PREFIX: &str = "#xpanel-shadowed: ";
+
+/// main.cf merge: the block replaces any earlier setting of the same parameter, including
+/// that setting's continuation lines.
+pub fn replace_main_cf_block(existing: &str, body: &str) -> String {
+    let keys: Vec<&str> = body
+        .lines()
+        .filter(|l| !l.starts_with(char::is_whitespace) && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('=').map(|(k, _)| k.trim()))
+        .collect();
+    let block = managed_block_range(existing);
+    let mut out = String::with_capacity(existing.len());
+    let mut shadowing = false;
+    let mut offset = 0;
+    for line in existing.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        if let Some((start, end)) = block
+            && at >= start
+            && at < end
+        {
+            if at == start {
+                out.push_str(MANAGED_BLOCK_BEGIN);
+                out.push('\n');
+                out.push_str(MANAGED_BLOCK_END);
+                out.push('\n');
+            }
+            continue;
+        }
+        let line = line.strip_prefix(SHADOWED_PREFIX).unwrap_or(line);
+        if !line.starts_with(char::is_whitespace) {
+            shadowing = line
+                .split_once('=')
+                .is_some_and(|(k, _)| !k.starts_with('#') && keys.contains(&k.trim()));
+        }
+        if shadowing && !line.trim().is_empty() {
+            out.push_str(SHADOWED_PREFIX);
+        }
+        out.push_str(line);
+    }
+    replace_managed_block(&out, body)
+}
+
+/// Removes the marked region after the last mail domain leaves the server, and gives back the
+/// settings it had shadowed.
+pub fn strip_managed_block(existing: &str) -> String {
+    let rest = match managed_block_range(existing) {
+        Some((start, end)) => format!("{}{}", &existing[..start], &existing[end..]),
+        None => existing.to_string(),
+    };
+    rest.split_inclusive('\n')
+        .map(|l| l.strip_prefix(SHADOWED_PREFIX).unwrap_or(l))
+        .collect()
+}
+
+/// smtpd certificate pair for the hostname mail clients are given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailTls {
+    pub cert_file: String,
+    pub key_file: String,
+}
+
+/// The file pair of the certificate mail clients get for the server hostname.
+pub fn mail_hostname_tls(hostname: &str, certs: &[Certificate], now_ms: i64) -> Option<MailTls> {
+    let cert = crate::web::mail_hostname_certificate(hostname, certs, now_ms)?;
+    let (cert_file, key_file) = cert_paths(&cert.id).ok()?;
+    Some(MailTls {
+        cert_file,
+        key_file,
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SieveExecutePaths {
-    pub script: String,
-    pub rules: String,
-    pub binary: String,
+/// Outbound SMTP source of one sending domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundRoute {
+    pub domain: String,
+    pub ipv4: String,
+    pub ipv6: Option<String>,
+    pub helo: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SieveExecuteRenderBundle {
-    pub files: Vec<RenderedFile>,
-    pub pre_actions: Vec<HostAction>,
-    pub post_actions: Vec<HostAction>,
-    pub execute: bool,
+/// The sender-dependent transport map, its master.cf transports, and the same transports as
+/// lines of the managed master.cf block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundTransports {
+    pub sender_map: RenderedFile,
+    pub master: RenderedFile,
+    pub master_lines: Vec<String>,
+}
+
+/// One `xpanel-smtp-<ipv4>` transport per bind address (the first domain sending from it sets
+/// its IPv6 address and HELO name), and each domain mapped to its transport.
+pub fn render_postfix_outbound_transports(
+    os: &XpanelOsProfile,
+    routes: &[OutboundRoute],
+) -> Result<OutboundTransports> {
+    let postfix_dir = assert_abs_path("postfix dir", &os.paths.postfix_dir)?;
+    let mut sorted: Vec<&OutboundRoute> = routes.iter().collect();
+    sorted.sort_by(|a, b| a.domain.cmp(&b.domain));
+    let mut sender_lines =
+        vec!["# Generated by xPanel: per-domain outbound SMTP transport map".to_string()];
+    let mut transports: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for route in sorted {
+        let domain = normalize_hostname(&route.domain, "outbound sending domain")?;
+        let ipv4 = canonical_ipv4(&route.ipv4, "outbound bind address")?;
+        let name = format!("xpanel-smtp-{}", ipv4.replace('.', "-"));
+        sender_lines.push(format!("@{domain}  {name}:"));
+        if transports.contains_key(&name) {
+            continue;
+        }
+        let mut lines = vec![
+            format!("{name} unix - - y - - smtp"),
+            format!("  -o smtp_bind_address={ipv4}"),
+        ];
+        if let Some(v6) = &route.ipv6 {
+            lines.push(format!(
+                "  -o smtp_bind_address6={}",
+                canonical_ipv6(v6, "outbound bind address")?
+            ));
+        }
+        lines.push(format!(
+            "  -o smtp_helo_name={}",
+            normalize_hostname(&route.helo, "outbound HELO name")?
+        ));
+        transports.insert(name, lines);
+    }
+    let master_lines: Vec<String> = transports.into_values().flatten().collect();
+    Ok(OutboundTransports {
+        sender_map: root_conf(
+            format!("{postfix_dir}/xpanel_sender_transports"),
+            format!("{}\n", sender_lines.join("\n")),
+        ),
+        master: root_conf(
+            format!("{postfix_dir}/xpanel_master_outbound.cf"),
+            format!(
+                "# Generated by xPanel: outbound SMTP transports with dedicated IPv4/IPv6 bind addresses\n{}\n",
+                master_lines.join("\n")
+            ),
+        ),
+        master_lines,
+    })
+}
+
+/// Inputs of the managed Postfix blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostfixMailOptions {
+    pub hostname: String,
+    pub tls: Option<MailTls>,
+    pub outbound: Option<OutboundTransports>,
+    /// Remote SMTP servers (canonical addresses or networks) exempt from the client limits.
+    pub limit_exceptions: Vec<String>,
+    /// Saved server mail policy parameters; each replaces the block's own value of its key.
+    pub policy: Vec<(String, String)>,
+    /// The spam filter's milter, listed after OpenDKIM.
+    pub spam_milter: Option<String>,
+    /// The certificate every smtpd service presents in place of the hostname certificate.
+    pub smtp_tls: Option<MailTls>,
+    /// The certificate of the mail-client ports 587 and 465.
+    pub submission_tls: Option<MailTls>,
+}
+
+const OPENDKIM_MILTER: &str = "local:opendkim/opendkim.sock";
+
+fn postfix_maps_dir(os: &XpanelOsProfile) -> Result<String> {
+    Ok(format!(
+        "{}/xpanel",
+        assert_abs_path("postfix dir", &os.paths.postfix_dir)?
+    ))
+}
+
+/// main.cf: virtual mailbox maps and LMTP delivery. Port 25 never offers AUTH; sender ownership
+/// is enforced on submission. `tls` adds the hostname certificate for every smtpd and `outbound`
+/// the sender-dependent transport map.
+pub fn local_delivery_main_block(os: &XpanelOsProfile, o: &PostfixMailOptions) -> Result<String> {
+    let maps = postfix_maps_dir(os)?;
+    let hostname = assert_line("myhostname", &o.hostname, 253)?;
+    let milters = match &o.spam_milter {
+        Some(m) => format!("{OPENDKIM_MILTER}, {}", assert_line("spam milter", m, 128)?),
+        None => OPENDKIM_MILTER.to_string(),
+    };
+    let mut lines: Vec<(String, String)> = [
+        (
+            "virtual_mailbox_domains",
+            format!("texthash:{maps}/virtual_domains"),
+        ),
+        (
+            "virtual_alias_domains",
+            format!("texthash:{maps}/virtual_alias_domains"),
+        ),
+        (
+            "virtual_mailbox_maps",
+            format!("texthash:{maps}/virtual_mailboxes"),
+        ),
+        (
+            "virtual_alias_maps",
+            format!("texthash:{maps}/virtual_aliases"),
+        ),
+        (
+            "virtual_transport",
+            "lmtp:unix:private/dovecot-lmtp".to_string(),
+        ),
+        ("transport_maps", format!("texthash:{maps}/transport")),
+        ("recipient_delimiter", "+".to_string()),
+        ("smtpd_sasl_auth_enable", "no".to_string()),
+        ("smtpd_sasl_type", "dovecot".to_string()),
+        ("smtpd_sasl_path", "private/auth".to_string()),
+        (
+            "smtpd_sender_login_maps",
+            format!("texthash:{maps}/sender_logins"),
+        ),
+        (
+            "smtpd_recipient_restrictions",
+            format!("check_recipient_access texthash:{maps}/recipient_access"),
+        ),
+        ("smtpd_milters", milters.clone()),
+        ("non_smtpd_milters", milters),
+        ("milter_protocol", "6".to_string()),
+        ("milter_default_action", "accept".to_string()),
+        ("myhostname", hostname.to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    if let Some(tls) = o.smtp_tls.as_ref().or(o.tls.as_ref()) {
+        lines.push((
+            "smtpd_tls_cert_file".to_string(),
+            assert_abs_path("TLS certificate", &tls.cert_file)?.to_string(),
+        ));
+        lines.push((
+            "smtpd_tls_key_file".to_string(),
+            assert_abs_path("TLS key", &tls.key_file)?.to_string(),
+        ));
+        lines.push(("smtpd_tls_security_level".to_string(), "may".to_string()));
+        lines.push(("smtpd_tls_auth_only".to_string(), "yes".to_string()));
+    }
+    if let Some(outbound) = &o.outbound {
+        lines.push((
+            "sender_dependent_default_transport_maps".to_string(),
+            format!("texthash:{}", outbound.sender_map.path),
+        ));
+    }
+    if !o.limit_exceptions.is_empty() {
+        let mut nets = vec!["$mynetworks".to_string()];
+        for raw in &o.limit_exceptions {
+            let cidr = crate::validate::parse_cidr_strict(raw, "remote SMTP server")?;
+            let text = crate::validate::format_cidr(cidr);
+            // Postfix reads an IPv6 network as [address]/prefix.
+            nets.push(match (cidr.version, text.split_once('/')) {
+                (crate::validate::IpVersion::V6, Some((ip, len))) => format!("[{ip}]/{len}"),
+                (crate::validate::IpVersion::V6, None) => format!("[{text}]"),
+                _ => text,
+            });
+        }
+        lines.push((
+            "smtpd_client_event_limit_exceptions".to_string(),
+            nets.join(" "),
+        ));
+    }
+    // one line per key, so postconf never warns about an overridden entry
+    for (key, value) in &o.policy {
+        let value = assert_line(key, value, 4096)?.to_string();
+        match lines.iter_mut().find(|(k, _)| k == key) {
+            Some(line) => line.1 = value,
+            None => lines.push((key.clone(), value)),
+        }
+    }
+    Ok(lines
+        .iter()
+        .map(|(k, v)| {
+            if v.is_empty() {
+                format!("{k} =")
+            } else {
+                format!("{k} = {v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// master.cf: with the hostname certificate, public 587 (STARTTLS) and 465 (implicit TLS) for mail
+/// clients; without it only loopback 587 for webmail, since clients would be shown the
+/// distribution's self-signed certificate. SASL is enabled only on these services, then the
+/// outbound transports follow.
+pub fn local_submission_master_block(
+    os: &XpanelOsProfile,
+    o: &PostfixMailOptions,
+) -> Result<String> {
+    let maps = postfix_maps_dir(os)?;
+    let service = |listen: &str, name: &str, level: &str| -> Vec<String> {
+        [
+            format!("{listen} inet n - n - - smtpd"),
+            format!("  -o syslog_name=postfix/{name}"),
+            format!("  -o smtpd_tls_security_level={level}"),
+            "  -o smtpd_tls_auth_only=yes".to_string(),
+            "  -o smtpd_sasl_auth_enable=yes".to_string(),
+            "  -o smtpd_sasl_type=dovecot".to_string(),
+            "  -o smtpd_sasl_path=private/auth".to_string(),
+            format!("  -o smtpd_sender_login_maps=texthash:{maps}/sender_logins"),
+            "  -o smtpd_sender_restrictions=reject_sender_login_mismatch".to_string(),
+            "  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject".to_string(),
+            "  -o smtpd_client_restrictions=permit_sasl_authenticated,reject".to_string(),
+        ]
+        .into()
+    };
+    let cert = |l: &mut Vec<String>| -> Result<()> {
+        if let Some(tls) = &o.submission_tls {
+            l.push(format!(
+                "  -o smtpd_tls_cert_file={}",
+                assert_abs_path("TLS certificate", &tls.cert_file)?
+            ));
+            l.push(format!(
+                "  -o smtpd_tls_key_file={}",
+                assert_abs_path("TLS key", &tls.key_file)?
+            ));
+        }
+        Ok(())
+    };
+    let mut lines = if o.tls.is_some() || o.smtp_tls.is_some() || o.submission_tls.is_some() {
+        let mut l = service("587", "submission", "encrypt");
+        cert(&mut l)?;
+        l.extend(service("465", "submissions", "encrypt"));
+        l.push("  -o smtpd_tls_wrappermode=yes".to_string());
+        cert(&mut l)?;
+        l
+    } else {
+        service("127.0.0.1:587", "submission", "may")
+    };
+    if let Some(outbound) = &o.outbound {
+        lines.extend(outbound.master_lines.iter().cloned());
+    }
+    Ok(lines.join("\n"))
+}
+
+// =================================================================================================
+// Sieve check, BoxTrapper and list gate rules
+// =================================================================================================
+
+pub const MAX_SIEVE_REDIRECTS: usize = 4;
+
+/// Root-only directory holding copies of the staged mailbox scripts; the active scripts live in
+/// account-writable trees, so they are never compiled in place as root.
+pub const SIEVE_CHECK_DIR: &str = "/var/lib/xpanel/sieve-check";
+
+/// Compiles every script copy in `SIEVE_CHECK_DIR` with Pigeonhole; each binary lands beside
+/// its copy, inside the root-only directory.
+pub fn sieve_config_test() -> ConfigTest {
+    ConfigTest {
+        name: "sievec".to_string(),
+        argv: vec![
+            "/usr/bin/sievec".to_string(),
+            "-x".to_string(),
+            "+vacation-seconds".to_string(),
+            SIEVE_CHECK_DIR.to_string(),
+        ],
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1387,179 +665,6 @@ pub struct BoxTrapperRules {
     pub allow_by_association: bool,
     pub daily_notices: u32,
     pub templates: BoxTrapperTemplates,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxTrapperMailbox {
-    pub address: String,
-    pub account: AccountRef,
-    pub rules: BoxTrapperRules,
-    #[serde(default)]
-    pub forward: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxTrapperRenderInput {
-    pub program: String,
-    #[serde(default)]
-    pub mailboxes: Vec<BoxTrapperMailbox>,
-}
-
-pub fn boxtrapper_paths(dir: &str, domain: &str, local: &str) -> Result<SieveExecutePaths> {
-    let base = assert_abs_path("sieve policy dir", dir)?;
-    let dom = normalize_hostname(domain, "mailbox domain")?;
-    let loc = normalize_mailbox_local(local, "mailbox local-part")?;
-    Ok(SieveExecutePaths {
-        script: format!("{base}/{dom}/{loc}.boxtrapper.sieve"),
-        rules: format!("{base}/{dom}/{loc}.boxtrapper.json"),
-        binary: format!("{base}/{dom}/{loc}.boxtrapper.svbin"),
-    })
-}
-
-pub fn render_boxtrapper_script(rules_path: &str, forward: &[String]) -> Result<String> {
-    let clean_rules = assert_abs_path("rules_path", rules_path)?;
-    if forward.len() > MAX_SIEVE_REDIRECTS {
-        return Err(validation_err("boxtrapper_forward_limit"));
-    }
-    let mut requires = vec![
-        sieve_quote("vnd.dovecot.execute", "sieve requirement")?,
-        sieve_quote("variables", "sieve requirement")?,
-    ];
-    if !forward.is_empty() {
-        requires.push(sieve_quote("copy", "sieve requirement")?);
-    }
-    let q_prog = sieve_quote(BOXTRAPPER_PROGRAM_NAME, "sieve execute program")?;
-    let q_rules = sieve_quote(clean_rules, "rules_path")?;
-
-    let mut lines = vec![
-        "# managed by xPanel: BoxTrapper, after the mailbox spam policy and before the mailbox's own filters".to_string(),
-        format!("require [{}];", requires.join(", ")),
-        format!("if execute :pipe :output \"boxtrapper\" {q_prog} [\"filter\", {q_rules}] {{"),
-        "  if string :is \"${boxtrapper}\" \"hold\" {".to_string(),
-        "    discard;".to_string(),
-        "    stop;".to_string(),
-        "  }".to_string(),
-    ];
-    if !forward.is_empty() {
-        lines.push("  if string :is \"${boxtrapper}\" \"allow\" {".to_string());
-        for addr in forward {
-            let parsed = normalize_email(addr, "boxtrapper forward address")?;
-            let q_addr = sieve_quote(
-                &service_login(&parsed.local, &parsed.domain)?,
-                "forward address",
-            )?;
-            lines.push(format!("    redirect :copy {q_addr};"));
-        }
-        lines.push("  }".to_string());
-    }
-    lines.push("}".to_string());
-    lines.push(String::new());
-    Ok(lines.join("\n"))
-}
-
-pub fn render_boxtrapper(
-    os: &XpanelOsProfile,
-    input: Option<&BoxTrapperRenderInput>,
-) -> Result<SieveExecuteRenderBundle> {
-    let Some(inp) = input else {
-        return Ok(SieveExecuteRenderBundle::default());
-    };
-    if inp.program.is_empty() {
-        return Err(validation_err("boxtrapper program is required"));
-    }
-    let dir = mailbox_policy_sieve_dir(os)?;
-    let mut pre_actions = vec![
-        HostAction::EnsureDir {
-            path: SIEVE_EXECUTE_BIN_DIR.to_string(),
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-        HostAction::EnsureDir {
-            path: dir.clone(),
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-    ];
-    let mut files = vec![RenderedFile {
-        path: BOXTRAPPER_PROGRAM.to_string(),
-        content: inp.program.clone(),
-        mode: 0o755,
-    }];
-    let mut post_actions = Vec::new();
-    let mut domains: BTreeMap<String, String> = BTreeMap::new();
-
-    for box_cfg in &inp.mailboxes {
-        assert_account_ref(&box_cfg.account)?;
-        let parts = normalize_hosted_email(&box_cfg.address, "mailbox")?;
-        if box_cfg.forward.len() > MAX_SIEVE_REDIRECTS {
-            return Err(validation_err("boxtrapper_forward_limit"));
-        }
-        domains.insert(parts.domain.clone(), box_cfg.account.username.clone());
-        let paths = boxtrapper_paths(&dir, &parts.domain, &parts.local)?;
-        let rules_json = serde_json::to_string(&box_cfg.rules)
-            .map_err(|e| validation_err(format!("failed serializing boxtrapper rules: {e}")))?;
-        let script = render_boxtrapper_script(&paths.rules, &box_cfg.forward)?;
-        files.push(RenderedFile {
-            path: paths.rules,
-            content: rules_json,
-            mode: 0o640,
-        });
-        files.push(RenderedFile {
-            path: paths.script.clone(),
-            content: script,
-            mode: 0o640,
-        });
-        post_actions.push(HostAction::Exec {
-            argv: vec![
-                "/usr/bin/sievec".to_string(),
-                "-P".to_string(),
-                "sieve_extprograms".to_string(),
-                "-x".to_string(),
-                "+vnd.dovecot.execute".to_string(),
-                paths.script,
-            ],
-            run_as_user: None,
-            creates: None,
-        });
-        post_actions.push(HostAction::Exec {
-            argv: vec![
-                "/usr/bin/chown".to_string(),
-                format!("root:{}", box_cfg.account.username),
-                paths.binary.clone(),
-            ],
-            run_as_user: None,
-            creates: None,
-        });
-        post_actions.push(HostAction::Exec {
-            argv: vec![
-                "/usr/bin/chmod".to_string(),
-                "0640".to_string(),
-                paths.binary,
-            ],
-            run_as_user: None,
-            creates: None,
-        });
-    }
-
-    for (domain, group) in domains {
-        pre_actions.push(HostAction::EnsureDir {
-            path: format!("{dir}/{domain}"),
-            mode: 0o750,
-            owner: "root".to_string(),
-            group,
-        });
-    }
-
-    Ok(SieveExecuteRenderBundle {
-        files,
-        pre_actions,
-        post_actions,
-        execute: !inp.mailboxes.is_empty(),
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1599,22 +704,6 @@ pub struct ListGateRules {
     pub retention_days: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListGateList {
-    pub gate: String,
-    pub account: AccountRef,
-    pub rules: ListGateRules,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListGateRenderInput {
-    pub program: String,
-    #[serde(default)]
-    pub lists: Vec<ListGateList>,
-}
-
 pub fn is_valid_autoreply_address(addr: &str) -> bool {
     let Some((local, domain)) = addr.split_once('@') else {
         return false;
@@ -1638,144 +727,111 @@ pub fn is_valid_autoreply_address(addr: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn gate_parts(gate: &str) -> Result<(String, String)> {
-    if !is_valid_autoreply_address(gate) {
-        return Err(invalid("list gate user", gate, "is not a hidden user"));
-    }
-    let (local, domain) = gate
-        .split_once('@')
-        .ok_or_else(|| invalid("list gate user", gate, "is not a hidden user"))?;
-    Ok((local.to_string(), domain.to_string()))
-}
+// =================================================================================================
+// System mail forwards (/etc/aliases)
+// =================================================================================================
 
-pub fn list_gate_paths(dir: &str, gate: &str) -> Result<SieveExecutePaths> {
-    let base = assert_abs_path("sieve policy dir", dir)?;
-    let (local, domain) = gate_parts(gate)?;
-    Ok(SieveExecutePaths {
-        script: format!("{base}/{domain}/{local}.sieve"),
-        rules: format!("{base}/{domain}/{local}.list.json"),
-        binary: format!("{base}/{domain}/{local}.svbin"),
-    })
-}
+pub const SYSTEM_MAIL_USERS: [&str; 3] = ["root", "nobody", "xpanel"];
+pub const SYSTEM_ALIASES_PATH: &str = "/etc/aliases";
+const ALIASES_BEGIN: &str = "# xpanel-system-mail-begin";
+const ALIASES_END: &str = "# xpanel-system-mail-end";
 
-pub fn render_list_gate_script(rules_path: &str) -> Result<String> {
-    let clean_rules = assert_abs_path("rules_path", rules_path)?;
-    let q_prog = sieve_quote(LIST_GATE_PROGRAM_NAME, "sieve execute program")?;
-    let q_rules = sieve_quote(clean_rules, "rules_path")?;
-    Ok(format!(
-        "# managed by xPanel: posting check of a mailing list\n\
-require [\"vnd.dovecot.execute\"];\n\
-if execute :pipe {q_prog} [\"filter\", {q_rules}] {{\n\
-  discard;\n\
-  stop;\n\
-}}\n"
-    ))
-}
-
-pub fn render_list_gate(
-    os: &XpanelOsProfile,
-    input: Option<&ListGateRenderInput>,
-) -> Result<SieveExecuteRenderBundle> {
-    let Some(inp) = input else {
-        return Ok(SieveExecuteRenderBundle::default());
+fn is_forward_target(user: &str, t: &str) -> bool {
+    let username = |v: &str| {
+        (1..=16).contains(&v.len())
+            && v.as_bytes()[0].is_ascii_lowercase()
+            && v.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     };
-    if inp.program.is_empty() {
-        return Err(validation_err("list gate program is required"));
-    }
-    let dir = mailbox_policy_sieve_dir(os)?;
-    let mut pre_actions = vec![
-        HostAction::EnsureDir {
-            path: SIEVE_EXECUTE_BIN_DIR.to_string(),
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-        HostAction::EnsureDir {
-            path: dir.clone(),
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-    ];
-    let mut files = vec![RenderedFile {
-        path: LIST_GATE_PROGRAM.to_string(),
-        content: inp.program.clone(),
-        mode: 0o755,
-    }];
-    let mut post_actions = Vec::new();
-    let mut domains: BTreeMap<String, String> = BTreeMap::new();
+    let email = t.split_once('@').is_some_and(|(l, d)| {
+        (1..=64).contains(&l.len())
+            && l.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".!#%&'*+/=?^_`{|}~-".contains(&b))
+            && crate::validate::is_domain_name(d)
+            && d.bytes().all(|b| !b.is_ascii_uppercase())
+    });
+    t != user && (email || username(t))
+}
 
-    for list in &inp.lists {
-        assert_account_ref(&list.account)?;
-        let (_, domain) = gate_parts(&list.gate)?;
-        domains.insert(domain, list.account.username.clone());
-        let paths = list_gate_paths(&dir, &list.gate)?;
-        let rules_json = serde_json::to_string(&list.rules)
-            .map_err(|e| validation_err(format!("failed serializing list gate rules: {e}")))?;
-        let script = render_list_gate_script(&paths.rules)?;
-        files.push(RenderedFile {
-            path: paths.rules,
-            content: rules_json,
-            mode: 0o640,
-        });
-        files.push(RenderedFile {
-            path: paths.script.clone(),
-            content: script,
-            mode: 0o640,
-        });
-        post_actions.push(HostAction::Exec {
-            argv: vec![
-                "/usr/bin/sievec".to_string(),
-                "-P".to_string(),
-                "sieve_extprograms".to_string(),
-                "-x".to_string(),
-                "+vnd.dovecot.execute".to_string(),
-                paths.script,
-            ],
-            run_as_user: None,
-            creates: None,
-        });
-        post_actions.push(HostAction::Exec {
-            argv: vec![
-                "/usr/bin/chown".to_string(),
-                format!("root:{}", list.account.username),
-                paths.binary.clone(),
-            ],
-            run_as_user: None,
-            creates: None,
-        });
-        post_actions.push(HostAction::Exec {
-            argv: vec![
-                "/usr/bin/chmod".to_string(),
-                "0640".to_string(),
-                paths.binary,
-            ],
-            run_as_user: None,
-            creates: None,
-        });
+/// Validates the forwards of root, nobody and the panel user: an address, a hosting username or
+/// null. A chain to root stays allowed, a self-reference never. The error names the user.
+pub fn system_mail_forwards(
+    v: &serde_json::Value,
+) -> std::result::Result<serde_json::Value, String> {
+    let o = v
+        .as_object()
+        .filter(|o| o.len() == 3 && SYSTEM_MAIL_USERS.iter().all(|u| o.contains_key(*u)))
+        .ok_or_else(|| "forwards".to_string())?;
+    let mut out = serde_json::Map::new();
+    for user in SYSTEM_MAIL_USERS {
+        match &o[user] {
+            serde_json::Value::Null => {}
+            serde_json::Value::String(t) if is_forward_target(user, t) => {}
+            _ => return Err(user.to_string()),
+        }
+        out.insert(user.to_string(), o[user].clone());
     }
+    Ok(serde_json::Value::Object(out))
+}
 
-    for (domain, group) in domains {
-        pre_actions.push(HostAction::EnsureDir {
-            path: format!("{dir}/{domain}"),
-            mode: 0o750,
-            owner: "root".to_string(),
-            group,
-        });
+/// aliases(5) with one managed block for root, nobody and the panel user: their distribution
+/// lines are replaced, every other line stays byte for byte, and a user without a forward keeps
+/// no line at all.
+pub fn render_system_aliases(forwards: &serde_json::Value, previous: Option<&str>) -> RenderedFile {
+    let previous = previous.unwrap_or("");
+    let outside = match (previous.find(ALIASES_BEGIN), previous.find(ALIASES_END)) {
+        (Some(b), Some(e)) if e > b => {
+            let mut end = e + ALIASES_END.len();
+            if previous[end..].starts_with('\n') {
+                end += 1;
+            }
+            format!("{}{}", &previous[..b], &previous[end..])
+        }
+        _ => previous.to_string(),
+    };
+    let kept: Vec<&str> = outside
+        .lines()
+        .filter(|l| {
+            !SYSTEM_MAIL_USERS.iter().any(|u| {
+                l.strip_prefix(u)
+                    .is_some_and(|r| r.trim_start().starts_with(':'))
+            })
+        })
+        .collect();
+    let mut content: String = kept.iter().map(|l| format!("{l}\n")).collect();
+    if content.trim().is_empty() {
+        content.clear();
     }
-
-    Ok(SieveExecuteRenderBundle {
-        files,
-        pre_actions,
-        post_actions,
-        execute: !inp.lists.is_empty(),
-    })
+    content.push_str(ALIASES_BEGIN);
+    content.push('\n');
+    for user in SYSTEM_MAIL_USERS {
+        if let Some(t) = forwards[user].as_str() {
+            content.push_str(&format!("{user}: {t}\n"));
+        }
+    }
+    content.push_str(ALIASES_END);
+    content.push('\n');
+    root_conf(SYSTEM_ALIASES_PATH.to_string(), content)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_moved_account_relays_mail_and_proxies_logins_to_its_destination() {
+        assert_eq!(
+            moved_domain_transport("alice.example.test", "192.0.2.10"),
+            "alice.example.test\tsmtp:[192.0.2.10]:25"
+        );
+        assert_eq!(
+            dovecot_proxy_fields("192.0.2.10"),
+            " proxy=y host=192.0.2.10 starttls=any-cert"
+        );
+    }
+
     use super::*;
     use crate::profiles::profile_for_supported_os;
+    use crate::time_util::parse_iso_millis;
+    use crate::types::CertificateSource;
     use crate::{SupportedOs, SupportedOsId};
     use xpanel_core::OsFamily;
 
@@ -1790,194 +846,347 @@ mod tests {
         .unwrap()
     }
 
-    fn sample_account_ref() -> AccountRef {
-        AccountRef {
-            username: "alice".to_string(),
-            uid: 20_000,
-            gid: 20_000,
-            home: "/home/alice".to_string(),
+    fn cert(id: &str, names: &[&str], source: CertificateSource, not_after: &str) -> Certificate {
+        Certificate {
+            id: id.to_string(),
+            account_id: None,
+            names: names.iter().map(|n| n.to_string()).collect(),
+            source,
+            challenge: None,
+            not_after: not_after.to_string(),
+            auto_renew: false,
         }
     }
 
     #[test]
-    fn dovecot_policy_sieve_conf_toggles_execute_extprograms() {
+    fn dovecot_conf_files_take_over_the_distribution_paths() {
         let os = sample_os();
-        let plain = render_dovecot_policy_sieve_conf(&os, false).unwrap();
+        let auth = render_dovecot_auth_conf(&os).unwrap();
+        assert_eq!(auth.path, "/etc/dovecot/conf.d/10-auth.conf");
+        assert!(auth.content.contains("auth_username_format = %Lu\n"));
+        assert!(!auth.content.contains("auth-system.conf.ext"));
+        let special = render_dovecot_special_use_conf(&os).unwrap();
+        assert_eq!(special.path, "/etc/dovecot/conf.d/15-mailboxes.conf");
+        assert_eq!(special.content.matches("namespace inbox {").count(), 1);
+        for folder in ["Sent", "Drafts", "Junk", "Trash", "Archive"] {
+            assert!(special.content.contains(&format!(
+                "  mailbox {folder} {{\n    auto = subscribe\n    special_use = \\{folder}\n  }}\n"
+            )));
+        }
+        let quota = render_dovecot_quota_conf(&os).unwrap();
+        assert_eq!(quota.path, "/etc/dovecot/conf.d/99-xpanel-quota.conf");
+        let global = quota
+            .content
+            .find("mail_plugins = $mail_plugins quota\n")
+            .unwrap();
+        let lmtp = quota
+            .content
+            .find("protocol lmtp {\n  mail_plugins = $mail_plugins sieve\n}")
+            .unwrap();
+        assert!(global < lmtp);
+        let mailbox =
+            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", None).unwrap();
+        assert!(!mailbox.content.contains("ssl"));
+        let tls = MailTls {
+            cert_file: "/etc/xpanel/ssl/c/fullchain.pem".to_string(),
+            key_file: "/etc/xpanel/ssl/c/privkey.pem".to_string(),
+        };
+        let secured =
+            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", Some(&tls)).unwrap();
+        assert!(secured.content.contains(
+            "recipient_delimiter = +\n\nssl = required\nssl_cert = </etc/xpanel/ssl/c/fullchain.pem\nssl_key = </etc/xpanel/ssl/c/privkey.pem\n\npassdb {"
+        ));
+        assert_eq!(mailbox.path, "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf");
+        assert!(
+            mailbox
+                .content
+                .contains("args = username_format=%Lu /etc/dovecot/xpanel/domains/%Ld.passwd\n")
+        );
+        assert!(
+            mailbox
+                .content
+                .contains("  postmaster_address = postmaster@srv.example.test\n")
+        );
+        let fts = render_dovecot_fts_conf(&os).unwrap();
+        assert_eq!(fts.path, "/etc/dovecot/conf.d/96-xpanel-fts.conf");
+        for f in [auth, special, quota, mailbox, fts] {
+            assert_eq!(f.mode, 0o644);
+        }
+    }
+
+    #[test]
+    fn dovecot_sieve_conf_toggles_execute_and_leaves_plugin_loading_to_the_quota_conf() {
+        let os = sample_os();
+        let plain = render_dovecot_sieve_conf(&os, false).unwrap();
         assert_eq!(plain.path, "/etc/dovecot/conf.d/95-xpanel-sieve.conf");
         assert!(
             plain
                 .content
                 .contains("sieve_before2 = /etc/dovecot/xpanel/sieve/%Ld/%Ln.boxtrapper.sieve")
         );
+        assert!(!plain.content.contains("mail_plugins"));
         assert!(!plain.content.contains("sieve_execute_bin_dir"));
-
-        let exec = render_dovecot_policy_sieve_conf(&os, true).unwrap();
-        assert!(exec.content.contains("sieve_plugins = sieve_extprograms"));
+        let exec = render_dovecot_sieve_conf(&os, true).unwrap();
         assert!(
             exec.content
-                .contains("sieve_global_extensions = +vnd.dovecot.execute")
+                .contains("  sieve_plugins = sieve_extprograms\n")
         );
         assert!(
             exec.content
-                .contains("sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute")
+                .ends_with("  sieve_execute_exec_timeout = 30s\n}\n")
         );
     }
 
     #[test]
-    fn render_boxtrapper_produces_execute_pipe_script_and_actions() {
-        let os = sample_os();
-        let bundle = render_boxtrapper(
-            &os,
-            Some(&BoxTrapperRenderInput {
-                program: "#!/bin/sh\nexit 1\n".to_string(),
-                mailboxes: vec![BoxTrapperMailbox {
-                    address: "info@example.com".to_string(),
-                    account: sample_account_ref(),
-                    rules: BoxTrapperRules {
-                        mailbox: "info@example.com".to_string(),
-                        store: "/home/alice/mail/example.com/info/boxtrapper".to_string(),
-                        extra_addresses: vec![],
-                        display_name: "Info".to_string(),
-                        retention_days: 14,
-                        spam_bypass: Some(5),
-                        auto_allow_sent: true,
-                        allow_by_association: false,
-                        daily_notices: 1,
-                        templates: BoxTrapperTemplates {
-                            verify: BoxTrapperTemplate {
-                                subject: "Verify".to_string(),
-                                body: "Reply".to_string(),
-                            },
-                            released: BoxTrapperTemplate {
-                                subject: "Released".to_string(),
-                                body: "Delivered".to_string(),
-                            },
-                            failed: BoxTrapperTemplate {
-                                subject: "Failed".to_string(),
-                                body: "Failed".to_string(),
-                            },
-                            deny: BoxTrapperTemplate {
-                                subject: "Denied".to_string(),
-                                body: "Denied".to_string(),
-                            },
-                        },
-                    },
-                    forward: vec!["copy@example.com".to_string()],
-                }],
-            }),
-        )
-        .unwrap();
-
-        assert!(bundle.execute);
-        let prog = bundle
-            .files
-            .iter()
-            .find(|f| f.path == BOXTRAPPER_PROGRAM)
-            .unwrap();
-        assert_eq!(prog.mode, 0o755);
-        let script = bundle
-            .files
-            .iter()
-            .find(|f| f.path == "/etc/dovecot/xpanel/sieve/example.com/info.boxtrapper.sieve")
-            .unwrap();
-        assert_eq!(script.mode, 0o640);
-        assert!(
-            script
-                .content
-                .contains("require [\"vnd.dovecot.execute\", \"variables\", \"copy\"];")
+    fn postmaster_follows_a_dotted_hostname_only() {
+        assert_eq!(
+            mailbox_postmaster(Some("Srv.Example.Test")),
+            "postmaster@srv.example.test"
         );
-        assert!(script.content.contains("if execute :pipe :output \"boxtrapper\" \"xpanel-boxtrapper\" [\"filter\", \"/etc/dovecot/xpanel/sieve/example.com/info.boxtrapper.json\"]"));
-        assert!(
-            script
-                .content
-                .contains("redirect :copy \"copy@example.com\";")
-        );
-        assert_eq!(bundle.post_actions.len(), 3);
+        assert_eq!(mailbox_postmaster(Some("localhost")), DEFAULT_POSTMASTER);
+        assert_eq!(mailbox_postmaster(Some("a@b.test")), DEFAULT_POSTMASTER);
+        assert_eq!(mailbox_postmaster(None), DEFAULT_POSTMASTER);
     }
 
     #[test]
-    fn render_list_gate_validates_gate_and_renders_execute_pipe() {
+    fn managed_block_is_appended_replaced_in_place_and_stripped() {
+        let base = "myhostname = old\nrelayhost =";
+        let once = replace_managed_block(base, "a = 1\n");
+        assert_eq!(
+            once,
+            "myhostname = old\nrelayhost =\n# xpanel-managed-begin\na = 1\n# xpanel-managed-end\n"
+        );
+        assert_eq!(replace_managed_block(&once, "a = 1"), once);
+        let edited = format!("{once}tail = 2\n");
+        assert_eq!(
+            replace_managed_block(&edited, "b = 2"),
+            "myhostname = old\nrelayhost =\n# xpanel-managed-begin\nb = 2\n# xpanel-managed-end\ntail = 2\n"
+        );
+        assert_eq!(
+            strip_managed_block(&edited),
+            "myhostname = old\nrelayhost =\ntail = 2\n"
+        );
+        assert_eq!(strip_managed_block(base), base);
+        assert_eq!(
+            replace_managed_block("", "a = 1"),
+            "# xpanel-managed-begin\na = 1\n# xpanel-managed-end\n"
+        );
+    }
+
+    #[test]
+    fn main_cf_block_shadows_earlier_settings_and_gives_them_back() {
+        let base = "myhostname = distro\nsmtpd_tls_cert_file = /a\n    /b\nrelayhost =\n";
+        let merged = replace_main_cf_block(
+            base,
+            "myhostname = srv.example.test\nsmtpd_tls_cert_file = /c",
+        );
+        assert_eq!(
+            merged,
+            "#xpanel-shadowed: myhostname = distro\n#xpanel-shadowed: smtpd_tls_cert_file = /a\n#xpanel-shadowed:     /b\nrelayhost =\n# xpanel-managed-begin\nmyhostname = srv.example.test\nsmtpd_tls_cert_file = /c\n# xpanel-managed-end\n"
+        );
+        let edited = format!("{merged}tail = 2\n");
+        let again = replace_main_cf_block(&edited, "myhostname = other");
+        assert!(again.contains(
+            "# xpanel-managed-begin\nmyhostname = other\n# xpanel-managed-end\ntail = 2\n"
+        ));
+        assert!(again.starts_with(
+            "#xpanel-shadowed: myhostname = distro\nsmtpd_tls_cert_file = /a\n    /b\n"
+        ));
+        assert_eq!(strip_managed_block(&merged), base);
+    }
+
+    #[test]
+    fn hostname_tls_picks_the_latest_trusted_certificate() {
+        let now = parse_iso_millis("2026-12-01T00:00:00Z").unwrap();
+        let certs = [
+            cert(
+                "old",
+                &["srv.example.test"],
+                CertificateSource::Acme,
+                "2027-01-01T00:00:00Z",
+            ),
+            cert(
+                "wild",
+                &["*.example.test"],
+                CertificateSource::Upload,
+                "2027-06-01T00:00:00Z",
+            ),
+            cert(
+                "self",
+                &["srv.example.test"],
+                CertificateSource::SelfSigned,
+                "2030-01-01T00:00:00Z",
+            ),
+            cert(
+                "gone",
+                &["srv.example.test"],
+                CertificateSource::Acme,
+                "2026-11-01T00:00:00Z",
+            ),
+        ];
+        assert_eq!(
+            mail_hostname_tls("srv.example.test", &certs, now),
+            Some(MailTls {
+                cert_file: "/etc/xpanel/ssl/wild/fullchain.pem".to_string(),
+                key_file: "/etc/xpanel/ssl/wild/privkey.pem".to_string(),
+            })
+        );
+        assert_eq!(mail_hostname_tls("other.test", &certs, now), None);
+        assert_eq!(mail_hostname_tls("localhost", &certs, now), None);
+    }
+
+    #[test]
+    fn postfix_blocks_carry_tls_submission_and_outbound_transports() {
         let os = sample_os();
-        let gate_addr = "r0123456789abcdef0123@a0123456789abcdef.autoreply.xpanel.invalid";
-        let bundle = render_list_gate(
+        let outbound = render_postfix_outbound_transports(
             &os,
-            Some(&ListGateRenderInput {
-                program: "#!/bin/sh\nexit 1\n".to_string(),
-                lists: vec![ListGateList {
-                    gate: gate_addr.to_string(),
-                    account: sample_account_ref(),
-                    rules: ListGateRules {
-                        address: "team@example.com".to_string(),
-                        store: "/home/alice/mail/example.com/team/listgate".to_string(),
-                        members: vec!["a@example.com".to_string()],
-                        moderators: vec!["mod@example.com".to_string()],
-                        moderated_members: vec![],
-                        posting: ListPostingPolicy::Members,
-                        non_member_action: ListPostingAction::Hold,
-                        member_action: ListPostingAction::Hold,
-                        accept_senders: vec![],
-                        hold_senders: vec![],
-                        reject_senders: vec![],
-                        discard_senders: vec![],
-                        max_message_kb: 1024,
-                        notify_moderators: true,
-                        notify_sender: false,
-                        retention_days: 7,
-                    },
-                }],
-            }),
+            &[
+                OutboundRoute {
+                    domain: "b.test".to_string(),
+                    ipv4: "192.0.2.20".to_string(),
+                    ipv6: None,
+                    helo: "mail.b.test".to_string(),
+                },
+                OutboundRoute {
+                    domain: "a.test".to_string(),
+                    ipv4: "192.0.2.20".to_string(),
+                    ipv6: Some("2001:db8::20".to_string()),
+                    helo: "mail.a.test".to_string(),
+                },
+            ],
         )
         .unwrap();
-
-        assert!(bundle.execute);
-        let prog = bundle
-            .files
-            .iter()
-            .find(|f| f.path == LIST_GATE_PROGRAM)
-            .unwrap();
-        assert_eq!(prog.mode, 0o755);
-        let script = bundle
-            .files
-            .iter()
-            .find(|f| f.path == "/etc/dovecot/xpanel/sieve/a0123456789abcdef.autoreply.xpanel.invalid/r0123456789abcdef0123.sieve")
-            .unwrap();
-        assert!(
-            script
-                .content
-                .contains("require [\"vnd.dovecot.execute\"];")
+        assert_eq!(
+            outbound.sender_map.path,
+            "/etc/postfix/xpanel_sender_transports"
         );
-        assert!(script.content.contains("if execute :pipe \"xpanel-list-gate\" [\"filter\", \"/etc/dovecot/xpanel/sieve/a0123456789abcdef.autoreply.xpanel.invalid/r0123456789abcdef0123.list.json\"]"));
-
         assert!(
-            render_list_gate(
+            outbound
+                .sender_map
+                .content
+                .contains("@a.test  xpanel-smtp-192-0-2-20:\n@b.test  xpanel-smtp-192-0-2-20:\n")
+        );
+        assert_eq!(
+            outbound.master_lines,
+            [
+                "xpanel-smtp-192-0-2-20 unix - - y - - smtp",
+                "  -o smtp_bind_address=192.0.2.20",
+                "  -o smtp_bind_address6=2001:db8::20",
+                "  -o smtp_helo_name=mail.a.test",
+            ]
+        );
+        assert!(
+            render_postfix_outbound_transports(
                 &os,
-                Some(&ListGateRenderInput {
-                    program: "#!/bin/sh\nexit 1\n".to_string(),
-                    lists: vec![ListGateList {
-                        gate: "not-a-hidden-gate@example.com".to_string(),
-                        account: sample_account_ref(),
-                        rules: ListGateRules {
-                            address: "team@example.com".to_string(),
-                            store: "/home/alice/mail/example.com/team/listgate".to_string(),
-                            members: vec![],
-                            moderators: vec![],
-                            moderated_members: vec![],
-                            posting: ListPostingPolicy::Open,
-                            non_member_action: ListPostingAction::Discard,
-                            member_action: ListPostingAction::Hold,
-                            accept_senders: vec![],
-                            hold_senders: vec![],
-                            reject_senders: vec![],
-                            discard_senders: vec![],
-                            max_message_kb: 0,
-                            notify_moderators: false,
-                            notify_sender: false,
-                            retention_days: 0,
-                        },
-                    }],
-                }),
+                &[OutboundRoute {
+                    domain: "a.test".to_string(),
+                    ipv4: "192.0.2.20\n  -o x=y".to_string(),
+                    ipv6: None,
+                    helo: "mail.a.test".to_string(),
+                }],
             )
             .is_err()
+        );
+
+        let plain = PostfixMailOptions {
+            hostname: "srv.example.test".to_string(),
+            tls: None,
+            outbound: None,
+            limit_exceptions: Vec::new(),
+            policy: vec![],
+            spam_milter: None,
+            smtp_tls: None,
+            submission_tls: None,
+        };
+        let main = local_delivery_main_block(&os, &plain).unwrap();
+        assert!(main.contains("smtpd_sasl_auth_enable = no\n"));
+        assert!(main.ends_with("myhostname = srv.example.test"));
+        assert!(!main.contains("smtpd_tls_cert_file"));
+        let master = local_submission_master_block(&os, &plain).unwrap();
+        assert!(master.starts_with("127.0.0.1:587 inet n - n - - smtpd\n"));
+        assert!(master.contains("  -o smtpd_tls_security_level=may\n"));
+        assert!(!master.contains("465"));
+
+        let full = PostfixMailOptions {
+            hostname: "srv.example.test".to_string(),
+            tls: Some(MailTls {
+                cert_file: "/etc/xpanel/ssl/c1/fullchain.pem".to_string(),
+                key_file: "/etc/xpanel/ssl/c1/privkey.pem".to_string(),
+            }),
+            outbound: Some(outbound),
+            limit_exceptions: Vec::new(),
+            policy: vec![
+                ("myhostname".to_string(), "mx.example.test".to_string()),
+                ("relayhost".to_string(), String::new()),
+            ],
+            spam_milter: Some("inet:localhost:11332".to_string()),
+            smtp_tls: None,
+            submission_tls: Some(MailTls {
+                cert_file: "/etc/xpanel/ssl/c2/fullchain.pem".to_string(),
+                key_file: "/etc/xpanel/ssl/c2/privkey.pem".to_string(),
+            }),
+        };
+        let main = local_delivery_main_block(&os, &full).unwrap();
+        assert!(main.contains("smtpd_tls_cert_file = /etc/xpanel/ssl/c1/fullchain.pem\n"));
+        assert!(main.contains("smtpd_tls_auth_only = yes\n"));
+        assert!(main.contains("myhostname = mx.example.test\n"));
+        assert!(!main.contains("srv.example.test"));
+        assert!(
+            main.contains("smtpd_milters = local:opendkim/opendkim.sock, inet:localhost:11332\n")
+        );
+        assert!(main.ends_with(
+            "sender_dependent_default_transport_maps = texthash:/etc/postfix/xpanel_sender_transports\nrelayhost ="
+        ));
+        let master = local_submission_master_block(&os, &full).unwrap();
+        assert!(master.starts_with(
+            "587 inet n - n - - smtpd\n  -o syslog_name=postfix/submission\n  -o smtpd_tls_security_level=encrypt\n"
+        ));
+        assert!(
+            master.contains("465 inet n - n - - smtpd\n  -o syslog_name=postfix/submissions\n")
+        );
+        assert!(master.contains(
+            "  -o smtpd_tls_wrappermode=yes\n  -o smtpd_tls_cert_file=/etc/xpanel/ssl/c2/fullchain.pem\n  -o smtpd_tls_key_file=/etc/xpanel/ssl/c2/privkey.pem\nxpanel-smtp-192-0-2-20 unix"
+        ));
+        assert!(!master.contains("127.0.0.1:587"));
+
+        let remote = PostfixMailOptions {
+            limit_exceptions: vec!["192.0.2.0/24".to_string(), "2001:db8::/32".to_string()],
+            ..plain.clone()
+        };
+        assert!(local_delivery_main_block(&os, &remote).unwrap().ends_with(
+            "smtpd_client_event_limit_exceptions = $mynetworks 192.0.2.0/24 [2001:db8::]/32"
+        ));
+        let injected = PostfixMailOptions {
+            limit_exceptions: vec!["192.0.2.0/24\nrelayhost = x".to_string()],
+            ..plain
+        };
+        assert!(local_delivery_main_block(&os, &injected).is_err());
+    }
+
+    #[test]
+    fn system_aliases_replace_only_the_managed_users() {
+        let forwards = system_mail_forwards(
+            &serde_json::json!({ "root": "admin@example.net", "nobody": "root", "xpanel": null }),
+        )
+        .unwrap();
+        let file = render_system_aliases(&forwards, Some("postmaster: root\nroot: old\n"));
+        assert_eq!(
+            file.content,
+            "postmaster: root\n# xpanel-system-mail-begin\nroot: admin@example.net\nnobody: root\n# xpanel-system-mail-end\n"
+        );
+        let again = render_system_aliases(&forwards, Some(&file.content));
+        assert_eq!(again.content, file.content);
+        assert_eq!(
+            system_mail_forwards(
+                &serde_json::json!({ "root": "root", "nobody": null, "xpanel": null })
+            ),
+            Err("root".into())
+        );
+        assert_eq!(
+            system_mail_forwards(
+                &serde_json::json!({ "root": "a b@x.y", "nobody": null, "xpanel": null })
+            ),
+            Err("root".into())
         );
     }
 }

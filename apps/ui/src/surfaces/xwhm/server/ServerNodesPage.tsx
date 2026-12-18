@@ -1,5 +1,6 @@
 import { CheckCircle2, KeyRound, Link2, Plus, RefreshCw, Server, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   Bdi,
   Button,
@@ -23,6 +24,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -66,14 +68,46 @@ interface NodesResponse {
   }
 }
 
+interface VerifyResponse {
+  readonly id: string
+  readonly enrollment: 'verified' | 'unreachable'
+  readonly reason: string | null
+  readonly observedFingerprint: string | null
+}
+
+/** Why the peer channel or a node check failed, in words; an unknown reason shows as its code. */
+function reasonText(reason: string | null, locale: LocaleCode): string | undefined {
+  switch (reason) {
+    case null:
+      return undefined
+    case 'public_origin_required':
+      return bi(locale, 'Set the public xWHM address of this server before linking.', 'اضبط عنوان xWHM العام لهذا الخادم قبل الربط.')
+    case 'management_tls_unavailable':
+      return bi(locale, 'The management certificate of this server could not be read.', 'تعذرت قراءة شهادة الإدارة لهذا الخادم.')
+    case 'fingerprint_mismatch':
+      return bi(locale, 'The node presents a different certificate than the pinned one. Nothing was sent.', 'تقدم العقدة شهادة غير الشهادة المثبتة. لم يُرسل شيء.')
+    case 'node_unreachable':
+      return bi(locale, 'The node could not be reached.', 'تعذر الوصول إلى العقدة.')
+    case 'auth_refused':
+      return bi(locale, 'The node refused the credential of this server.', 'رفضت العقدة بيانات اعتماد هذا الخادم.')
+    case 'identity_mismatch':
+      return bi(locale, 'The node answered with another identity.', 'أجابت العقدة بهوية أخرى.')
+    case 'node_credential_missing':
+      return bi(locale, 'The stored link credential is missing; link the node again.', 'بيانات اعتماد الربط المحفوظة مفقودة؛ اربط العقدة من جديد.')
+    default:
+      return reason
+  }
+}
+
 export default function ServerNodesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<NodesResponse | null>(null)
-  const [verificationMap, setVerificationMap] = useState<Record<string, { status: string; reason: string | null }>>({})
+  const { data, loading, error: loadError, reload: loadNodes } = useLiveResource((signal) =>
+    apiGet<NodesResponse>('/api/server/nodes', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const [verificationMap, setVerificationMap] = useState<Record<string, VerifyResponse>>({})
 
   const [linkDrawerOpen, setLinkDrawerOpen] = useState(false)
   const [joinCode, setJoinCode] = useState('')
@@ -84,12 +118,18 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
   const [editingNode, setEditingNode] = useState<ManagedNodeRow | null>(null)
   const [editLabel, setEditLabel] = useState('')
   const [editRole, setEditRole] = useState<NodeRole>('all')
+  // A new pin, offered when the last check saw another certificate; empty keeps the saved pin.
+  const [editFingerprint, setEditFingerprint] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
+  // The revision the edit dialog was opened at: a concurrent change makes the save fail (409).
+  const [editRevision, setEditRevision] = useState('')
 
   const [invitationResult, setInvitationResult] = useState<{ code: string; expiresAt: string } | null>(null)
   const [creatingInvite, setCreatingInvite] = useState(false)
   const [verifyingId, setVerifyingId] = useState<string | null>(null)
   const [unlinkTarget, setUnlinkTarget] = useState<ManagedNodeRow | null>(null)
+  // The node the peer could not be told about: unlinking it again forgets it here only.
+  const [forceTarget, setForceTarget] = useState<ManagedNodeRow | null>(null)
 
   const roleOptions = useMemo(
     () => [
@@ -101,23 +141,6 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
     ],
     [locale],
   )
-
-  const loadNodes = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<NodesResponse>('/api/server/nodes')
-      setData(res)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadNodes()
-  }, [loadNodes])
 
   const handleCreateInvitation = async () => {
     setCreatingInvite(true)
@@ -175,20 +198,14 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
   const handleVerifyNode = async (node: ManagedNodeRow) => {
     setVerifyingId(node.id)
     try {
-      const res = await apiPost<{ id: string; enrollment: 'verified' | 'unreachable'; reason: string | null }>(
-        '/api/server/nodes/verify',
-        { id: node.id },
-      )
-      setVerificationMap((prev) => ({
-        ...prev,
-        [node.id]: { status: res.enrollment, reason: res.reason },
-      }))
+      const res = await apiPost<VerifyResponse>('/api/server/nodes/verify', { id: node.id })
+      setVerificationMap((prev) => ({ ...prev, [node.id]: res }))
       pushToast({
         tone: res.enrollment === 'verified' ? 'ok' : 'warn',
         title: res.enrollment === 'verified'
           ? bi(locale, 'Peer channel verified', 'تم التحقق من قناة النظير')
           : bi(locale, 'Peer node unreachable', 'تعذر الوصول إلى العقدة'),
-        description: res.reason ?? undefined,
+        description: reasonText(res.reason, locale),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
@@ -207,9 +224,12 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
     setSavingEdit(true)
     try {
       await apiPatch(`/api/server/nodes/${encodeURIComponent(editingNode.id)}`, {
-        expectedSavedRevision: data.savedRevision,
+        expectedSavedRevision: editRevision,
         label: editLabel.trim(),
         role: editRole,
+        ...(editFingerprint.trim() && editFingerprint.trim().toLowerCase() !== editingNode.fingerprint
+          ? { fingerprint: editFingerprint.trim().toLowerCase() }
+          : {}),
       })
       setEditingNode(null)
       pushToast({
@@ -229,15 +249,32 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
     }
   }
 
-  const handleUnlink = async () => {
-    if (!unlinkTarget || !data) return
-    await apiDelete(`/api/server/nodes/${encodeURIComponent(unlinkTarget.id)}`, {
-      expectedSavedRevision: data.savedRevision,
-    })
-    pushToast({
-      tone: 'ok',
-      title: bi(locale, 'Node unlinked', 'تم إلغاء ربط العقدة'),
-    })
+  const unlink = async (node: ManagedNodeRow, force: boolean) => {
+    if (!data) return
+    try {
+      const res = await apiDelete<{ peerNotified: boolean }>(`/api/server/nodes/${encodeURIComponent(node.id)}`, {
+        expectedSavedRevision: data.savedRevision,
+        ...(force ? { force: true } : {}),
+      })
+      pushToast({
+        tone: res.peerNotified ? 'ok' : 'warn',
+        title: bi(locale, 'Node unlinked', 'تم إلغاء ربط العقدة'),
+        description: res.peerNotified
+          ? undefined
+          : bi(locale, 'The peer was not told; remove this server on the peer too.', 'لم يُبلَّغ الخادم الآخر؛ أزل هذا الخادم منه أيضاً.'),
+      })
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      if (!force && parsed.code === 'PRECONDITION_FAILED') {
+        setForceTarget(node)
+        return
+      }
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: bi(locale, 'Could not unlink the node', 'تعذر إلغاء ربط العقدة'),
+        description: reasonText(parsed.reason, locale) ?? parsed.message,
+      })
+    }
     await loadNodes()
   }
 
@@ -283,8 +320,8 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           }
           return (
             <StatusBadge
-              tone={v.status === 'verified' ? 'ok' : 'warn'}
-              label={v.status === 'verified' ? bi(locale, 'Verified', 'متحقق') : bi(locale, 'Unreachable', 'غير متصل')}
+              tone={v.enrollment === 'verified' ? 'ok' : 'warn'}
+              label={v.enrollment === 'verified' ? bi(locale, 'Verified', 'متحقق') : bi(locale, 'Unreachable', 'غير متصل')}
             />
           )
         },
@@ -300,6 +337,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
               size="sm"
               variant="ghost"
               loading={verifyingId === row.id}
+              aria-label={bi(locale, 'Check channel', 'فحص القناة')}
               onClick={() => void handleVerifyNode(row)}
             >
               <CheckCircle2 className="size-4" />
@@ -311,6 +349,8 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
                 setEditingNode(row)
                 setEditLabel(row.label)
                 setEditRole(row.role)
+                setEditFingerprint(verificationMap[row.id]?.observedFingerprint ?? '')
+                setEditRevision(data?.savedRevision ?? '')
               }}
             >
               {t('common.edit')}
@@ -327,7 +367,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [locale, t, verificationMap, verifyingId],
+    [locale, t, verificationMap, verifyingId, data?.savedRevision],
   )
 
   const nodes = data?.config.nodes ?? []
@@ -337,7 +377,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={<LiveReadState state={data?.channel.verification === 'unavailable' ? 'host-gated' : capabilityState} />}
         primaryAction={{
           label: bi(locale, 'Link remote node', 'ربط عقدة بعيدة'),
           icon: <Link2 className="size-4" />,
@@ -371,6 +411,31 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         />
       ) : (
         <div className="space-y-6">
+          <DataTable
+            rows={[...nodes]}
+            columns={columns}
+            getRowId={(r) => r.id}
+            getRowLabel={(r) => r.label}
+            searchable
+            searchPlaceholder={bi(locale, 'Filter linked nodes…', 'تصفية العقد المرتبطة…')}
+            searchMatcher={(r, q) =>
+              r.label.toLowerCase().includes(q)
+              || r.hostname.toLowerCase().includes(q)
+              || r.role.toLowerCase().includes(q)
+            }
+            emptyTitle={bi(locale, 'No linked server nodes', 'لا توجد عقد خوادم مرتبطة')}
+            emptyDescription={bi(
+              locale,
+              'Generate a one-time link code on the peer server, or link an existing peer using its invitation code.',
+              'أنشئ رمز ربط لمرة واحدة على الخادم النظير، أو اربط عقدة قائمة باستخدام رمز الدعوة.',
+            )}
+            emptyAction={
+              <Button variant="primary" onClick={() => setLinkDrawerOpen(true)}>
+                {bi(locale, 'Link remote node', 'ربط عقدة بعيدة')}
+              </Button>
+            }
+          />
+
           <StatStrip
             items={[
               {
@@ -406,31 +471,6 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
             ]}
           />
 
-          <DataTable
-            rows={[...nodes]}
-            columns={columns}
-            getRowId={(r) => r.id}
-            getRowLabel={(r) => r.label}
-            searchable
-            searchPlaceholder={bi(locale, 'Filter linked nodes…', 'تصفية العقد المرتبطة…')}
-            searchMatcher={(r, q) =>
-              r.label.toLowerCase().includes(q)
-              || r.hostname.toLowerCase().includes(q)
-              || r.role.toLowerCase().includes(q)
-            }
-            emptyTitle={bi(locale, 'No linked server nodes', 'لا توجد عقد خوادم مرتبطة')}
-            emptyDescription={bi(
-              locale,
-              'Generate a one-time link code on the peer server, or link an existing peer using its invitation code.',
-              'أنشئ رمز ربط لمرة واحدة على الخادم النظير، أو اربط عقدة قائمة باستخدام رمز الدعوة.',
-            )}
-            emptyAction={
-              <Button variant="primary" onClick={() => setLinkDrawerOpen(true)}>
-                {bi(locale, 'Link remote node', 'ربط عقدة بعيدة')}
-              </Button>
-            }
-          />
-
           <Card>
             <CardHeader
               title={bi(locale, 'Local node identity', 'هوية العقدة المحلية')}
@@ -446,7 +486,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
                 <div className="font-mono"><Bdi>{data?.thisServer.id ?? '—'}</Bdi></div>
               </div>
               {data?.channel.reason ? (
-                <div className="sm:col-span-2 text-[13px] text-text-2">{data.channel.reason}</div>
+                <div className="sm:col-span-2 text-[13px] text-text-2">{reasonText(data.channel.reason, locale)}</div>
               ) : null}
             </CardBody>
           </Card>
@@ -544,6 +584,23 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
+          <Field
+            label={bi(locale, 'New certificate fingerprint', 'بصمة الشهادة الجديدة')}
+            hint={bi(
+              locale,
+              'SHA-256 of the certificate the node presents now. It is saved only if the node answers on it with its own identity. Leave empty to keep the pinned one.',
+              'بصمة SHA-256 للشهادة التي تقدمها العقدة الآن. لا تُحفظ إلا إذا أجابت العقدة عليها بهويتها. اتركها فارغة لإبقاء البصمة المثبتة.',
+            )}
+          >
+            {({ id }) => (
+              <Input
+                id={id}
+                technicalLtr
+                value={editFingerprint}
+                onChange={(e) => setEditFingerprint(e.target.value)}
+              />
+            )}
+          </Field>
         </div>
       </Drawer>
 
@@ -584,12 +641,31 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Unlink server node', 'إلغاء ربط عقدة الخادم')}
         description={bi(
           locale,
-          `Revoke mutual credentials and remove "${unlinkTarget?.label ?? ''}" from this server?`,
-          `هل تريد إلغاء بيانات الاعتماد المتبادلة وإزالة "${unlinkTarget?.label ?? ''}" من هذا الخادم؟`,
+          `Remove "${unlinkTarget?.label ?? ''}" from this server and revoke its token? The peer is told to remove this server too.`,
+          `هل تريد إزالة "${unlinkTarget?.label ?? ''}" من هذا الخادم وإلغاء رمزه؟ سيُطلب من الخادم الآخر إزالة هذا الخادم أيضاً.`,
         )}
         confirmLabel={bi(locale, 'Unlink node', 'إلغاء الربط')}
         destructive
-        onConfirm={handleUnlink}
+        onConfirm={async () => {
+          if (unlinkTarget) await unlink(unlinkTarget, false)
+        }}
+      />
+      <ConfirmDialog
+        open={forceTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setForceTarget(null)
+        }}
+        title={bi(locale, 'The peer could not be told', 'تعذر إبلاغ الخادم الآخر')}
+        description={bi(
+          locale,
+          `"${forceTarget?.label ?? ''}" did not answer. Unlink it here only and revoke its token? Then remove this server on the peer too.`,
+          `لم تُجب "${forceTarget?.label ?? ''}". هل تريد إلغاء ربطها هنا فقط وإلغاء رمزها؟ ثم أزل هذا الخادم منها أيضاً.`,
+        )}
+        confirmLabel={bi(locale, 'Unlink here only', 'إلغاء الربط هنا فقط')}
+        destructive
+        onConfirm={async () => {
+          if (forceTarget) await unlink(forceTarget, true)
+        }}
       />
     </div>
   )

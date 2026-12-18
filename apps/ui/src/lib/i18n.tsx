@@ -43,6 +43,37 @@ export function resolveInitialLocale(fallback?: string): LocaleCode {
   return isSupportedLocale(fallback) ? fallback : 'en'
 }
 
+/** The interface locales the server offers; the release set when it names none the interface ships. */
+export function interfaceLocales(offered: readonly OfferedLocale[] | undefined): readonly OfferedLocale[] {
+  const shipped = (offered ?? []).filter(item => isSupportedLocale(item.tag))
+  return shipped.length > 0 ? shipped : DEFAULT_OFFERED_LOCALES
+}
+
+/**
+ * The locale to show after boot: the URL's, the account's saved choice, this browser's saved
+ * choice, then the server default, each only when the server offers it.
+ */
+export function bootLocale(input: {
+  readonly query: string | null | undefined
+  readonly account: string | null | undefined
+  readonly browser: string | null | undefined
+  readonly defaultLocale: string | undefined
+  readonly offered: readonly OfferedLocale[]
+}): { readonly locale: LocaleCode; readonly source: 'query' | 'account' | 'browser' | 'default' } {
+  const offeredTag = (value: string | null | undefined): LocaleCode | null => {
+    const tag = value?.trim().toLowerCase()
+    return isSupportedLocale(tag) && input.offered.some(item => item.tag === tag) ? tag : null
+  }
+  const query = offeredTag(input.query)
+  if (query) return { locale: query, source: 'query' }
+  const account = offeredTag(input.account)
+  if (account) return { locale: account, source: 'account' }
+  const browser = offeredTag(input.browser)
+  if (browser) return { locale: browser, source: 'browser' }
+  const first = input.offered.find(item => isSupportedLocale(item.tag))?.tag
+  return { locale: offeredTag(input.defaultLocale) ?? (isSupportedLocale(first) ? first : 'en'), source: 'default' }
+}
+
 function lookupPath(tree: MessageTree, key: string): string | null {
   const parts = key.split('.')
   let current: unknown = tree

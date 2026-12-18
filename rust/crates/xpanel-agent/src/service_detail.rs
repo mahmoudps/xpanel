@@ -1,0 +1,853 @@
+//! WHM service detail pages, read from the host: the management TLS certificates, the PowerDNS
+//! zone files against the saved zones, one zone's `pdnsutil check-zone`, the pure-ftpd settings
+//! against the saved FTP policy, and the OpenLiteSpeed service with its start/stop controls.
+//! Nothing here is inferred: a value that cannot be read is reported as such.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, Result};
+use xpanel_state::autossl::parse_iso_ms;
+
+use crate::dns_host::{HostRun, PDNS_CONTROL, PDNSUTIL};
+use crate::error::{xpanel_err, xpanel_err_detail};
+use crate::host_info::HostServiceStatus;
+use crate::ports::now_iso_millis_utc;
+
+pub const MANAGEMENT_INGRESS_CONF: &str = "/etc/nginx/conf.d/xpanel-management.conf";
+const MANAGEMENT_PORTS: [u16; 4] = [443, 2083, 2087, 2096];
+const MANAGEMENT_CERT_DIR: &str = "/etc/xpanel/management-certificates/";
+const MAX_CERTIFICATE_BYTES: u64 = 64 * 1024;
+const MAX_CONFIG_BYTES: usize = 256 * 1024;
+const EXPIRY_WARNING_DAYS: i64 = 30;
+const MAX_ZONE_ENTRIES: usize = 5000;
+const MAX_ZONE_ROWS: usize = 2000;
+const MAX_ZONE_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_ZONE_READ_BYTES: u64 = 16 * 1024 * 1024;
+const OLS_ROOT: &str = "/usr/local/lsws";
+const OLS_UNITS: [&str; 3] = ["lshttpd.service", "lsws.service", "openlitespeed.service"];
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+
+fn argv(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| (*p).to_owned()).collect()
+}
+
+/// Control characters and bidi overrides become spaces, so host text cannot reorder a page.
+fn clean(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_control()
+                || ('\u{2028}'..='\u{202e}').contains(&c)
+                || ('\u{2066}'..='\u{2069}').contains(&c)
+                || c == '\u{feff}'
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max)
+        .collect()
+}
+
+// ---- Certificates ---------------------------------------------------------------------------
+
+/// nginx server blocks that listen on `port`, with their `ssl_certificate` and
+/// `ssl_certificate_key` paths.
+pub fn listener_tls_paths(config: &str, port: u16) -> Vec<(Option<String>, Option<String>)> {
+    let bytes = config.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(rel) = config[at..].find("server") {
+        let start = at + rel;
+        at = start + 6;
+        let before_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let rest = config[at..].trim_start();
+        if !before_ok || !rest.starts_with('{') {
+            continue;
+        }
+        let open = config.len() - rest.len() + 1;
+        let mut depth = 1;
+        let mut end = open;
+        for (i, c) in config[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                end = open + i;
+                break;
+            }
+        }
+        if depth != 0 {
+            end = config.len();
+        }
+        let block = &config[open..end];
+        at = end.max(at);
+        let directives: Vec<Vec<&str>> = block
+            .split([';', '{', '}'])
+            .map(|d| d.split_whitespace().collect::<Vec<_>>())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let listens = directives.iter().any(|w| {
+            w[0] == "listen"
+                && w[1..]
+                    .iter()
+                    .any(|a| a.rsplit(':').next().is_some_and(|p| p == port.to_string()))
+        });
+        if !listens {
+            continue;
+        }
+        let path = |name: &str| {
+            directives
+                .iter()
+                .find(|w| w[0] == name && w.len() == 2)
+                .map(|w| w[1].trim_matches(['"', '\'']).to_owned())
+        };
+        found.push((path("ssl_certificate"), path("ssl_certificate_key")));
+    }
+    found
+}
+
+/// The generation folder of a management certificate or key path, if it is one.
+fn management_generation<'a>(path: &'a str, file: &str) -> Option<&'a str> {
+    path.strip_prefix(MANAGEMENT_CERT_DIR)?
+        .strip_suffix(file)?
+        .strip_suffix('/')
+        .filter(|g| {
+            g.len() == 64
+                && g.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// `true` when one of `names` (with a leading `*.` wildcard) covers `host`.
+fn covers(names: &[String], host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    names.iter().any(|n| {
+        let n = n.to_ascii_lowercase();
+        n == host
+            || n.strip_prefix("*.").is_some_and(|base| {
+                host.split_once('.')
+                    .is_some_and(|(label, rest)| !label.is_empty() && rest == base)
+            })
+    })
+}
+
+/// Leaf certificate facts only; the PEM itself is not returned.
+fn certificate_facts(pem: &str, hostname: Option<&str>, now_ms: i64) -> Option<Value> {
+    let blocks: Vec<String> = pem
+        .split_inclusive("-----END CERTIFICATE-----")
+        .filter(|b| b.contains("-----BEGIN CERTIFICATE-----"))
+        .map(|b| b.trim().to_owned())
+        .collect();
+    let leaf = crate::ssl_store::parse_certificate(blocks.first()?).ok()?;
+    let not_after_ms = parse_iso_ms(&leaf.not_after)?;
+    parse_iso_ms(&leaf.not_before)?;
+    let fingerprint = leaf
+        .fingerprint_sha256
+        .to_ascii_uppercase()
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join(":");
+    let names: Vec<String> = leaf.names.iter().take(100).map(|n| clean(n, 253)).collect();
+    Some(json!({
+        "subject": clean(&leaf.subject, 512),
+        "issuer": clean(&leaf.issuer, 512),
+        "names": names,
+        "notBefore": leaf.not_before,
+        "notAfter": leaf.not_after,
+        "daysLeft": (not_after_ms - now_ms).div_euclid(86_400_000),
+        "fingerprint256": fingerprint,
+        "chainLength": blocks.len(),
+        "coversHostname": hostname.map(|h| covers(&names, h)),
+    }))
+}
+
+fn warnings_for(
+    certificate: Option<&Value>,
+    key_present: Option<bool>,
+    now_ms: i64,
+) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if let Some(c) = certificate {
+        let after = c["notAfter"].as_str().and_then(parse_iso_ms).unwrap_or(0);
+        let before = c["notBefore"].as_str().and_then(parse_iso_ms).unwrap_or(0);
+        if now_ms > after {
+            out.push("expired");
+        } else if c["daysLeft"].as_i64().unwrap_or(0) <= EXPIRY_WARNING_DAYS {
+            out.push("expiring");
+        }
+        if now_ms < before {
+            out.push("not-yet-valid");
+        }
+        if c["coversHostname"] == json!(false) {
+            out.push("hostname-not-covered");
+        }
+    }
+    if key_present == Some(false) {
+        out.push("key-missing");
+    }
+    out
+}
+
+fn endpoint(id: &str, state: &str, reason: Option<&str>) -> Value {
+    json!({
+        "id": id, "ports": [], "configPath": Value::Null, "state": state, "reason": reason,
+        "certPath": Value::Null, "keyPath": Value::Null, "keyPresent": Value::Null,
+        "certificate": Value::Null, "warnings": [],
+    })
+}
+
+/// The panel endpoint: the certificate pair every management listener serves.
+pub fn panel_endpoint(config: Option<&str>, hostname: Option<&str>, now_ms: i64) -> Value {
+    let mut out = endpoint("panel", "unavailable", None);
+    out["configPath"] = json!(MANAGEMENT_INGRESS_CONF);
+    let set = |out: &mut Value, state: &str, reason: Option<&str>| {
+        out["state"] = json!(state);
+        out["reason"] = json!(reason);
+    };
+    let Some(config) = config else {
+        set(&mut out, "missing", Some("config_missing"));
+        return out;
+    };
+    if config.len() > MAX_CONFIG_BYTES {
+        set(&mut out, "unavailable", Some("too_large"));
+        return out;
+    }
+    let mut ports = Vec::new();
+    let mut pairs = std::collections::BTreeSet::new();
+    for port in MANAGEMENT_PORTS {
+        let found: Vec<_> = listener_tls_paths(config, port)
+            .into_iter()
+            .filter(|(cert, _)| cert.is_some())
+            .collect();
+        if !found.is_empty() {
+            ports.push(port);
+        }
+        pairs.extend(found);
+    }
+    if pairs.is_empty() {
+        set(&mut out, "unavailable", Some("listener_not_found"));
+        return out;
+    }
+    out["ports"] = json!(ports);
+    if pairs.len() > 1 {
+        set(&mut out, "unavailable", Some("inconsistent_render"));
+        return out;
+    }
+    let (cert, key) = pairs.into_iter().next().unwrap_or_default();
+    let (cert, key) = (cert.unwrap_or_default(), key.unwrap_or_default());
+    let generation = management_generation(&cert, "fullchain.pem");
+    if generation.is_none() || generation != management_generation(&key, "privkey.pem") {
+        set(&mut out, "unavailable", Some("unexpected_path"));
+        return out;
+    }
+    // Presence only; key material is never opened.
+    let key_present = match std::fs::symlink_metadata(&key) {
+        Ok(m) if m.file_type().is_file() => Some(true),
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    };
+    out["certPath"] = json!(cert);
+    out["keyPath"] = json!(key);
+    out["keyPresent"] = json!(key_present);
+    let pem = match std::fs::symlink_metadata(&cert) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            set(&mut out, "missing", Some("certificate_missing"));
+            out["warnings"] = json!(warnings_for(None, key_present, now_ms));
+            return out;
+        }
+        Ok(m) if !m.file_type().is_file() => {
+            set(&mut out, "unavailable", Some("unreadable"));
+            return out;
+        }
+        Ok(m) if m.len() > MAX_CERTIFICATE_BYTES => {
+            set(&mut out, "unavailable", Some("too_large"));
+            return out;
+        }
+        Ok(_) => std::fs::read_to_string(&cert).ok(),
+        Err(_) => None,
+    };
+    let Some(pem) = pem else {
+        set(&mut out, "unavailable", Some("unreadable"));
+        return out;
+    };
+    if pem.contains("PRIVATE KEY") {
+        set(&mut out, "unavailable", Some("not_pem"));
+        return out;
+    }
+    let Some(certificate) = certificate_facts(&pem, hostname, now_ms) else {
+        let reason = if pem.trim_start().starts_with("-----BEGIN CERTIFICATE-----") {
+            "unparsable"
+        } else {
+            "not_pem"
+        };
+        set(&mut out, "unavailable", Some(reason));
+        return out;
+    };
+    out["warnings"] = json!(warnings_for(Some(&certificate), key_present, now_ms));
+    out["certificate"] = certificate;
+    set(&mut out, "observed", None);
+    out
+}
+
+/// Only the management listeners are read: the mail daemons keep their distribution settings and
+/// the FTP certificate file holds its private key, so they are reported as not rendered.
+pub fn certificates(hostname: Option<&str>) -> Value {
+    let now = now_iso_millis_utc();
+    let now_ms = parse_iso_ms(&now).unwrap_or_default();
+    let config = std::fs::read_to_string(MANAGEMENT_INGRESS_CONF).ok();
+    json!({
+        "kind": "certificates",
+        "observedAt": now,
+        "hostname": hostname,
+        "endpoints": [
+            panel_endpoint(config.as_deref(), hostname, now_ms),
+            endpoint("postfix", "not-rendered", None),
+            endpoint("dovecot", "not-rendered", None),
+            endpoint("pure-ftpd", "not-rendered", None),
+        ],
+    })
+}
+
+// ---- DNS ------------------------------------------------------------------------------------
+
+async fn dns_control<R: HostRun>(run: &R) -> Value {
+    let rping = run.run(argv(&[PDNS_CONTROL, "rping"])).await;
+    if rping.code == -1 {
+        return json!({ "state": "unavailable", "version": Value::Null });
+    }
+    if !rping.ok {
+        return json!({ "state": "unreachable", "version": Value::Null });
+    }
+    if rping.stdout.trim() != "PONG" {
+        return json!({ "state": "unavailable", "version": Value::Null });
+    }
+    let out = run.run(argv(&[PDNS_CONTROL, "version"])).await;
+    let v = out.stdout.trim();
+    let valid = out.ok
+        && (5..=64).contains(&v.len())
+        && v.split('.').take(3).count() == 3
+        && v.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+~-".contains(&b));
+    json!({ "state": "reachable", "version": if valid { json!(v) } else { Value::Null } })
+}
+
+/// The zone directory against the saved zones: each row says whether the file was parsed and its
+/// SOA serial, next to the serial the panel saved.
+pub async fn dns<R: HostRun>(
+    run: &R,
+    service: Option<HostServiceStatus>,
+    saved: Option<Vec<(String, u64)>>,
+    zone_dir: &Path,
+) -> Value {
+    let control = dns_control(run).await;
+    let listing: Option<(Vec<(String, std::fs::Metadata)>, bool)> =
+        match std::fs::read_dir(zone_dir) {
+            Ok(entries) => {
+                let mut out = Vec::new();
+                let mut truncated = false;
+                for entry in entries.flatten() {
+                    if out.len() >= MAX_ZONE_ENTRIES {
+                        truncated = true;
+                        break;
+                    }
+                    if let Ok(meta) = entry.path().symlink_metadata() {
+                        out.push((entry.file_name().to_string_lossy().into_owned(), meta));
+                    }
+                }
+                Some((out, truncated))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((Vec::new(), false)),
+            Err(_) => None,
+        };
+    let directory = match (&listing, zone_dir.is_dir()) {
+        (None, _) => "unavailable",
+        (Some(_), false) => "missing",
+        (Some(_), true) => "read",
+    };
+    let mut files = std::collections::BTreeMap::new();
+    let mut other = 0usize;
+    for (name, meta) in listing.as_ref().map(|l| l.0.as_slice()).unwrap_or_default() {
+        match name
+            .strip_suffix(".zone")
+            .filter(|z| crate::dns_host::is_zone(z))
+        {
+            Some(zone) => {
+                files.insert(zone.to_owned(), meta.clone());
+            }
+            None => other += 1,
+        }
+    }
+    let desired: Option<std::collections::BTreeMap<String, u64>> = saved.map(|s| {
+        s.into_iter()
+            .filter(|(z, _)| crate::dns_host::is_zone(z))
+            .collect()
+    });
+    let mut names: std::collections::BTreeSet<String> = files.keys().cloned().collect();
+    if let Some(d) = &desired {
+        names.extend(d.keys().cloned());
+    }
+    let mut budget = MAX_ZONE_READ_BYTES;
+    let mut zones = Vec::new();
+    for zone in names.iter().take(MAX_ZONE_ROWS) {
+        let entry = files.get(zone);
+        let mut file = if listing.is_some() {
+            "missing"
+        } else {
+            "not-read"
+        };
+        let mut file_serial = None;
+        if let Some(meta) = entry {
+            file = if !meta.file_type().is_file() {
+                "not-regular"
+            } else if meta.len() > MAX_ZONE_FILE_BYTES {
+                "too-large"
+            } else if meta.len() > budget {
+                "not-read"
+            } else {
+                budget -= meta.len();
+                match std::fs::read_to_string(zone_dir.join(format!("{zone}.zone"))) {
+                    Ok(text) => {
+                        file_serial = crate::dns_host::zone_file_serial(&text, zone);
+                        if file_serial.is_some() {
+                            "parsed"
+                        } else {
+                            "malformed"
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing",
+                    Err(_) => "unreadable",
+                }
+            };
+        }
+        zones.push(json!({
+            "zone": zone,
+            "desired": desired.as_ref().map(|d| d.contains_key(zone)),
+            "stateSerial": desired.as_ref().and_then(|d| d.get(zone)),
+            "file": file,
+            "fileSerial": file_serial,
+            "sizeBytes": entry.map(std::fs::Metadata::len),
+        }));
+    }
+    json!({
+        "kind": "dns",
+        "observedAt": now_iso_millis_utc(),
+        "service": service,
+        "control": control,
+        "zoneDir": zone_dir.display().to_string(),
+        "directory": directory,
+        "savedState": if desired.is_some() { "read" } else { "unavailable" },
+        "otherEntries": other,
+        "truncated": listing.as_ref().is_some_and(|l| l.1) || names.len() > MAX_ZONE_ROWS,
+        "zones": zones,
+    })
+}
+
+/// `pdnsutil check-zone` of one zone, read-only.
+pub async fn dns_zone_check<R: HostRun>(run: &R, zone: &str) -> Result<Value> {
+    if !crate::dns_host::is_zone(zone) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "a valid zone name is required",
+        ));
+    }
+    let out = run.run(argv(&[PDNSUTIL, "check-zone", zone])).await;
+    let mut view = crate::dns_host::parse_zone_check(zone, &out);
+    view["observedAt"] = json!(now_iso_millis_utc());
+    Ok(view)
+}
+
+// ---- FTP ------------------------------------------------------------------------------------
+
+/// Each saved pure-ftpd directive against the host file: one file per directive on Debian, the
+/// lines of `pure-ftpd.conf` on EL.
+pub async fn ftp<R: HostRun>(
+    run: &R,
+    service: Option<HostServiceStatus>,
+    policy: Option<&xpanel_os::ServerFtpSettings>,
+    ftp_accounts: Option<usize>,
+    single_file: bool,
+) -> Value {
+    let directives = crate::compiler::pure_ftpd_directives(policy);
+    let row = |name: &str, desired: &str, content: Option<Option<String>>| {
+        let observed = content.clone().flatten().map(|c| clean(&c, 256));
+        let state = match (&content, &observed) {
+            (None, _) => "unreadable",
+            (_, None) => "missing",
+            (_, Some(o)) if o == desired => "match",
+            _ => "drift",
+        };
+        json!({ "name": name, "desired": desired, "observed": observed, "state": state })
+    };
+    let mut settings = Vec::new();
+    if single_file {
+        let content = run.read(crate::compiler::PURE_FTPD_CONF_FILE).await;
+        let lookup = |key: &str| {
+            content.as_deref().and_then(|c| {
+                c.lines().find_map(|l| {
+                    let (k, v) = l.trim().split_once(char::is_whitespace)?;
+                    (k == key).then(|| v.trim().to_owned())
+                })
+            })
+        };
+        for key in crate::compiler::PURE_FTPD_CONF_FILE_DIRECTIVES {
+            if let Some((_, desired)) = directives.iter().find(|(k, _)| *k == key) {
+                // A file that exists but cannot be read was already refused by `read`.
+                settings.push(row(key, desired, Some(lookup(key))));
+            }
+        }
+    } else {
+        for (key, desired) in &directives {
+            let path = format!("{}/{key}", crate::compiler::PURE_FTPD_CONF_DIR);
+            settings.push(row(key, desired, Some(run.read(&path).await)));
+        }
+    }
+    json!({
+        "kind": "ftp",
+        "observedAt": now_iso_millis_utc(),
+        "service": service,
+        "confDir": if single_file { crate::compiler::PURE_FTPD_CONF_FILE } else { crate::compiler::PURE_FTPD_CONF_DIR },
+        "settings": settings,
+        "ftpAccounts": ftp_accounts,
+    })
+}
+
+// ---- OpenLiteSpeed --------------------------------------------------------------------------
+
+/// The OpenLiteSpeed unit and binary as systemd and the filesystem report them.
+pub async fn openlitespeed<R: HostRun>(run: &R, binary_present: bool) -> Value {
+    let mut unit = None;
+    let mut active = None;
+    let mut enabled = None;
+    for candidate in OLS_UNITS {
+        let out = run
+            .run(argv(&[
+                SYSTEMCTL,
+                "show",
+                "--no-pager",
+                "--property=Id,LoadState,ActiveState,UnitFileState",
+                "--",
+                candidate,
+            ]))
+            .await;
+        if !out.ok {
+            continue;
+        }
+        let prop = |name: &str| {
+            out.stdout
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        if prop("LoadState").is_some_and(|l| l != "not-found") {
+            unit = Some(prop("Id").unwrap_or_else(|| candidate.to_owned()));
+            active = prop("ActiveState");
+            enabled = prop("UnitFileState");
+            break;
+        }
+    }
+    let installed = binary_present || unit.is_some();
+    let state = match active.as_deref() {
+        _ if !installed => "not_installed",
+        Some("active") => "active",
+        Some("failed") => "failed",
+        _ => "inactive",
+    };
+    json!({
+        "observedAt": now_iso_millis_utc(),
+        "installed": installed,
+        "state": state,
+        "unit": unit,
+        "active": active.as_deref().map(|a| a == "active"),
+        "enabled": enabled.as_deref().map(|e| e == "enabled"),
+        "binaryPath": format!("{OLS_ROOT}/bin/lshttpd"),
+        "configPath": format!("{OLS_ROOT}/conf/httpd_config.conf"),
+        "hostConnected": true,
+    })
+}
+
+pub fn openlitespeed_binary_present() -> bool {
+    Path::new(OLS_ROOT).join("bin/lshttpd").is_file()
+}
+
+/// `start`, `stop`, `restart`, `enable` or `disable` of the OpenLiteSpeed unit, confirmed by
+/// reading systemd's state back.
+pub async fn openlitespeed_action<R: HostRun>(
+    run: &R,
+    binary_present: bool,
+    body: &Value,
+) -> Result<Value> {
+    let action = body
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.get("action"))
+        .and_then(Value::as_str)
+        .filter(|a| ["start", "stop", "restart", "enable", "disable"].contains(a))
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "action must be one of start, stop, restart, enable, disable",
+            )
+        })?;
+    let before = openlitespeed(run, binary_present).await;
+    let Some(unit) = before["unit"].as_str().map(str::to_owned) else {
+        return Err(xpanel_err_detail(
+            ErrorCode::PreconditionFailed,
+            "OpenLiteSpeed is not installed on this host",
+            &[("reason", json!("openlitespeed_not_installed"))],
+        ));
+    };
+    let out = run.run(argv(&[SYSTEMCTL, action, "--", &unit])).await;
+    if !out.ok {
+        return Err(xpanel_err_detail(
+            ErrorCode::ServiceUnavailable,
+            format!(
+                "systemctl {action} failed for {unit}: {}",
+                clean(&out.stderr, 200)
+            ),
+            &[
+                ("reason", json!("ols_service_control_failed")),
+                ("verificationRequired", json!(true)),
+            ],
+        ));
+    }
+    let after = openlitespeed(run, binary_present).await;
+    let reached = match action {
+        "stop" => after["active"] != json!(true),
+        "enable" => after["enabled"] == json!(true),
+        "disable" => after["enabled"] == json!(false),
+        _ => after["active"] == json!(true),
+    };
+    if !reached {
+        return Err(xpanel_err_detail(
+            ErrorCode::ServiceUnavailable,
+            format!("OpenLiteSpeed did not reach the expected state after {action}"),
+            &[
+                ("reason", json!("ols_control_unverified")),
+                ("verificationRequired", json!(true)),
+            ],
+        ));
+    }
+    Ok(json!({ "action": action, "unit": unit, "service": after }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executor::CommandResult;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Fake {
+        answers: Mutex<HashMap<String, Vec<CommandResult>>>,
+        files: HashMap<String, String>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    fn ok(stdout: &str) -> CommandResult {
+        CommandResult {
+            ok: true,
+            code: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
+    }
+
+    impl Fake {
+        fn answer(&self, cmd: &str, out: CommandResult) {
+            self.answers
+                .lock()
+                .unwrap()
+                .entry(cmd.into())
+                .or_default()
+                .push(out);
+        }
+    }
+
+    impl HostRun for Fake {
+        async fn run(&self, argv: Vec<String>) -> CommandResult {
+            let cmd = argv.join(" ");
+            self.calls.lock().unwrap().push(cmd.clone());
+            let mut map = self.answers.lock().unwrap();
+            match map.get_mut(&cmd) {
+                Some(list) if list.len() > 1 => list.remove(0),
+                Some(list) => list[0].clone(),
+                None => CommandResult {
+                    ok: false,
+                    code: 1,
+                    stdout: String::new(),
+                    stderr: "no answer".into(),
+                },
+            }
+        }
+        async fn read(&self, path: &str) -> Option<String> {
+            self.files.get(path).cloned()
+        }
+    }
+
+    #[test]
+    fn listeners_name_their_certificate_pair() {
+        let conf = "server {\n listen 2083 ssl;\n ssl_certificate /etc/xpanel/management-certificates/aa/fullchain.pem;\n ssl_certificate_key \"/k.pem\";\n location / { proxy_pass x; }\n}\nserver { listen [::]:2087 ssl; }\n";
+        assert_eq!(
+            listener_tls_paths(conf, 2083),
+            vec![(
+                Some("/etc/xpanel/management-certificates/aa/fullchain.pem".into()),
+                Some("/k.pem".into())
+            )]
+        );
+        assert_eq!(listener_tls_paths(conf, 2087), vec![(None, None)]);
+        assert!(listener_tls_paths(conf, 443).is_empty());
+    }
+
+    #[test]
+    fn the_panel_endpoint_refuses_unexpected_paths_and_reports_missing_files() {
+        assert_eq!(panel_endpoint(None, None, 0)["reason"], "config_missing");
+        let gen_a = "a".repeat(64);
+        let conf = format!(
+            "server {{ listen 2083 ssl; ssl_certificate /etc/xpanel/management-certificates/{gen_a}/fullchain.pem; ssl_certificate_key /etc/xpanel/management-certificates/{gen_a}/privkey.pem; }}"
+        );
+        let out = panel_endpoint(Some(&conf), Some("panel.example.test"), 0);
+        assert_eq!(out["state"], "missing");
+        assert_eq!(out["reason"], "certificate_missing");
+        assert_eq!(out["ports"], json!([2083]));
+        assert_eq!(out["keyPresent"], false);
+        assert_eq!(out["warnings"], json!(["key-missing"]));
+        let other = conf.replacen("/privkey.pem", "/../privkey.pem", 1);
+        assert_eq!(
+            panel_endpoint(Some(&other), None, 0)["reason"],
+            "unexpected_path"
+        );
+        assert!(covers(&["*.example.test".into()], "panel.example.test"));
+        assert!(!covers(&["*.example.test".into()], "a.b.example.test"));
+    }
+
+    #[tokio::test]
+    async fn dns_rows_compare_zone_files_with_saved_serials() {
+        let dir = std::env::temp_dir().join(format!("xpanel-sd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.example.test.zone"),
+            "@ 3600 IN SOA ns1. host. 2026121601 1 2 3 4\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("bad.example.test.zone"), "junk\n").unwrap();
+        std::fs::write(dir.join("README"), "x").unwrap();
+        let fake = Fake::default();
+        fake.answer("/usr/bin/pdns_control rping", ok("PONG\n"));
+        fake.answer("/usr/bin/pdns_control version", ok("4.9.1\n"));
+        let saved = vec![
+            ("a.example.test".to_owned(), 2026121601),
+            ("c.example.test".to_owned(), 7),
+        ];
+        let out = dns(&fake, None, Some(saved), &dir).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            out["control"],
+            json!({ "state": "reachable", "version": "4.9.1" })
+        );
+        assert_eq!(
+            (out["directory"].as_str(), out["otherEntries"].as_u64()),
+            (Some("read"), Some(1))
+        );
+        let zones = out["zones"].as_array().unwrap();
+        assert_eq!(zones[0]["file"], "parsed");
+        assert_eq!(zones[0]["fileSerial"], 2026121601);
+        assert_eq!(zones[0]["stateSerial"], 2026121601);
+        assert_eq!(
+            (zones[1]["file"].as_str(), zones[1]["desired"].as_bool()),
+            (Some("malformed"), Some(false))
+        );
+        assert_eq!(
+            (zones[2]["file"].as_str(), zones[2]["sizeBytes"].clone()),
+            (Some("missing"), Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn ftp_rows_compare_each_directive_file() {
+        let mut fake = Fake::default();
+        fake.files
+            .insert("/etc/pure-ftpd/conf/MaxIdleTime".into(), "15\n".into());
+        fake.files
+            .insert("/etc/pure-ftpd/conf/TLS".into(), "1\n".into());
+        let out = ftp(&fake, None, None, Some(3), false).await;
+        let rows = out["settings"].as_array().unwrap();
+        let row = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap().clone();
+        assert_eq!(row("MaxIdleTime")["state"], "match");
+        assert_eq!(
+            (row("TLS")["state"].as_str(), row("TLS")["desired"].as_str()),
+            (Some("drift"), Some("2"))
+        );
+        assert_eq!(row("AltLog")["state"], "missing");
+        assert_eq!(out["ftpAccounts"], 3);
+        fake.files.insert(
+            "/etc/pure-ftpd/pure-ftpd.conf".into(),
+            "# x\nMaxIdleTime 15\nTLS 2\n".into(),
+        );
+        let out = ftp(&fake, None, None, None, true).await;
+        let rows = out["settings"].as_array().unwrap();
+        assert_eq!(rows.len(), 15);
+        assert!(
+            rows.iter()
+                .any(|r| r["name"] == "TLS" && r["state"] == "match")
+        );
+        assert!(out["ftpAccounts"].is_null());
+    }
+
+    #[tokio::test]
+    async fn openlitespeed_actions_are_confirmed_by_systemd() {
+        let fake = Fake::default();
+        let show = "/usr/bin/systemctl show --no-pager --property=Id,LoadState,ActiveState,UnitFileState -- lshttpd.service";
+        fake.answer(show, ok("Id=lshttpd.service\nLoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"));
+        fake.answer(
+            show,
+            ok("Id=lshttpd.service\nLoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"),
+        );
+        fake.answer("/usr/bin/systemctl start -- lshttpd.service", ok(""));
+        let out = openlitespeed_action(&fake, true, &json!({ "action": "start" }))
+            .await
+            .unwrap();
+        assert_eq!(out["service"]["state"], "active");
+        assert!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .contains(&"/usr/bin/systemctl start -- lshttpd.service".to_owned())
+        );
+        // Still inactive after a restart: unconfirmed, never success.
+        fake.answer(
+            show,
+            ok("Id=lshttpd.service\nLoadState=loaded\nActiveState=failed\nUnitFileState=enabled\n"),
+        );
+        fake.answer("/usr/bin/systemctl restart -- lshttpd.service", ok(""));
+        let err = openlitespeed_action(&fake, true, &json!({ "action": "restart" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ServiceUnavailable);
+        let none = Fake::default();
+        assert_eq!(openlitespeed(&none, false).await["state"], "not_installed");
+        let err = openlitespeed_action(&none, false, &json!({ "action": "start" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        assert!(
+            openlitespeed_action(&none, false, &json!({ "action": "kill" }))
+                .await
+                .is_err()
+        );
+    }
+}

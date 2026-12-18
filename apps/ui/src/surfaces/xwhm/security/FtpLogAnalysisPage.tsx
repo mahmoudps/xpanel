@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {
   Bdi,
@@ -9,6 +9,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
@@ -56,33 +57,16 @@ interface FtpLogActivityResponse {
 export function FtpLogAnalysisPage(props: WorkspacePageProps) {
   const { locale, text, formatTs, formatNum } = useSecurityText()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<unknown>(null)
   const [kindFilter, setKindFilter] = useState<string>('all')
-  const [data, setData] = useState<FtpLogActivityResponse | null>(null)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    (signal) => {
       const params = new URLSearchParams()
       if (kindFilter !== 'all') params.set('kind', kindFilter)
       const qs = params.toString()
-      const res = await apiGet<FtpLogActivityResponse>(
-        `/api/server/ftp-log/activity${qs ? `?${qs}` : ''}`,
-      )
-      setData(res)
-    } catch (err) {
-      setError(err)
-      setData(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [kindFilter])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+      return apiGet<FtpLogActivityResponse>(`/api/server/ftp-log/activity${qs ? `?${qs}` : ''}`, { signal })
+    },
+    { deps: [kindFilter] },
+  )
 
   const columns = useMemo<DataTableColumn<FtpLogEvent>[]>(
     () => [

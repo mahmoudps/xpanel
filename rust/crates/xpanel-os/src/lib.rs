@@ -5,18 +5,32 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xpanel_core::{ApacheMpm, Engine, OsFamily, Result};
 
+pub mod account_config;
+pub mod account_logs;
 pub mod crypto;
 pub mod db;
 pub mod dns;
+pub mod dns_cluster;
+pub mod geoip;
+pub mod git;
 pub mod mail;
+pub mod mail_policy;
+pub mod mail_routing;
+pub mod mail_sieve;
+pub mod mail_spam;
+pub mod nfs;
 pub mod os_release;
+pub mod pg_scram;
 pub mod profiles;
+pub mod proxy_projects;
+pub mod server_roles;
 pub mod systemd;
 pub mod time_util;
 pub mod types;
 pub mod validate;
 pub mod web;
 pub mod web_backend;
+pub mod web_stats;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,7 +145,6 @@ mod tests {
     use crate::dns::{
         DefaultZoneOptions, default_zone_records, pdns_rrsets, quote_txt, render_bind_zone,
     };
-    use crate::mail::{MailboxInput, dovecot_passwd_line, render_postfix_maps};
     use crate::systemd::{
         CronJobInput, account_slice_name, render_account_slice, render_cron_units,
     };
@@ -235,23 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn mail_dns_db_and_systemd_renderers_produce_valid_configs() {
-        let line = dovecot_passwd_line(
-            &MailboxInput {
-                email: "user@acme.example".to_string(),
-                password_hash: "{BLF-CRYPT}$2y$10$abcdefghijklmnopqrstuv".to_string(),
-                quota_mb: Limit::Bounded(512),
-                suspended: false,
-                maildir: None,
-            },
-            None,
-        )
-        .unwrap();
-        assert!(line.starts_with("user@acme.example:"));
-
-        let maps = render_postfix_maps(&["acme.example".to_string()], &[], &[], &[], None).unwrap();
-        assert!(maps.iter().any(|f| f.path.ends_with("virtual_domains")));
-
+    fn dns_db_and_systemd_renderers_produce_valid_configs() {
         assert_eq!(quote_txt("v=spf1 ~all").unwrap(), "\"v=spf1 ~all\"");
         let zone = default_zone_records(&DefaultZoneOptions {
             zone: "acme.example".to_string(),
@@ -302,33 +299,84 @@ mod tests {
                 command: "echo ok".to_string(),
                 enabled: true,
                 description: None,
+                max_runtime_sec: Some(600),
             },
             None,
         )
         .unwrap();
         assert_eq!(cron.len(), 2);
+        assert!(cron[0].content.contains("\nTimeoutStartSec=600s\n"));
+        let unbounded = CronJobInput {
+            id: "backup".to_string(),
+            schedule: "0 2 * * *".to_string(),
+            command: "echo ok".to_string(),
+            enabled: true,
+            description: None,
+            max_runtime_sec: None,
+        };
+        let plain = render_cron_units(&acct, &unbounded, None).unwrap();
+        assert!(!plain[0].content.contains("TimeoutStartSec"));
+        let too_long = CronJobInput {
+            max_runtime_sec: Some(604_801),
+            ..unbounded
+        };
+        assert!(render_cron_units(&acct, &too_long, None).is_err());
+    }
+
+    #[test]
+    fn a_published_zone_file_reads_back_with_its_soa_timers() {
+        use crate::dns::{parse_bind_zone, published_zone_records};
+        let record = |name: &str, record_type, content: &str| ZoneRecord {
+            zone: "acme.example".into(),
+            name: name.into(),
+            record_type,
+            ttl: 300,
+            content: content.into(),
+            priority: None,
+        };
+        let saved = vec![
+            record("@", ZoneRecordType::Ns, "ns1.host.example."),
+            record("www", ZoneRecordType::A, "192.0.2.10"),
+        ];
+        let records = published_zone_records("acme.example", 7, Some("ns1.host.example"), saved);
+        let text = render_bind_zone("acme.example", &records).unwrap();
+        let parsed = parse_bind_zone(&text, "acme.example").unwrap();
+        assert_eq!(
+            render_bind_zone("acme.example", &parsed.records).unwrap(),
+            text
+        );
+        assert!(parsed.skipped.is_empty());
+        // Record TTLs stay bounded even though SOA timers may be longer.
+        assert_eq!(crate::dns::parse_bind_ttl("1209600"), None);
+        assert_eq!(crate::dns::parse_bind_ttl("1w"), Some(604_800));
     }
 
     #[test]
     fn rejects_sieve_header_injection() {
-        use crate::mail::{
-            SieveActionKind, SieveFilterRule, SieveMatchField, SieveMatchKind,
-            render_sieve_filter_script,
+        use crate::mail_sieve::{
+            FilterAction, FilterMatch, FilterTest, MailFilter, MatchOp, render_sieve_script,
         };
 
-        let make_rule = |header: &str| SieveFilterRule {
-            name: "r1".to_string(),
-            enabled: true,
-            field: SieveMatchField::Header,
-            header_name: Some(header.to_string()),
-            match_kind: SieveMatchKind::Contains,
-            pattern: "YES".to_string(),
-            action: SieveActionKind::Discard,
-            action_arg: None,
-            stop: false,
+        let render = |header: &str| {
+            render_sieve_script(
+                &[MailFilter {
+                    name: "r1".to_string(),
+                    match_kind: FilterMatch::All,
+                    tests: vec![FilterTest::Header {
+                        header: header.to_string(),
+                        op: MatchOp::Contains,
+                        value: "YES".to_string(),
+                        not: false,
+                    }],
+                    actions: vec![FilterAction::Discard],
+                    enabled: true,
+                }],
+                None,
+                false,
+            )
         };
 
-        assert!(render_sieve_filter_script(&[make_rule("X-Spam-Status")]).is_ok());
+        assert!(render("X-Spam-Status").is_ok());
         for bad in [
             "X-Test\" \"x\" {\n  discard;\n} #",
             "X-Bad\\Header",
@@ -339,12 +387,12 @@ mod tests {
             "",
         ] {
             assert!(
-                render_sieve_filter_script(&[make_rule(bad)]).is_err(),
+                render(bad).is_err(),
                 "expected injection payload {bad:?} to be rejected"
             );
         }
         let too_long = "X-".to_string() + &"a".repeat(77);
-        assert!(render_sieve_filter_script(&[make_rule(&too_long)]).is_err());
+        assert!(render(&too_long).is_err());
     }
 
     #[test]

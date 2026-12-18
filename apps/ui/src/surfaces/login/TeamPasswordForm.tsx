@@ -66,7 +66,7 @@ export function TeamPasswordForm() {
       ) : doneLogin ? (
         <div className="space-y-4">
           <StatusBadge tone="ok" label={t('common.active')} />
-          <p className="m-0 text-[14px] leading-[22px] text-text">
+          <p className="text-[14px] leading-[22px] text-text">
             {t('auth.teamPasswordSuccess', { login: doneLogin })}
           </p>
           <Link to="/login" className="ds-btn ds-btn--primary ds-btn--lg w-full">

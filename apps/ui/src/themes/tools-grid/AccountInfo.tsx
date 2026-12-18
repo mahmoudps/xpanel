@@ -1,0 +1,184 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router'
+import { Bdi } from '../../components/Bdi.tsx'
+import { ErrorState } from '../../components/ErrorState.tsx'
+import { Skeleton } from '../../components/Skeleton.tsx'
+import { apiGet, ApiError } from '../../lib/api-client.ts'
+import { formatBytes, formatDateTime, formatNumber } from '../../lib/formatters.ts'
+import { useI18n } from '../../lib/i18n.tsx'
+import type { AccountHomePayload, LimitValue } from '../../surfaces/xpanel/general/shared.tsx'
+import { OVERVIEW_VIEW } from './catalog.ts'
+
+const MIB = 1024 * 1024
+
+interface StatRow {
+  readonly id: string
+  readonly label: string
+  // null when the server reports no observation; shown as such, never as zero.
+  readonly used: number | null
+  // undefined when the plan sets no limit for the value.
+  readonly limit: number | 'unlimited' | undefined
+  readonly format: (value: number) => string
+}
+
+function limitInBytes(value: LimitValue | undefined, unitBytes: number): number | 'unlimited' | undefined {
+  if (value === undefined) return undefined
+  return value === 'unlimited' ? 'unlimited' : value * unitBytes
+}
+
+function limitCount(value: LimitValue | undefined): number | 'unlimited' | undefined {
+  return value === undefined ? undefined : value
+}
+
+function buildStats(data: AccountHomePayload, t: (key: string) => string, bytes: (n: number) => string, count: (n: number) => string): StatRow[] {
+  const domainsOf = (kind: string) => data.domains.filter(domain => domain.kind === kind).length
+  const usage = data.usage
+  return [
+    { id: 'disk', label: t('toolsGrid.info.diskUsage'), used: usage?.diskBytes ?? null, limit: limitInBytes(data.plan.resources.diskMb, MIB), format: bytes },
+    { id: 'addon-domains', label: t('toolsGrid.info.addonDomains'), used: domainsOf('addon'), limit: limitCount(data.plan.caps.addonDomains), format: count },
+    { id: 'processes', label: t('toolsGrid.info.processes'), used: usage?.processCount ?? null, limit: limitCount(data.plan.resources.maxProcesses), format: count },
+    { id: 'bandwidth', label: t('toolsGrid.info.bandwidth'), used: usage?.bandwidthMonth?.totalBytes ?? null, limit: usage?.bandwidthMonth?.limitBytes ?? limitInBytes(data.plan.resources.bandwidthMbMonth, MIB), format: bytes },
+    { id: 'memory', label: t('toolsGrid.info.memory'), used: usage?.memoryBytes ?? null, limit: limitInBytes(data.plan.resources.memoryMb, MIB), format: bytes },
+    { id: 'subdomains', label: t('toolsGrid.info.subdomains'), used: domainsOf('subdomain'), limit: limitCount(data.plan.caps.subdomains), format: count },
+    { id: 'aliases', label: t('toolsGrid.info.aliases'), used: domainsOf('alias'), limit: limitCount(data.plan.caps.aliases), format: count },
+    { id: 'mailboxes', label: t('toolsGrid.info.emailAccounts'), used: data.serviceUsers.filter(user => user.services.email).length, limit: limitCount(data.plan.caps.mailboxes), format: count },
+    { id: 'ftp', label: t('toolsGrid.info.ftpAccounts'), used: data.serviceUsers.filter(user => user.services.ftp).length, limit: limitCount(data.plan.caps.ftpAccounts), format: count },
+    { id: 'databases', label: t('toolsGrid.info.databases'), used: data.databases.filter(db => db.trashedAt === null).length, limit: limitCount(data.plan.caps.databases), format: count },
+  ]
+}
+
+// The account panel's right-hand column: General Information, then Statistics.
+export function AccountInfo() {
+  const { locale, t } = useI18n()
+  const [data, setData] = useState<AccountHomePayload | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setError(null)
+    try {
+      const payload = await apiGet<AccountHomePayload>('/api/account/home', { signal })
+      if (!signal?.aborted) setData(payload)
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      setError(err instanceof ApiError && err.message ? err.message : t('states.errorDefaultBody'))
+    }
+  }, [t])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
+
+  if (error) {
+    return (
+      <section className="tg-panel" aria-labelledby="tg-info-general">
+        <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
+        <ErrorState message={error} onRetry={() => void load()} />
+      </section>
+    )
+  }
+
+  if (!data) {
+    return (
+      <section className="tg-panel" aria-labelledby="tg-info-general" aria-busy="true">
+        <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
+        <Skeleton heightClass="h-64" />
+      </section>
+    )
+  }
+
+  const bytes = (value: number) => formatBytes(value, locale)
+  const count = (value: number) => formatNumber(value, locale)
+  const stats = buildStats(data, t, bytes, count)
+  const ipLabel = data.plan.dedicatedIp ? t('toolsGrid.info.dedicatedIp') : t('toolsGrid.info.sharedIp')
+
+  return (
+    <>
+      {data.announcements.length > 0 ? (
+        <section className="tg-panel" aria-labelledby="tg-info-notices">
+          <h2 id="tg-info-notices" className="tg-panel__title">{t('toolsGrid.info.notices')}</h2>
+          <ul className="tg-notices">
+            {data.announcements.map(item => (
+              <li key={item.id} className="tg-notice" data-severity={item.severity}>
+                <p className="tg-notice__title">{item.title[locale] || item.title.en}</p>
+                <p className="tg-notice__body">{item.body[locale] || item.body.en}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <section className="tg-panel" aria-labelledby="tg-info-general">
+        <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
+        <dl className="tg-facts">
+          <div className="tg-fact">
+            <dt>{t('toolsGrid.info.currentUser')}</dt>
+            <dd><Bdi>{data.account.username}</Bdi></dd>
+          </div>
+          <div className="tg-fact">
+            <dt>{t('toolsGrid.info.primaryDomain')}</dt>
+            <dd><Bdi>{data.account.primaryDomain}</Bdi></dd>
+          </div>
+          <div className="tg-fact">
+            <dt>{ipLabel}</dt>
+            <dd><Bdi>{data.account.ipv4}</Bdi></dd>
+          </div>
+          <div className="tg-fact">
+            <dt>{t('toolsGrid.info.homeDirectory')}</dt>
+            <dd><Bdi>{data.account.home}</Bdi></dd>
+          </div>
+          <div className="tg-fact">
+            <dt>{t('toolsGrid.info.plan')}</dt>
+            <dd><Bdi>{data.plan.name}</Bdi></dd>
+          </div>
+          <div className="tg-fact">
+            <dt>{t('toolsGrid.info.lastSignIn')}</dt>
+            <dd><Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi></dd>
+          </div>
+        </dl>
+        <ul className="tg-panel__links">
+          <li><Link to={`/home?view=${OVERVIEW_VIEW}`}>{t('toolsGrid.info.accountOverview')}</Link></li>
+          <li><Link to="/server-information">{t('toolsGrid.info.serverInformation')}</Link></li>
+        </ul>
+      </section>
+
+      <section className="tg-panel" aria-labelledby="tg-info-stats">
+        <h2 id="tg-info-stats" className="tg-panel__title">{t('toolsGrid.info.statistics')}</h2>
+        <ul className="tg-stats">
+          {stats.map((row) => {
+            const labelId = `tg-stat-${row.id}`
+            const used = row.used === null ? t('toolsGrid.info.notMeasured') : row.format(row.used)
+            const limit = row.limit === undefined
+              ? null
+              : row.limit === 'unlimited' ? t('toolsGrid.info.unlimited') : row.format(row.limit)
+            const meterMax = typeof row.limit === 'number' && row.limit > 0 ? row.limit : null
+            return (
+              <li key={row.id} className="tg-stat">
+                <span id={labelId} className="tg-stat__label">{row.label}</span>
+                <span className="tg-stat__value">
+                  <Bdi>
+                    <span className={row.used === null ? 'tg-stat__pending' : undefined}>{used}</span>
+                    {limit === null ? null : <span className="tg-stat__limit">{` / ${limit}`}</span>}
+                  </Bdi>
+                </span>
+                {meterMax !== null && row.used !== null ? (
+                  <meter
+                    className="tg-stat__meter"
+                    aria-labelledby={labelId}
+                    min={0}
+                    max={meterMax}
+                    low={meterMax * 0.8}
+                    high={meterMax * 0.95}
+                    optimum={0}
+                    value={Math.min(row.used, meterMax)}
+                  />
+                ) : null}
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+    </>
+  )
+}
