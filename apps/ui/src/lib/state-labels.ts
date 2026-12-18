@@ -146,7 +146,7 @@ const STATE_LABELS: Record<string, readonly [string, string]> = {
   unavailable: ['Unavailable', 'غير متاح'],
   unchecked: ['Not checked', 'لم يُفحص'],
   unknown: ['Unknown', 'غير معروف'],
-  unobserved: ['Not observed yet', 'لم يُرصد بعد'],
+  unobserved: ['Waiting for the first reading', 'بانتظار أول قراءة'],
   unreachable: ['Unreachable', 'لا يمكن الوصول إليه'],
   unreadable: ['Unreadable', 'تتعذر قراءته'],
   unresolved: ['Unresolved', 'لم يُحلّ'],
