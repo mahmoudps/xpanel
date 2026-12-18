@@ -70,7 +70,8 @@ export async function runBrowserAcceptance({ chromium, expect }) {
     await injectTestScript(page, axeSource)
     await page.evaluate(async () => {
       await document.fonts.ready
-      await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))
+      // An endless animation, such as a loading pulse, never finishes: wait only for the ones that end.
+      await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))
     })
     const results = await page.evaluate(() => window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } }))
     const violations = results.violations.filter(item => item.impact === 'critical' || item.impact === 'serious').map(item => ({ id: item.id, impact: item.impact, count: item.nodes.length, targets: item.nodes.slice(0, 3).map(node => `${node.target.join(' ')}: ${node.failureSummary ?? ''}`) }))

@@ -725,7 +725,8 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
 async function runAxeAndGeometryAudit(page, expected) {
   await page.evaluate(async () => {
     await document.fonts.ready
-    await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))
+    // An endless animation, such as a loading pulse, never finishes: wait only for the ones that end.
+    await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   })
   const result = await page.evaluate(async (exp) => {
