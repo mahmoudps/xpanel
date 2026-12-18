@@ -1280,17 +1280,21 @@ impl BackupRunController {
             };
             accounts.push(acc.clone());
         }
-        let options = RunOptions {
-            trigger: "manual",
-            include_databases: true,
-            include_mail: true,
-            include_dns: true,
-            include_control: false,
-            compression: Compression::Gzip,
-            incremental: None,
-            retention: None,
-            strict_retention: false,
-            destinations: Vec::new(),
+        // "Run backup now" follows the saved schedule: its type, contents, retention and destinations.
+        let options = match self.store.backup_schedule()? {
+            Some(schedule) => schedule_options(&schedule, "manual", self.store.root_dir()),
+            None => RunOptions {
+                trigger: "manual",
+                include_databases: true,
+                include_mail: true,
+                include_dns: true,
+                include_control: false,
+                compression: Compression::Gzip,
+                incremental: None,
+                retention: None,
+                strict_retention: false,
+                destinations: Vec::new(),
+            },
         };
         self.run(actor, &accounts, &snapshot, &options).await
     }
@@ -1314,31 +1318,7 @@ impl BackupRunController {
             })
             .cloned()
             .collect();
-        let options = RunOptions {
-            trigger: "scheduled",
-            include_databases: schedule.include_databases,
-            include_mail: schedule.include_mail,
-            include_dns: schedule.include_dns,
-            include_control: schedule.include_control,
-            compression: match (schedule.kind.as_str(), schedule.compress.as_str()) {
-                ("uncompressed", _) => Compression::Uncompressed,
-                (_, "zstd") => Compression::Zstd,
-                _ => Compression::Gzip,
-            },
-            incremental: (schedule.kind == "incremental").then_some(schedule.full_weekday),
-            retention: Some(keep_of(&schedule)),
-            strict_retention: schedule.strict_retention,
-            destinations: schedule
-                .destination_ids
-                .iter()
-                .filter_map(|id| {
-                    crate::backup_transport::read_destination(self.store.root_dir(), id)
-                        .ok()
-                        .flatten()
-                })
-                .filter(|d| d.enabled)
-                .collect(),
-        };
+        let options = schedule_options(&schedule, "scheduled", self.store.root_dir());
         self.run("system:scheduler", &accounts, &snapshot, &options)
             .await
             .map(Some)
@@ -1853,6 +1833,39 @@ fn keep_of(schedule: &xpanel_state::BackupSchedule) -> Retention {
         daily: schedule.retention_count.max(1) as usize,
         weekly: schedule.retention_weekly as usize,
         monthly: schedule.retention_monthly as usize,
+    }
+}
+
+/// The run a saved schedule describes; `trigger` tells a scheduled run from "Run backup now".
+fn schedule_options(
+    schedule: &xpanel_state::BackupSchedule,
+    trigger: &'static str,
+    state_root: &Path,
+) -> RunOptions {
+    RunOptions {
+        trigger,
+        include_databases: schedule.include_databases,
+        include_mail: schedule.include_mail,
+        include_dns: schedule.include_dns,
+        include_control: schedule.include_control,
+        compression: match (schedule.kind.as_str(), schedule.compress.as_str()) {
+            ("uncompressed", _) => Compression::Uncompressed,
+            (_, "zstd") => Compression::Zstd,
+            _ => Compression::Gzip,
+        },
+        incremental: (schedule.kind == "incremental").then_some(schedule.full_weekday),
+        retention: Some(keep_of(&schedule)),
+        strict_retention: schedule.strict_retention,
+        destinations: schedule
+            .destination_ids
+            .iter()
+            .filter_map(|id| {
+                crate::backup_transport::read_destination(state_root, id)
+                    .ok()
+                    .flatten()
+            })
+            .filter(|d| d.enabled)
+            .collect(),
     }
 }
 
@@ -2542,6 +2555,30 @@ mod archive_tests {
     use std::path::Path;
 
     const LOW: [&str; 5] = ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"];
+
+    #[test]
+    fn run_now_follows_the_saved_schedule_type_contents_and_retention() {
+        let schedule: xpanel_state::BackupSchedule = serde_json::from_value(serde_json::json!({
+            "enabled": false, "frequency": "daily", "kind": "incremental", "fullWeekday": 3,
+            "retentionCount": 5, "compress": "zstd", "selectedAccountIds": [],
+            "destinationIds": ["missing"], "includeDatabases": false, "includeMail": true,
+            "includeDns": false, "includeControl": false, "updatedAt": ""
+        }))
+        .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("xpanel-backup-opts-{}", uuid::Uuid::new_v4()));
+        let now = super::schedule_options(&schedule, "manual", &root);
+        assert_eq!(now.trigger, "manual");
+        assert_eq!(now.incremental, Some(3));
+        assert_eq!(now.compression, Compression::Zstd);
+        assert!(!now.include_databases && now.include_mail && !now.include_dns);
+        assert!(now.retention.is_some());
+        // A destination that no longer exists is skipped, not an error.
+        assert!(now.destinations.is_empty());
+        let scheduled = super::schedule_options(&schedule, "scheduled", &root);
+        assert_eq!(scheduled.trigger, "scheduled");
+        assert_eq!(scheduled.incremental, now.incremental);
+    }
 
     #[test]
     fn a_home_with_rootless_podman_storage_archives_and_keeps_its_volumes() {

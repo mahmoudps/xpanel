@@ -117,7 +117,7 @@ Each scheduled run writes one archive per account and a control-state snapshot (
 
 ### Backup types and retention
 
-The schedule's **backup type** decides what each run writes per account, under `/var/lib/xpanel/backups/<username>/`:
+**Run backup now** runs the saved schedule at once (its type, contents, retention and destinations) without moving its next due time. The schedule's **backup type** decides what each run writes per account, under `/var/lib/xpanel/backups/<username>/`:
 
 - **Compressed:** a whole archive every run, `xpanel-backup-<user>-<stamp>.tar.gz` (or `.tar.zst`).
 - **Uncompressed:** a whole archive every run as a plain tar, `xpanel-backup-<user>-<stamp>.tar`: larger on disk and at destinations, but made and restored without compression work. The compression setting does not apply.
